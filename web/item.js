@@ -98,10 +98,11 @@ function logLine(entry) {
   );
 }
 
-/** Loads the item's log and keeps appending what the live stream brings. */
-function mountLog(host, id) {
+/** Shows an item's log rows in id order; `add` skips the ones already shown. */
+function logRows(host) {
   let last = 0;
-  const append = (entries) => {
+  const add = (entries) => {
+    assert(Array.isArray(entries), "log rows come as a list");
     const fresh = entries.filter((entry) => entry.id > last);
     if (fresh.length === 0) return;
     const follow = host.scrollHeight - host.scrollTop - host.clientHeight < NEAR_BOTTOM_PX;
@@ -110,21 +111,56 @@ function mountLog(host, id) {
     host.append(...fresh.map(logLine));
     if (follow) host.scrollTop = host.scrollHeight;
   };
+  return { add, last: () => last };
+}
+
+/** Loads the item's log and keeps appending what the live stream brings. */
+function mountLog(host, id) {
+  const rows = logRows(host);
+  // Live rows wait in `held` while a load reads the older ones: shown first, they would
+  // move the cursor past rows the load has yet to bring.
+  let held = [];
+  let loading = false;
+  let current = false;
+  let again = false;
+  const readToEnd = async () => {
+    for (;;) {
+      const after = rows.last();
+      const query = after === 0 ? `limit=${LOG_PAGE}` : `after=${after}&limit=${LOG_PAGE}`;
+      const { log } = await get(`/api/items/${id}/log?${query}`);
+      rows.add(log);
+      if (log.length < LOG_PAGE) return;
+    }
+  };
   const load = async () => {
-    const query = last === 0 ? `limit=${LOG_PAGE}` : `after=${last}&limit=${LOG_PAGE}`;
+    // A load asked for while one runs (the link came back) makes that one read once more.
+    again = loading;
+    if (loading) return;
+    loading = true;
+    current = false;
     try {
-      append((await get(`/api/items/${id}/log?${query}`)).log);
+      do {
+        again = false;
+        await readToEnd();
+      } while (again);
+      rows.add(held);
+      current = true;
     } catch (err) {
       toast(`Could not load the log: ${err.message}`, "error");
+    } finally {
+      held = [];
+      loading = false;
     }
+  };
+  const onRow = (entry) => {
+    if (entry.item_id !== id) return;
+    if (current) rows.add([entry]);
+    else if (loading) held.push(entry);
   };
   host.replaceChildren(h("p.empty", {}, "Nothing yet. The log fills in as the agent works."));
   load();
-  const stops = [
-    subscribe("log", (entry) => entry.item_id === id && append([entry])),
-    // After a dropped connection the stream may have skipped rows: read them.
-    subscribe("online", (online) => online && load()),
-  ];
+  // After a dropped connection the stream has skipped rows: read them.
+  const stops = [subscribe("log", onRow), subscribe("online", (online) => online && load())];
   return () => stops.forEach((stop) => stop());
 }
 
@@ -152,7 +188,7 @@ async function loadDiff(host, id) {
     const end = result.to === "worktree" ? "the worktree as it is now" : result.to.slice(0, 40);
     const range = `${result.from.slice(0, 10)} to ${end}`;
     host.replaceChildren(
-      h("p.diff-range", {}, range, result.truncated ? " (cut: too long to show in full)" : ""),
+      h("p.diff-range", {}, range, result.truncated ? " (incomplete: not all of it is shown)" : ""),
       h("pre.diff", {}, result.diff.replace(/\n$/, "").split("\n").map(diffLine)),
     );
   } catch (err) {

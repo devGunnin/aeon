@@ -104,9 +104,13 @@ export function createComposer(send) {
     const text = field.value.trim();
     if (text === "" || button.disabled) return;
     button.disabled = true;
+    field.value = "";
+    let sent = false;
     try {
-      if (await send(text)) field.value = "";
+      sent = await send(text);
     } finally {
+      // A message that was not sent goes back, in front of what was typed meanwhile.
+      if (!sent) field.value = [text, field.value].filter((part) => part !== "").join("\n");
       button.disabled = false;
       grow();
       commands.offer();

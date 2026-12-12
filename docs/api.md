@@ -26,7 +26,7 @@ failed turns) or `event` (queue news written for the orchestrator, such as
 | `repo`, `title`, `brief` | What the worker was asked. |
 | `priority` | Higher runs first. |
 | `state` | `queued`, `running`, `shipping`, `succeeded`, `failed`, `blocked` or `cancelled`. |
-| `waiting` | Why a `queued` or `blocked` item is not running, e.g. `waiting for #3`, `agent cap reached (2 of 2)`, `heavy job #5 is running; one at a time`, `host load 9.5 is above 8.0`, `dependency #3 failed`. |
+| `waiting` | Why a `queued` or `blocked` item is not running, e.g. `waiting for #3`, `agent cap reached (2 of 2)`, `heavy job #5 is running; one at a time`, `host load is above 8.0`, `dependency #3 failed`. |
 | `depends_on`, `stack_on`, `onto` | Ids that must succeed first; the item whose branch this one builds on; an existing branch (or pull request number) it works on. |
 | `engine`, `model`, `effort`, `heavy` | How the worker runs. |
 | `time_limit_secs`, `spend_limit_usd` | Limits of one run, `null` for none. |
@@ -67,7 +67,9 @@ is `worktree`: commits, uncommitted edits, and up to 100 new files not yet added
 files stay out). After that `to` is the item's `commit_sha`, else its `branch`. Without a
 `start_sha`, `diff` is empty and `from` and `to` are `null`; with neither commit nor branch
 left, `diff` is empty and `to` is `null`. `diff` is redacted and cut at 512 KiB after a
-whole line; `truncated` is `true` when it was cut or new files were left out.
+whole line. `truncated` is `true` when anything is missing: the text past the cut, new files
+past the hundredth, and new files that are not shown at all (a link, a nested repository,
+a name that is not UTF-8, a file that cannot be read).
 
 **Stream part**: `{"kind": "tool", "text": "Bash: cargo test"}`; `kind` is `text` or `tool`.
 What the orchestrator wrote and did in the turn it is in: redacted, each at most 4000
@@ -79,7 +81,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `kind` | `data` |
 | --- | --- |
 | `chat` | A Message. |
-| `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued` or `retried`. |
+| `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried` or `waiting` (the reason a queued item waits changed). |
 | `memory` | `{"what": "remembered" or "forgotten", "id": ..}` |
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
 | `merge` | `{"asked": "the operator's words"}` for `item_id`. |
@@ -134,9 +136,9 @@ never sees them.
 | `{"type": "hello", "last_event_id": 88}` | First. |
 | `{"type": "agents", "agents": [...]}` | On connect and whenever the overview changed (checked every half second while agents run, `elapsed_secs` included). |
 | `{"type": "log", "entry": Log entry}` | Every new log entry of any item, live only. |
-| `{"type": "stream", "parts": [Stream part, ...]}` | Whenever the parts of the orchestrator's turn changed, and on connect (after `agents`) when there are any. Empty `parts`: no turn is writing. |
+| `{"type": "stream", "parts": [Stream part, ...]}` | Whenever the parts of the orchestrator's turn changed, and always on connect (after `agents`). Empty `parts`: no turn is writing. |
 | `{"type": "event", "event": Event}` | Every stored event after `ID` (`after=0`: all of them), then live. Without `after`, live only. |
-| `{"type": "resync", "after": 88}` | The client read too slowly and missed messages: fetch `GET /api/events?after=88`, and the shown items' logs after their last entry. |
+| `{"type": "resync", "after": 88}` | The client read too slowly and missed messages. Apply no later event before the missed ones: reconnect with `?after=88` (or read `GET /api/events?after=88` first), and read the shown items' logs after their last entry. |
 | `{"type": "error", "error": "..."}` | A message from the client could not be handled. |
 
 The client may send `{"type": "chat", "text": "..."}`, which is `POST /api/chat`; the

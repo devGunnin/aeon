@@ -3,7 +3,6 @@
 import { get, live } from "./api.js";
 import { assert, toast } from "./dom.js";
 
-const EVENTS_PAGE = 500;
 const CHAT_PAGE = 300;
 
 export const state = {
@@ -85,17 +84,15 @@ async function refreshItem(id) {
   }
 }
 
-/** After the server said we fell behind: read what we missed, page by page. */
-async function resync() {
-  for (;;) {
-    const { events } = await get(`/api/events?after=${state.lastEventId}&limit=${EVENTS_PAGE}`);
-    events.forEach(applyEvent);
-    if (events.length < EVENTS_PAGE) return;
-  }
-}
+let link = null;
+// True from a `resync` notice until the next connection's hello. What still arrives on
+// the old connection is dropped: applying it would move the cursor past what was missed.
+let behind = false;
 
 function onMessage(message) {
   assert(typeof message?.type === "string", "a live message names its type");
+  if (message.type === "hello") behind = false;
+  if (behind) return;
   if (message.type === "event") applyEvent(message.event);
   else if (message.type === "agents") {
     assert(Array.isArray(message.agents), "the agents message carries a list");
@@ -107,7 +104,10 @@ function onMessage(message) {
     emit("stream");
   } else if (message.type === "log") emit("log", message.entry);
   else if (message.type === "resync") {
-    resync().catch((err) => toast(`Could not catch up: ${err.message}`, "error"));
+    // The new connection replays, in order, every event after the last one applied.
+    assert(link !== null, "a resync notice comes over the live link");
+    behind = true;
+    link.reconnect();
   } else if (message.type === "error") toast(message.error, "error");
 }
 
@@ -134,5 +134,5 @@ export async function start() {
   items.items.forEach(putItem);
   state.agents = agents.agents;
   emit("agents");
-  live({ after: () => state.lastEventId, onMessage, onLink });
+  link = live({ after: () => state.lastEventId, onMessage, onLink });
 }

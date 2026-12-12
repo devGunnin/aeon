@@ -21,7 +21,7 @@ const ROUTES = {
 function parseRoute(hash) {
   const [name, arg] = hash.replace(/^#\/?/, "").split("/");
   if (name === "item" && /^\d+$/.test(arg ?? "")) return { name: "item", id: Number(arg) };
-  return { name: name in ROUTES ? name : "chat" };
+  return { name: Object.hasOwn(ROUTES, name) ? name : "chat" };
 }
 
 function mountRouter(view) {

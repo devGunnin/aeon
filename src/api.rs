@@ -85,12 +85,19 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .with_state(ctx)
 }
 
+/// True for `host` or `host:port` naming this machine; anything else after the host is refused.
 fn is_loopback_host(authority: &str) -> bool {
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
+    let (host, rest) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((host, rest)) => (host, rest),
+            None => return false,
+        },
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
     };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    let is_port = |port: &str| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit());
+    let port_ok = rest.is_empty() || rest.strip_prefix(':').is_some_and(is_port);
+    let v6 = authority.starts_with('[');
+    port_ok && if v6 { host == "::1" } else { matches!(host, "127.0.0.1" | "localhost") }
 }
 
 /// Refuses requests a web page on another site could make a browser send: the `Host`
@@ -98,10 +105,11 @@ fn is_loopback_host(authority: &str) -> bool {
 async fn local_only(headers: HeaderMap, request: Request, next: Next) -> Response {
     let text = |name| headers.get(name).and_then(|value: &header::HeaderValue| value.to_str().ok());
     let host_ok = text(header::HOST).is_some_and(is_loopback_host);
-    let origin_ok = match text(header::ORIGIN) {
-        None => true,
-        Some(origin) => origin.split("://").nth(1).is_some_and(is_loopback_host),
-    };
+    // An `Origin` that is present but unreadable is refused like a foreign one.
+    let origin_ok = !headers.contains_key(header::ORIGIN)
+        || text(header::ORIGIN)
+            .and_then(|origin| origin.split_once("://"))
+            .is_some_and(|(_, authority)| is_loopback_host(authority));
     if !(host_ok && origin_ok) {
         let body = Json(json!({ "error": "only requests from this machine are served" }));
         return (StatusCode::FORBIDDEN, body).into_response();
@@ -296,10 +304,9 @@ async fn greet(socket: &mut WebSocket, ctx: &Ctx, last_event_id: i64) -> anyhow:
     let agents = json!({ "type": "agents", "agents": ctx.agents()? });
     socket.send(Message::Text(agents.to_string().into())).await?;
     // The parts last broadcast, not newer ones: every later change then reaches this client.
+    // Sent even when empty: a client that reconnects must drop the draft of a finished turn.
     let parts = ctx.session.lock().expect("session lock").sent_parts.clone();
-    if !parts.is_empty() {
-        socket.send(Message::Text(stream_message(&parts).into())).await?;
-    }
+    socket.send(Message::Text(stream_message(&parts).into())).await?;
     Ok(())
 }
 
@@ -360,4 +367,31 @@ async fn receive(socket: &mut WebSocket, ctx: &Ctx, text: &str) -> anyhow::Resul
         socket.send(Message::Text(error.to_string().into())).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn only_this_machine_with_at_most_a_port_is_a_loopback_host() {
+        for local in
+            ["127.0.0.1", "127.0.0.1:7420", "localhost", "localhost:80", "[::1]", "[::1]:7420"]
+        {
+            assert!(is_loopback_host(local), "{local}");
+        }
+        let foreign = [
+            "evil.example",
+            "127.0.0.1.evil.example",
+            "localhost:1@evil.example",
+            "localhost:",
+            "[::1]evil.example",
+            "[::1",
+            "::1",
+            "",
+        ];
+        for foreign in foreign {
+            assert!(!is_loopback_host(foreign), "{foreign}");
+        }
+    }
 }

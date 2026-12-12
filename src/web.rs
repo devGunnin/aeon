@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use tokio::io::AsyncReadExt;
 
 // A policy source cannot name an IPv6 address; the daemon listens on 127.0.0.1 only.
 const CSP: &str = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; \
@@ -61,12 +62,24 @@ fn embedded(name: &str) -> Option<&'static [u8]> {
     FILES.iter().find(|(file, _)| *file == name).map(|(_, bytes)| *bytes)
 }
 
+/// Reads a regular file. A link at the end of `path` is not followed: it could lead out
+/// of the directory. Such a link, like a missing file or a directory, is `None`.
 async fn read(path: &Path) -> Result<Option<Vec<u8>>> {
-    match tokio::fs::read(path).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err).with_context(|| format!("could not read {}", path.display())),
+    let unreadable = || format!("could not read {}", path.display());
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NOFOLLOW);
+    let mut file = match options.open(path).await {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
+        Err(err) => return Err(err).with_context(unreadable),
+    };
+    if !file.metadata().await.with_context(unreadable)?.is_file() {
+        return Ok(None);
     }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await.with_context(unreadable)?;
+    Ok(Some(bytes))
 }
 
 fn content_type(name: &str) -> &'static str {

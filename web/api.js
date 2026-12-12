@@ -33,15 +33,16 @@ export const post = (path, body) => request("POST", path, body);
 export const del = (path) => request("DELETE", path);
 
 /** Keeps one WebSocket open, reconnecting with backoff; `after()` gives the last event
- *  id seen, so a reconnect replays exactly what was missed. */
+ *  id seen, so a reconnect replays exactly what was missed. Returns `{ reconnect }`. */
 export function live({ after, onMessage, onLink }) {
   assert(typeof after === "function", "live() needs after()");
   assert(typeof onMessage === "function" && typeof onLink === "function", "live() needs its handlers");
   let delay = RETRY_MIN_MS;
+  let socket = null;
 
   function open() {
     const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${window.location.host}/api/ws?after=${after()}`);
+    socket = new WebSocket(`${scheme}://${window.location.host}/api/ws?after=${after()}`);
     socket.addEventListener("open", () => {
       delay = RETRY_MIN_MS;
       onLink(true);
@@ -55,4 +56,6 @@ export function live({ after, onMessage, onLink }) {
   }
 
   open();
+  // Closing is enough: the close handler opens the next connection.
+  return { reconnect: () => socket.close() };
 }

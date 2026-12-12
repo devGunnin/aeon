@@ -23,8 +23,12 @@ const QUOTE = /^\s*>\s?(.*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const MAX_QUOTE_DEPTH = 8;
 
+/** A link that leaves the app. Anything but http(s) stays text: no `javascript:` link. */
 function external(href, label) {
+  assert(typeof href === "string" && typeof label === "string", "a link has a target and a label");
+  if (!/^https?:\/\/[^\s]+$/.test(href)) return document.createTextNode(label);
   return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
 }
 
@@ -33,7 +37,8 @@ function inlineToken(token) {
   if (token.startsWith("**")) return h("strong", {}, inline(token.slice(2, -2)));
   if (token.startsWith("*")) return h("em", {}, inline(token.slice(1, -1)));
   if (token.startsWith("[")) {
-    const split = token.lastIndexOf("](");
+    // The first `](`: a label holds no `]`, while a URL may hold another `](`.
+    const split = token.indexOf("](");
     return external(token.slice(split + 2, -1), token.slice(1, split));
   }
   if (token.startsWith("#")) return h("a.item-ref", { href: `#/item/${token.slice(1)}` }, token);
@@ -96,7 +101,7 @@ function isBlockStart(line) {
   return line.trim() === "" || patterns.some((pattern) => pattern.test(line));
 }
 
-function block(lines, index) {
+function block(lines, index, depth) {
   const line = lines[index];
   if (FENCE.test(line)) return codeBlock(lines, index);
   const heading = line.match(HEADING);
@@ -105,18 +110,20 @@ function block(lines, index) {
   if (BULLET.test(line)) return list(lines, index, BULLET, "ul");
   if (NUMBERED.test(line)) return list(lines, index, NUMBERED, "ol");
   if (TABLE_ROW.test(line) && TABLE_DIVIDER.test(lines[index + 1] ?? "")) return table(lines, index);
-  if (QUOTE.test(line)) {
+  // Past the depth limit a quote is shown as it was written: recursion stays bounded.
+  if (QUOTE.test(line) && depth < MAX_QUOTE_DEPTH) {
     const end = takeWhile(lines, index, (each) => QUOTE.test(each));
     const quoted = lines.slice(index, end).map((each) => each.match(QUOTE)[1]);
-    return [h("blockquote", {}, markdown(quoted.join("\n"))), end];
+    return [h("blockquote", {}, markdown(quoted.join("\n"), depth + 1)), end];
   }
   const end = takeWhile(lines, index + 1, (each) => !isBlockStart(each));
   return [h("p", {}, inline(lines.slice(index, end).join("\n"))), end];
 }
 
 /** Renders Markdown text as a fragment of block elements. */
-export function markdown(text) {
+export function markdown(text, depth = 0) {
   assert(typeof text === "string", "markdown() renders a string");
+  assert(depth >= 0 && depth <= MAX_QUOTE_DEPTH, "quotes nest only so deep");
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const fragment = document.createDocumentFragment();
   let index = 0;
@@ -125,7 +132,7 @@ export function markdown(text) {
       index += 1;
       continue;
     }
-    const [element, next] = block(lines, index);
+    const [element, next] = block(lines, index, depth);
     assert(next > index, "every block consumes at least one line");
     fragment.append(element);
     index = next;

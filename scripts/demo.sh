@@ -11,8 +11,9 @@ agora=${AGORA_BIN:-$root/target/debug/agora}
 demo=${AGORA_DEMO_DIR:-$(mktemp -d)}
 home=$demo/home
 plays=$demo/plays
-mkdir -p "$home" "$plays"
-[ ! -e "$home/agora.db" ] || { echo "demo: $home is already in use; pick a fresh AGORA_DEMO_DIR" >&2; exit 1; }
+mkdir -p "$demo"
+[ -z "$(ls -A "$demo")" ] || { echo "demo: $demo is not empty; give AGORA_DEMO_DIR a new or empty directory" >&2; exit 1; }
+mkdir "$home" "$plays"
 agora() { "$agora" --home "$home" "$@"; }
 
 for repo in web api; do

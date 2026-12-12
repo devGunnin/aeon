@@ -3,8 +3,10 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agora::model::{Delivery, ItemState};
@@ -102,7 +104,11 @@ async fn a_web_directory_is_read_on_each_request_and_cannot_be_left() {
     let (status, head, _) = get(daemon.addr, "/assets/data.bin").await;
     assert!(status == 200 && head.contains("application/octet-stream"), "{status} {head}");
 
-    for name in ["..%2Fsecret.txt", "%2E%2E%2Fsecret.txt", ".hidden", "..", "app.js"] {
+    // A link is not followed out of the directory, and a directory is no file.
+    std::os::unix::fs::symlink(world.root.join("secret.txt"), dir.join("link.txt")).unwrap();
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    let outside = ["..%2Fsecret.txt", "%2E%2E%2Fsecret.txt", ".hidden", "..", "link.txt"];
+    for name in outside.into_iter().chain(["folder", "app.js"]) {
         let (status, _, body) = get(daemon.addr, &format!("/assets/{name}")).await;
         assert_eq!(status, 404, "{name}: {body}");
         assert!(!body.contains("outside") && !body.contains("hidden\""), "{name}: {body}");
@@ -116,6 +122,8 @@ async fn a_run_is_logged_streamed_and_its_commit_shown_as_a_diff() {
     let daemon = world.start().await;
     let mut socket = connect(daemon.addr).await;
     read_until(&mut socket, |m| m["type"] == "hello").await;
+    // Sent to every new client, so that one reconnecting drops a finished turn's draft.
+    read_until(&mut socket, |m| m["type"] == "stream" && m["parts"] == json!([])).await;
     let item = world.queue("Add a file", &commit_brief("new.txt"), |_| {});
 
     let seen = read_until(&mut socket, |m| m["entry"]["text"] == "the agent finished").await;
@@ -193,6 +201,20 @@ async fn a_running_item_shows_its_phase_and_uncommitted_change() {
     let text = diff["diff"].as_str().unwrap();
     assert!(text.contains("+more\n+\ndiff --git a/new.txt b/new.txt\nnew file"), "{diff}");
     assert!(text.ends_with("+++ b/new.txt\n@@ -0,0 +1 @@\n+fresh\n"), "{diff}");
+
+    // New files that cannot be shown are left out, and the diff says it is not whole.
+    let worktree = PathBuf::from(store.item(2).unwrap().worktree.unwrap());
+    let outside = world.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("null"), "TOPSECRET").unwrap();
+    std::os::unix::fs::symlink(&outside, worktree.join("leak")).unwrap();
+    std::fs::write(worktree.join(OsStr::from_bytes(b"caf\xe9.txt")), "latin").unwrap();
+    std::fs::write(worktree.join("-"), "dash\n").unwrap();
+    let (_, odd) = http(daemon.addr, "GET", "/api/items/2/diff", None).await;
+    let text = odd["diff"].as_str().unwrap();
+    assert_eq!(odd["truncated"], true, "{odd}");
+    assert!(text.contains("+++ b/./-\n@@ -0,0 +1 @@\n+dash\n"), "{odd}");
+    assert!(text.contains("+fresh\n") && !text.contains("TOPSECRET"), "{odd}");
     daemon.stop().await.unwrap();
 }
 

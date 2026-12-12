@@ -13,6 +13,7 @@ use crate::log::{output_line, run_started};
 use crate::model::{Item, ItemState, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
+use crate::redact::redact;
 use crate::shell::Shell;
 use crate::ship;
 
@@ -84,6 +85,12 @@ fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
     env
 }
 
+/// What the agent does right now, for its row. Masked before the cut: the start of a
+/// token that the cut left behind would be too short to recognise afterwards.
+fn activity_line(text: &str) -> String {
+    clip(&redact(text), ACTIVITY_CHARS)
+}
+
 /// Runs the agent, mirroring what it does into the item's row and log as it happens.
 async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
@@ -95,7 +102,7 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
         }
         let line = output_line(event);
         if let Some((_, text)) = &line {
-            live.activity = Some(clip(text, ACTIVITY_CHARS));
+            live.activity = Some(activity_line(text));
         }
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
@@ -349,7 +356,16 @@ async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) 
 /// `--onto` names a branch, or a pull request by number, whose branch `gh` knows.
 #[cfg(test)]
 mod tests {
-    use super::slug;
+    use super::{ACTIVITY_CHARS, activity_line, slug};
+
+    #[test]
+    fn an_activity_line_is_masked_before_it_is_cut() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let line = format!("{} {token}", "x".repeat(ACTIVITY_CHARS - 16));
+        let shown = activity_line(&line);
+        assert!(shown.chars().count() <= ACTIVITY_CHARS, "{shown}");
+        assert!(!shown.contains("ghp_abc"), "{shown}");
+    }
 
     #[test]
     fn a_slug_is_a_short_branch_safe_name() {

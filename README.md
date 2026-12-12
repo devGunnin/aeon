@@ -110,7 +110,9 @@ stops the agents the dead one left behind.
 Only these, and nothing else is policed:
 
 - **No credentials.** Agora never reads, stores or passes one: `git`, `gh` and the CLIs
-  use their own logins. Text from agents and commands is stripped of anything shaped like
+  use their own logins. An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `CODEX_API_KEY` in
+  the daemon's environment is kept from every process it starts, so agents work on the
+  subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it is stored.
 - **Identity.** Nothing is pushed unless every new commit is by the repository's own git
   identity.
@@ -150,7 +152,7 @@ Light and dark follow the system until you choose one. On a phone the sections m
 the bottom of the screen and the agents become a strip above the chat.
 
 The app is plain HTML, CSS and JavaScript modules in `web/`: no framework, no build step,
-no fonts or scripts from elsewhere. That keeps it small (under 90 kB before compression)
+no fonts or scripts from elsewhere. That keeps it small (about 90 kB before compression)
 and lets it ship inside the one binary. `agora serve --web web` serves the files from
 disk instead, so an edit shows on the next reload.
 
@@ -158,8 +160,8 @@ To see it at work without a model, `scripts/demo.sh [PORT [SERVE OPTIONS]]` star
 throwaway Agora (two small git repositories, scripted agents, nothing leaves the machine)
 and prints the address to open; the port defaults to 7421, and `scripts/demo.sh 7421
 --web web` serves the files from disk. `AGORA_BIN` names the binary (default
-`target/debug/agora`, built if missing) and `AGORA_DEMO_DIR` the directory to use (default
-a new temporary one). Ctrl-C stops it. More pictures are in
+`target/debug/agora`, built if missing) and `AGORA_DEMO_DIR` the directory to use, which must
+be new or empty (default a new temporary one). Ctrl-C stops it. More pictures are in
 [docs/screenshots](docs/screenshots).
 
 ## API

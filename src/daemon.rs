@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -24,6 +24,8 @@ use crate::worker::{self, Stop};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
+const LOCK_TRIES: u32 = 40;
+const LOCK_RETRY: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -73,15 +75,28 @@ impl Ctx {
 }
 
 /// Takes the home's lock, so a second daemon cannot "recover" this one's running items.
-fn lock_home(home: &std::path::Path) -> Result<std::fs::File> {
+/// Tried for a second: a child a daemon here just started holds a copy until it execs.
+async fn lock_home(home: &std::path::Path) -> Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let path = home.join("daemon.lock");
     let file = std::fs::File::create(&path)
         .with_context(|| format!("could not create {}", path.display()))?;
-    // SAFETY: flock only takes the descriptor of the file we own.
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    ensure!(locked, "another agora daemon already serves {}", home.display());
-    Ok(file)
+    for attempt in 0..LOCK_TRIES {
+        // SAFETY: flock only takes the descriptor of the file we own.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let busy = std::io::Error::last_os_error();
+        ensure!(
+            busy.kind() == std::io::ErrorKind::WouldBlock,
+            "could not lock {}: {busy}",
+            path.display()
+        );
+        if attempt + 1 < LOCK_TRIES {
+            tokio::time::sleep(LOCK_RETRY).await;
+        }
+    }
+    bail!("another agora daemon already serves {}", home.display())
 }
 
 fn worker_view(item: &Item, last: Option<&LastOutput>) -> AgentView {
@@ -131,7 +146,7 @@ impl Daemon {
         if let Some(dir) = &config.web_dir {
             ensure!(dir.is_dir(), "the web directory {} is not a directory", dir.display());
         }
-        let lock = lock_home(&config.home)?;
+        let lock = lock_home(&config.home).await?;
         let store = Arc::new(Store::open(&config.home.join("agora.db"))?);
         let ctx = Arc::new(Ctx {
             store,

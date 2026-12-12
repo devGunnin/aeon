@@ -2,12 +2,35 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::redact::redact;
+
+const STDERR_BYTES: u64 = 16 * 1024;
+
+/// The variables that make the Claude Code and Codex CLIs bill an API account. No child
+/// gets them: agents work on the operator's subscription login only.
+const PROVIDER_KEYS: [&str; 3] = ["ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY"];
+
+pub fn without_provider_keys(command: &mut Command) {
+    for name in PROVIDER_KEYS {
+        command.env_remove(name);
+    }
+}
+
+/// What a command printed, read only up to a limit.
+#[derive(Debug)]
+pub struct Capped {
+    pub stdout: Vec<u8>,
+    /// It printed more than the limit and was stopped: `stdout` ends mid-way, `code` is unset.
+    pub cut: bool,
+    pub code: Option<i32>,
+    pub stderr: String,
+}
 
 /// How child processes are started: `path` replaces their `PATH` when set.
 #[derive(Debug, Clone, Default)]
@@ -27,35 +50,57 @@ impl Shell {
         Ok(Shell { path: Some(path) })
     }
 
-    async fn spawn(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Output> {
+    fn command(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Command> {
         ensure!(dir.is_dir(), "{} is not a directory", dir.display());
         let mut command = Command::new(program);
         command.args(args).current_dir(dir).stdin(Stdio::null());
         // Never wait for a password prompt: a missing login must fail, not hang.
         command.env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1");
+        without_provider_keys(&mut command);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
-        command.output().await.with_context(|| format!("could not run `{program}`"))
+        Ok(command)
     }
 
     async fn output(&self, program: &str, dir: &Path, args: &[&str]) -> Result<(bool, String)> {
-        let output = self.spawn(program, dir, args).await?;
+        let mut command = self.command(program, dir, args)?;
+        let output =
+            command.output().await.with_context(|| format!("could not run `{program}`"))?;
         if output.status.success() {
             return Ok((true, String::from_utf8_lossy(&output.stdout).into_owned()));
         }
         Ok((false, String::from_utf8_lossy(&output.stderr).trim().to_string()))
     }
 
-    /// Stdout of `git diff --no-index`, which exits with 1 when the two sides differ.
-    pub async fn diff_no_index(&self, dir: &Path, args: &[&str]) -> Result<String> {
-        assert!(args.contains(&"--no-index"), "only `--no-index` makes exit status 1 an answer");
-        let output = self.spawn("git", dir, args).await?;
-        if !matches!(output.status.code(), Some(0 | 1)) {
-            let error = String::from_utf8_lossy(&output.stderr);
-            bail!("`git diff --no-index` failed: {}", redact(error.trim()));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    /// Runs `git`, keeping at most `max_bytes` of what it prints: past that it is stopped,
+    /// so a huge answer never sits in the daemon's memory. The caller judges the exit code.
+    pub async fn git_capped(&self, dir: &Path, args: &[&str], max_bytes: usize) -> Result<Capped> {
+        let mut command = self.command("git", dir, args)?;
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut child = command.spawn().context("could not run `git`")?;
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let mut printed = Vec::new();
+        let read_stdout = async {
+            (&mut stdout).take(max_bytes as u64 + 1).read_to_end(&mut printed).await?;
+            let cut = printed.len() > max_bytes;
+            if cut {
+                child.start_kill()?;
+            }
+            std::io::Result::Ok(cut)
+        };
+        let read_stderr = async move {
+            let mut text = Vec::new();
+            stderr.take(STDERR_BYTES).read_to_end(&mut text).await.map(|_| text)
+        };
+        let (cut, errors) = tokio::join!(read_stdout, read_stderr);
+        let (cut, errors) = (cut.context("could not read from `git`")?, errors.unwrap_or_default());
+        let status = child.wait().await.context("could not wait for `git`")?;
+        printed.truncate(max_bytes);
+        assert!(printed.len() <= max_bytes, "the limit holds whatever `git` printed");
+        let stderr = redact(String::from_utf8_lossy(&errors).trim());
+        Ok(Capped { stdout: printed, cut, code: status.code(), stderr })
     }
 
     /// The command's trimmed stdout; a non-zero exit is an error carrying its stderr.
@@ -81,5 +126,34 @@ impl Shell {
 
     pub async fn git(&self, dir: &Path, args: &[&str]) -> Result<String> {
         self.run("git", dir, args).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    use super::{PROVIDER_KEYS, Shell};
+
+    #[test]
+    fn no_child_is_given_a_provider_key() {
+        let command = Shell::default().command("git", Path::new("."), &["version"]).unwrap();
+        let removed: Vec<&OsStr> = command
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(removed, PROVIDER_KEYS.map(OsStr::new));
+    }
+
+    #[tokio::test]
+    async fn a_long_answer_is_cut_and_a_short_one_is_whole() {
+        let shell = Shell::default();
+        let whole = shell.git_capped(Path::new("."), &["version"], 4096).await.unwrap();
+        assert!(!whole.cut && whole.code == Some(0) && whole.stdout.starts_with(b"git version"));
+        let cut = shell.git_capped(Path::new("."), &["help", "-a"], 64).await.unwrap();
+        assert!(cut.cut && cut.stdout.len() == 64);
     }
 }
