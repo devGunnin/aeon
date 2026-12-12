@@ -1,0 +1,98 @@
+//! Keeps credentials out of the database: text that came from an agent or a command is
+//! passed through `redact` before it is stored. Agora itself never handles a credential.
+
+const MASK: &str = "[redacted]";
+/// Prefixes of well-known tokens; the token runs until a character no token contains.
+const TOKEN_PREFIXES: [&str; 11] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "sk-",
+    "xoxb-",
+    "xoxp-",
+    "glpat-",
+    "AKIA",
+];
+/// Words after which the next word is a secret (`Authorization: Bearer <token>`).
+const SECRET_LABELS: [&str; 2] = ["bearer ", "x-access-token:"];
+const MIN_TOKEN_CHARS: usize = 16;
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '=')
+}
+
+/// `text` with anything that looks like an access token masked.
+pub fn redact(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    debug_assert_eq!(lower.len(), text.len(), "ASCII lowercasing keeps byte offsets");
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let token_end = token_at(rest, &lower[at..], at == 0 || !prev_is_word(text, at));
+        if let Some((keep, end)) = token_end {
+            out.push_str(&rest[..keep]);
+            out.push_str(MASK);
+            at += end;
+            continue;
+        }
+        let c = rest.chars().next().expect("at is inside the text");
+        out.push(c);
+        at += c.len_utf8();
+    }
+    out
+}
+
+fn prev_is_word(text: &str, at: usize) -> bool {
+    text[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
+/// If a secret starts here: how many leading bytes to keep, and where the secret ends.
+fn token_at(rest: &str, lower_rest: &str, at_word_start: bool) -> Option<(usize, usize)> {
+    if !at_word_start {
+        return None;
+    }
+    let token_len = |from: &str| from.find(|c| !is_token_char(c)).unwrap_or(from.len());
+    for label in SECRET_LABELS {
+        if lower_rest.starts_with(label) {
+            let len = token_len(&rest[label.len()..]);
+            return (len >= MIN_TOKEN_CHARS).then_some((label.len(), label.len() + len));
+        }
+    }
+    let prefixed = TOKEN_PREFIXES.iter().any(|prefix| rest.starts_with(prefix));
+    let len = token_len(rest);
+    (prefixed && len >= MIN_TOKEN_CHARS).then_some((0, len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn masks_tokens_and_keeps_the_rest() {
+        let text = "push with ghp_abcdefghijklmnopqrstuvwxyz0123456789 to origin";
+        assert_eq!(redact(text), "push with [redacted] to origin");
+        let header = "curl -H 'Authorization: Bearer abcdefghijklmnop.qrstuvwxyz' https://x";
+        assert_eq!(redact(header), "curl -H 'Authorization: Bearer [redacted]' https://x");
+        let url = "https://x-access-token:abcdefghijklmnopqrstu@github.com/a/b";
+        assert_eq!(redact(url), "https://x-access-token:[redacted]@github.com/a/b");
+        let key = format!("key {}{} done", "sk-", "proj0123456789abcdef");
+        assert_eq!(redact(&key), "key [redacted] done");
+    }
+
+    #[test]
+    fn leaves_ordinary_text_alone() {
+        for text in [
+            "fix the task-runner; ask-me later",
+            "commit 4f2a9c1 on agora/12-add-login",
+            "sk-short",
+            "the bearer of news",
+            "naïve café ☕ ghp_",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+}

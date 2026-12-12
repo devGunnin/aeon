@@ -1,0 +1,31 @@
+#!/bin/sh
+# Fake Claude Code CLI, for running Agora's end-to-end test through the real Pneuma.
+# It answers the login check, then obeys the same directive lines as tests/fake/pneuma
+# (RUN and SAY) and prints Claude Code's stream-json.
+if [ "$1 $2" = "auth status" ]; then
+  echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}'
+  exit 0
+fi
+session=33333333-3333-4333-8333-333333333333
+system=no
+for arg in "$@"; do
+  case $arg in
+    --resume=*) session=${arg#--resume=} ;;
+    --append-system-prompt=*) system=yes ;;
+  esac
+done
+prompt=$(cat)
+log=${AGORA_HOME:+$AGORA_HOME/fake-pneuma.log}
+log=${log:-$PWD.prompts.log}
+printf '=== session=%s system=%s\n%s\n' "$session" "$system" "$prompt" >> "$log"
+directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
+
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake"}\n' "$session"
+directive RUN > "$log.$$.run"
+while IFS= read -r run; do
+  sh -c "$run" >> "$log" 2>&1 || echo "a command failed" >> "$log"
+done < "$log.$$.run"
+rm -f "$log.$$.run"
+said=$(directive SAY | head -n 1 | tr -d '"\\')
+printf '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":3}},"session_id":"%s"}\n' "${said:-done}" "$session"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"%s","total_cost_usd":0.0125,"usage":{"input_tokens":4,"cache_creation_input_tokens":20,"cache_read_input_tokens":200,"output_tokens":80}}\n' "${said:-done}" "$session"

@@ -1,0 +1,218 @@
+//! A small world for the end-to-end tests: a bare "remote", the operator's checkout of
+//! it, a fake `gh`, and a daemon that runs agents through the fake Pneuma.
+#![allow(dead_code)]
+
+use std::fs;
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use agora::daemon::{Config, Daemon};
+use agora::model::{Delivery, Item, ItemState, NewItem, Repo};
+use agora::store::Store;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub const OPERATOR_NAME: &str = "Test Operator";
+pub const OPERATOR_EMAIL: &str = "operator@example.test";
+pub const PR_URL: &str = "https://example.test/demo/pull/7";
+const WAIT: Duration = Duration::from_secs(20);
+
+pub fn fake_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake")
+}
+
+pub fn agora_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_agora"))
+}
+
+/// Runs git and returns its trimmed stdout; a failure fails the test.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").args(args).current_dir(dir).output().expect("git runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git {args:?} failed in {}: {stderr}", dir.display());
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+pub struct World {
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub repo: PathBuf,
+    pub remote: PathBuf,
+    pub bin: PathBuf,
+    pub pneuma: PathBuf,
+}
+
+impl World {
+    /// A fresh world named after its test, with repo `demo` registered for `delivery`.
+    pub fn new(test: &str, delivery: Delivery) -> World {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        let world = World {
+            home: root.join("home"),
+            repo: root.join("checkout"),
+            remote: root.join("remote.git"),
+            bin: root.join("bin"),
+            pneuma: fake_dir().join("pneuma"),
+            root,
+        };
+        for dir in [&world.home, &world.bin, &world.remote] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        git(&world.remote, &["init", "--bare", "-q", "-b", "main"]);
+        git(&world.root, &["clone", "-q", "remote.git", "checkout"]);
+        git(&world.repo, &["config", "user.name", OPERATOR_NAME]);
+        git(&world.repo, &["config", "user.email", OPERATOR_EMAIL]);
+        git(&world.repo, &["checkout", "-q", "-b", "main"]);
+        fs::write(world.repo.join("README.md"), "demo\n").unwrap();
+        git(&world.repo, &["add", "README.md"]);
+        git(&world.repo, &["commit", "-q", "-m", "initial commit"]);
+        git(&world.repo, &["push", "-q", "origin", "main"]);
+        world.write_fake_gh();
+        let repo = Repo {
+            name: "demo".into(),
+            path: world.repo.to_str().unwrap().into(),
+            base: "main".into(),
+            delivery,
+        };
+        world.store().add_repo(&repo).unwrap();
+        world
+    }
+
+    /// A `gh` that records its arguments and knows no pull request until it made one.
+    fn write_fake_gh(&self) {
+        let log = self.root.join("gh.log");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$*\" in\n\
+             *headRefName*) echo feature ;;\n\
+             'pr view'*) grep -q '^pr create' '{log}' && echo '{PR_URL}' || exit 1 ;;\n\
+             'pr create'*) echo 'Creating pull request'; echo '{PR_URL}' ;;\n\
+             esac\n",
+            log = log.display()
+        );
+        let path = self.bin.join("gh");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    pub fn gh_log(&self) -> String {
+        fs::read_to_string(self.root.join("gh.log")).unwrap_or_default()
+    }
+
+    /// What the fake Pneuma was sent as the orchestrator, one entry per run.
+    pub fn orchestrator_prompts(&self) -> Vec<String> {
+        let log = fs::read_to_string(self.home.join("fake-pneuma.log")).unwrap_or_default();
+        log.split("=== session=").skip(1).map(str::to_string).collect()
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(&self.home.join("agora.db")).unwrap()
+    }
+
+    pub async fn start(&self) -> Daemon {
+        let config = Config {
+            home: self.home.clone(),
+            port: 0,
+            pneuma: self.pneuma.clone(),
+            tick: Duration::from_millis(30),
+            path_prefix: vec![self.bin.clone(), fake_dir()],
+            agora_dir: agora_bin().parent().unwrap().to_path_buf(),
+        };
+        Daemon::start(config).await.unwrap()
+    }
+
+    /// Queues an item for `demo` whose brief is the given directive lines.
+    pub fn queue(&self, title: &str, brief: &str, change: impl FnOnce(&mut NewItem)) -> Item {
+        let mut new = NewItem {
+            repo: "demo".into(),
+            title: title.into(),
+            brief: brief.into(),
+            ..NewItem::default()
+        };
+        change(&mut new);
+        self.store().queue_item(&new).unwrap().0
+    }
+
+    /// Runs the real `agora` binary against this world's home, with the fake `gh`.
+    pub fn agora(&self, args: &[&str]) -> (bool, String) {
+        let path = std::env::join_paths(
+            std::iter::once(self.bin.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        );
+        let output = Command::new(agora_bin())
+            .arg("--home")
+            .arg(&self.home)
+            .args(args)
+            .env("PATH", path.unwrap())
+            .output()
+            .expect("agora runs");
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8_lossy(&text).trim().to_string())
+    }
+
+    /// Waits until the item exists and reaches `state`, and returns it.
+    pub async fn wait_item(&self, id: i64, state: ItemState) -> Item {
+        let store = self.store();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let last = store.item(id).ok();
+            if let Some(item) = last.clone().filter(|item| item.state == state) {
+                return item;
+            }
+            assert!(Instant::now() < deadline, "item #{id} never became {state:?}: {last:#?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
+/// A brief that makes the fake agent commit `file` with the repository's identity.
+pub fn commit_brief(file: &str) -> String {
+    format!(
+        "RUN: echo content > {file} && git add {file} && git commit -q -m 'add {file}'\nSAY: added {file}"
+    )
+}
+
+/// Polls until `check` returns a value; panics with `what` after the deadline.
+pub async fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// One HTTP request to the daemon; returns the status and the JSON body.
+pub async fn http(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let headers = format!("Host: {addr}\r\n");
+    http_with(addr, method, path, &headers, body).await
+}
+
+pub async fn http_with(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let body = body.map(|value| value.to_string()).unwrap_or_default();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\n{headers}Connection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").expect("an HTTP response");
+    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let json = serde_json::from_str(body).unwrap_or(Value::String(body.to_string()));
+    (status, json)
+}

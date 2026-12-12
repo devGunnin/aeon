@@ -1,0 +1,287 @@
+//! The one SQLite file: settings, repos, chat and the event log. Items and memory have
+//! their own modules. The daemon and the `agora` CLI both open it; WAL lets them share.
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde_json::{Value, json};
+
+use crate::model::{ChatMessage, Delivery, Event, Repo};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS repos (
+  name TEXT PRIMARY KEY, path TEXT NOT NULL, base TEXT NOT NULL, delivery TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE,
+  repo TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, waiting TEXT,
+  depends_on TEXT NOT NULL DEFAULT '[]', stack_on INTEGER, onto TEXT,
+  engine TEXT NOT NULL, model TEXT NOT NULL, effort TEXT, heavy INTEGER NOT NULL DEFAULT 0,
+  time_limit_secs INTEGER, spend_limit_usd REAL,
+  branch TEXT, base_ref TEXT, start_sha TEXT, worktree TEXT, session TEXT, pid INTEGER,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  commit_sha TEXT, pr_url TEXT, result TEXT, error TEXT,
+  activity TEXT, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
+  created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
+  cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL,
+  superseded_by INTEGER);
+CREATE TABLE IF NOT EXISTS directives (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chat (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL,
+  at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
+  item_id INTEGER, data TEXT NOT NULL);
+";
+
+/// Settings with their defaults; `agora config` lists and changes them.
+pub const SETTINGS: [(&str, &str, &str); 12] = [
+    ("max_agents", "2", "worker agents that may run at once"),
+    ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
+    ("orchestrator_engine", "claude-code", "claude-code or codex"),
+    ("orchestrator_model", "opus", "model of the orchestrator"),
+    ("orchestrator_effort", "", "effort of the orchestrator (empty = the CLI's default)"),
+    ("worker_engine", "claude-code", "default engine of an item"),
+    ("worker_model", "opus", "default model of an item"),
+    ("worker_effort", "", "default effort of an item (empty = the CLI's default)"),
+    ("time_limit_secs", "14400", "default runaway guard per item run (0 = none)"),
+    ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
+    ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
+    ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
+];
+
+pub fn now() -> i64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock is after 1970");
+    elapsed.as_secs() as i64
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Store> {
+        let conn = Connection::open(path)
+            .with_context(|| format!("could not open the database {}", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SCHEMA).context("could not create the schema")?;
+        Ok(Store { conn: Mutex::new(conn) })
+    }
+
+    pub(crate) fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self.conn.lock().expect("store lock is never poisoned by a panic we survive");
+        work(&conn)
+    }
+
+    /// Runs `work` in one write transaction: all of it lands, or none.
+    pub(crate) fn write<T>(&self, work: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let mut conn =
+            self.conn.lock().expect("store lock is never poisoned by a panic we survive");
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = work(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    pub fn setting(&self, key: &str) -> Result<String> {
+        let default = SETTINGS.iter().find(|(name, _, _)| *name == key);
+        let Some((_, default, _)) = default else { bail!("unknown setting `{key}`") };
+        let stored: Option<String> = self.read(|conn| {
+            let sql = "SELECT value FROM settings WHERE key = ?1";
+            Ok(conn.query_row(sql, [key], |row| row.get(0)).optional()?)
+        })?;
+        Ok(stored.unwrap_or_else(|| default.to_string()))
+    }
+
+    pub fn setting_number(&self, key: &str) -> Result<f64> {
+        let text = self.setting(key)?;
+        text.parse().with_context(|| format!("setting `{key}` is not a number: `{text}`"))
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
+        self.write(|tx| {
+            let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+            tx.execute(sql, [key, value])?;
+            append_event(tx, "setting", None, json!({ "key": key, "value": value }))
+        })
+    }
+
+    pub fn calm(&self) -> Result<bool> {
+        Ok(self.setting("calm")? == "on")
+    }
+
+    pub fn add_repo(&self, repo: &Repo) -> Result<()> {
+        ensure!(!repo.name.is_empty() && !repo.base.is_empty(), "a repo needs a name and a base");
+        ensure!(Path::new(&repo.path).is_absolute(), "the repo path must be absolute");
+        self.write(|tx| {
+            let sql = "INSERT INTO repos (name, path, base, delivery) VALUES (?1, ?2, ?3, ?4)
+                       ON CONFLICT(name) DO UPDATE SET path = excluded.path,
+                         base = excluded.base, delivery = excluded.delivery";
+            tx.execute(sql, params![repo.name, repo.path, repo.base, repo.delivery.as_str()])?;
+            append_event(tx, "repo", None, json!({ "what": "added", "repo": repo }))
+        })
+    }
+
+    pub fn remove_repo(&self, name: &str) -> Result<bool> {
+        self.write(|tx| {
+            let removed = tx.execute("DELETE FROM repos WHERE name = ?1", [name])?;
+            append_event(tx, "repo", None, json!({ "what": "removed", "name": name }))?;
+            Ok(removed == 1)
+        })
+    }
+
+    pub fn repos(&self) -> Result<Vec<Repo>> {
+        self.read(|conn| {
+            let mut query =
+                conn.prepare("SELECT name, path, base, delivery FROM repos ORDER BY name")?;
+            let rows = query.query_map([], |row| {
+                let delivery: String = row.get(3)?;
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, delivery))
+            })?;
+            let mut repos = Vec::new();
+            for row in rows {
+                let (name, path, base, delivery) = row?;
+                let delivery = Delivery::parse(&delivery)
+                    .with_context(|| format!("repo `{name}` has unknown delivery `{delivery}`"))?;
+                repos.push(Repo { name, path, base, delivery });
+            }
+            Ok(repos)
+        })
+    }
+
+    pub fn repo(&self, name: &str) -> Result<Repo> {
+        let found = self.repos()?.into_iter().find(|repo| repo.name == name);
+        found.with_context(|| format!("no repo named `{name}`; see `agora repos`"))
+    }
+
+    /// Adds a chat message. Operator and event messages wait for the orchestrator unless
+    /// `delivered` says the harness already dealt with them.
+    pub fn post_chat(&self, role: &str, text: &str, delivered: bool) -> Result<ChatMessage> {
+        ensure!(
+            matches!(role, "operator" | "orchestrator" | "event" | "system"),
+            "bad role {role}"
+        );
+        ensure!(!text.trim().is_empty(), "a chat message needs text");
+        self.write(|tx| insert_chat(tx, role, text, delivered))
+    }
+
+    /// Operator and event messages the orchestrator has not read yet, oldest first.
+    pub fn undelivered_chat(&self) -> Result<Vec<ChatMessage>> {
+        let sql = "SELECT id, role, text, at FROM chat
+                   WHERE delivered = 0 AND role IN ('operator', 'event') ORDER BY id";
+        self.read(|conn| chat_rows(conn, sql, &[]))
+    }
+
+    pub fn mark_delivered(&self, up_to_id: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("UPDATE chat SET delivered = 1 WHERE id <= ?1", [up_to_id])?;
+            Ok(())
+        })
+    }
+
+    /// Messages after `after`, oldest first; with `after` 0 the latest `limit`.
+    pub fn chat(&self, after: i64, limit: i64) -> Result<Vec<ChatMessage>> {
+        ensure!(limit > 0, "limit must be positive");
+        let sql = "SELECT id, role, text, at FROM (
+                     SELECT * FROM chat WHERE id > ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id";
+        let sql_forward = "SELECT id, role, text, at FROM chat WHERE id > ?1 ORDER BY id LIMIT ?2";
+        let sql = if after == 0 { sql } else { sql_forward };
+        self.read(|conn| chat_rows(conn, sql, &[after, limit]))
+    }
+
+    /// The last `limit` lines the operator and the orchestrator exchanged, oldest first.
+    /// Chat commands and messages the orchestrator has yet to read are left out.
+    pub fn recent_conversation(&self, limit: i64) -> Result<Vec<ChatMessage>> {
+        ensure!(limit > 0, "limit must be positive");
+        let sql = "SELECT id, role, text, at FROM (
+                     SELECT * FROM chat WHERE delivered = 1 AND text NOT LIKE '/%'
+                       AND role IN ('operator', 'orchestrator') ORDER BY id DESC LIMIT ?1)
+                   ORDER BY id";
+        self.read(|conn| chat_rows(conn, sql, &[limit]))
+    }
+
+    /// Every message of one role, oldest first.
+    pub fn chat_by_role(&self, role: &str) -> Result<Vec<String>> {
+        self.read(|conn| {
+            let mut query = conn.prepare("SELECT text FROM chat WHERE role = ?1 ORDER BY id")?;
+            let rows = query.query_map([role], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
+    pub fn events(&self, after: i64, limit: i64) -> Result<Vec<Event>> {
+        ensure!(limit > 0, "limit must be positive");
+        self.read(|conn| {
+            let sql = "SELECT id, at, kind, item_id, data FROM events WHERE id > ?1
+                       ORDER BY id LIMIT ?2";
+            let mut query = conn.prepare(sql)?;
+            let rows = query.query_map([after, limit], |row| {
+                let data: String = row.get(4)?;
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, data))
+            })?;
+            let mut events = Vec::new();
+            for row in rows {
+                let (id, at, kind, item_id, data) = row?;
+                let data = serde_json::from_str(&data).context("event data is not JSON")?;
+                events.push(Event { id, at, kind, item_id, data });
+            }
+            Ok(events)
+        })
+    }
+
+    pub fn last_event_id(&self) -> Result<i64> {
+        self.read(|conn| {
+            Ok(conn.query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| row.get(0))?)
+        })
+    }
+
+    pub fn log_event(&self, kind: &str, item_id: Option<i64>, data: Value) -> Result<()> {
+        self.write(|tx| append_event(tx, kind, item_id, data))
+    }
+}
+
+pub(crate) fn insert_chat(
+    tx: &Transaction,
+    role: &str,
+    text: &str,
+    delivered: bool,
+) -> Result<ChatMessage> {
+    let text = crate::redact::redact(text);
+    let at = now();
+    let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
+    tx.execute(sql, params![role, text, at, delivered])?;
+    let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
+    append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
+    Ok(message)
+}
+
+pub(crate) fn append_event(
+    tx: &Transaction,
+    kind: &str,
+    item_id: Option<i64>,
+    data: Value,
+) -> Result<()> {
+    debug_assert!(!kind.is_empty(), "an event needs a kind");
+    let sql = "INSERT INTO events (at, kind, item_id, data) VALUES (?1, ?2, ?3, ?4)";
+    tx.execute(sql, params![now(), kind, item_id, data.to_string()])?;
+    Ok(())
+}
+
+fn chat_rows(conn: &Connection, sql: &str, args: &[i64]) -> Result<Vec<ChatMessage>> {
+    let mut query = conn.prepare(sql)?;
+    let rows = query.query_map(rusqlite::params_from_iter(args), |row| {
+        Ok(ChatMessage { id: row.get(0)?, role: row.get(1)?, text: row.get(2)?, at: row.get(3)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}

@@ -1,0 +1,384 @@
+//! Queue items in the store: every state change is one transaction that also appends
+//! the event and, for news the orchestrator must hear, its inbox message.
+
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde_json::json;
+
+use crate::model::{Item, ItemState, NewItem};
+use crate::redact::redact;
+use crate::store::{Store, append_event, insert_chat, now};
+
+const RESULT_CHARS: usize = 8000;
+
+/// How a finished run of an item ended.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    pub commit_sha: Option<String>,
+    pub pr_url: Option<String>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+}
+
+/// What a running agent last reported.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub activity: Option<String>,
+    pub tokens: i64,
+    pub cost_usd: Option<f64>,
+    pub session: Option<String>,
+    pub pid: Option<i64>,
+}
+
+impl Store {
+    /// Queues an item; a known idempotency key returns the item queued before (`false`).
+    pub fn queue_item(&self, new: &NewItem) -> Result<(Item, bool)> {
+        ensure!(!new.title.trim().is_empty(), "an item needs a title");
+        ensure!(!new.brief.trim().is_empty(), "an item needs a brief");
+        ensure!(new.stack_on.is_none() || new.onto.is_none(), "use --stack or --onto, not both");
+        let repo = self.repo(&new.repo)?;
+        let engine = self.default_or(new.engine.as_deref(), "worker_engine")?;
+        ensure!(matches!(engine.as_str(), "claude-code" | "codex"), "unknown engine `{engine}`");
+        let model = self.default_or(new.model.as_deref(), "worker_model")?;
+        let effort = self.default_or(new.effort.as_deref(), "worker_effort")?;
+        let default_limit = self.setting_number("time_limit_secs")? as i64;
+        let time_limit = new.time_limit_secs.or(Some(default_limit)).filter(|secs| *secs > 0);
+        self.write(|tx| {
+            if let Some(existing) = find_by_key(tx, new.key.as_deref())? {
+                return Ok((existing, false));
+            }
+            let mut depends_on = new.depends_on.clone();
+            depends_on.extend(new.stack_on);
+            depends_on.sort_unstable();
+            depends_on.dedup();
+            for id in &depends_on {
+                ensure!(load(tx, *id)?.is_some(), "item #{id} does not exist");
+            }
+            let sql = "INSERT INTO items (key, repo, title, brief, priority, state, depends_on,
+                         stack_on, onto, engine, model, effort, heavy, time_limit_secs,
+                         spend_limit_usd, created_at)
+                       VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                         ?14, ?15)";
+            tx.execute(
+                sql,
+                params![
+                    new.key,
+                    repo.name,
+                    new.title.trim(),
+                    new.brief,
+                    new.priority,
+                    serde_json::to_string(&depends_on)?,
+                    new.stack_on,
+                    new.onto,
+                    engine,
+                    model,
+                    Some(effort).filter(|effort| !effort.is_empty()),
+                    new.heavy,
+                    time_limit,
+                    new.spend_limit_usd,
+                    now()
+                ],
+            )?;
+            let id = tx.last_insert_rowid();
+            Ok((item_event(tx, id, "queued")?, true))
+        })
+    }
+
+    fn default_or(&self, given: Option<&str>, setting: &str) -> Result<String> {
+        match given {
+            Some(value) => Ok(value.to_string()),
+            None => self.setting(setting),
+        }
+    }
+
+    pub fn item(&self, id: i64) -> Result<Item> {
+        self.read(|conn| load(conn, id))?.with_context(|| format!("no item #{id}"))
+    }
+
+    /// Open items only, or every item; in queue order.
+    pub fn items(&self, include_settled: bool) -> Result<Vec<Item>> {
+        self.read(|conn| {
+            let mut query = conn.prepare("SELECT * FROM items ORDER BY priority DESC, id")?;
+            let rows = query.query_map([], |row| Ok(from_row(row)))?;
+            let mut items = Vec::new();
+            for row in rows {
+                let item = row??;
+                if include_settled || item.state.is_open() {
+                    items.push(item);
+                }
+            }
+            Ok(items)
+        })
+    }
+
+    /// Sets why a queued item waits; no event, the reason is a view of the plan.
+    pub fn set_waiting(&self, id: i64, reason: &str) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET waiting = ?2 WHERE id = ?1 AND state = 'queued'";
+            tx.execute(sql, params![id, reason])?;
+            Ok(())
+        })
+    }
+
+    /// Claims a queued item for a run. False when it is no longer queued.
+    pub fn start_item(&self, id: i64) -> Result<bool> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'running', waiting = NULL, error = NULL,
+                         activity = 'preparing the worktree', attempt = attempt + 1,
+                         started_at = ?2, finished_at = NULL, cancel_requested = 0, pid = NULL
+                       WHERE id = ?1 AND state = 'queued'";
+            if tx.execute(sql, params![id, now()])? == 0 {
+                return Ok(false);
+            }
+            item_event(tx, id, "started")?;
+            Ok(true)
+        })
+    }
+
+    /// Records where the item works: its branch, base, start commit and worktree.
+    pub fn set_workspace(
+        &self,
+        id: i64,
+        branch: &str,
+        base: &str,
+        sha: &str,
+        dir: &str,
+    ) -> Result<()> {
+        ensure!(sha.len() >= 7, "start commit `{sha}` is not a commit id");
+        self.write(|tx| {
+            let sql = "UPDATE items SET branch = ?2, base_ref = ?3, start_sha = ?4, worktree = ?5
+                       WHERE id = ?1";
+            tx.execute(sql, params![id, branch, base, sha, dir])?;
+            Ok(())
+        })
+    }
+
+    pub fn set_live(&self, id: i64, live: &Live) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET activity = ?2, tokens = ?3, cost_usd = ?4,
+                         session = COALESCE(?5, session), pid = COALESCE(?6, pid)
+                       WHERE id = ?1 AND state IN ('running', 'shipping')";
+            let activity = live.activity.as_deref().map(redact);
+            tx.execute(
+                sql,
+                params![id, activity, live.tokens, live.cost_usd, live.session, live.pid],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn set_shipping(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'shipping', activity = 'shipping', pid = NULL
+                       WHERE id = ?1 AND state = 'running'";
+            ensure!(tx.execute(sql, [id])? == 1, "item #{id} is not running");
+            item_event(tx, id, "shipping").map(|_| ())
+        })
+    }
+
+    /// Settles an active item and tells the orchestrator, unless it was cancelled.
+    pub fn finish_item(&self, id: i64, state: ItemState, outcome: &Outcome) -> Result<Item> {
+        ensure!(!state.is_open(), "finish needs a settled state, got {}", state.as_str());
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
+                         pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
+                         activity = NULL, pid = NULL, waiting = NULL, finished_at = ?7,
+                         cancel_requested = 0
+                       WHERE id = ?1 AND state IN ('running', 'shipping')";
+            let result = outcome.result.as_deref().map(|text| clip(&redact(text), RESULT_CHARS));
+            let error = outcome.error.as_deref().map(redact);
+            let args = params![
+                id,
+                state.as_str(),
+                outcome.commit_sha,
+                outcome.pr_url,
+                result,
+                error,
+                now()
+            ];
+            ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
+            let item = item_event(tx, id, state.as_str())?;
+            if state != ItemState::Cancelled {
+                insert_chat(tx, "event", &outcome_line(&item), false)?;
+            }
+            Ok(item)
+        })
+    }
+
+    /// Puts an active item back in the queue (restart recovery, daemon shutdown).
+    pub fn requeue_item(&self, id: i64, reason: &str) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'queued', waiting = ?2, activity = NULL, pid = NULL
+                       WHERE id = ?1 AND state IN ('running', 'shipping')";
+            ensure!(tx.execute(sql, params![id, reason])? == 1, "item #{id} is not active");
+            item_event(tx, id, "requeued").map(|_| ())
+        })
+    }
+
+    pub fn block_item(&self, id: i64, reason: &str) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'blocked', waiting = ?2
+                       WHERE id = ?1 AND state = 'queued'";
+            if tx.execute(sql, params![id, reason])? == 1 {
+                let item = item_event(tx, id, "blocked")?;
+                insert_chat(tx, "event", &outcome_line(&item), false)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn unblock_item(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'queued', waiting = NULL
+                       WHERE id = ?1 AND state = 'blocked'";
+            if tx.execute(sql, [id])? == 1 {
+                item_event(tx, id, "unblocked")?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Cancels a waiting item at once; an active one is stopped by the daemon.
+    pub fn cancel_item(&self, id: i64) -> Result<Item> {
+        self.write(|tx| {
+            let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
+            match item.state {
+                ItemState::Queued | ItemState::Blocked => {
+                    let sql = "UPDATE items SET state = 'cancelled', waiting = NULL,
+                                 finished_at = ?2 WHERE id = ?1";
+                    tx.execute(sql, params![id, now()])?;
+                    item_event(tx, id, "cancelled")
+                }
+                ItemState::Running | ItemState::Shipping => {
+                    tx.execute("UPDATE items SET cancel_requested = 1 WHERE id = ?1", [id])?;
+                    item_event(tx, id, "cancel_requested")
+                }
+                settled => bail!("item #{id} is already {}", settled.as_str()),
+            }
+        })
+    }
+
+    /// Queues a failed, cancelled or blocked item again. It continues in its worktree
+    /// and session; `fresh` forgets both, so the next run starts from the base.
+    pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
+        self.write(|tx| {
+            let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
+            let state = item.state;
+            let retryable =
+                matches!(state, ItemState::Failed | ItemState::Cancelled | ItemState::Blocked);
+            ensure!(retryable, "item #{id} is {}; nothing to retry", state.as_str());
+            let sql = "UPDATE items SET state = 'queued', waiting = NULL, finished_at = NULL
+                       WHERE id = ?1";
+            tx.execute(sql, [id])?;
+            if fresh {
+                let sql = "UPDATE items SET session = NULL, branch = NULL, base_ref = NULL,
+                             start_sha = NULL, worktree = NULL WHERE id = ?1";
+                tx.execute(sql, [id])?;
+            }
+            item_event(tx, id, "retried")
+        })
+    }
+
+    pub fn set_merged(&self, id: i64, asked: &str) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE items SET merged_at = ?2 WHERE id = ?1 AND state = 'succeeded'";
+            ensure!(tx.execute(sql, params![id, now()])? == 1, "item #{id} has not succeeded");
+            append_event(tx, "merge", Some(id), json!({ "asked": asked }))
+        })
+    }
+}
+
+fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
+    let Some(key) = key else { return Ok(None) };
+    ensure!(!key.is_empty(), "an idempotency key must not be empty");
+    let found =
+        conn.query_row("SELECT * FROM items WHERE key = ?1", [key], |row| Ok(from_row(row)));
+    found.optional()?.transpose()
+}
+
+fn load(conn: &Connection, id: i64) -> Result<Option<Item>> {
+    let found = conn.query_row("SELECT * FROM items WHERE id = ?1", [id], |row| Ok(from_row(row)));
+    found.optional()?.transpose()
+}
+
+/// Appends the item's event with its current row (brief left out) and returns the item.
+fn item_event(tx: &Transaction, id: i64, what: &str) -> Result<Item> {
+    let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
+    let mut snapshot = serde_json::to_value(&item)?;
+    snapshot.as_object_mut().expect("an item is a JSON object").remove("brief");
+    append_event(tx, "item", Some(id), json!({ "what": what, "item": snapshot }))?;
+    Ok(item)
+}
+
+/// The line the orchestrator reads when an item settles or is blocked.
+pub fn outcome_line(item: &Item) -> String {
+    let mut line = format!("#{} \"{}\" {}", item.id, item.title, item.state.as_str());
+    let detail = match item.state {
+        ItemState::Succeeded => item.pr_url.clone().or_else(|| item.branch.clone()),
+        ItemState::Blocked => item.waiting.clone(),
+        _ => item.error.clone(),
+    };
+    if let Some(detail) = detail {
+        line.push_str(&format!(": {}", clip(&detail, 300)));
+    }
+    if item.state == ItemState::Succeeded && item.commit_sha.is_none() {
+        line.push_str(" (no commits, nothing shipped)");
+    }
+    line.push_str(&format!(" (agora show {})", item.id));
+    line
+}
+
+/// `text` cut to at most `max` characters, with an ellipsis when cut.
+pub fn clip(text: &str, max: usize) -> String {
+    debug_assert!(max >= 1, "clip needs room for the ellipsis");
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(max - 1).collect();
+    cut.push('…');
+    cut
+}
+
+fn from_row(row: &Row) -> Result<Item> {
+    let state: String = row.get("state")?;
+    let depends_on: String = row.get("depends_on")?;
+    let get_text = |name: &str| -> rusqlite::Result<Option<String>> { row.get(name) };
+    Ok(Item {
+        id: row.get("id")?,
+        key: get_text("key")?,
+        repo: row.get("repo")?,
+        title: row.get("title")?,
+        brief: row.get("brief")?,
+        priority: row.get("priority")?,
+        state: ItemState::parse(&state).with_context(|| format!("unknown item state `{state}`"))?,
+        waiting: get_text("waiting")?,
+        depends_on: serde_json::from_str(&depends_on).context("depends_on is not a JSON list")?,
+        stack_on: row.get("stack_on")?,
+        onto: get_text("onto")?,
+        engine: row.get("engine")?,
+        model: row.get("model")?,
+        effort: get_text("effort")?,
+        heavy: row.get("heavy")?,
+        time_limit_secs: row.get("time_limit_secs")?,
+        spend_limit_usd: row.get("spend_limit_usd")?,
+        branch: get_text("branch")?,
+        base_ref: get_text("base_ref")?,
+        start_sha: get_text("start_sha")?,
+        worktree: get_text("worktree")?,
+        session: get_text("session")?,
+        pid: row.get("pid")?,
+        attempt: row.get("attempt")?,
+        commit_sha: get_text("commit_sha")?,
+        pr_url: get_text("pr_url")?,
+        result: get_text("result")?,
+        error: get_text("error")?,
+        activity: get_text("activity")?,
+        tokens: row.get("tokens")?,
+        cost_usd: row.get("cost_usd")?,
+        created_at: row.get("created_at")?,
+        started_at: row.get("started_at")?,
+        finished_at: row.get("finished_at")?,
+        cancel_requested: row.get("cancel_requested")?,
+        merged_at: row.get("merged_at")?,
+    })
+}

@@ -1,0 +1,381 @@
+//! Every word Agora itself says to an agent: the orchestrator's prompt, the start of
+//! its sessions (built from memory, so nothing is forgotten) and the worker's prompt.
+
+use anyhow::Result;
+
+use crate::items::clip;
+use crate::model::{ChatMessage, Directive, Item, Memory};
+use crate::store::Store;
+
+/// The orchestrator's whole system prompt. Budget: 600 tokens.
+pub const ORCHESTRATOR_PROMPT: &str = "\
+You are Agora's orchestrator, the one agent the operator talks to. You turn what they ask \
+into work items that worker agents carry out, and you keep the operator informed. You live \
+in one long conversation: each message is the operator's words or news from the queue.
+
+Your tools are the `agora` command in your shell (`agora help` shows every option):
+- agora queue --repo R --title T --brief TEXT [--priority N] [--after ID] [--stack ID] \
+[--onto BRANCH|PR] [--engine E] [--model M] [--effort X] [--heavy] [--time-limit SECS] \
+[--spend-limit USD] [--key K]
+- agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
+- agora notify TEXT: message the operator now, before your reply.
+- agora merge ID --asked QUOTE: only when the operator asked for that merge in chat; \
+QUOTE is their words.
+- agora remember TEXT [--replaces ID] | forget ID | recall [QUERY]
+- agora directive set TEXT [--replaces ID] | directive clear ID
+- agora context: your directives, memory index and open items again.
+
+Each item gets one worker agent in its own git worktree. The brief is all the worker \
+knows: say what is wanted and why, and leave the how to it. You choose the repo, model \
+and effort. The harness pushes a finished item and opens its pull request.
+
+You forget whatever you do not save. Remember facts, decisions and preferences that will \
+matter again. Save a standing instruction of the operator as a directive, in their words. \
+Every session starts with your directives, memory index and open items; if you no longer \
+see them, run `agora context`.
+
+Your last message of a turn is your reply to the operator. Keep it short.";
+
+pub const CALM_LINE: &str =
+    "[calm mode: report only outcomes, blockers and decisions, one line each]";
+
+/// Budget of the session start, and the share all directives together may take.
+pub const CONTEXT_BUDGET_TOKENS: usize = 1500;
+pub const DIRECTIVES_BUDGET_TOKENS: usize = 700;
+const ITEMS_SHARE_TOKENS: usize = 350;
+const CHAT_SHARE_TOKENS: usize = 150;
+const MEMORY_LINE_CHARS: usize = 100;
+const ITEM_LINE_CHARS: usize = 140;
+
+/// A token estimate that needs no tokenizer: four characters a token, rounded up.
+pub fn estimate_tokens(text: &str) -> usize {
+    text.chars().count().div_ceil(4)
+}
+
+/// What a session start is built from.
+pub struct ContextParts {
+    pub directives: Vec<Directive>,
+    pub memories: Vec<Memory>,
+    pub open_items: Vec<Item>,
+    pub recent_chat: Vec<ChatMessage>,
+}
+
+impl ContextParts {
+    pub fn load(store: &Store) -> Result<ContextParts> {
+        Ok(ContextParts {
+            directives: store.directives()?,
+            memories: store.memories()?,
+            open_items: store.items(false)?,
+            recent_chat: store.recent_conversation(8)?,
+        })
+    }
+}
+
+/// The start of an orchestrator session: all directives in full, one line per memory,
+/// the open items and the last few chat lines, within `CONTEXT_BUDGET_TOKENS`.
+pub fn session_start(parts: &ContextParts) -> String {
+    let mut out = String::from("# Session start (your saved state, rebuilt by the harness)\n");
+    out.push_str("## Standing directives (the operator's words; they always apply)\n");
+    for directive in &parts.directives {
+        out.push_str(&format!("[d{}] {}\n", directive.id, directive.text));
+    }
+    if parts.directives.is_empty() {
+        out.push_str("(none)\n");
+    }
+    let directive_tokens = estimate_tokens(&out);
+    assert!(directive_tokens <= DIRECTIVES_BUDGET_TOKENS + 60, "directives exceed their budget");
+
+    let item_lines: Vec<String> = parts.open_items.iter().map(item_line).collect();
+    let items = section(&item_lines, ITEMS_SHARE_TOKENS, "agora list");
+    let chat_lines: Vec<String> = parts.recent_chat.iter().rev().map(chat_line).collect();
+    let mut chat = fit(&chat_lines, CHAT_SHARE_TOKENS).0;
+    chat.reverse();
+    let headings = 40;
+    let used = directive_tokens + estimate_tokens(&items) + CHAT_SHARE_TOKENS + headings;
+    let memory_lines: Vec<String> = parts.memories.iter().map(memory_line).collect();
+    let memory = section(&memory_lines, CONTEXT_BUDGET_TOKENS.saturating_sub(used), "agora recall");
+
+    out.push_str("## Memory index (newest first; `agora recall ID` gives the full text)\n");
+    out.push_str(&memory);
+    out.push_str("## Open items\n");
+    out.push_str(&items);
+    if !chat.is_empty() {
+        out.push_str("## Last chat lines\n");
+        out.push_str(&chat.join(""));
+    }
+    assert!(estimate_tokens(&out) <= CONTEXT_BUDGET_TOKENS, "session start exceeds its budget");
+    out
+}
+
+/// The lines that fit `budget` tokens, in order, and how many did not.
+fn fit(lines: &[String], budget: usize) -> (Vec<String>, usize) {
+    let mut used = 0;
+    let mut kept = Vec::new();
+    for line in lines {
+        used += estimate_tokens(line);
+        if used > budget {
+            break;
+        }
+        kept.push(line.clone());
+    }
+    let left_out = lines.len() - kept.len();
+    (kept, left_out)
+}
+
+fn section(lines: &[String], budget: usize, more_with: &str) -> String {
+    if lines.is_empty() {
+        return "(none)\n".into();
+    }
+    let note_tokens = 12;
+    let (kept, left_out) = fit(lines, budget.saturating_sub(note_tokens));
+    let mut out = kept.join("");
+    if left_out > 0 {
+        out.push_str(&format!("(+{left_out} more: `{more_with}`)\n"));
+    }
+    out
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+fn memory_line(memory: &Memory) -> String {
+    format!("[m{}] {}\n", memory.id, clip(first_line(&memory.text), MEMORY_LINE_CHARS))
+}
+
+fn item_line(item: &Item) -> String {
+    let mut line = format!("#{} {} {} \"{}\"", item.id, item.state.as_str(), item.repo, item.title);
+    if let Some(note) = item.waiting.as_ref().or(item.activity.as_ref()) {
+        line.push_str(&format!(" ({note})"));
+    }
+    format!("{}\n", clip(first_line(&line), ITEM_LINE_CHARS))
+}
+
+fn chat_line(message: &ChatMessage) -> String {
+    format!("{}: {}\n", message.role, clip(first_line(&message.text), 160))
+}
+
+/// The prompt of one orchestrator turn: the session start when the session is new, the
+/// calm reminder while calm mode is on, then the messages waiting for it.
+pub fn turn_prompt(session_start: Option<&str>, calm: bool, inbox: &[ChatMessage]) -> String {
+    assert!(!inbox.is_empty(), "a turn needs at least one message");
+    let mut prompt = String::new();
+    if let Some(start) = session_start {
+        prompt.push_str(start);
+        prompt.push('\n');
+    }
+    if calm {
+        prompt.push_str(CALM_LINE);
+        prompt.push('\n');
+    }
+    for message in inbox {
+        prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
+    }
+    prompt
+}
+
+/// What Agora adds after the brief of an item. Budget: 200 tokens.
+pub fn worker_suffix(item: &Item, branch: &str, base: &str) -> String {
+    format!(
+        "\n\n---\nYou are the one agent on this item, in your own git worktree of `{repo}` on \
+         branch `{branch}`, started from `{base}`. Goal: {title}\n\
+         Work as you see fit: use any tool, and start helper agents, a reviewer among them, \
+         whenever you judge it useful.\n\
+         Finish by committing your work on this branch with the repository's configured git \
+         identity. Do not push or open a pull request: the harness does both. End with a \
+         short report of what you did; it becomes the pull request's description.",
+        repo = item.repo,
+        title = clip(&item.title, 200),
+    )
+}
+
+pub fn worker_prompt(item: &Item, branch: &str, base: &str) -> String {
+    format!("{}{}", item.brief, worker_suffix(item, branch, base))
+}
+
+/// The prompt that continues an earlier run of the item in the same session.
+pub fn worker_resume_prompt(item: &Item) -> String {
+    let why = item.error.as_deref().unwrap_or("it was interrupted");
+    format!(
+        "Your earlier run on this item stopped: {}. Continue in the same worktree and finish \
+         by committing, as before.",
+        clip(why, 300)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ItemState, NewItem, Repo};
+    use crate::store::Store;
+
+    fn store() -> Store {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let repo = Repo {
+            name: "demo".into(),
+            path: "/work/demo".into(),
+            base: "main".into(),
+            delivery: crate::model::Delivery::Local,
+        };
+        store.add_repo(&repo).unwrap();
+        store
+    }
+
+    fn queue(store: &Store, title: &str) -> Item {
+        let new = NewItem {
+            repo: "demo".into(),
+            title: title.into(),
+            brief: "do it".into(),
+            ..NewItem::default()
+        };
+        store.queue_item(&new).unwrap().0
+    }
+
+    #[test]
+    fn the_orchestrator_prompt_fits_600_tokens() {
+        let tokens = estimate_tokens(ORCHESTRATOR_PROMPT);
+        assert!(tokens <= 600, "{tokens} tokens");
+        let words = ORCHESTRATOR_PROMPT.split_whitespace().count();
+        assert!(words * 3 / 2 <= 600, "{words} words");
+        for tool in [
+            "queue",
+            "list",
+            "show",
+            "cancel",
+            "retry",
+            "notify",
+            "merge",
+            "remember",
+            "forget",
+            "recall",
+            "directive set",
+            "directive clear",
+        ] {
+            assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
+        }
+    }
+
+    #[test]
+    fn agora_adds_at_most_200_tokens_to_a_brief() {
+        let store = store();
+        let item = queue(&store, &"a very long title ".repeat(40));
+        let branch = format!("agora/123456-{}", "x".repeat(40));
+        let suffix = worker_suffix(&item, &branch, &branch);
+        let tokens = estimate_tokens(&suffix);
+        assert!(tokens <= 200, "{tokens} tokens");
+        assert!(suffix.split_whitespace().count() * 3 / 2 <= 200);
+        let prompt = worker_prompt(&item, "agora/1-x", "main");
+        assert!(prompt.starts_with("do it\n"), "the brief comes first, untouched");
+        for must in [
+            "`demo`",
+            "`agora/1-x`",
+            "`main`",
+            "any tool",
+            "helper agents",
+            "reviewer",
+            "committing",
+        ] {
+            assert!(prompt.contains(must), "the worker prompt says `{must}`");
+        }
+    }
+
+    #[test]
+    fn an_empty_session_start_is_tiny() {
+        let start = session_start(&ContextParts::load(&store()).unwrap());
+        assert!(estimate_tokens(&start) < 80, "{start}");
+        assert_eq!(start.matches("(none)").count(), 3);
+    }
+
+    #[test]
+    fn the_session_start_stays_in_budget_whatever_is_stored() {
+        let store = store();
+        let mut directives = 0;
+        while store
+            .set_directive(
+                &format!("Directive {directives}: {}", "always do this. ".repeat(8)),
+                None,
+            )
+            .is_ok()
+        {
+            directives += 1;
+        }
+        assert!(directives >= 10, "room for a fair number of directives: {directives}");
+        for n in 0..500 {
+            store.remember(&format!("memory {n} {}\nsecond line", "é".repeat(300)), None).unwrap();
+            queue(&store, &format!("item {n} {}", "long ".repeat(60)));
+        }
+        for n in 0..20 {
+            store
+                .post_chat("operator", &format!("message {n} {}", "word ".repeat(200)), true)
+                .unwrap();
+        }
+        let parts = ContextParts::load(&store).unwrap();
+        let start = session_start(&parts);
+        assert!(estimate_tokens(&start) <= CONTEXT_BUDGET_TOKENS);
+        for directive in &parts.directives {
+            assert!(
+                start.contains(&directive.text),
+                "directive d{} is there in full",
+                directive.id
+            );
+        }
+        assert!(start.contains("[m500] memory 499"), "{start}");
+        assert!(!start.contains("second line"), "one line per memory");
+        assert!(start.contains("more: `agora recall`") && start.contains("more: `agora list`"));
+        assert!(start.contains("operator: message 19"));
+    }
+
+    #[test]
+    fn a_directive_that_would_break_the_budget_is_refused_with_advice() {
+        let store = store();
+        let error = store.set_directive(&"x".repeat(4000), None).unwrap_err().to_string();
+        assert!(error.contains("shorten this one, or replace or clear another"), "{error}");
+        let kept = store.set_directive("Keep replies short.", None).unwrap();
+        let replaced = store.set_directive("Keep replies very short.", Some(kept.id)).unwrap();
+        let texts: Vec<String> = store.directives().unwrap().into_iter().map(|d| d.text).collect();
+        assert_eq!(texts, ["Keep replies very short."]);
+        store.clear_directive(replaced.id).unwrap();
+        assert!(store.directives().unwrap().is_empty());
+    }
+
+    #[test]
+    fn memories_are_superseded_recalled_and_forgotten() {
+        let store = store();
+        let old = store.remember("CI runs on push", None).unwrap();
+        let new = store.remember("CI runs on pull requests only", Some(old.id)).unwrap();
+        let other = store.remember("the operator prefers squash merges", None).unwrap();
+        let ids =
+            |found: Vec<Memory>| found.into_iter().map(|memory| memory.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(store.memories().unwrap()),
+            [other.id, new.id],
+            "the old one left the index"
+        );
+        assert_eq!(ids(store.recall("ci PULL").unwrap()), [new.id]);
+        assert_eq!(ids(store.recall(&format!("m{}", other.id)).unwrap()), [other.id]);
+        assert_eq!(ids(store.recall("").unwrap()), [other.id, new.id]);
+        assert!(
+            store.remember("again", Some(old.id)).is_err(),
+            "a superseded memory is not replaced twice"
+        );
+        store.forget(other.id).unwrap();
+        assert!(store.forget(other.id).is_err());
+        assert_eq!(ids(store.memories().unwrap()), [new.id]);
+    }
+
+    #[test]
+    fn a_turn_prompt_carries_the_start_only_when_given() {
+        let message = |role: &str, text: &str| ChatMessage {
+            id: 1,
+            role: role.into(),
+            text: text.into(),
+            at: 0,
+        };
+        let inbox = [message("operator", "ship it"), message("event", "#3 \"x\" failed: boom")];
+        let resumed = turn_prompt(None, false, &inbox);
+        assert_eq!(resumed, "[operator] ship it\n[event] #3 \"x\" failed: boom\n");
+        let fresh = turn_prompt(Some("# Session start\n"), true, &inbox[..1]);
+        assert_eq!(fresh, format!("# Session start\n\n{CALM_LINE}\n[operator] ship it\n"));
+        assert_eq!(ItemState::parse("queued"), Some(ItemState::Queued));
+    }
+}
