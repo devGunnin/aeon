@@ -15,8 +15,8 @@ for arg in "$@"; do
   esac
 done
 prompt=$(cat)
-log=${AGORA_HOME:+$AGORA_HOME/fake-pneuma.log}
-log=${log:-$PWD.prompts.log}
+log=$PWD.prompts.log
+[ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
 printf '=== session=%s system=%s\n%s\n' "$session" "$system" "$prompt" >> "$log"
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 

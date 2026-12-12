@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -13,9 +12,9 @@ use crate::items::{Live, Outcome, clip};
 use crate::model::{Item, ItemState, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
+use crate::shell::Shell;
 use crate::ship;
 
-const LIVE_WRITE_EVERY: Duration = Duration::from_secs(1);
 const ACTIVITY_CHARS: usize = 200;
 
 /// Why the harness stopped a worker.
@@ -76,18 +75,19 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
 }
 
 fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
-    let mut env = vec![(AGENT_ENV.to_string(), "worker".into())];
+    let mut env = vec![
+        (AGENT_ENV.to_string(), "worker".into()),
+        ("AGORA_HOME".to_string(), ctx.home.clone().into_os_string()),
+    ];
     env.extend(ctx.shell.path.iter().map(|path| ("PATH".to_string(), path.clone())));
     env
 }
 
-/// Runs the agent, mirroring what it does into the item's row about once a second.
+/// Runs the agent, mirroring what it does into the item's row as it happens.
 async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
-    let mut written = Instant::now() - LIVE_WRITE_EVERY;
     let mut write_error = None;
     let done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
-        let urgent = matches!(event, Event::Spawned { .. } | Event::Session { .. });
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
             Event::Session { id } => live.session = Some(id.clone()),
@@ -102,10 +102,7 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
             }
             Event::Done(_) | Event::Unknown => return,
         }
-        if urgent || written.elapsed() >= LIVE_WRITE_EVERY {
-            written = Instant::now();
-            write_error = ctx.store.set_live(item.id, &live).err().or(write_error.take());
-        }
+        write_error = ctx.store.set_live(item.id, &live).err().or(write_error.take());
     })
     .await;
     if let Some(err) = write_error {
@@ -118,10 +115,15 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     Ok(done)
 }
 
+/// Why a run that cost this much is over the item's spend limit, if it is.
+fn over_spend(item: &Item, cost_usd: Option<f64>) -> Option<String> {
+    let (limit, cost) = (item.spend_limit_usd?, cost_usd?);
+    (cost >= limit).then(|| format!("spend limit ${limit:.2} reached at ${cost:.2}"))
+}
+
 fn check_spend(item: &Item, cost_usd: Option<f64>, cancel: &Cancel<Stop>) {
-    let (Some(limit), Some(cost)) = (item.spend_limit_usd, cost_usd) else { return };
-    if cost >= limit {
-        cancel.cancel(Stop::SpendLimit(format!("spend limit ${limit:.2} reached at ${cost:.2}")));
+    if let Some(why) = over_spend(item, cost_usd) {
+        cancel.cancel(Stop::SpendLimit(why));
     }
 }
 
@@ -151,7 +153,22 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
         };
         return ctx.store.finish_item(id, state, &outcome).map(|_| ());
     }
-    ctx.store.set_shipping(id)?;
+    // A run can end well in the moment it trips the limit, or report its cost only at the end.
+    let over = match stop {
+        Some(Stop::SpendLimit(why)) => Some(why),
+        _ => over_spend(item, done.cost_usd),
+    };
+    if let Some(why) = over {
+        ctx.store.log_event("limit", Some(id), limit(&why))?;
+        return ctx.store.finish_item(id, ItemState::Failed, &failed(why)).map(|_| ());
+    }
+    if item.spend_limit_usd.is_some() && done.cost_usd.is_none() {
+        let unchecked = "spend limit not checked: the engine reported no cost";
+        ctx.store.log_event("limit", Some(id), limit(unchecked))?;
+    }
+    if !ctx.store.set_shipping(id)? {
+        return Ok(());
+    }
     ship_item(ctx, id, repo, &done.final_text).await
 }
 
@@ -172,22 +189,32 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo, report: &str) -> Result<
             return ctx.store.finish_item(id, ItemState::Failed, &outcome).map(|_| ());
         }
     };
+    let dir = item.worktree.as_deref().context("the item has no worktree")?;
+    let left = shipped.uncommitted;
+    let result = match left {
+        0 => report,
+        _ => format!("{report}\n\n[agora] {left} uncommitted file(s) are kept in {dir}"),
+    };
     let outcome = Outcome {
         commit_sha: shipped.commit,
         pr_url: shipped.pr_url,
-        result: Some(report),
+        result: Some(result),
         error: None,
     };
     ctx.store.finish_item(id, ItemState::Succeeded, &outcome)?;
-    remove_worktree(ctx, repo, &item).await
-}
-
-/// The branch stays; the worktree is only needed while the item can still change.
-async fn remove_worktree(ctx: &Ctx, repo: &Repo, item: &Item) -> Result<()> {
-    let Some(dir) = &item.worktree else { return Ok(()) };
-    let args = ["worktree", "remove", "--force", dir];
+    if left > 0 {
+        return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
+    }
+    // The branch stays. Without `--force` git refuses to delete anything uncommitted.
     let _one_at_a_time = ctx.worktrees.lock().await;
-    ctx.shell.git(Path::new(&repo.path), &args).await.map(|_| ())
+    let removed = ctx.shell.git(Path::new(&repo.path), &["worktree", "remove", dir]).await;
+    match removed {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            let why = format!("{err:#}");
+            ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "why": why }))
+        }
+    }
 }
 
 fn slug(title: &str) -> String {
@@ -221,33 +248,72 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
         (own_branch, on.clone(), on, "-b")
     } else if let Some(onto) = &item.onto {
-        let branch = existing_branch(ctx, repo_dir, onto).await?;
-        let verify = ["rev-parse", "--verify", "-q", &remote(&branch)];
-        let on_remote = shell.ask("git", repo_dir, &verify).await?.is_some();
-        let start = if on_remote { remote(&branch) } else { branch.clone() };
+        let branch = existing_branch(shell, repo_dir, onto).await?;
+        ensure!(
+            branch != repo.base,
+            "work onto the base branch `{branch}` would land without a merge: queue it without --onto"
+        );
+        let start = onto_start(shell, repo_dir, &branch, &remote(&branch)).await?;
         (branch, repo.base.clone(), start, "-B")
     } else {
         (own_branch, repo.base.clone(), remote(&repo.base), "-b")
     };
-    let add = if start == branch {
+    let leftover = item.worktree.is_none() && dir.exists();
+    if leftover {
+        // Left by a run that died before its worktree was recorded: no agent worked in it.
+        shell.git(repo_dir, &["worktree", "remove", "--force", dir_text]).await?;
+    }
+    // Its own branch from an earlier attempt is kept; a namesake it never made is not taken.
+    let mine = flag == "-b" && (leftover || item.branch.as_deref() == Some(branch.as_str()));
+    let verify = ["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")];
+    let reuse = start == branch || (mine && shell.ask("git", repo_dir, &verify).await?.is_some());
+    let add = if reuse {
         shell.git(repo_dir, &["worktree", "add", dir_text, &branch]).await
     } else {
         shell.git(repo_dir, &["worktree", "add", flag, &branch, dir_text, &start]).await
     };
     add.with_context(|| format!("could not create the worktree from `{start}`"))?;
-    let sha = shell.git(&dir, &["rev-parse", "HEAD"]).await?;
+    let sha = match &item.start_sha {
+        Some(recorded) => recorded.clone(),
+        None => shell.git(&dir, &["rev-parse", "HEAD"]).await?,
+    };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
     Ok(Workspace { dir, branch, base })
 }
 
+/// Where work onto an existing branch starts: whichever of the local branch and its
+/// fetched remote has the other's commits. Nothing that exists on one side only is dropped.
+async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) -> Result<String> {
+    let exists = async |name: &str| -> Result<bool> {
+        let verify = ["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")];
+        Ok(shell.ask("git", repo_dir, &verify).await?.is_some())
+    };
+    let contains = async |tip: &str, other: &str| -> Result<bool> {
+        let args = ["merge-base", "--is-ancestor", other, tip];
+        Ok(shell.ask("git", repo_dir, &args).await?.is_some())
+    };
+    let local = format!("refs/heads/{branch}");
+    let (has_local, has_remote) =
+        (exists(&local).await?, remote != branch && exists(remote).await?);
+    ensure!(has_local || has_remote, "there is no branch `{branch}` to work onto");
+    if !has_remote || (has_local && contains(&local, remote).await?) {
+        return Ok(branch.to_string());
+    }
+    ensure!(
+        !has_local || contains(remote, &local).await?,
+        "local `{branch}` and `{remote}` have diverged; bring them together first"
+    );
+    Ok(remote.to_string())
+}
+
 /// `--onto` names a branch, or a pull request by number, whose branch `gh` knows.
-async fn existing_branch(ctx: &Ctx, repo_dir: &Path, onto: &str) -> Result<String> {
+pub async fn existing_branch(shell: &Shell, repo_dir: &Path, onto: &str) -> Result<String> {
     let number = onto.trim_start_matches('#');
     if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
         return Ok(onto.to_string());
     }
     let args = ["pr", "view", number, "--json", "headRefName", "--jq", ".headRefName"];
-    let branch = ctx.shell.run("gh", repo_dir, &args).await?;
+    let branch = shell.run("gh", repo_dir, &args).await?;
     ensure!(!branch.is_empty(), "gh knows no branch for pull request #{number}");
     Ok(branch)
 }

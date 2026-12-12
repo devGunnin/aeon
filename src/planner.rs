@@ -74,7 +74,7 @@ pub fn plan(input: &PlanInput) -> Vec<Decision> {
     assert_eq!(by_id.len(), input.items.len(), "item ids must be unique");
     let mut capacity = Capacity::of(&input.items);
     let mut order: Vec<&PlanItem> = input.items.iter().collect();
-    order.sort_by_key(|item| (-item.priority, item.id));
+    order.sort_by_key(|item| (std::cmp::Reverse(item.priority), item.id));
 
     let mut decisions = Vec::new();
     for item in order {
@@ -201,6 +201,17 @@ mod tests {
         let decisions = plan(&input(vec![item(1, Running), item(2, Shipping), item(3, Queued)]));
         assert_eq!(starts(&decisions), [] as [i64; 0]);
         assert_eq!(wait_reason(&decisions, 3), "agent cap reached (2 of 2)");
+    }
+
+    #[test]
+    fn the_lowest_priority_there_is_still_comes_last() {
+        let mut last = item(1, ItemState::Queued);
+        last.priority = i64::MIN;
+        let mut plan_input = input(vec![last, item(2, ItemState::Queued)]);
+        plan_input.max_agents = 1;
+        let decisions = plan(&plan_input);
+        assert!(decisions.contains(&Decision::Start { id: 2 }), "{decisions:?}");
+        assert!(!decisions.contains(&Decision::Start { id: 1 }), "{decisions:?}");
     }
 
     #[test]

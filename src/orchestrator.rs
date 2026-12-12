@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
-use crate::context::{ContextParts, ORCHESTRATOR_PROMPT, session_start, turn_prompt};
+use crate::context::{ContextParts, ORCHESTRATOR_PROMPT, session_start, turn_prompt, turn_start};
 use crate::daemon::Ctx;
 use crate::items::clip;
 use crate::model::{AgentView, ChatMessage};
@@ -70,16 +70,17 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     let inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
-    let (mut done, resumed) = run_turn(ctx, &inbox, cancel).await?;
-    if done.status == "failed" && resumed {
+    let mut turn = run_turn(ctx, &inbox, cancel).await?;
+    if turn.done.status == "failed" && turn.resumed && !turn.acted {
         // The session may be gone on the engine's side: start a new one from saved state.
+        // Not after a tool call: a second run would do the same thing twice.
         ctx.session.lock().expect("session lock").id = None;
-        done = run_turn(ctx, &inbox, cancel).await?.0;
+        turn = run_turn(ctx, &inbox, cancel).await?;
     }
+    let done = turn.done;
     if done.status == "cancelled" && cancel.reason() == Some(Stop::Shutdown) {
         return Ok(());
     }
-    ctx.store.mark_delivered(last)?;
     if done.status != "ok" {
         let why = done.error.unwrap_or_else(|| done.status.clone());
         ctx.session.lock().expect("session lock").id = None;
@@ -88,22 +89,24 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
              send it again once this is fixed.",
             clip(&why, 400)
         );
-        ctx.store.post_chat("system", &text, true)?;
-        return Ok(());
+        return ctx.store.answer_chat(last, "system", Some(&text));
     }
     {
         let mut session = ctx.session.lock().expect("session lock");
         session.id = done.session.clone();
         session.turns += 1;
     }
-    if !done.final_text.trim().is_empty() {
-        ctx.store.post_chat("orchestrator", done.final_text.trim(), true)?;
-    }
-    Ok(())
+    ctx.store.answer_chat(last, "orchestrator", Some(&done.final_text))
 }
 
-/// Runs one turn; the flag says whether it resumed an earlier session.
-async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Result<(Done, bool)> {
+/// One turn's outcome: whether it resumed an earlier session and whether it used a tool.
+struct Turn {
+    done: Done,
+    resumed: bool,
+    acted: bool,
+}
+
+async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let (resume, tokens_before, cost_before) = {
         let mut session = ctx.session.lock().expect("session lock");
@@ -119,7 +122,9 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
         (Some(before), Some(run)) => Some(before + run),
         (before, run) => run.or(before),
     };
+    let mut acted = false;
     let done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
+        acted |= matches!(event, Event::Tool { .. });
         let mut session = ctx.session.lock().expect("session lock");
         match event {
             Event::Spawned { pid } => {
@@ -142,15 +147,13 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     let mut session = ctx.session.lock().expect("session lock");
     session.tokens = tokens_before + done.tokens.total();
     session.cost_usd = total_cost(done.cost_usd);
-    Ok((done, resumed))
+    Ok(Turn { done, resumed, acted })
 }
 
-/// What Pneuma is asked to run for this turn: a new session starts from saved state.
+/// What Pneuma is asked to run for this turn; every turn starts from the saved state.
 fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result<RunSpec> {
-    let start = match resume {
-        Some(_) => None,
-        None => Some(session_start(&ContextParts::load(&ctx.store)?)),
-    };
+    let parts = ContextParts::load(&ctx.store)?;
+    let saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
     let engine = ctx.store.setting("orchestrator_engine")?;
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
@@ -163,7 +166,7 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
         cwd,
         resume,
         extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),
-        prompt: turn_prompt(start.as_deref(), ctx.store.calm()?, inbox),
+        prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
         env: vec![
             ("AGORA_HOME".into(), ctx.home.clone().into_os_string()),
             (AGENT_ENV.into(), "orchestrator".into()),

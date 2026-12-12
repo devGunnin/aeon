@@ -10,11 +10,11 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
-use crate::model::{Delivery, Item, NewItem, Repo};
+use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::shell::Shell;
 use crate::store::{SETTINGS, Store};
-use crate::{chat, ship};
+use crate::{chat, ship, worker};
 
 #[derive(Parser)]
 #[command(name = "agora", version, about = "One orchestrator, a work queue, long-term memory.")]
@@ -201,7 +201,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let caller = std::env::var(AGENT_ENV).ok();
     match cli.command {
         Command::Serve { .. } => unreachable!("handled above"),
-        Command::Queue(args) => queue(&store, args)?,
+        Command::Queue(args) => queue(&store, args).await?,
         Command::List { all } => {
             store.items(all)?.iter().for_each(|item| println!("{}", line(item)))
         }
@@ -281,7 +281,16 @@ fn brief_text(given: &str) -> Result<String> {
     Ok(text)
 }
 
-fn queue(store: &Store, args: QueueArgs) -> Result<()> {
+async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
+    // A pull request is named by its branch from here on: one branch, one item at a time.
+    let onto = match &args.onto {
+        Some(onto) => {
+            let repo = store.repo(&args.repo)?;
+            let shell = Shell::default();
+            Some(worker::existing_branch(&shell, Path::new(&repo.path), onto).await?)
+        }
+        None => None,
+    };
     let new = NewItem {
         key: args.key,
         repo: args.repo,
@@ -290,7 +299,7 @@ fn queue(store: &Store, args: QueueArgs) -> Result<()> {
         priority: args.priority,
         depends_on: args.after,
         stack_on: args.stack,
-        onto: args.onto,
+        onto,
         engine: args.engine,
         model: args.model,
         effort: args.effort,
@@ -307,20 +316,25 @@ fn queue(store: &Store, args: QueueArgs) -> Result<()> {
 /// Retries an item; `--fresh` first removes its worktree and the branch Agora made.
 async fn retry(store: &Store, id: i64, fresh: bool) -> Result<()> {
     let item = store.item(id)?;
-    ensure!(!item.state.is_active(), "item #{id} is {}; cancel it first", item.state.as_str());
-    let retried = store.retry_item(id, fresh)?;
+    let settled =
+        matches!(item.state, ItemState::Failed | ItemState::Cancelled | ItemState::Blocked);
+    ensure!(settled, "item #{id} is {}; nothing to retry", item.state.as_str());
     if fresh {
+        // Before the item is queued again: the daemon may start it at once.
         let repo = store.repo(&item.repo)?;
         let (shell, repo_dir) = (Shell::default(), Path::new(&repo.path));
         if let Some(dir) = item.worktree.as_deref().filter(|dir| Path::new(dir).exists()) {
             shell.git(repo_dir, &["worktree", "remove", "--force", dir]).await?;
         }
-        if let Some(branch) = item.branch.as_deref().filter(|branch| branch.starts_with("agora/")) {
+        // Only a branch Agora made for this item; never one the item was pointed at.
+        let own =
+            item.onto.is_none() && item.branch.as_deref().is_some_and(|b| b.starts_with("agora/"));
+        if let Some(branch) = item.branch.as_deref().filter(|_| own) {
             // The branch is absent when the earlier run never got as far as creating it.
             shell.ask("git", repo_dir, &["branch", "-D", branch]).await?;
         }
     }
-    println!("{}", line(&retried));
+    println!("{}", line(&store.retry_item(id, fresh)?));
     Ok(())
 }
 

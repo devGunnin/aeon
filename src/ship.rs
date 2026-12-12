@@ -19,6 +19,8 @@ pub struct Shipped {
     /// `git rev-parse HEAD` of what was shipped; `None` when there was nothing to ship.
     pub commit: Option<String>,
     pub pr_url: Option<String>,
+    /// Changed or new files the worker left uncommitted beside its commits.
+    pub uncommitted: usize,
 }
 
 /// Ships the item's worktree as its repo's delivery setting says.
@@ -28,41 +30,55 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.start_sha.as_deref().context("the item has no start commit")?;
     let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+    let uncommitted = shell.git(dir, &["status", "--porcelain"]).await?.lines().count();
     if head == start {
-        let dirty = shell.git(dir, &["status", "--porcelain"]).await?;
-        let files = dirty.lines().count();
-        ensure!(files == 0, "the worker finished without committing ({files} changed files left)");
+        ensure!(
+            uncommitted == 0,
+            "the worker finished without committing ({uncommitted} changed files left)"
+        );
         return Ok(Shipped::default());
     }
     let on_branch = shell.git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     ensure!(on_branch == branch, "the worktree is on `{on_branch}`, not on `{branch}`");
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, "HEAD"]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
-    check_identity(shell, dir, start).await?;
+    check_identity(shell, repo, dir, start, &head).await?;
 
     if repo.delivery == Delivery::Local {
-        return Ok(Shipped { commit: Some(head), pr_url: None });
+        return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
-    shell.git(dir, &["push", "origin", &format!("HEAD:refs/heads/{branch}")]).await?;
+    // The commit that was checked, even if the branch moved on meanwhile.
+    shell.git(dir, &["push", "origin", &format!("{head}:refs/heads/{branch}")]).await?;
     let pr_url = match repo.delivery {
         Delivery::Pr => Some(pull_request(shell, dir, repo, item, branch, report).await?),
         _ => None,
     };
-    Ok(Shipped { commit: Some(head), pr_url })
+    Ok(Shipped { commit: Some(head), pr_url, uncommitted })
 }
 
 /// Refuses unless every commit this ship would publish was authored and committed by
-/// the repository's configured git identity.
-async fn check_identity(shell: &Shell, dir: &Path, start: &str) -> Result<()> {
-    let name = shell.ask("git", dir, &["config", "user.name"]).await?.unwrap_or_default();
-    let email = shell.ask("git", dir, &["config", "user.email"]).await?.unwrap_or_default();
+/// the identity in the repository's own config: not a global one, not a worktree's.
+async fn check_identity(
+    shell: &Shell,
+    repo: &Repo,
+    dir: &Path,
+    start: &str,
+    head: &str,
+) -> Result<()> {
+    let own = Path::new(&repo.path);
+    let name = shell.ask("git", own, &["config", "--local", "user.name"]).await?;
+    let email = shell.ask("git", own, &["config", "--local", "user.email"]).await?;
+    let (name, email) = (name.unwrap_or_default(), email.unwrap_or_default());
     ensure!(
         !name.is_empty() && !email.is_empty(),
-        "identity refusal: the repository has no git user.name and user.email configured"
+        "identity refusal: the repository has no user.name and user.email of its own (set \
+         them with `git config user.name ...` and `git config user.email ...` in {})",
+        repo.path
     );
-    let range = format!("{start}..HEAD");
+    let range = format!("{start}..{head}");
     let format = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce";
-    let log = shell.git(dir, &["log", format, &range, "--not", "--remotes"]).await?;
+    // Commits `origin` already has are not this item's to answer for.
+    let log = shell.git(dir, &["log", format, &range, "--not", "--remotes=origin"]).await?;
     for line in log.lines() {
         let fields: Vec<&str> = line.split('\u{1f}').collect();
         ensure!(fields.len() == 5, "unexpected git log line: {line}");
@@ -127,18 +143,27 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
     let item = store.item(id)?;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
-    let mut said: Vec<String> = store.chat_by_role("operator")?;
-    said.extend(store.directives()?.into_iter().map(|directive| directive.text));
+    // Words older than the item's own request cannot be about this item, unless they
+    // stand as a directive. A directive counts only with words the operator said in chat.
+    let recent = store.operator_words_since(item.created_at)?;
+    let standing: Vec<String> = store.directives()?.into_iter().map(|d| d.text).collect();
+    let standing_ok = || -> Result<bool> {
+        Ok(operator_said(asked, &standing) && operator_said(asked, &store.operator_words_since(0)?))
+    };
     ensure!(
-        operator_said(asked, &said),
+        operator_said(asked, &recent) || standing_ok()?,
         "merge refused: --asked must quote the operator asking for this merge, word for \
-         word from their chat message or a standing directive"
+         word, from a chat message no older than the request item #{id} came from, or from \
+         words of theirs that stand as a directive"
     );
     let repo = store.repo(&item.repo)?;
     let merged = match (&item.pr_url, repo.delivery) {
         (Some(url), Delivery::Pr) => {
             let method = format!("--{}", store.setting("merge_method")?);
-            shell.run("gh", Path::new(&repo.path), &["pr", "merge", url, &method]).await?;
+            let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
+            // gh refuses when the pull request has moved on from the commit that was shipped.
+            let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
+            shell.run("gh", Path::new(&repo.path), &args).await?;
             format!("merged {url}")
         }
         _ => merge_local(shell, &repo, &item).await?,

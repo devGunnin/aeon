@@ -130,6 +130,12 @@ async fn a_commit_by_another_identity_is_refused_and_nothing_is_pushed() {
     assert!(error.contains(&format!("{OPERATOR_NAME} <{OPERATOR_EMAIL}>")), "{error}");
     assert_eq!(git(&world.remote, &["branch", "--list", "agora/*"]), "", "nothing was pushed");
     assert!(failed.commit_sha.is_none() && failed.pr_url.is_none());
+
+    git(&world.repo, &["config", "--unset", "user.name"]);
+    let item = world.queue("Commit without a repo identity", brief, |_| {});
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    let error = failed.error.unwrap();
+    assert!(error.contains("no user.name and user.email of its own"), "{error}");
     daemon.stop().await.unwrap();
 }
 
@@ -143,6 +149,15 @@ async fn a_worker_that_leaves_uncommitted_work_fails_and_one_without_changes_suc
     assert!(dirty.error.unwrap().contains("without committing (1 changed files left)"));
     let idle = world.wait_item(idle.id, ItemState::Succeeded).await;
     assert_eq!((idle.commit_sha, idle.result.as_deref()), (None, Some("nothing to change")));
+
+    let brief = format!("{}\nRUN: echo rest > rest.txt", commit_brief("kept.txt"));
+    let half = world.queue("Commit one, leave one", &brief, |_| {});
+    let half = world.wait_item(half.id, ItemState::Succeeded).await;
+    let worktree = Path::new(half.worktree.as_deref().unwrap());
+    assert_eq!(std::fs::read_to_string(worktree.join("rest.txt")).unwrap(), "rest\n");
+    assert!(half.result.unwrap().contains("1 uncommitted file(s) are kept in"));
+    let branch = format!("{}:kept.txt", half.branch.unwrap());
+    assert_eq!(git(&world.remote, &["show", &branch]), "content", "the commit is shipped");
     daemon.stop().await.unwrap();
 }
 
@@ -188,6 +203,8 @@ async fn memory_is_injected_at_every_session_start_and_survives_a_restart() {
         assert_eq!(prompt.contains("# Session start"), fresh, "prompt {index}: {prompt}");
         assert_eq!(prompt.contains("resumed=yes"), !fresh, "prompt {index}: {prompt}");
         assert!(prompt.contains("system=yes"), "the system prompt goes with every turn");
+        assert!(prompt.contains("[d1] Always answer in bullet points"), "prompt {index}");
+        assert_eq!(prompt.contains("# Your saved state now"), !fresh, "prompt {index}");
     }
     for index in [0, 2] {
         let start = prompts[index].split("[operator]").next().unwrap();
@@ -233,6 +250,13 @@ async fn the_harness_starts_a_new_session_when_one_is_lost_or_long() {
     let rotated = &world.orchestrator_prompts()[3];
     assert!(!rotated.contains("resumed=yes") && rotated.contains("# Session start"), "{rotated}");
     assert!(rotated.contains("orchestrator: two"), "the last chat lines carry over: {rotated}");
+
+    // A lost turn that already used a tool is reported, not run a second time.
+    world.store().set_setting("max_session_turns", "40").unwrap();
+    say(daemon.addr, "RUN: agora notify 'on it'\nFAIL_RESUMED: no conversation found").await;
+    wait_for("the failure", || chat_texts(&world, "system").first().cloned()).await;
+    assert_eq!(world.orchestrator_prompts().len(), 5, "one run only");
+    assert_eq!(chat_texts(&world, "orchestrator").iter().filter(|t| *t == "on it").count(), 1);
     daemon.stop().await.unwrap();
 }
 
@@ -357,9 +381,14 @@ async fn time_and_spend_limits_stop_a_run_and_are_recorded() {
     let costly = world.wait_item(costly.id, ItemState::Failed).await;
     assert_eq!(costly.error.as_deref(), Some("spend limit $2.00 reached at $5.50"));
     assert_eq!(costly.cost_usd, Some(5.5));
+    let brief = format!("{}\nFINAL_COST: 5.5", commit_brief("late.txt"));
+    let late = world.queue("Costly at the end", &brief, |new| new.spend_limit_usd = Some(2.0));
+    let late = world.wait_item(late.id, ItemState::Failed).await;
+    assert_eq!(late.error.as_deref(), Some("spend limit $2.00 reached at $5.50"));
+    assert_eq!(late.commit_sha, None, "a run over its limit is not shipped");
     let limits = world.store().events(0, 200).unwrap();
     let limits: Vec<_> = limits.iter().filter(|event| event.kind == "limit").collect();
-    assert_eq!(limits.len(), 2, "each trip is recorded");
+    assert_eq!(limits.len(), 3, "each trip is recorded");
     daemon.stop().await.unwrap();
 }
 
@@ -404,15 +433,60 @@ async fn an_item_onto_an_existing_branch_adds_its_commits_there() {
     assert_eq!(git(&world.remote, &["show", "feature:more.txt"]), "content");
     assert_eq!(git(&world.remote, &["branch", "--list", "agora/*"]), "");
 
-    let by_number = world.queue("Extend pull request 12", &commit_brief("again.txt"), |new| {
-        new.onto = Some("#12".into());
-    });
-    let done = world.wait_item(by_number.id, ItemState::Succeeded).await;
-    assert_eq!(done.branch.as_deref(), Some("feature"), "gh named the pull request's branch");
+    let brief = commit_brief("again.txt");
+    let queue = ["queue", "--repo", "demo", "--title", "Extend pull request 12", "--brief"];
+    let (ok, text) = world.agora(&[&queue[..], &[&brief, "--onto", "#12"]].concat());
+    assert!(ok, "{text}");
+    let done = world.wait_item(2, ItemState::Succeeded).await;
+    assert_eq!(done.onto.as_deref(), Some("feature"), "queued under the branch gh named");
     assert_eq!(
         git(&world.remote, &["ls-tree", "--name-only", "feature"]),
         "README.md\nagain.txt\nmore.txt"
     );
+
+    let onto_base = world.queue("Straight onto main", &brief, |new| new.onto = Some("main".into()));
+    let refused = world.wait_item(onto_base.id, ItemState::Failed).await;
+    assert!(refused.error.unwrap().contains("would land without a merge"));
+
+    git(&world.repo, &["branch", "agora/mine", "main"]);
+    let mine = world.queue("Fail on my branch", "FAIL: no", |new| {
+        new.onto = Some("agora/mine".into());
+    });
+    world.wait_item(mine.id, ItemState::Failed).await;
+    let (ok, text) = world.agora(&["retry", "4", "--fresh"]);
+    assert!(ok, "{text}");
+    git(&world.repo, &["rev-parse", "--verify", "-q", "refs/heads/agora/mine"]);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_onto_a_branch_keeps_commits_that_exist_only_locally() {
+    let world = World::new("onto-local", Delivery::Local);
+    git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
+    let onto_feature = |new: &mut agora::model::NewItem| new.onto = Some("feature".into());
+    world.queue("First", &commit_brief("first.txt"), onto_feature);
+    let second = world.queue("Second", &commit_brief("second.txt"), |new| {
+        new.onto = Some("feature".into());
+        new.depends_on = vec![1];
+    });
+    let daemon = world.start().await;
+    world.wait_item(second.id, ItemState::Succeeded).await;
+    assert_eq!(
+        git(&world.repo, &["ls-tree", "--name-only", "feature"]),
+        "README.md\nfirst.txt\nsecond.txt",
+        "the second item built on the first one's local commit"
+    );
+
+    git(&world.repo, &["push", "-q", "-f", "origin", "main~0:refs/heads/feature"]);
+    let other = world.root.join("other");
+    git(&world.root, &["clone", "-q", "-b", "feature", "remote.git", "other"]);
+    git(&other, &["config", "user.name", OPERATOR_NAME]);
+    git(&other, &["config", "user.email", OPERATOR_EMAIL]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+    git(&other, &["push", "-q", "origin", "feature"]);
+    let split = world.queue("Third", &commit_brief("third.txt"), onto_feature);
+    let split = world.wait_item(split.id, ItemState::Failed).await;
+    assert!(split.error.unwrap().contains("have diverged"), "neither side is dropped");
     daemon.stop().await.unwrap();
 }
 
@@ -543,6 +617,14 @@ async fn a_merge_happens_only_on_the_operators_words() {
     assert!(world.store().item(1).unwrap().merged_at.is_some());
     let (ok, again) = world.agora(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(!ok && again.contains("already merged"), "{again}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    say(daemon.addr, "SAY: noted, queueing another one").await;
+    let later = world.queue("Asked for later", &commit_brief("later.txt"), |_| {});
+    world.wait_item(later.id, ItemState::Succeeded).await;
+    let (ok, refusal) = world.agora(&["merge", "2", "--asked", "please merge the first item"]);
+    assert!(!ok && refusal.contains("merge refused"), "older words are about other work");
+    assert!(world.store().item(2).unwrap().merged_at.is_none());
     daemon.stop().await.unwrap();
 }
 
@@ -588,6 +670,11 @@ async fn the_api_serves_only_this_machine_and_stores_no_credentials() {
     let secret = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
     say(addr, &format!("SAY: your token {secret} is noted")).await;
     world.agora(&["remember", &format!("the token is {secret}")]);
+    let queued = world.queue(&format!("Use {secret}"), &format!("SAY: with {secret}"), |_| {});
+    assert_eq!(queued.title, "Use [redacted]");
+    assert_eq!(queued.brief, "SAY: with [redacted]");
+    let (status, body) = http(addr, "POST", "/api/chat", Some(json!({}))).await;
+    assert!(status >= 400 && body["error"].is_string(), "{status} {body}");
     let (_, directive) =
         http(addr, "POST", "/api/directives", Some(json!({ "text": format!("use {secret}") })))
             .await;
@@ -601,6 +688,67 @@ async fn the_api_serves_only_this_machine_and_stores_no_credentials() {
         let found = bytes.windows(secret.len()).any(|window| window == secret.as_bytes());
         assert!(!found, "{file} holds the token");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_websocket_replays_from_zero_and_unreadable_input_gets_a_json_error() {
+    let world = World::new("replay", Delivery::Local);
+    let store = world.store();
+    for n in 0..1005 {
+        store.log_event("note", None, json!({ "n": n })).unwrap();
+    }
+    let daemon = world.start().await;
+    let url = format!("ws://{}/api/ws?after=0", daemon.addr);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let mut ids = Vec::new();
+    while ids.len() < 1005 {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next()).await;
+        let Message::Text(text) = next.expect("the replay goes on").unwrap().unwrap() else {
+            continue;
+        };
+        let message: Value = serde_json::from_str(&text).unwrap();
+        ids.extend(message["event"]["id"].as_i64());
+    }
+    assert_eq!(ids, (1..=1005).collect::<Vec<i64>>(), "every stored event, once, in order");
+
+    let (status, body) = http(daemon.addr, "GET", "/api/events?after=x", None).await;
+    assert_eq!(status, 400);
+    assert!(body["error"].is_string(), "{body}");
+    let (status, body) = http(daemon.addr, "POST", "/api/chat", Some(json!({}))).await;
+    assert_eq!(status, 400);
+    assert!(body["error"].as_str().unwrap().contains("text"), "{body}");
+    daemon.stop().await.unwrap();
+}
+
+#[test]
+fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
+    let world = World::new("rules", Delivery::Local);
+    let store = world.store();
+    let running = |title: &str| {
+        let item = world.queue(title, "SAY: done", |_| {});
+        assert!(store.start_item(item.id).unwrap());
+        item.id
+    };
+    let before_shipping = running("Cancelled as the run ended");
+    store.cancel_item(before_shipping).unwrap();
+    assert!(!store.set_shipping(before_shipping).unwrap(), "the cancel wins over delivery");
+    assert_eq!(store.item(before_shipping).unwrap().state, ItemState::Cancelled);
+
+    let at_shutdown = running("Cancelled as the daemon stopped");
+    store.cancel_item(at_shutdown).unwrap();
+    store.requeue_item(at_shutdown, "the daemon stopped").unwrap();
+    assert_eq!(store.item(at_shutdown).unwrap().state, ItemState::Cancelled);
+
+    let shipping = running("Cancelled too late");
+    assert!(store.set_shipping(shipping).unwrap());
+    let refusal = store.cancel_item(shipping).unwrap_err().to_string();
+    assert!(refusal.contains("too late to cancel"), "{refusal}");
+
+    let (ok, text) = world.agora(&["remember", "a fact", "--replaces", "m1"]);
+    assert!(!ok && text.contains("no current memory m1"), "{text}");
+    assert!(store.recall("").unwrap().is_empty(), "nothing was saved");
+    let escaping = agora::model::Repo { name: "../outside".into(), ..store.repo("demo").unwrap() };
+    assert!(store.add_repo(&escaping).is_err(), "a repo name is no path");
 }
 
 /// The same flow through the real Pneuma and its Claude Code adapter, with a fake

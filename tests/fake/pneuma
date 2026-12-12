@@ -7,8 +7,9 @@
 #   FAIL: <message>    end as failed
 #   FAIL_RESUMED: <m>  end as failed, but only when the session is a resumed one
 #   COST: <usd>        report this cost
+#   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
-# Each prompt is appended to $AGORA_HOME/fake-pneuma.log, or beside the working directory.
+# The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
 [ "$1" = run ] || { echo "usage: pneuma run ..." >&2; exit 2; }
 shift
 cwd=. resume= prompt= limit= system=no
@@ -26,15 +27,16 @@ while [ $# -gt 0 ]; do
 done
 cd "$cwd" || exit 2
 session=${resume:-fake-$$}
-log=${AGORA_HOME:+$AGORA_HOME/fake-pneuma.log}
-log=${log:-$PWD.prompts.log}
+log=$PWD.prompts.log
+[ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"
 
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 cost=$(directive COST | head -n 1)
+final_cost=$(directive FINAL_COST | head -n 1)
 finish() {
   printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"seconds":0.1,"session":"%s"%s}\n' \
-    "$1" "$2" "${cost:-null}" "$session" "${3:+,\"error\":\"$3\"}"
+    "$1" "$2" "${final_cost:-${cost:-null}}" "$session" "${3:+,\"error\":\"$3\"}"
 }
 
 # Like the real Pneuma, a stop at any moment still ends with a result.

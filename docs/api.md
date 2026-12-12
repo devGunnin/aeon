@@ -6,8 +6,8 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
 - A request is served only when its `Host` is this machine (`127.0.0.1`, `localhost` or
   `[::1]`) and so is its `Origin`, if it has one. Anything else gets `403`. There is no
   login: whoever can reach the loopback port is the operator.
-- Errors are `{"error": "..."}` with status `404` for an unknown item, memory or
-  directive and `400` for everything else.
+- Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive
+  or path and `400` for everything else, a body or query that cannot be read included.
 - There is deliberately no endpoint that merges: a merge happens only when the operator
   asks the orchestrator for it in chat.
 
@@ -58,6 +58,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `memory` | `{"what": "remembered" or "forgotten", "id": ..}` |
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
 | `merge` | `{"asked": "the operator's words"}` for `item_id`. |
+| `worktree` | `{"kept": "/path", "files": 2}` or `{"kept": "/path", "why": "..."}`: a shipped item's worktree was kept, for its uncommitted files or because it could not be removed. |
 | `limit` | `{"limit": "time limit of 60 s reached", "tokens": ..}` for `item_id`. |
 | `setting`, `repo` | The change. |
 
@@ -70,7 +71,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
 | `GET /api/items/{id}` | `{"item": ...}` |
-| `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`). `{"item": ...}` |
+| `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
 | `POST /api/items/{id}/retry` | Queues a failed, cancelled or blocked item again, continuing in its worktree and session. `{"item": ...}` |
 | `GET /api/agents` | `{"agents": [...]}` |
 | `GET /api/memory?q=QUERY` | `{"memories": [{"id", "text", "created_at"}]}`, newest first; `q` is words that must all occur, or an id. |
@@ -100,7 +101,7 @@ never sees them.
 | --- | --- |
 | `{"type": "hello", "last_event_id": 88}` | First. |
 | `{"type": "agents", "agents": [...]}` | On connect and whenever the overview changed (checked every half second while agents run, `elapsed_secs` included). |
-| `{"type": "event", "event": Event}` | For every event after `ID` (replayed, up to 1000), then live. Without `after`, live only. |
+| `{"type": "event", "event": Event}` | Every stored event after `ID` (`after=0`: all of them), then live. Without `after`, live only. |
 | `{"type": "resync", "after": 88}` | The client read too slowly and missed messages: fetch `GET /api/events?after=88`. |
 | `{"type": "error", "error": "..."}` | A message from the client could not be handled. |
 

@@ -19,6 +19,11 @@ impl Store {
         ensure!(!text.is_empty(), "a memory needs text");
         ensure!(text.chars().count() <= MEMORY_MAX_CHARS, "a memory holds at most 4000 characters");
         self.write(|tx| {
+            if let Some(old) = replaces {
+                let sql = "SELECT COUNT(*) FROM memories WHERE id = ?1 AND superseded_by IS NULL";
+                let current: i64 = tx.query_row(sql, [old], |row| row.get(0))?;
+                ensure!(current == 1, "no current memory m{old} to replace");
+            }
             let created_at = now();
             let sql = "INSERT INTO memories (text, created_at) VALUES (?1, ?2)";
             tx.execute(sql, params![text, created_at])?;
@@ -26,6 +31,7 @@ impl Store {
             if let Some(old) = replaces {
                 let sql = "UPDATE memories SET superseded_by = ?2
                            WHERE id = ?1 AND superseded_by IS NULL";
+                assert!(old != id, "a new memory cannot replace itself");
                 ensure!(tx.execute(sql, [old, id])? == 1, "no current memory m{old} to replace");
             }
             append_event(

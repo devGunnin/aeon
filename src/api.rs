@@ -24,6 +24,9 @@ const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Agora</titl
 <h1>Agora</h1><p>The daemon is running. The web app is not installed yet; the API is \
 under <code>/api</code> (see <code>docs/api.md</code>).</p>";
 
+const ERROR_BYTES: usize = 4096;
+const REPLAY_PAGE: i64 = 1000;
+
 type Shared = State<Arc<Ctx>>;
 
 /// A request that could not be served: 404 for an unknown thing, else 400.
@@ -76,6 +79,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/events", get(events))
         .route("/api/repos", get(repos))
         .route("/api/ws", get(ws))
+        .layer(middleware::from_fn(json_errors))
         .layer(middleware::from_fn(local_only))
         .with_state(ctx)
 }
@@ -102,6 +106,29 @@ async fn local_only(headers: HeaderMap, request: Request, next: Next) -> Respons
         return (StatusCode::FORBIDDEN, body).into_response();
     }
     next.run(request).await
+}
+
+/// Gives every refusal the documented shape: a body or query the server could not read
+/// becomes `400 {"error": ...}` like any other bad request.
+async fn json_errors(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    let is_json =
+        response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/json");
+    if !response.status().is_client_error() || is_json {
+        return response;
+    }
+    let unreadable = [StatusCode::UNPROCESSABLE_ENTITY, StatusCode::UNSUPPORTED_MEDIA_TYPE];
+    let status = if unreadable.contains(&response.status()) {
+        StatusCode::BAD_REQUEST
+    } else {
+        response.status()
+    };
+    let fallback = status.canonical_reason().unwrap_or("bad request").to_string();
+    let text = match axum::body::to_bytes(response.into_body(), ERROR_BYTES).await {
+        Ok(bytes) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => fallback,
+    };
+    (status, Json(json!({ "error": text }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -209,30 +236,48 @@ async fn repos(State(ctx): Shared) -> Reply {
     Ok(Json(json!({ "repos": ctx.store.repos()? })))
 }
 
-async fn ws(State(ctx): Shared, Query(page): Query<Page>, upgrade: WebSocketUpgrade) -> Response {
+#[derive(Deserialize)]
+struct Since {
+    after: Option<i64>,
+}
+
+async fn ws(State(ctx): Shared, Query(since): Query<Since>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| async move {
-        if let Err(err) = stream(socket, ctx, page.after).await {
+        if let Err(err) = stream(socket, ctx, since.after).await {
             eprintln!("agora: a WebSocket client was dropped: {err:#}");
         }
     })
 }
 
-/// One client: a hello, the agents, then every event after `after` as it happens. The
-/// client may send `{"type":"chat","text":...}`.
-async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: i64) -> anyhow::Result<()> {
-    let mut live = ctx.live.subscribe();
-    let hello = json!({ "type": "hello", "last_event_id": ctx.store.last_event_id()? });
-    socket.send(Message::Text(hello.to_string().into())).await?;
-    let agents = json!({ "type": "agents", "agents": ctx.agents()? });
-    socket.send(Message::Text(agents.to_string().into())).await?;
+/// Sends every stored event after `after`, page by page; returns the last id sent.
+async fn replay(socket: &mut WebSocket, ctx: &Ctx, after: i64) -> anyhow::Result<i64> {
+    assert!(after >= 0, "event ids start at 1");
     let mut sent = after;
-    if after > 0 {
-        for event in ctx.store.events(after, 1000)? {
-            sent = event.id;
+    loop {
+        let page = ctx.store.events(sent, REPLAY_PAGE)?;
+        let Some(last) = page.last().map(|event| event.id) else { return Ok(sent) };
+        assert!(last > sent, "events come back in id order");
+        for event in page {
             let message = json!({ "type": "event", "event": event });
             socket.send(Message::Text(message.to_string().into())).await?;
         }
+        sent = last;
     }
+}
+
+/// One client: a hello, the agents, the stored events after `after` when it is given
+/// (0 = all), then every event as it happens. The client may send a `chat` message.
+async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
+    let mut live = ctx.live.subscribe();
+    let last_event_id = ctx.store.last_event_id()?;
+    let hello = json!({ "type": "hello", "last_event_id": last_event_id });
+    socket.send(Message::Text(hello.to_string().into())).await?;
+    let agents = json!({ "type": "agents", "agents": ctx.agents()? });
+    socket.send(Message::Text(agents.to_string().into())).await?;
+    let mut sent = match after {
+        Some(after) => replay(&mut socket, &ctx, after.max(0)).await?,
+        None => last_event_id,
+    };
     loop {
         tokio::select! {
             message = live.recv() => match message {

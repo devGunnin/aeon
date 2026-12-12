@@ -185,12 +185,12 @@ impl Queue {
         let orchestrator_dir = self.ctx.home.join("orchestrator");
         let pid = std::fs::read_to_string(self.ctx.home.join(orchestrator::PID_FILE)).ok();
         let pid = pid.and_then(|text| text.trim().parse().ok());
-        stop_stale_agent(&self.ctx, pid, &orchestrator_dir.to_string_lossy()).await;
+        stop_stale_agent(pid, &orchestrator_dir.to_string_lossy()).await;
         for item in self.ctx.store.items(false)? {
             match item.state {
                 ItemState::Running => {
                     let dir = item.worktree.as_deref().unwrap_or_default();
-                    stop_stale_agent(&self.ctx, item.pid, dir).await;
+                    stop_stale_agent(item.pid, dir).await;
                     self.ctx.store.requeue_item(item.id, "recovered after a restart")?;
                 }
                 ItemState::Shipping => self.spawn(item.id, true),
@@ -356,14 +356,14 @@ fn max_load(store: &Store) -> Result<f64> {
 
 /// Stops an agent a previous daemon left running, if `pid` still is that process: a
 /// `pneuma` working in `dir`.
-async fn stop_stale_agent(ctx: &Ctx, pid: Option<i64>, dir: &str) {
+async fn stop_stale_agent(pid: Option<i64>, dir: &str) {
     let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 1) else {
         return;
     };
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-    let is_pneuma = cmdline.contains(&*ctx.pneuma.to_string_lossy());
-    if dir.is_empty() || !cmdline.contains(dir) || !is_pneuma {
+    // Its `--cwd DIR` names a directory only Agora's own agents work in.
+    if dir.is_empty() || !cmdline.contains(&format!("--cwd {dir} ")) {
         return;
     }
     pneuma::signal(pid, libc::SIGTERM);

@@ -31,8 +31,8 @@ and effort. The harness pushes a finished item and opens its pull request.
 
 You forget whatever you do not save. Remember facts, decisions and preferences that will \
 matter again. Save a standing instruction of the operator as a directive, in their words. \
-Every session starts with your directives, memory index and open items; if you no longer \
-see them, run `agora context`.
+Every turn starts with your directives, memory index and open items as saved now; \
+`agora context` prints them again.
 
 Your last message of a turn is your reply to the operator. Keep it short.";
 
@@ -46,6 +46,7 @@ const ITEMS_SHARE_TOKENS: usize = 350;
 const CHAT_SHARE_TOKENS: usize = 150;
 const MEMORY_LINE_CHARS: usize = 100;
 const ITEM_LINE_CHARS: usize = 140;
+const NAME_CHARS: usize = 70;
 
 /// A token estimate that needs no tokenizer: four characters a token, rounded up.
 pub fn estimate_tokens(text: &str) -> usize {
@@ -74,7 +75,17 @@ impl ContextParts {
 /// The start of an orchestrator session: all directives in full, one line per memory,
 /// the open items and the last few chat lines, within `CONTEXT_BUDGET_TOKENS`.
 pub fn session_start(parts: &ContextParts) -> String {
-    let mut out = String::from("# Session start (your saved state, rebuilt by the harness)\n");
+    saved_state(parts, "# Session start (your saved state, rebuilt by the harness)\n", true)
+}
+
+/// The same state in front of a later turn of a session, so that it also survives
+/// whatever the engine compacts away. The conversation itself is still there.
+pub fn turn_start(parts: &ContextParts) -> String {
+    saved_state(parts, "# Your saved state now (rebuilt by the harness)\n", false)
+}
+
+fn saved_state(parts: &ContextParts, heading: &str, with_chat: bool) -> String {
+    let mut out = String::from(heading);
     out.push_str("## Standing directives (the operator's words; they always apply)\n");
     for directive in &parts.directives {
         out.push_str(&format!("[d{}] {}\n", directive.id, directive.text));
@@ -99,7 +110,7 @@ pub fn session_start(parts: &ContextParts) -> String {
     out.push_str(&memory);
     out.push_str("## Open items\n");
     out.push_str(&items);
-    if !chat.is_empty() {
+    if with_chat && !chat.is_empty() {
         out.push_str("## Last chat lines\n");
         out.push_str(&chat.join(""));
     }
@@ -157,13 +168,10 @@ fn chat_line(message: &ChatMessage) -> String {
 
 /// The prompt of one orchestrator turn: the session start when the session is new, the
 /// calm reminder while calm mode is on, then the messages waiting for it.
-pub fn turn_prompt(session_start: Option<&str>, calm: bool, inbox: &[ChatMessage]) -> String {
+pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> String {
     assert!(!inbox.is_empty(), "a turn needs at least one message");
-    let mut prompt = String::new();
-    if let Some(start) = session_start {
-        prompt.push_str(start);
-        prompt.push('\n');
-    }
+    assert!(saved_state.starts_with("# "), "every turn starts from the saved state");
+    let mut prompt = format!("{saved_state}\n");
     if calm {
         prompt.push_str(CALM_LINE);
         prompt.push('\n');
@@ -184,8 +192,10 @@ pub fn worker_suffix(item: &Item, branch: &str, base: &str) -> String {
          Finish by committing your work on this branch with the repository's configured git \
          identity. Do not push or open a pull request: the harness does both. End with a \
          short report of what you did; it becomes the pull request's description.",
-        repo = item.repo,
-        title = clip(&item.title, 200),
+        repo = clip(&item.repo, NAME_CHARS),
+        branch = clip(branch, NAME_CHARS),
+        base = clip(base, NAME_CHARS),
+        title = clip(&item.title, 120),
     )
 }
 
@@ -259,7 +269,7 @@ mod tests {
     fn agora_adds_at_most_200_tokens_to_a_brief() {
         let store = store();
         let item = queue(&store, &"a very long title ".repeat(40));
-        let branch = format!("agora/123456-{}", "x".repeat(40));
+        let branch = format!("agora/123456-{}", "x".repeat(400));
         let suffix = worker_suffix(&item, &branch, &branch);
         let tokens = estimate_tokens(&suffix);
         assert!(tokens <= 200, "{tokens} tokens");
@@ -364,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_prompt_carries_the_start_only_when_given() {
+    fn a_turn_prompt_starts_from_the_saved_state() {
         let message = |role: &str, text: &str| ChatMessage {
             id: 1,
             role: role.into(),
@@ -372,9 +382,17 @@ mod tests {
             at: 0,
         };
         let inbox = [message("operator", "ship it"), message("event", "#3 \"x\" failed: boom")];
-        let resumed = turn_prompt(None, false, &inbox);
-        assert_eq!(resumed, "[operator] ship it\n[event] #3 \"x\" failed: boom\n");
-        let fresh = turn_prompt(Some("# Session start\n"), true, &inbox[..1]);
+        let store = store();
+        store.set_directive("Never merge on Fridays.", None).unwrap();
+        store.post_chat("operator", "an earlier message", true).unwrap();
+        let parts = ContextParts::load(&store).unwrap();
+        let later = turn_prompt(&turn_start(&parts), false, &inbox);
+        assert!(later.starts_with("# Your saved state now"), "{later}");
+        assert!(later.contains("[d1] Never merge on Fridays."), "{later}");
+        assert!(!later.contains("an earlier message"), "a later turn repeats no chat: {later}");
+        assert!(later.ends_with("\n\n[operator] ship it\n[event] #3 \"x\" failed: boom\n"));
+        assert!(session_start(&parts).contains("operator: an earlier message"));
+        let fresh = turn_prompt("# Session start\n", true, &inbox[..1]);
         assert_eq!(fresh, format!("# Session start\n\n{CALM_LINE}\n[operator] ship it\n"));
         assert_eq!(ItemState::parse("queued"), Some(ItemState::Queued));
     }

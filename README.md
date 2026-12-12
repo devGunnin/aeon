@@ -16,7 +16,7 @@ you ── chat ──▶ orchestrator ── agora queue ──▶ queue ──
 
 ## Start
 
-Needs Linux, Rust 1.88+, `git`, `gh` (for pull requests) and `pneuma` on `PATH`.
+Needs Linux, Rust 1.89+, `git`, `gh` (for pull requests) and `pneuma` on `PATH`.
 
 ```sh
 cargo install --path .
@@ -37,11 +37,11 @@ shell:
 
 | Command | What it does |
 | --- | --- |
-| `agora queue --repo R --title T --brief TEXT` | Queue an item. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|PR` (work on an existing branch or pull request), `--engine`, `--model`, `--effort`, `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `agora queue --repo R --title T --brief TEXT` | Queue an item. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|PR` (work on an existing branch or pull request; never the base branch), `--engine`, `--model`, `--effort`, `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
-| `agora cancel ID`, `retry ID [--fresh]` | Stop an item; run it again, continuing its work or (`--fresh`) from the base. |
+| `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the base. |
 | `agora notify TEXT` | Message the operator now. |
-| `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words from the chat or a standing directive. A pull request is merged with `gh`; without one the repo's base branch is fast-forwarded to the item's branch. |
+| `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
 | `agora remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `agora directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `agora context` | Print the session start again. |
@@ -51,20 +51,21 @@ The operator has the same command, plus `agora chat TEXT`, `agora repo add|remov
 
 ## Memory: why it never forgets
 
-The harness, not the model's context, owns what must last. Every orchestrator session
-starts with a block built from the database:
+The harness, not the model's context, owns what must last. Every orchestrator turn
+starts with a block built from the database as it is now:
 
 - all standing directives, word for word;
 - one line per memory, newest first (`agora recall` gives the full text);
 - the open items with their state and waiting reason;
-- the last few chat lines.
+- at the start of a session, the last few chat lines.
 
 The block is bounded to 1500 tokens (estimated at four characters a token). Directives
 together may take 700 and are refused beyond that; memories and items that do not fit are
 counted (`+212 more: agora recall`). A new session starts after a daemon restart, after
 `max_session_turns` turns (default 40, the harness's own compaction) and when the engine
-lost the session. Should the engine compact a long session by itself, the system prompt,
-which is sent with every turn, tells the orchestrator to run `agora context`.
+lost the session (unless the lost turn had already used a tool: then the failure is
+reported instead of doing things twice). Because the block is in front of every turn, an
+engine that compacts a long session by itself takes nothing away.
 
 ## The queue
 
@@ -83,14 +84,21 @@ tool and start helper agents (a reviewer too, if it judges that useful), and tha
 finishes by committing. There is no review contract and no parsing of what it says.
 
 When the worker is done the daemon ships: it refuses commits whose author or committer
-is not the repository's configured git identity, pushes, and opens the pull request with
+is not the identity in the repository's own config (`git config --local`; a global
+identity does not count), pushes the commit it checked, and opens the pull request with
 `gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
 commit it records is `git rev-parse HEAD` of what it shipped. A worker that changed
-nothing succeeds with its report; one that left uncommitted changes fails.
+nothing succeeds with its report; one that committed nothing but left changes fails; files
+left beside a commit stay in the kept worktree, and the result says so.
 
-Limits per run: `--time-limit` (default 4 h, a runaway guard; 0 for none) and
-`--spend-limit` (off by default; needs an engine that reports cost). A trip fails the item
-and is recorded as a `limit` event.
+An `--onto` item starts from the branch as you and `origin` have it; when the two have
+diverged it fails instead of dropping either side, and it also fails when the branch is
+checked out in another worktree (git's own rule).
+
+Limits per run: `--time-limit` (default 4 h, a runaway guard; 0 for none) covers the
+agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
+against the cost the engine reports, during the run and at its end. A trip fails the item
+and is recorded as a `limit` event, as is a spend limit the engine gave no cost for.
 
 Stopping the daemon stops its agents and puts their items back in the queue; the next
 start resumes them in the same worktree and session. After a crash the next daemon first
@@ -103,10 +111,10 @@ Only these, and nothing else is policed:
 - **No credentials.** Agora never reads, stores or passes one: `git`, `gh` and the CLIs
   use their own logins. Text from agents and commands is stripped of anything shaped like
   an access token before it is stored.
-- **Identity.** Nothing is pushed unless every new commit is by the repository's git
+- **Identity.** Nothing is pushed unless every new commit is by the repository's own git
   identity.
-- **Merge only on the operator's word.** `agora merge` needs their quoted words; the API
-  has no merge.
+- **Merge only on the operator's word.** `agora merge` needs their quoted words from the
+  chat, recent enough to be about that item; the API has no merge.
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.

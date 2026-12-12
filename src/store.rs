@@ -123,6 +123,12 @@ impl Store {
 
     pub fn add_repo(&self, repo: &Repo) -> Result<()> {
         ensure!(!repo.name.is_empty() && !repo.base.is_empty(), "a repo needs a name and a base");
+        // The name becomes a directory under the worktrees folder.
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        ensure!(
+            repo.name.chars().all(plain) && !repo.name.starts_with('.'),
+            "a repo name is made of letters, digits, `-`, `_` and `.`, and starts with none of `.`"
+        );
         ensure!(Path::new(&repo.path).is_absolute(), "the repo path must be absolute");
         self.write(|tx| {
             let sql = "INSERT INTO repos (name, path, base, delivery) VALUES (?1, ?2, ?3, ?4)
@@ -183,9 +189,15 @@ impl Store {
         self.read(|conn| chat_rows(conn, sql, &[]))
     }
 
-    pub fn mark_delivered(&self, up_to_id: i64) -> Result<()> {
+    /// Marks the inbox up to `up_to_id` as read and saves the answer to it, as one step:
+    /// a message is never marked read without its answer.
+    pub fn answer_chat(&self, up_to_id: i64, role: &str, answer: Option<&str>) -> Result<()> {
+        assert!(matches!(role, "orchestrator" | "system"), "bad answering role {role}");
         self.write(|tx| {
             tx.execute("UPDATE chat SET delivered = 1 WHERE id <= ?1", [up_to_id])?;
+            if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
+                insert_chat(tx, role, text.trim(), true)?;
+            }
             Ok(())
         })
     }
@@ -211,11 +223,17 @@ impl Store {
         self.read(|conn| chat_rows(conn, sql, &[limit]))
     }
 
-    /// Every message of one role, oldest first.
-    pub fn chat_by_role(&self, role: &str) -> Result<Vec<String>> {
+    /// What the operator said from the last message before `since` on, oldest first:
+    /// the request an item of that time came from, and everything after it. With 0, all.
+    pub fn operator_words_since(&self, since: i64) -> Result<Vec<String>> {
+        assert!(since >= 0, "a time is needed");
         self.read(|conn| {
-            let mut query = conn.prepare("SELECT text FROM chat WHERE role = ?1 ORDER BY id")?;
-            let rows = query.query_map([role], |row| row.get(0))?;
+            let sql = "SELECT text FROM chat WHERE role = 'operator' AND text NOT LIKE '/%'
+                         AND id >= COALESCE((SELECT MAX(id) FROM chat WHERE role = 'operator'
+                           AND text NOT LIKE '/%' AND at <= ?1), 0)
+                       ORDER BY id";
+            let mut query = conn.prepare(sql)?;
+            let rows = query.query_map([since], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
         })
     }

@@ -43,8 +43,9 @@ impl Store {
         let effort = self.default_or(new.effort.as_deref(), "worker_effort")?;
         let default_limit = self.setting_number("time_limit_secs")? as i64;
         let time_limit = new.time_limit_secs.or(Some(default_limit)).filter(|secs| *secs > 0);
+        let key = new.key.as_deref().map(redact);
         self.write(|tx| {
-            if let Some(existing) = find_by_key(tx, new.key.as_deref())? {
+            if let Some(existing) = find_by_key(tx, key.as_deref())? {
                 return Ok((existing, false));
             }
             let mut depends_on = new.depends_on.clone();
@@ -62,10 +63,10 @@ impl Store {
             tx.execute(
                 sql,
                 params![
-                    new.key,
+                    key,
                     repo.name,
-                    new.title.trim(),
-                    new.brief,
+                    redact(new.title.trim()),
+                    redact(&new.brief),
                     new.priority,
                     serde_json::to_string(&depends_on)?,
                     new.stack_on,
@@ -167,12 +168,17 @@ impl Store {
         })
     }
 
-    pub fn set_shipping(&self, id: i64) -> Result<()> {
+    /// Moves a finished run on to shipping. `false`: a cancel was asked for meanwhile,
+    /// and the item is cancelled instead.
+    pub fn set_shipping(&self, id: i64) -> Result<bool> {
         self.write(|tx| {
+            if cancel_if_requested(tx, id)? {
+                return Ok(false);
+            }
             let sql = "UPDATE items SET state = 'shipping', activity = 'shipping', pid = NULL
                        WHERE id = ?1 AND state = 'running'";
             ensure!(tx.execute(sql, [id])? == 1, "item #{id} is not running");
-            item_event(tx, id, "shipping").map(|_| ())
+            item_event(tx, id, "shipping").map(|_| true)
         })
     }
 
@@ -206,8 +212,12 @@ impl Store {
     }
 
     /// Puts an active item back in the queue (restart recovery, daemon shutdown).
+    /// Puts an interrupted item back in the queue, unless a cancel was asked for.
     pub fn requeue_item(&self, id: i64, reason: &str) -> Result<()> {
         self.write(|tx| {
+            if cancel_if_requested(tx, id)? {
+                return Ok(());
+            }
             let sql = "UPDATE items SET state = 'queued', waiting = ?2, activity = NULL, pid = NULL
                        WHERE id = ?1 AND state IN ('running', 'shipping')";
             ensure!(tx.execute(sql, params![id, reason])? == 1, "item #{id} is not active");
@@ -249,10 +259,11 @@ impl Store {
                     tx.execute(sql, params![id, now()])?;
                     item_event(tx, id, "cancelled")
                 }
-                ItemState::Running | ItemState::Shipping => {
+                ItemState::Running => {
                     tx.execute("UPDATE items SET cancel_requested = 1 WHERE id = ?1", [id])?;
                     item_event(tx, id, "cancel_requested")
                 }
+                ItemState::Shipping => bail!("item #{id} is being delivered: too late to cancel"),
                 settled => bail!("item #{id} is already {}", settled.as_str()),
             }
         })
@@ -286,6 +297,17 @@ impl Store {
             append_event(tx, "merge", Some(id), json!({ "asked": asked }))
         })
     }
+}
+
+/// Settles a running item as cancelled when a cancel is waiting for it.
+fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
+    let sql = "UPDATE items SET state = 'cancelled', activity = NULL, pid = NULL, waiting = NULL,
+                 finished_at = ?2, cancel_requested = 0
+               WHERE id = ?1 AND state = 'running' AND cancel_requested = 1";
+    if tx.execute(sql, params![id, now()])? == 0 {
+        return Ok(false);
+    }
+    item_event(tx, id, "cancelled").map(|_| true)
 }
 
 fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
