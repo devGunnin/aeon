@@ -10,11 +10,11 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
-use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
+use crate::model::{Delivery, Item, NewItem, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::shell::Shell;
 use crate::store::{SETTINGS, Store};
-use crate::{chat, ship, worker};
+use crate::{chat, ship};
 
 #[derive(Parser)]
 #[command(name = "agora", version, about = "One orchestrator, a work queue, long-term memory.")]
@@ -116,7 +116,7 @@ struct QueueArgs {
     /// Build on the branch of this item, once it succeeded
     #[arg(long)]
     stack: Option<i64>,
-    /// Work on an existing branch, or on the branch of a pull request number
+    /// Work on an existing branch, or with `#N` on the branch of that pull request
     #[arg(long)]
     onto: Option<String>,
     /// claude-code or codex
@@ -207,7 +207,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Show { id } => println!("{}", serde_json::to_string_pretty(&store.item(id)?)?),
         Command::Cancel { id } => println!("{}", line(&store.cancel_item(id)?)),
-        Command::Retry { id, fresh } => retry(&store, id, fresh).await?,
+        Command::Retry { id, fresh } => println!("{}", line(&store.retry_item(id, fresh)?)),
         Command::Merge { id, asked } => {
             ensure!(caller.as_deref() != Some("worker"), "only the orchestrator merges");
             println!("{}", ship::merge(&store, &Shell::default(), id, &asked).await?)
@@ -287,7 +287,7 @@ async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
         Some(onto) => {
             let repo = store.repo(&args.repo)?;
             let shell = Shell::default();
-            Some(worker::existing_branch(&shell, Path::new(&repo.path), onto).await?)
+            Some(pr_branch(&shell, Path::new(&repo.path), onto).await?)
         }
         None => None,
     };
@@ -313,29 +313,15 @@ async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
     Ok(())
 }
 
-/// Retries an item; `--fresh` first removes its worktree and the branch Agora made.
-async fn retry(store: &Store, id: i64, fresh: bool) -> Result<()> {
-    let item = store.item(id)?;
-    let settled =
-        matches!(item.state, ItemState::Failed | ItemState::Cancelled | ItemState::Blocked);
-    ensure!(settled, "item #{id} is {}; nothing to retry", item.state.as_str());
-    if fresh {
-        // Before the item is queued again: the daemon may start it at once.
-        let repo = store.repo(&item.repo)?;
-        let (shell, repo_dir) = (Shell::default(), Path::new(&repo.path));
-        if let Some(dir) = item.worktree.as_deref().filter(|dir| Path::new(dir).exists()) {
-            shell.git(repo_dir, &["worktree", "remove", "--force", dir]).await?;
-        }
-        // Only a branch Agora made for this item; never one the item was pointed at.
-        let own =
-            item.onto.is_none() && item.branch.as_deref().is_some_and(|b| b.starts_with("agora/"));
-        if let Some(branch) = item.branch.as_deref().filter(|_| own) {
-            // The branch is absent when the earlier run never got as far as creating it.
-            shell.ask("git", repo_dir, &["branch", "-D", branch]).await?;
-        }
-    }
-    println!("{}", line(&store.retry_item(id, fresh)?));
-    Ok(())
+/// The branch `--onto` names: itself, or for `#N` the branch of that pull request.
+async fn pr_branch(shell: &Shell, repo_dir: &Path, onto: &str) -> Result<String> {
+    let Some(number) = onto.strip_prefix('#') else { return Ok(onto.to_string()) };
+    let is_number = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+    ensure!(is_number, "`{onto}` is no pull request number");
+    let args = ["pr", "view", number, "--json", "headRefName", "--jq", ".headRefName"];
+    let branch = shell.run("gh", repo_dir, &args).await?;
+    ensure!(!branch.is_empty(), "gh knows no branch for pull request #{number}");
+    Ok(branch)
 }
 
 fn recall(store: &Store, query: &str) -> Result<()> {

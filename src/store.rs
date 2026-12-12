@@ -223,17 +223,38 @@ impl Store {
         self.read(|conn| chat_rows(conn, sql, &[limit]))
     }
 
-    /// What the operator said from the last message before `since` on, oldest first:
-    /// the request an item of that time came from, and everything after it. With 0, all.
-    pub fn operator_words_since(&self, since: i64) -> Result<Vec<String>> {
-        assert!(since >= 0, "a time is needed");
+    /// What the operator said that can be about `item`, oldest first: the last message
+    /// before it was queued, unless a merge answered that one since, and all later ones.
+    pub fn operator_words_about(&self, item: i64) -> Result<Vec<String>> {
+        assert!(item > 0, "item ids start at 1");
+        // The events table orders chat, queueing and merges exactly; timestamps do not.
+        let sql = "WITH born(id) AS (SELECT COALESCE(MIN(id), 0) FROM events
+                                     WHERE kind = 'item' AND item_id = ?1),
+                     said AS (SELECT id, json_extract(data, '$.text') AS text FROM events
+                              WHERE kind = 'chat' AND json_extract(data, '$.role') = 'operator'
+                                AND json_extract(data, '$.text') NOT LIKE '/%'),
+                     origin(id) AS (SELECT COALESCE(MAX(said.id), 0) FROM said, born
+                                    WHERE said.id < born.id),
+                     answered(yes) AS (SELECT EXISTS (SELECT 1 FROM events, origin, born
+                                       WHERE kind = 'merge' AND events.id > origin.id
+                                         AND events.id < born.id))
+                   SELECT said.text FROM said, origin, answered
+                   WHERE said.id > origin.id OR (said.id = origin.id AND NOT answered.yes)
+                   ORDER BY said.id";
+        self.read(|conn| {
+            let mut query = conn.prepare(sql)?;
+            let rows = query.query_map([item], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
+    /// Everything the operator ever said in chat, commands aside.
+    pub fn operator_words(&self) -> Result<Vec<String>> {
         self.read(|conn| {
             let sql = "SELECT text FROM chat WHERE role = 'operator' AND text NOT LIKE '/%'
-                         AND id >= COALESCE((SELECT MAX(id) FROM chat WHERE role = 'operator'
-                           AND text NOT LIKE '/%' AND at <= ?1), 0)
                        ORDER BY id";
             let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([since], |row| row.get(0))?;
+            let rows = query.query_map([], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
         })
     }

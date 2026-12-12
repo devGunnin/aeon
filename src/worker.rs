@@ -148,6 +148,10 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
                 (ItemState::Failed, failed(why))
             }
             _ => {
+                // A failed run that also went over its limit is still a trip on record.
+                if let Some(why) = over_spend(item, done.cost_usd) {
+                    ctx.store.log_event("limit", Some(id), limit(&why))?;
+                }
                 (ItemState::Failed, failed(done.error.unwrap_or_else(|| "the agent failed".into())))
             }
         };
@@ -230,6 +234,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     if let (Some(dir), Some(branch), Some(base)) = (&item.worktree, &item.branch, &item.base_ref)
         && Path::new(dir).join(".git").exists()
     {
+        ensure!(*branch != repo.base, "{}", on_base(branch));
         return Ok(Workspace { dir: dir.into(), branch: branch.clone(), base: base.clone() });
     }
     let repo_dir = Path::new(&repo.path);
@@ -248,37 +253,54 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
         (own_branch, on.clone(), on, "-b")
     } else if let Some(onto) = &item.onto {
-        let branch = existing_branch(shell, repo_dir, onto).await?;
-        ensure!(
-            branch != repo.base,
-            "work onto the base branch `{branch}` would land without a merge: queue it without --onto"
-        );
-        let start = onto_start(shell, repo_dir, &branch, &remote(&branch)).await?;
-        (branch, repo.base.clone(), start, "-B")
+        ensure!(*onto != repo.base, "{}", on_base(onto));
+        let start = onto_start(shell, repo_dir, onto, &remote(onto)).await?;
+        (onto.clone(), repo.base.clone(), start, "-B")
     } else {
         (own_branch, repo.base.clone(), remote(&repo.base), "-b")
     };
-    let leftover = item.worktree.is_none() && dir.exists();
-    if leftover {
-        // Left by a run that died before its worktree was recorded: no agent worked in it.
-        shell.git(repo_dir, &["worktree", "remove", "--force", dir_text]).await?;
-    }
-    // Its own branch from an earlier attempt is kept; a namesake it never made is not taken.
-    let mine = flag == "-b" && (leftover || item.branch.as_deref() == Some(branch.as_str()));
-    let verify = ["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")];
-    let reuse = start == branch || (mine && shell.ask("git", repo_dir, &verify).await?.is_some());
-    let add = if reuse {
-        shell.git(repo_dir, &["worktree", "add", dir_text, &branch]).await
-    } else {
-        shell.git(repo_dir, &["worktree", "add", flag, &branch, dir_text, &start]).await
-    };
-    add.with_context(|| format!("could not create the worktree from `{start}`"))?;
+    add_worktree(shell, repo_dir, item, dir_text, (&branch, &start, flag)).await?;
     let sha = match &item.start_sha {
         Some(recorded) => recorded.clone(),
         None => shell.git(&dir, &["rev-parse", "HEAD"]).await?,
     };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
     Ok(Workspace { dir, branch, base })
+}
+
+fn on_base(branch: &str) -> String {
+    format!(
+        "work on the base branch `{branch}` would land without a merge: queue it without --onto"
+    )
+}
+
+/// Creates the worktree at `dir` on `branch`: started from `start`, or continuing the
+/// branch when it is the one to work onto or this item's own from an earlier attempt.
+async fn add_worktree(
+    shell: &Shell,
+    repo_dir: &Path,
+    item: &Item,
+    dir: &str,
+    (branch, start, flag): (&str, &str, &str),
+) -> Result<()> {
+    assert!(matches!(flag, "-b" | "-B"), "unknown branch flag {flag}");
+    let leftover = item.worktree.is_none() && Path::new(dir).exists();
+    if leftover {
+        // Of a fresh retry, or of a run that died before recording it: not to be continued.
+        shell.git(repo_dir, &["worktree", "remove", "--force", dir]).await?;
+    }
+    let verify = ["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")];
+    let exists = shell.ask("git", repo_dir, &verify).await?.is_some();
+    let continues = start == branch || (item.branch.as_deref() == Some(branch) && exists);
+    // The leftover's branch is this item's own (onto branches continue): start it over.
+    let flag = if leftover { "-B" } else { flag };
+    let add = if continues {
+        shell.git(repo_dir, &["worktree", "add", dir, branch]).await
+    } else {
+        shell.git(repo_dir, &["worktree", "add", flag, branch, dir, start]).await
+    };
+    add.with_context(|| format!("could not create the worktree from `{start}`"))?;
+    Ok(())
 }
 
 /// Where work onto an existing branch starts: whichever of the local branch and its
@@ -307,17 +329,6 @@ async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) 
 }
 
 /// `--onto` names a branch, or a pull request by number, whose branch `gh` knows.
-pub async fn existing_branch(shell: &Shell, repo_dir: &Path, onto: &str) -> Result<String> {
-    let number = onto.trim_start_matches('#');
-    if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
-        return Ok(onto.to_string());
-    }
-    let args = ["pr", "view", number, "--json", "headRefName", "--jq", ".headRefName"];
-    let branch = shell.run("gh", repo_dir, &args).await?;
-    ensure!(!branch.is_empty(), "gh knows no branch for pull request #{number}");
-    Ok(branch)
-}
-
 #[cfg(test)]
 mod tests {
     use super::slug;

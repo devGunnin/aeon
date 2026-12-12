@@ -140,6 +140,27 @@ async fn a_commit_by_another_identity_is_refused_and_nothing_is_pushed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_foreign_commit_that_exists_only_locally_is_never_pushed() {
+    let world = World::new("identity-onto", Delivery::Push);
+    git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
+    git(&world.repo, &["checkout", "-q", "-b", "feature"]);
+    let someone = ["-c", "user.name=Someone", "-c", "user.email=someone@else.test"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", "not the operator's"];
+    git(&world.repo, &[&someone[..], &commit[..]].concat());
+    git(&world.repo, &["checkout", "-q", "main"]);
+    let item = world.queue("Extend the feature", &commit_brief("more.txt"), |new| {
+        new.onto = Some("feature".into());
+    });
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    let error = failed.error.unwrap();
+    assert!(error.contains("identity refusal") && error.contains("Someone"), "{error}");
+    let (pushed, base) = (["rev-parse", "feature"], ["rev-parse", "main"]);
+    assert_eq!(git(&world.remote, &pushed), git(&world.remote, &base), "nothing was pushed");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_worker_that_leaves_uncommitted_work_fails_and_one_without_changes_succeeds() {
     let world = World::new("nocommit", Delivery::Push);
     let dirty = world.queue("Forget to commit", "RUN: echo x > x.txt", |_| {});
@@ -386,9 +407,13 @@ async fn time_and_spend_limits_stop_a_run_and_are_recorded() {
     let late = world.wait_item(late.id, ItemState::Failed).await;
     assert_eq!(late.error.as_deref(), Some("spend limit $2.00 reached at $5.50"));
     assert_eq!(late.commit_sha, None, "a run over its limit is not shipped");
+    let broke = world.queue("Costly and failed", "FINAL_COST: 5.5\nFAIL: gave up", |new| {
+        new.spend_limit_usd = Some(2.0);
+    });
+    world.wait_item(broke.id, ItemState::Failed).await;
     let limits = world.store().events(0, 200).unwrap();
     let limits: Vec<_> = limits.iter().filter(|event| event.kind == "limit").collect();
-    assert_eq!(limits.len(), 3, "each trip is recorded");
+    assert_eq!(limits.len(), 4, "each trip is recorded");
     daemon.stop().await.unwrap();
 }
 
@@ -439,6 +464,7 @@ async fn an_item_onto_an_existing_branch_adds_its_commits_there() {
     assert!(ok, "{text}");
     let done = world.wait_item(2, ItemState::Succeeded).await;
     assert_eq!(done.onto.as_deref(), Some("feature"), "queued under the branch gh named");
+    assert_eq!(world.gh_log().matches("pr view").count(), 1, "looked up once, when queued");
     assert_eq!(
         git(&world.remote, &["ls-tree", "--name-only", "feature"]),
         "README.md\nagain.txt\nmore.txt"
@@ -618,13 +644,18 @@ async fn a_merge_happens_only_on_the_operators_words() {
     let (ok, again) = world.agora(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(!ok && again.contains("already merged"), "{again}");
 
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let next = world.queue("Queued after that merge", &commit_brief("next.txt"), |_| {});
+    world.wait_item(next.id, ItemState::Succeeded).await;
+    let (ok, refusal) = world.agora(&["merge", "2", "--asked", "please merge the first item"]);
+    assert!(!ok && refusal.contains("merge refused"), "those words were answered already");
+
     say(daemon.addr, "SAY: noted, queueing another one").await;
     let later = world.queue("Asked for later", &commit_brief("later.txt"), |_| {});
     world.wait_item(later.id, ItemState::Succeeded).await;
-    let (ok, refusal) = world.agora(&["merge", "2", "--asked", "please merge the first item"]);
+    let (ok, refusal) = world.agora(&["merge", "3", "--asked", "please merge the first item"]);
     assert!(!ok && refusal.contains("merge refused"), "older words are about other work");
-    assert!(world.store().item(2).unwrap().merged_at.is_none());
+    let unmerged = |id| world.store().item(id).unwrap().merged_at.is_none();
+    assert!(unmerged(2) && unmerged(3));
     daemon.stop().await.unwrap();
 }
 
@@ -747,6 +778,10 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
     let (ok, text) = world.agora(&["remember", "a fact", "--replaces", "m1"]);
     assert!(!ok && text.contains("no current memory m1"), "{text}");
     assert!(store.recall("").unwrap().is_empty(), "nothing was saved");
+    let token_key = ["--brief", "b", "--key", "ghp_0123456789abcdefghijABCDEFGHIJ012345"];
+    let (ok, text) =
+        world.agora(&[&["queue", "--repo", "demo", "--title", "t"], &token_key[..]].concat());
+    assert!(!ok && text.contains("must not look like a credential"), "{text}");
     let escaping = agora::model::Repo { name: "../outside".into(), ..store.repo("demo").unwrap() };
     assert!(store.add_repo(&escaping).is_err(), "a repo name is no path");
 }

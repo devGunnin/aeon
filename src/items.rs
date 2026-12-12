@@ -43,9 +43,11 @@ impl Store {
         let effort = self.default_or(new.effort.as_deref(), "worker_effort")?;
         let default_limit = self.setting_number("time_limit_secs")? as i64;
         let time_limit = new.time_limit_secs.or(Some(default_limit)).filter(|secs| *secs > 0);
-        let key = new.key.as_deref().map(redact);
+        let key = new.key.as_deref();
+        let plain = key.is_none_or(|key| redact(key) == key);
+        ensure!(plain, "an idempotency key must not look like a credential: pick a plain one");
         self.write(|tx| {
-            if let Some(existing) = find_by_key(tx, key.as_deref())? {
+            if let Some(existing) = find_by_key(tx, key)? {
                 return Ok((existing, false));
             }
             let mut depends_on = new.depends_on.clone();

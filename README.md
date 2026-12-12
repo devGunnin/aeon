@@ -37,11 +37,11 @@ shell:
 
 | Command | What it does |
 | --- | --- |
-| `agora queue --repo R --title T --brief TEXT` | Queue an item. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|PR` (work on an existing branch or pull request; never the base branch), `--engine`, `--model`, `--effort`, `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `agora queue --repo R --title T --brief TEXT` | Queue an item. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--engine`, `--model`, `--effort`, `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
-| `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the base. |
+| `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `agora notify TEXT` | Message the operator now. |
-| `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
+| `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
 | `agora remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `agora directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `agora context` | Print the session start again. |
@@ -83,9 +83,10 @@ A worker's prompt is the brief plus about 130 tokens: where it is, that it may u
 tool and start helper agents (a reviewer too, if it judges that useful), and that it
 finishes by committing. There is no review contract and no parsing of what it says.
 
-When the worker is done the daemon ships: it refuses commits whose author or committer
-is not the identity in the repository's own config (`git config --local`; a global
-identity does not count), pushes the commit it checked, and opens the pull request with
+When the worker is done the daemon ships: it refuses when any commit the push would
+publish (all that `origin` lacks, also ones from before the run) has an author or
+committer other than the identity in the repository's own config (`git config --local`;
+a global identity does not count), pushes the commit it checked, and opens the pull request with
 `gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
 commit it records is `git rev-parse HEAD` of what it shipped. A worker that changed
 nothing succeeds with its report; one that committed nothing but left changes fails; files

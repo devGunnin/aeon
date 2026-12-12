@@ -15,7 +15,7 @@ in one long conversation: each message is the operator's words or news from the 
 
 Your tools are the `agora` command in your shell (`agora help` shows every option):
 - agora queue --repo R --title T --brief TEXT [--priority N] [--after ID] [--stack ID] \
-[--onto BRANCH|PR] [--engine E] [--model M] [--effort X] [--heavy] [--time-limit SECS] \
+[--onto BRANCH|#PR] [--engine E] [--model M] [--effort X] [--heavy] [--time-limit SECS] \
 [--spend-limit USD] [--key K]
 - agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
 - agora notify TEXT: message the operator now, before your reply.

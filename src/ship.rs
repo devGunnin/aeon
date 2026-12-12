@@ -40,6 +40,7 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     }
     let on_branch = shell.git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     ensure!(on_branch == branch, "the worktree is on `{on_branch}`, not on `{branch}`");
+    ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, "HEAD"]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
     check_identity(shell, repo, dir, start, &head).await?;
@@ -75,9 +76,11 @@ async fn check_identity(
          them with `git config user.name ...` and `git config user.email ...` in {})",
         repo.path
     );
-    let range = format!("{start}..{head}");
+    // A push publishes everything `origin` lacks, commits from before this run included;
+    // a local delivery adds only the run's own.
+    let local = repo.delivery == Delivery::Local;
+    let range = if local { format!("{start}..{head}") } else { head.to_string() };
     let format = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce";
-    // Commits `origin` already has are not this item's to answer for.
     let log = shell.git(dir, &["log", format, &range, "--not", "--remotes=origin"]).await?;
     for line in log.lines() {
         let fields: Vec<&str> = line.split('\u{1f}').collect();
@@ -126,15 +129,34 @@ fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// True when `asked` quotes the operator: it is one of their chat messages or standing
-/// directives, or at least a few words out of one.
-pub fn operator_said(asked: &str, operator_texts: &[String]) -> bool {
+/// The item numbers a message names, written `#4` or `item 4`.
+fn named_items(text: &str) -> Vec<i64> {
+    let number = |word: &str| -> Option<i64> {
+        let digits = word.chars().skip_while(|c| !c.is_ascii_digit());
+        digits.take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+    };
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let after_item =
+        |index: usize| index > 0 && matches!(words[index - 1].as_str(), "item" | "items");
+    let named = |(index, word): (usize, &String)| {
+        (word.contains('#') || after_item(index)).then(|| number(word)).flatten()
+    };
+    words.iter().enumerate().filter_map(named).collect()
+}
+
+/// True when `asked` quotes the operator about item `id`: one of their messages, or a few
+/// words out of one, that names no item or names this one.
+pub fn operator_said(asked: &str, id: i64, operator_texts: &[String]) -> bool {
     let quote = normalized(asked);
     if quote.is_empty() {
         return false;
     }
-    operator_texts.iter().map(|text| normalized(text)).any(|said| {
-        said == quote || (quote.chars().count() >= MIN_QUOTE_CHARS && said.contains(&quote))
+    let long_enough = quote.chars().count() >= MIN_QUOTE_CHARS;
+    operator_texts.iter().any(|text| {
+        let said = normalized(text);
+        let named = named_items(text);
+        let quoted = said == quote || (long_enough && said.contains(&quote));
+        quoted && (named.is_empty() || named.contains(&id))
     })
 }
 
@@ -143,18 +165,19 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
     let item = store.item(id)?;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
-    // Words older than the item's own request cannot be about this item, unless they
-    // stand as a directive. A directive counts only with words the operator said in chat.
-    let recent = store.operator_words_since(item.created_at)?;
+    // Words older than the item's own request, or already answered by a merge before it
+    // existed, are not about this item. A directive counts only with words said in chat.
+    let recent = store.operator_words_about(id)?;
     let standing: Vec<String> = store.directives()?.into_iter().map(|d| d.text).collect();
     let standing_ok = || -> Result<bool> {
-        Ok(operator_said(asked, &standing) && operator_said(asked, &store.operator_words_since(0)?))
+        let ever = store.operator_words()?;
+        Ok(operator_said(asked, id, &standing) && operator_said(asked, id, &ever))
     };
     ensure!(
-        operator_said(asked, &recent) || standing_ok()?,
+        operator_said(asked, id, &recent) || standing_ok()?,
         "merge refused: --asked must quote the operator asking for this merge, word for \
          word, from a chat message no older than the request item #{id} came from, or from \
-         words of theirs that stand as a directive"
+         words of theirs that stand as a directive; words that name other items do not count"
     );
     let repo = store.repo(&item.repo)?;
     let merged = match (&item.pr_url, repo.delivery) {
@@ -198,17 +221,27 @@ async fn merge_local(shell: &Shell, repo: &Repo, item: &Item) -> Result<String> 
 
 #[cfg(test)]
 mod tests {
-    use super::operator_said;
+    use super::{named_items, operator_said};
 
     #[test]
     fn a_merge_needs_the_operators_own_words() {
         let said = vec!["Looks good.  Please MERGE item 4 now".to_string(), "ok".to_string()];
-        assert!(operator_said("please merge item 4", &said));
-        assert!(operator_said("ok", &said));
-        assert!(operator_said("Looks good. Please merge item 4 now", &said));
-        assert!(!operator_said("merge", &said), "too short to be a quote");
-        assert!(!operator_said("please merge item 5", &said));
-        assert!(!operator_said("", &said));
-        assert!(!operator_said("please merge item 4", &[]));
+        assert!(operator_said("please merge item 4", 4, &said));
+        assert!(operator_said("ok", 4, &said));
+        assert!(operator_said("Looks good. Please merge item 4 now", 4, &said));
+        assert!(!operator_said("merge", 4, &said), "too short to be a quote");
+        assert!(!operator_said("please merge item 5", 4, &said));
+        assert!(!operator_said("", 4, &said));
+        assert!(!operator_said("please merge item 4", 4, &[]));
+    }
+
+    #[test]
+    fn words_that_name_an_item_speak_for_that_item_only() {
+        let said = vec!["Please merge only item #1 (Documentation).".to_string()];
+        assert!(operator_said("Please merge only item #1", 1, &said));
+        assert!(!operator_said("Please merge only item #1", 2, &said));
+        assert!(!operator_said("Please merge", 2, &said), "a shorter quote changes nothing");
+        assert_eq!(named_items("merge #3, item 4 and Items 12."), [3, 4, 12]);
+        assert!(named_items("merge it, C# is fine, 2 of them").is_empty());
     }
 }
