@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS chat (
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
   item_id INTEGER, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS item_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at INTEGER NOT NULL,
+  kind TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.

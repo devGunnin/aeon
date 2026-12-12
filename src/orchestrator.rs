@@ -5,16 +5,21 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use serde_json::json;
 
 use crate::context::{ContextParts, ORCHESTRATOR_PROMPT, session_start, turn_prompt, turn_start};
 use crate::daemon::Ctx;
 use crate::items::clip;
-use crate::model::{AgentView, ChatMessage};
+use crate::log::output_line;
+use crate::model::{AgentView, ChatMessage, StreamPart};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
+use crate::redact::redact;
 use crate::store::now;
 use crate::worker::Stop;
 
 const ACTIVITY_CHARS: usize = 200;
+const PART_CHARS: usize = 4000;
+const MAX_PARTS: usize = 50;
 /// Set for every agent Agora starts: the `agora` command reads it to know who calls.
 pub const AGENT_ENV: &str = "AGORA_AGENT";
 /// Holds the pid of the orchestrator's run, so a restarted daemon can stop a stale one.
@@ -30,11 +35,22 @@ pub struct Session {
     pub cost_usd: Option<f64>,
     pub turn_started_at: Option<i64>,
     pub activity: Option<String>,
+    pub last_output_at: Option<i64>,
+    /// What the current run wrote and did so far, at most the last `MAX_PARTS`.
+    pub parts: Vec<StreamPart>,
+    /// The parts the WebSocket clients were last sent.
+    pub sent_parts: Vec<StreamPart>,
 }
 
 impl Session {
     pub fn view(&self, engine: String, model: String, effort: Option<String>) -> AgentView {
         let busy = self.turn_started_at.is_some();
+        let phase = match self.parts.last() {
+            _ if !busy => "idle",
+            Some(part) if part.kind == "tool" => "tool",
+            _ => "thinking",
+        };
+        let quiet_since = self.last_output_at.or(self.turn_started_at);
         AgentView {
             id: "orchestrator".into(),
             kind: "orchestrator".into(),
@@ -49,18 +65,45 @@ impl Session {
             cost_usd: self.cost_usd,
             activity: self.activity.clone(),
             item_id: None,
+            repo: None,
+            phase: phase.into(),
+            quiet_secs: quiet_since.filter(|_| busy).map_or(0, |at| (now() - at).max(0)),
         }
     }
+
+    /// Forgets what an earlier run wrote.
+    fn begin_run(&mut self) {
+        self.parts.clear();
+        self.last_output_at = None;
+    }
+
+    fn end_turn(&mut self) {
+        self.begin_run();
+        self.turn_started_at = None;
+        self.activity = None;
+    }
+
+    fn record(&mut self, kind: &'static str, line: &str) {
+        let line = redact(line);
+        self.activity = Some(clip(&line, ACTIVITY_CHARS));
+        self.parts.push(StreamPart { kind, text: clip(&line, PART_CHARS) });
+        if self.parts.len() > MAX_PARTS {
+            self.parts.remove(0);
+        }
+        assert!(self.parts.len() <= MAX_PARTS, "one part is added at a time");
+        self.last_output_at = Some(now());
+    }
+}
+
+/// The WebSocket message that carries a turn's parts.
+pub fn stream_message(parts: &[StreamPart]) -> String {
+    json!({ "type": "stream", "parts": parts }).to_string()
 }
 
 /// Answers everything waiting in the orchestrator's inbox with one turn.
 pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
     let result = answer_inbox(&ctx, &cancel).await;
-    {
-        let mut session = ctx.session.lock().expect("session lock");
-        session.turn_started_at = None;
-        session.activity = None;
-    }
+    ctx.session.lock().expect("session lock").end_turn();
     if let Err(err) = result {
         eprintln!("agora: orchestrator turn failed: {err:#}");
     }
@@ -110,6 +153,7 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let (resume, tokens_before, cost_before) = {
         let mut session = ctx.session.lock().expect("session lock");
+        session.begin_run();
         if session.turns >= max_turns.max(1) {
             session.id = None;
             session.turns = 0;
@@ -126,15 +170,14 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     let done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
         acted |= matches!(event, Event::Tool { .. });
         let mut session = ctx.session.lock().expect("session lock");
+        if let Some((kind, line)) = output_line(event) {
+            session.record(kind, &line);
+        }
         match event {
             Event::Spawned { pid } => {
                 if let Err(err) = std::fs::write(ctx.home.join(PID_FILE), pid.to_string()) {
                     eprintln!("agora: could not record the orchestrator's pid: {err}");
                 }
-            }
-            Event::Text { text } => session.activity = Some(clip(text.trim(), ACTIVITY_CHARS)),
-            Event::Tool { name, summary } => {
-                session.activity = Some(clip(&format!("{name}: {summary}"), ACTIVITY_CHARS))
             }
             Event::Usage { tokens, cost_usd } => {
                 session.tokens = tokens_before + tokens.total();
@@ -182,4 +225,25 @@ fn orchestrator_path(ctx: &Ctx) -> Result<OsString> {
     let base = ctx.shell.path.clone().unwrap_or(inherited);
     let dirs = std::iter::once(ctx.agora_dir.clone()).chain(std::env::split_paths(&base));
     std::env::join_paths(dirs).context("a PATH entry contains a separator")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PARTS, PART_CHARS, Session};
+
+    #[test]
+    fn a_turn_keeps_its_latest_parts_redacted_and_clipped() {
+        let mut session = Session { turn_started_at: Some(1), ..Session::default() };
+        for number in 0..MAX_PARTS + 3 {
+            session.record("tool", &format!("Bash: command {number}"));
+        }
+        assert_eq!(session.parts.len(), MAX_PARTS);
+        assert_eq!(session.parts[0].text, "Bash: command 3");
+        session.record("text", &format!("ghp_{} {}", "a".repeat(30), "x".repeat(PART_CHARS)));
+        let last = &session.parts[MAX_PARTS - 1];
+        assert!(last.text.starts_with("[redacted] x"), "{}", last.text);
+        assert_eq!(last.text.chars().count(), PART_CHARS);
+        session.end_turn();
+        assert!(session.parts.is_empty() && session.last_output_at.is_none());
+    }
 }

@@ -35,6 +35,10 @@ enum Command {
         /// The pneuma binary [default: $AGORA_PNEUMA or `pneuma` on PATH]
         #[arg(long)]
         pneuma: Option<PathBuf>,
+        /// Serve the web app from this directory instead of the built-in copy, for working
+        /// on it
+        #[arg(long, value_name = "DIR")]
+        web: Option<PathBuf>,
     },
     /// Queue a work item for a worker agent
     Queue(QueueArgs),
@@ -194,8 +198,8 @@ fn parse_id(text: &str) -> Result<i64> {
 
 pub async fn run(cli: Cli) -> Result<()> {
     let home = home_dir(cli.home)?;
-    if let Command::Serve { port, pneuma } = cli.command {
-        return serve(home, port, pneuma).await;
+    if let Command::Serve { port, pneuma, web } = cli.command {
+        return serve(home, port, pneuma, web).await;
     }
     let store = Store::open(&home.join("agora.db"))?;
     let caller = std::env::var(AGENT_ENV).ok();
@@ -248,7 +252,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-async fn serve(home: PathBuf, port: u16, pneuma: Option<PathBuf>) -> Result<()> {
+async fn serve(
+    home: PathBuf,
+    port: u16,
+    pneuma: Option<PathBuf>,
+    web_dir: Option<PathBuf>,
+) -> Result<()> {
     let from_env = std::env::var_os("AGORA_PNEUMA").map(PathBuf::from);
     let pneuma = pneuma.or(from_env).unwrap_or_else(|| PathBuf::from("pneuma"));
     let exe = std::env::current_exe().context("could not find the agora binary")?;
@@ -260,6 +269,7 @@ async fn serve(home: PathBuf, port: u16, pneuma: Option<PathBuf>) -> Result<()> 
         tick: Duration::from_millis(500),
         path_prefix: Vec::new(),
         agora_dir,
+        web_dir,
     };
     let daemon = Daemon::start(config).await?;
     println!("agora: serving http://{} (home {})", daemon.addr, home.display());

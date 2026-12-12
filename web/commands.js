@@ -1,0 +1,95 @@
+// Slash commands. `/calm` and `/status` are answered by the daemon (docs/api.md); the
+// rest are shortcuts this app turns into API calls or navigation.
+
+import { del, post } from "./api.js";
+import { assert } from "./dom.js";
+import { addNote, putItem } from "./state.js";
+
+function go(route) {
+  return () => {
+    window.location.hash = route;
+  };
+}
+
+function itemId(text) {
+  const id = Number(text.trim().replace(/^#/, ""));
+  if (!Number.isInteger(id) || id <= 0) throw new Error("Give the item's number, like 4.");
+  return id;
+}
+
+async function cancel(rest) {
+  const id = itemId(rest);
+  const { item } = await post(`/api/items/${id}/cancel`);
+  putItem(item);
+  addNote(item.state === "cancelled" ? `Cancelled #${id}.` : `Asked the agent on #${id} to stop.`);
+}
+
+async function retry(rest) {
+  const id = itemId(rest);
+  putItem((await post(`/api/items/${id}/retry`)).item);
+  addNote(`Queued #${id} again.`);
+}
+
+async function directive(rest) {
+  if (rest.trim() === "") throw new Error("Write the directive after the command.");
+  const made = (await post("/api/directives", { text: rest.trim() })).directive;
+  addNote(`Directive ${made.id} stands: ${made.text}`);
+}
+
+async function forget(rest) {
+  const id = itemId(rest);
+  await del(`/api/memory/${id}`);
+  addNote(`Forgot memory ${id}.`);
+}
+
+function theme(rest) {
+  const choices = window.agoraTheme.choices;
+  const asked = rest.trim() || (document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  if (!choices.includes(asked)) throw new Error(`The theme is one of ${choices.join(", ")}.`);
+  window.agoraTheme.choose(asked);
+  addNote(`Theme: ${asked}.`);
+}
+
+function help() {
+  const lines = COMMANDS.map((command) =>
+    `${[command.name, command.args].filter(Boolean).join(" ")}: ${command.help}`,
+  );
+  addNote(lines.join("\n"));
+}
+
+/** Commands without `local` are sent to the daemon as chat. */
+export const COMMANDS = [
+  { name: "/calm", args: "[on|off]", help: "Report only outcomes, blockers and decisions; hold the interface still" },
+  { name: "/status", args: "", help: "Show the queue at a glance" },
+  { name: "/agents", args: "", help: "Open the agents overview", local: go("#/agents") },
+  { name: "/queue", args: "", help: "Open the queue board", local: go("#/queue") },
+  { name: "/cancel", args: "ID", help: "Stop an item", local: cancel },
+  { name: "/retry", args: "ID", help: "Queue a failed, cancelled or blocked item again", local: retry },
+  { name: "/directive", args: "TEXT", help: "Add a standing directive, in your words", local: directive },
+  { name: "/directives", args: "", help: "Open the standing directives", local: go("#/directives") },
+  { name: "/memory", args: "", help: "Open the long-term memory", local: go("#/memory") },
+  { name: "/forget", args: "ID", help: "Remove a memory", local: forget },
+  { name: "/theme", args: "[light|dark|auto]", help: "Switch the theme", local: theme },
+  { name: "/help", args: "", help: "List these commands", local: help },
+];
+
+/** Commands to offer while `text` is still a command name being typed. */
+export function suggestions(text) {
+  assert(typeof text === "string", "suggestions() reads the composer's text");
+  if (!text.startsWith("/") || /\s/.test(text)) return [];
+  return COMMANDS.filter((command) => command.name.startsWith(text.toLowerCase()));
+}
+
+/** Runs a command this app handles itself. False: the text is for the daemon. */
+export async function runLocal(text) {
+  const [name, ...rest] = text.trim().split(/\s+/);
+  const command = COMMANDS.find((each) => each.name === name.toLowerCase());
+  if (!command || !command.local) return false;
+  try {
+    await command.local(rest.join(" "));
+  } catch (err) {
+    // A refused command is an answer for the operator, shown where they asked.
+    addNote(`${name}: ${err.message}`);
+  }
+  return true;
+}

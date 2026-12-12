@@ -6,8 +6,8 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
 - A request is served only when its `Host` is this machine (`127.0.0.1`, `localhost` or
   `[::1]`) and so is its `Origin`, if it has one. Anything else gets `403`. There is no
   login: whoever can reach the loopback port is the operator.
-- Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive
-  or path and `400` for everything else, a body or query that cannot be read included.
+- Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive,
+  web file or path and `400` for everything else, a body or query that cannot be read included.
 - There is deliberately no endpoint that merges: a merge happens only when the operator
   asks the orchestrator for it in chat.
 
@@ -42,11 +42,36 @@ failed turns) or `event` (queue news written for the orchestrator, such as
 {"id": "item-4", "kind": "worker", "item_id": 4, "title": "Add login",
  "engine": "claude-code", "model": "opus", "effort": "high", "state": "running",
  "started_at": 1797112030, "elapsed_secs": 85, "tokens": 48211, "cost_usd": 0.42,
- "activity": "Bash: cargo test"}
+ "activity": "Bash: cargo test", "repo": "demo", "phase": "tool", "quiet_secs": 12}
 ```
 
 `kind` is `orchestrator` (id `orchestrator`, state `idle` or `working`, tokens summed
 since the daemon started) or `worker` (state `running` or `shipping`).
+
+- `repo`: the worker's repository; `null` for the orchestrator.
+- `phase`: for the orchestrator `idle`, or while a turn runs `thinking` (it started, or
+  last wrote a message) or `tool` (last called a tool). For a worker `starting` (no output
+  yet in this run), `thinking`, `tool` or `shipping`.
+- `quiet_secs`: seconds since the agent last wrote or called a tool in this run, counted
+  from the run's start until it does; `0` for an idle orchestrator.
+
+**Log entry**: `{"id": 301, "item_id": 4, "at": 1797112030, "kind": "tool", "text": "Bash: cargo test"}`.
+What a worker's runs said and did. `kind` is `text` (a message of the agent), `tool`
+(`Name: summary`) or `note` (the harness: `run 2 started`, and at its end
+`the agent finished`, `the agent failed: <error>`, `cancelled` or `timed out`). `text` is
+redacted and at most 8000 characters. Ids only grow, over all items.
+
+**Diff**: `{"diff": "diff --git ...", "from": "4f2a9c1...", "to": "worktree", "truncated": false}`.
+The unified diff from `from`, the item's `start_sha`. While the item's worktree exists, `to`
+is `worktree`: commits, uncommitted edits, and up to 100 new files not yet added (ignored
+files stay out). After that `to` is the item's `commit_sha`, else its `branch`. Without a
+`start_sha`, `diff` is empty and `from` and `to` are `null`; with neither commit nor branch
+left, `diff` is empty and `to` is `null`. `diff` is redacted and cut at 512 KiB after a
+whole line; `truncated` is `true` when it was cut or new files were left out.
+
+**Stream part**: `{"kind": "tool", "text": "Bash: cargo test"}`; `kind` is `text` or `tool`.
+What the orchestrator wrote and did in the turn it is in: redacted, each at most 4000
+characters, only the last 50.
 
 **Event**: `{"id": 88, "at": 1797112030, "kind": "item", "item_id": 4, "data": {...}}`.
 Ids only grow, so a client can resume from the last one it saw.
@@ -73,6 +98,8 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
 | `POST /api/items/{id}/retry` | Queues a failed, cancelled or blocked item again, continuing in its worktree and session. `{"item": ...}` |
+| `GET /api/items/{id}/log?after=ID&limit=N` | `{"log": [Log entry, ...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
+| `GET /api/items/{id}/diff` | A Diff. |
 | `GET /api/agents` | `{"agents": [...]}` |
 | `GET /api/memory?q=QUERY` | `{"memories": [{"id", "text", "created_at"}]}`, newest first; `q` is words that must all occur, or an id. |
 | `DELETE /api/memory/{id}` | `{"forgotten": id}` |
@@ -81,7 +108,12 @@ Ids only grow, so a client can resume from the last one it saw.
 | `DELETE /api/directives/{id}` | `{"cleared": id}` |
 | `GET /api/events?after=ID&limit=N` | `{"events": [...]}` after `ID`, oldest first. |
 | `GET /api/repos` | `{"repos": [{"name", "path", "base", "delivery"}]}` |
-| `GET /` | A placeholder page until the web app is installed. |
+| `GET /` | The web app's `index.html`, with a `Content-Security-Policy` that keeps it to this daemon. |
+| `GET /assets/{name}` | Another file of the web app, by its flat name. |
+
+The web app's files are built into `agora`; `agora serve --web DIR` reads them from `DIR` on
+each request instead (names of letters, digits, `.`, `_` and `-`, not starting with `.`).
+Every file is served with `Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`.
 
 ### Chat commands
 
@@ -101,8 +133,10 @@ never sees them.
 | --- | --- |
 | `{"type": "hello", "last_event_id": 88}` | First. |
 | `{"type": "agents", "agents": [...]}` | On connect and whenever the overview changed (checked every half second while agents run, `elapsed_secs` included). |
+| `{"type": "log", "entry": Log entry}` | Every new log entry of any item, live only. |
+| `{"type": "stream", "parts": [Stream part, ...]}` | Whenever the parts of the orchestrator's turn changed, and on connect (after `agents`) when there are any. Empty `parts`: no turn is writing. |
 | `{"type": "event", "event": Event}` | Every stored event after `ID` (`after=0`: all of them), then live. Without `after`, live only. |
-| `{"type": "resync", "after": 88}` | The client read too slowly and missed messages: fetch `GET /api/events?after=88`. |
+| `{"type": "resync", "after": 88}` | The client read too slowly and missed messages: fetch `GET /api/events?after=88`, and the shown items' logs after their last entry. |
 | `{"type": "error", "error": "..."}` | A message from the client could not be handled. |
 
 The client may send `{"type": "chat", "text": "..."}`, which is `POST /api/chat`; the

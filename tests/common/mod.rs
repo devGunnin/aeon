@@ -114,6 +114,10 @@ impl World {
     }
 
     pub async fn start(&self) -> Daemon {
+        self.start_with_web(None).await
+    }
+
+    pub async fn start_with_web(&self, web_dir: Option<PathBuf>) -> Daemon {
         let config = Config {
             home: self.home.clone(),
             port: 0,
@@ -121,6 +125,7 @@ impl World {
             tick: Duration::from_millis(30),
             path_prefix: vec![self.bin.clone(), fake_dir()],
             agora_dir: agora_bin().parent().unwrap().to_path_buf(),
+            web_dir,
         };
         Daemon::start(config).await.unwrap()
     }
@@ -201,6 +206,19 @@ pub async fn http_with(
     headers: &str,
     body: Option<Value>,
 ) -> (u16, Value) {
+    let (status, _, body) = exchange(addr, method, path, headers, body).await;
+    let json = serde_json::from_str(&body).unwrap_or(Value::String(body));
+    (status, json)
+}
+
+/// `http_with` as text: the status, the header block in lower case and the body.
+pub async fn exchange(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: Option<Value>,
+) -> (u16, String, String) {
     let body = body.map(|value| value.to_string()).unwrap_or_default();
     let request = format!(
         "{method} {path} HTTP/1.1\r\n{headers}Connection: close\r\n\
@@ -213,6 +231,5 @@ pub async fn http_with(
     stream.read_to_string(&mut response).await.unwrap();
     let (head, body) = response.split_once("\r\n\r\n").expect("an HTTP response");
     let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let json = serde_json::from_str(body).unwrap_or(Value::String(body.to_string()));
-    (status, json)
+    (status, head.to_ascii_lowercase(), body.to_string())
 }

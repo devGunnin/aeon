@@ -197,4 +197,29 @@ pub struct AgentView {
     pub tokens: i64,
     pub cost_usd: Option<f64>,
     pub activity: Option<String>,
+    /// The worker's repository; `None` for the orchestrator.
+    pub repo: Option<String>,
+    /// `idle`, `starting`, `thinking`, `tool` or `shipping`.
+    pub phase: String,
+    /// Seconds since the agent last wrote or used a tool in this run; 0 when idle.
+    pub quiet_secs: i64,
+}
+
+/// One row of an item's log.
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEntry {
+    pub id: i64,
+    pub item_id: i64,
+    pub at: i64,
+    /// `note` (from the harness), `text` or `tool`.
+    pub kind: String,
+    pub text: String,
+}
+
+/// One thing the orchestrator wrote or did in the turn it is in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StreamPart {
+    /// `text` or `tool`.
+    pub kind: &'static str,
+    pub text: String,
 }

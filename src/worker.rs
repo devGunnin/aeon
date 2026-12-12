@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::context::{worker_prompt, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{Live, Outcome, clip};
+use crate::log::{output_line, run_started};
 use crate::model::{Item, ItemState, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
@@ -83,29 +84,36 @@ fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
     env
 }
 
-/// Runs the agent, mirroring what it does into the item's row as it happens.
+/// Runs the agent, mirroring what it does into the item's row and log as it happens.
 async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
     let mut write_error = None;
+    ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
     let done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
+        if matches!(event, Event::Done(_) | Event::Unknown) {
+            return;
+        }
+        let line = output_line(event);
+        if let Some((_, text)) = &line {
+            live.activity = Some(clip(text, ACTIVITY_CHARS));
+        }
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
             Event::Session { id } => live.session = Some(id.clone()),
-            Event::Text { text } => live.activity = Some(clip(text.trim(), ACTIVITY_CHARS)),
-            Event::Tool { name, summary } => {
-                live.activity = Some(clip(&format!("{name}: {summary}"), ACTIVITY_CHARS))
-            }
             Event::Usage { tokens, cost_usd } => {
                 live.tokens = tokens.total();
                 live.cost_usd = *cost_usd;
                 check_spend(item, *cost_usd, cancel);
             }
-            Event::Done(_) | Event::Unknown => return,
+            _ => {}
         }
-        write_error = ctx.store.set_live(item.id, &live).err().or(write_error.take());
+        let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
+        let stored = ctx.store.set_live(item.id, &live);
+        write_error = write_error.take().or(logged.err()).or(stored.err());
     })
     .await;
-    if let Some(err) = write_error {
+    let ended = ctx.store.append_log(item.id, "note", &ending(&done));
+    if let Some(err) = write_error.or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
     live.tokens = live.tokens.max(done.tokens.total());
@@ -113,6 +121,16 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     live.session = done.session.clone().or(live.session);
     ctx.store.set_live(item.id, &live)?;
     Ok(done)
+}
+
+/// The note that closes a run in the item's log.
+fn ending(done: &Done) -> String {
+    match done.status.as_str() {
+        "ok" => "the agent finished".into(),
+        "cancelled" => "cancelled".into(),
+        "timed_out" => "timed out".into(),
+        _ => format!("the agent failed: {}", done.error.as_deref().unwrap_or("no reason given")),
+    }
 }
 
 /// Why a run that cost this much is over the item's spend limit, if it is.

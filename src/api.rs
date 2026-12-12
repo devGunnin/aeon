@@ -7,7 +7,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -16,13 +16,10 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use crate::chat;
 use crate::daemon::Ctx;
 use crate::model::ItemState;
-
-const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Agora</title>\
-<h1>Agora</h1><p>The daemon is running. The web app is not installed yet; the API is \
-under <code>/api</code> (see <code>docs/api.md</code>).</p>";
+use crate::orchestrator::stream_message;
+use crate::{chat, diff, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -43,7 +40,8 @@ impl IntoResponse for ApiError {
         let message = format!("{:#}", self.0);
         let missing = message.starts_with("no item #")
             || message.starts_with("no memory")
-            || message.starts_with("no directive");
+            || message.starts_with("no directive")
+            || message.starts_with("no web file");
         let status = if missing { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
         (status, Json(json!({ "error": message }))).into_response()
     }
@@ -64,13 +62,16 @@ pub async fn serve(listener: TcpListener, ctx: Arc<Ctx>, mut stopped: watch::Rec
 
 pub fn router(ctx: Arc<Ctx>) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(PLACEHOLDER) }))
+        .route("/", get(index))
+        .route("/assets/{name}", get(asset))
         .route("/api/status", get(status))
         .route("/api/chat", get(chat_list).post(chat_post))
         .route("/api/items", get(items))
         .route("/api/items/{id}", get(item))
         .route("/api/items/{id}/cancel", post(item_cancel))
         .route("/api/items/{id}/retry", post(item_retry))
+        .route("/api/items/{id}/log", get(item_log))
+        .route("/api/items/{id}/diff", get(item_diff))
         .route("/api/agents", get(agents))
         .route("/api/memory", get(memory))
         .route("/api/memory/{id}", delete(memory_forget))
@@ -144,6 +145,19 @@ impl Page {
     }
 }
 
+async fn index(State(ctx): Shared) -> Result<Response, ApiError> {
+    web_file(&ctx, "index.html").await
+}
+
+async fn asset(State(ctx): Shared, Path(name): Path<String>) -> Result<Response, ApiError> {
+    web_file(&ctx, &name).await
+}
+
+async fn web_file(ctx: &Ctx, name: &str) -> Result<Response, ApiError> {
+    let found = web::file(ctx.web_dir.as_deref(), name).await?;
+    Ok(found.ok_or_else(|| anyhow::anyhow!("no web file `{name}`"))?)
+}
+
 async fn status(State(ctx): Shared) -> Reply {
     let items = ctx.store.items(true)?;
     let mut counts = serde_json::Map::new();
@@ -194,6 +208,15 @@ async fn item_cancel(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
 
 async fn item_retry(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     Ok(Json(json!({ "item": ctx.store.retry_item(id, false)? })))
+}
+
+async fn item_log(State(ctx): Shared, Path(id): Path<i64>, Query(page): Query<Page>) -> Reply {
+    ctx.store.item(id)?;
+    Ok(Json(json!({ "log": ctx.store.item_log(id, page.after, page.limit())? })))
+}
+
+async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(serde_json::to_value(diff::item_diff(&ctx, id).await?)?))
 }
 
 async fn agents(State(ctx): Shared) -> Reply {
@@ -265,15 +288,27 @@ async fn replay(socket: &mut WebSocket, ctx: &Ctx, after: i64) -> anyhow::Result
     }
 }
 
-/// One client: a hello, the agents, the stored events after `after` when it is given
-/// (0 = all), then every event as it happens. The client may send a `chat` message.
-async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
-    let mut live = ctx.live.subscribe();
-    let last_event_id = ctx.store.last_event_id()?;
+/// What every client gets first: a hello, the agents and the parts of a running turn.
+async fn greet(socket: &mut WebSocket, ctx: &Ctx, last_event_id: i64) -> anyhow::Result<()> {
+    assert!(last_event_id >= 0, "event ids start at 1");
     let hello = json!({ "type": "hello", "last_event_id": last_event_id });
     socket.send(Message::Text(hello.to_string().into())).await?;
     let agents = json!({ "type": "agents", "agents": ctx.agents()? });
     socket.send(Message::Text(agents.to_string().into())).await?;
+    // The parts last broadcast, not newer ones: every later change then reaches this client.
+    let parts = ctx.session.lock().expect("session lock").sent_parts.clone();
+    if !parts.is_empty() {
+        socket.send(Message::Text(stream_message(&parts).into())).await?;
+    }
+    Ok(())
+}
+
+/// One client: the greeting, the stored events after `after` when it is given
+/// (0 = all), then every event as it happens. The client may send a `chat` message.
+async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
+    let mut live = ctx.live.subscribe();
+    let last_event_id = ctx.store.last_event_id()?;
+    greet(&mut socket, &ctx, last_event_id).await?;
     let mut sent = match after {
         Some(after) => replay(&mut socket, &ctx, after.max(0)).await?,
         None => last_event_id,

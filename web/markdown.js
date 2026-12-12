@@ -1,0 +1,134 @@
+// A small Markdown renderer for what agents write. It builds DOM nodes and never parses
+// HTML, so nothing an agent says can become markup. `#4` links to item 4.
+
+import { assert, h } from "./dom.js";
+
+const INLINE = new RegExp(
+  [
+    "(`[^`\\n]+`)",
+    "(\\*\\*[^*\\n]+\\*\\*)",
+    "(\\*[^*\\s][^*\\n]*\\*)",
+    "(\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]+\\))",
+    "(https?:\\/\\/[^\\s<>()]*[^\\s<>().,;:!?'\"])",
+    "((?<![\\w&])#\\d+\\b)",
+  ].join("|"),
+  "g",
+);
+
+const FENCE = /^\s*```/;
+const HEADING = /^(#{1,4})\s+(.*)$/;
+const BULLET = /^\s*[-*+]\s+(.*)$/;
+const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
+const QUOTE = /^\s*>\s?(.*)$/;
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+function external(href, label) {
+  return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
+}
+
+function inlineToken(token) {
+  if (token.startsWith("`")) return h("code", {}, token.slice(1, -1));
+  if (token.startsWith("**")) return h("strong", {}, inline(token.slice(2, -2)));
+  if (token.startsWith("*")) return h("em", {}, inline(token.slice(1, -1)));
+  if (token.startsWith("[")) {
+    const split = token.lastIndexOf("](");
+    return external(token.slice(split + 2, -1), token.slice(1, split));
+  }
+  if (token.startsWith("#")) return h("a.item-ref", { href: `#/item/${token.slice(1)}` }, token);
+  return external(token, token);
+}
+
+/** One line of text with code, emphasis, links and item references. */
+export function inline(text) {
+  assert(typeof text === "string", "inline() renders a string");
+  const fragment = document.createDocumentFragment();
+  let from = 0;
+  for (const match of text.matchAll(INLINE)) {
+    fragment.append(text.slice(from, match.index), inlineToken(match[0]));
+    from = match.index + match[0].length;
+  }
+  fragment.append(text.slice(from));
+  return fragment;
+}
+
+function takeWhile(lines, start, test) {
+  let end = start;
+  while (end < lines.length && test(lines[end])) end += 1;
+  return end;
+}
+
+function codeBlock(lines, start) {
+  const close = takeWhile(lines, start + 1, (line) => !FENCE.test(line));
+  const block = h("pre", {}, h("code", {}, lines.slice(start + 1, close).join("\n")));
+  return [block, Math.min(close + 1, lines.length)];
+}
+
+function list(lines, start, pattern, tag) {
+  const items = [];
+  let index = start;
+  while (index < lines.length && lines[index].trim() !== "") {
+    const item = lines[index].match(pattern);
+    // A line that starts no new item continues the one before it.
+    if (item) items.push(item[1]);
+    else if (/^\s+\S/.test(lines[index])) items[items.length - 1] += ` ${lines[index].trim()}`;
+    else break;
+    index += 1;
+  }
+  return [h(tag, {}, items.map((text) => h("li", {}, inline(text)))), index];
+}
+
+function cells(line) {
+  return line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+}
+
+function table(lines, start) {
+  const end = takeWhile(lines, start + 2, (line) => TABLE_ROW.test(line));
+  const row = (line, tag) => h("tr", {}, cells(line).map((cell) => h(tag, {}, inline(cell))));
+  const body = lines.slice(start + 2, end).map((line) => row(line, "td"));
+  const built = h("table", {}, h("thead", {}, row(lines[start], "th")), h("tbody", {}, body));
+  return [h("div.table-scroll", {}, built), end];
+}
+
+function isBlockStart(line) {
+  const patterns = [FENCE, HEADING, BULLET, NUMBERED, QUOTE, RULE, TABLE_ROW];
+  return line.trim() === "" || patterns.some((pattern) => pattern.test(line));
+}
+
+function block(lines, index) {
+  const line = lines[index];
+  if (FENCE.test(line)) return codeBlock(lines, index);
+  const heading = line.match(HEADING);
+  if (heading) return [h(`h${heading[1].length + 1}`, {}, inline(heading[2])), index + 1];
+  if (RULE.test(line)) return [h("hr"), index + 1];
+  if (BULLET.test(line)) return list(lines, index, BULLET, "ul");
+  if (NUMBERED.test(line)) return list(lines, index, NUMBERED, "ol");
+  if (TABLE_ROW.test(line) && TABLE_DIVIDER.test(lines[index + 1] ?? "")) return table(lines, index);
+  if (QUOTE.test(line)) {
+    const end = takeWhile(lines, index, (each) => QUOTE.test(each));
+    const quoted = lines.slice(index, end).map((each) => each.match(QUOTE)[1]);
+    return [h("blockquote", {}, markdown(quoted.join("\n"))), end];
+  }
+  const end = takeWhile(lines, index + 1, (each) => !isBlockStart(each));
+  return [h("p", {}, inline(lines.slice(index, end).join("\n"))), end];
+}
+
+/** Renders Markdown text as a fragment of block elements. */
+export function markdown(text) {
+  assert(typeof text === "string", "markdown() renders a string");
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const fragment = document.createDocumentFragment();
+  let index = 0;
+  while (index < lines.length) {
+    if (lines[index].trim() === "") {
+      index += 1;
+      continue;
+    }
+    const [element, next] = block(lines, index);
+    assert(next > index, "every block consumes at least one line");
+    fragment.append(element);
+    index = next;
+  }
+  return fragment;
+}
