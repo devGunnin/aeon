@@ -558,6 +558,57 @@ async fn the_cap_makes_an_item_wait_with_a_reason_and_a_fresh_retry_starts_over(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_retry_refuses_to_open_a_worktree_on_the_base_branch() {
+    let world = World::new("fresh-on-base", Delivery::Local);
+    git(&world.repo, &["remote", "remove", "origin"]);
+    let item = world.queue("Work", "FAIL: deliberate failure", |_| {});
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    assert_eq!(failed.error.as_deref(), Some("deliberate failure"));
+    assert!(failed.session.is_some());
+    let branch = failed.branch.unwrap();
+    let tip = git(&world.repo, &["rev-parse", &branch]);
+    let store = world.store();
+    let mut repo = store.repo("demo").unwrap();
+    repo.base = branch.clone();
+    store.add_repo(&repo).unwrap();
+
+    let (ok, text) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{text}");
+    let refused = world.wait_item(item.id, ItemState::Failed).await;
+    daemon.stop().await.unwrap();
+    let error = refused.error.unwrap();
+    assert!(error.contains("would land without a merge"), "{error}");
+    assert!(refused.session.is_none() && refused.worktree.is_none());
+    assert_eq!(git(&world.repo, &["rev-parse", &branch]), tip);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_retry_resets_its_branch_when_the_worktree_is_gone() {
+    let world = World::new("fresh-without-worktree", Delivery::Local);
+    let item = world.queue("Redo", "FAIL: deliberate failure", |_| {});
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    assert_eq!(failed.error.as_deref(), Some("deliberate failure"));
+    let branch = failed.branch.unwrap();
+    let dir = failed.worktree.unwrap();
+    git(Path::new(&dir), &["commit", "-q", "--allow-empty", "-m", "keep on the old branch"]);
+    git(&world.repo, &["worktree", "remove", &dir]);
+    assert!(!Path::new(&dir).exists());
+    let base = git(&world.repo, &["rev-parse", "origin/main"]);
+    assert_ne!(git(&world.repo, &["rev-parse", &branch]), base);
+
+    let (ok, text) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{text}");
+    let retried = world.wait_item(item.id, ItemState::Failed).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(retried.error.as_deref(), Some("deliberate failure"));
+    assert_eq!(retried.branch.as_deref(), Some(branch.as_str()));
+    assert_eq!(retried.start_sha.as_deref(), Some(base.as_str()));
+    assert_eq!(git(&world.repo, &["rev-parse", &branch]), base);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_killed_daemon_leaves_agents_that_the_next_daemon_stops_and_resumes() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
