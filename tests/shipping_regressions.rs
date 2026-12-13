@@ -157,6 +157,73 @@ async fn agora_commits_untracked_work_once_and_honors_git_ignore() {
 }
 
 #[tokio::test]
+async fn agora_commits_the_staged_version_and_preserves_other_edits() {
+    let world = World::new("shipping-staged-version", Delivery::Local);
+    let item = work(&world, "main");
+    let staged = world.repo.join("staged.txt");
+    fs::write(&staged, "staged version").unwrap();
+    git(&world.repo, &["add", "staged.txt"]);
+    fs::remove_file(staged).unwrap();
+    fs::write(world.repo.join("untracked.txt"), "leave me").unwrap();
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(git(&world.repo, &["show", "HEAD:staged.txt"]), "staged version");
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "D staged.txt\n?? untracked.txt");
+    assert_eq!(shipped.uncommitted, 2);
+}
+
+#[tokio::test]
+async fn agora_refuses_an_unrelated_clone_at_the_saved_worktree_path() {
+    let world = World::new("shipping-replaced-worktree", Delivery::Push);
+    let mut item = work(&world, "main");
+    git(&world.root, &["clone", "-q", "remote.git", "replacement"]);
+    let replacement = world.root.join("replacement");
+    for key in ["user.name", "user.email"] {
+        git(&replacement, &["config", key, &git(&world.repo, &["config", key])]);
+    }
+    git(&replacement, &["checkout", "-qb", BRANCH]);
+    fs::write(replacement.join("work.txt"), "keep me").unwrap();
+    item.worktree = Some(replacement.to_str().unwrap().into());
+
+    let error = deliver(&world, &item).await.unwrap_err();
+    assert!(
+        error.to_string().contains("does not belong to the registered repository"),
+        "{error:#}"
+    );
+    let head = git(&replacement, &["rev-parse", "HEAD"]);
+    assert_eq!(item.start_sha.as_deref(), Some(head.as_str()));
+    assert_eq!(git(&replacement, &["status", "--porcelain"]), "?? work.txt");
+    assert!(git(&world.remote, &["branch", "--list", BRANCH]).is_empty());
+}
+
+#[tokio::test]
+async fn switching_to_the_base_cannot_redirect_agoras_commit() {
+    let world = World::new("shipping-switched-branch", Delivery::Local);
+    let item = work(&world, "main");
+    let wrapper = world.bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+export PATH=${PATH#*:}
+if [ "$1" = update-ref ]; then
+    git checkout -q main
+fi
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(world.repo.join("work.txt"), "keep me").unwrap();
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(git(&world.repo, &["branch", "--show-current"]), "main");
+    assert_eq!(item.start_sha.unwrap(), git(&world.repo, &["rev-parse", "main"]));
+    assert_eq!(shipped.commit.unwrap(), git(&world.repo, &["rev-parse", BRANCH]));
+    assert_eq!(git(&world.repo, &["show", &format!("{BRANCH}:work.txt")]), "keep me");
+}
+
+#[tokio::test]
 async fn a_failed_commit_hook_preserves_the_work_and_prevents_push() {
     let world = World::new("shipping-commit-hook", Delivery::Push);
     let item = work(&world, "main");

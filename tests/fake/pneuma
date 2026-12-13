@@ -23,7 +23,15 @@ while [ $# -gt 0 ]; do
     --time-limit=*) limit=${1#--time-limit=}; shift ;;
     --extra-system=*) system=yes; shift ;;
     --effort=*) shift ;;
-    -) prompt=$(cat; printf .); prompt=${prompt%.}; shift ;;
+    -)
+      if [ "$AGORA_AGENT" = worker ]; then
+        # Preserve the brief's trailing newlines for the launch test.
+        prompt=$(cat; printf .)
+        prompt=${prompt%.}
+      else
+        prompt=$(cat)
+      fi
+      shift ;;
     *) prompt=$1; shift ;;
   esac
 done

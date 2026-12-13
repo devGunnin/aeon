@@ -2,7 +2,7 @@
 //! the pull request. Merging happens only on the operator's word.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -11,6 +11,8 @@ use crate::items::{clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::shell::Shell;
 use crate::store::Store;
+
+mod commit;
 
 const PR_BODY_CHARS: usize = 6000;
 const MIN_QUOTE_CHARS: usize = 8;
@@ -138,6 +140,8 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let dir = Path::new(dir);
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.start_sha.as_deref().context("the item has no start commit")?;
+    let checkout = Path::new(&repo.path);
+    check_worktree(shell, dir, checkout).await?;
     let mut head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
     let mut uncommitted = uncommitted_files(shell, dir).await?;
     if head == start && uncommitted == 0 {
@@ -145,13 +149,10 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     }
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
     check_branch(shell, dir, branch).await?;
-    let checkout = Path::new(&repo.path);
     let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
     let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
     if head == start {
-        commit_worktree(shell, dir, item, start, branch, [&author, &committer]).await?;
-        head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-        ensure!(head != start, "the worktree commit did not advance HEAD");
+        head = commit::worktree(shell, dir, checkout, item, [&author, &committer]).await?;
         uncommitted = uncommitted_files(shell, dir).await?;
     }
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
@@ -189,55 +190,27 @@ async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
     Ok(status.lines().count())
 }
 
+async fn check_worktree(shell: &Shell, dir: &Path, checkout: &Path) -> Result<PathBuf> {
+    let root = shell.git(dir, &["rev-parse", "--show-toplevel"]).await?;
+    ensure!(Path::new(&root) == dir.canonicalize()?, "the saved path is not the Git worktree root");
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let common = shell.git(dir, &args).await?;
+    let registered = shell.git(checkout, &args).await?;
+    let common = Path::new(&common).canonicalize()?;
+    ensure!(
+        common == Path::new(&registered).canonicalize()?,
+        "the saved worktree does not belong to the registered repository"
+    );
+    Ok(common)
+}
+
 async fn check_branch(shell: &Shell, dir: &Path, branch: &str) -> Result<()> {
-    let reference = shell.git(dir, &["symbolic-ref", "HEAD"]).await?;
+    let reference = shell.git(dir, &["symbolic-ref", "--no-recurse", "HEAD"]).await?;
     ensure!(
         reference == format!("refs/heads/{branch}"),
         "expected branch `{branch}`, found `{reference}`"
     );
     Ok(())
-}
-
-/// Capture a successful worker's edits before the normal delivery checks.
-async fn commit_worktree(
-    shell: &Shell,
-    dir: &Path,
-    item: &Item,
-    start: &str,
-    branch: &str,
-    [author, committer]: [&str; 2],
-) -> Result<()> {
-    ensure!(
-        git_identity(shell, dir, "GIT_AUTHOR_IDENT").await? == author
-            && git_identity(shell, dir, "GIT_COMMITTER_IDENT").await? == committer,
-        "identity refusal: the worktree and registered checkout have different Git identities"
-    );
-    let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
-    for operation in [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-    ] {
-        ensure!(
-            !Path::new(&git_dir).join(operation).try_exists()?,
-            "cannot commit the worker's changes with a Git operation in progress ({operation})"
-        );
-    }
-    let conflicts = shell.git(dir, &["ls-files", "--unmerged"]).await?;
-    ensure!(conflicts.is_empty(), "cannot commit the worker's changes with unresolved conflicts");
-    shell.git(dir, &["add", "--all"]).await.context("could not stage the worker's changes")?;
-    check_branch(shell, dir, branch).await?;
-    let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-    ensure!(head == start, "the branch advanced before Agora could commit the worker's changes");
-    let message = format!("chore: {}", item.title);
-    shell
-        .git(dir, &["-c", "user.useConfigOnly=true", "commit", "-m", &message])
-        .await
-        .context("could not commit the worker's changes")?;
-    check_branch(shell, dir, branch).await
 }
 
 async fn check_selected_pr_for_push(

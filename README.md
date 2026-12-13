@@ -132,10 +132,12 @@ decides for each waiting item whether it starts, and otherwise records why not:
 A worker starts with its item brief as the user message in Pneuma. Agora uses the
 worker's final reply as the item report and the description of a new pull request.
 
-When a worker finishes successfully with changes and no new commit, Agora stages and
-commits the worktree using Git's configured identity, hooks and ignore rules. A worker
-can also make its own commits. Files left beside those commits stay in the kept
-worktree, and the result says so. A worker that changed nothing succeeds with its report.
+When a worker finishes successfully with changes and no new commit, Agora uses Git's
+configured identity, hooks and ignore rules to commit the worktree. If the worker
+staged changes, Agora commits the staged version and keeps the unstaged edits in the
+worktree. A worker can also make its own commits and leave other changes in the
+worktree. The item result reports how many files it kept and where. A worker that
+changed nothing succeeds with its report.
 
 When the daemon ships, it refuses when any commit the push would
 publish (all that `origin` lacks, also ones from before the run) has an author or
