@@ -31,7 +31,7 @@ pub struct Diff {
 pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     let item = ctx.store.item(id)?;
     let Some(from) = item.start_sha.clone() else { return Ok(Diff::default()) };
-    if let Some(path) = shown_worktree(ctx, &item)
+    if let Some(path) = shown_worktree(ctx, &item)?
         && let Some(root) = open_worktree(&path)?
     {
         let patch = worktree_patch(&ctx.shell, root, &from).await?;
@@ -46,14 +46,17 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     Ok(finished(patch, from, to))
 }
 
-/// Where the item's worktree is, if it may be read. An older fresh retry forgot the path
-/// and could leave the worktree behind, changes and all; a run preparing one owns it.
-fn shown_worktree(ctx: &Ctx, item: &Item) -> Option<PathBuf> {
+/// Where the item's worktree is, if it may be read: a run still preparing one owns it. An
+/// older fresh retry forgot the path and could leave the worktree behind, changes and all.
+fn shown_worktree(ctx: &Ctx, item: &Item) -> Result<Option<PathBuf>> {
     assert!(item.start_sha.is_some(), "a worktree is diffed from the item's start commit");
-    if let Some(path) = &item.worktree {
-        return Some(PathBuf::from(path));
-    }
-    (item.state != ItemState::Running).then(|| worktree_dir(&ctx.home, &item.repo, item.id))
+    let running = item.state == ItemState::Running;
+    let Some(path) = &item.worktree else {
+        return Ok((!running).then(|| worktree_dir(&ctx.home, &item.repo, item.id)));
+    };
+    // A fresh `--onto` retry keeps its path while the run checks the worktree or makes it again.
+    let preparing = running && ctx.store.fresh_onto_retry(item.id)?;
+    Ok((!preparing).then(|| PathBuf::from(path)))
 }
 
 /// The shipped commit, else the item's branch: its name to show and the revision to diff.

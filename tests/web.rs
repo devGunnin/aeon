@@ -183,6 +183,71 @@ fn forget_worktree(world: &World, id: i64) {
 }
 
 #[tokio::test]
+async fn a_worktree_being_made_again_is_not_shown_as_the_items_changes() {
+    let world = World::new("web-fresh-remake", Delivery::Local);
+    git(&world.repo, &["branch", "feature"]);
+    let item = world.queue("Fail cleanly", "FAIL: deliberate failure", |new| {
+        new.onto = Some("feature".into());
+    });
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    let dir = failed.worktree.clone().unwrap();
+    git(&world.repo, &["worktree", "remove", &dir]);
+    let (paused, resume) = (world.root.join("paused"), world.root.join("resume"));
+    pause_worktree_add(&world, &dir, &paused, &resume);
+
+    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{message}");
+    wait_for("the checkout to pause", || paused.exists().then_some(())).await;
+    let during = item_diff(daemon.addr).await;
+    std::fs::write(&resume, "").unwrap();
+    let store = world.store();
+    let retried = wait_for("the retry to settle", || {
+        Some(store.item(item.id).unwrap()).filter(|item| item.attempt == 2 && !item.state.is_open())
+    })
+    .await;
+    let after = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(during["to"], "feature", "a checkout still being made is not read: {during}");
+    assert_eq!(during["diff"], "", "{during}");
+    assert_eq!(retried.error.as_deref(), Some("deliberate failure"), "{retried:?}");
+    assert_eq!(after["to"], "worktree", "{after}");
+    assert_eq!(after["diff"], "", "{after}");
+}
+
+/// A `git worktree add` that halts with `dir` half made, a tracked file still missing,
+/// until `resume` exists or five seconds passed.
+fn pause_worktree_add(world: &World, dir: &str, paused: &Path, resume: &Path) {
+    assert!(!Path::new(dir).exists(), "the worktree at {dir} is to be made again");
+    assert!(!paused.exists() && !resume.exists(), "the pause was not used yet");
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+PATH=${{PATH#*:}}
+case "$*" in
+    *'worktree add '*)
+        git "$@"
+        rm '{dir}/README.md'
+        touch '{paused}'
+        tries=0
+        until [ -e '{resume}' ] || [ "$tries" -ge 100 ]; do
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        exec git -C '{dir}' checkout -q -- README.md ;;
+esac
+exec git "$@"
+"#,
+        paused = paused.display(),
+        resume = resume.display(),
+    );
+    let path = world.bin.join("git");
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
 async fn an_item_directory_must_not_be_opened_through_a_link() {
     let world = World::new("web-worktree-link", Delivery::Local);
     let dir = item_worktree(&world);
