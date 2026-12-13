@@ -7,7 +7,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use serde_json::json;
 
-use crate::context::{ContextParts, ORCHESTRATOR_PROMPT, session_start, turn_prompt, turn_start};
+use crate::context::{
+    ContextParts, profile_for_prompt, session_start, system_prompt, turn_prompt,
+    turn_repo_profiles, turn_start,
+};
 use crate::daemon::Ctx;
 use crate::items::clip;
 use crate::log::output_line;
@@ -31,6 +34,7 @@ pub const PID_FILE: &str = "orchestrator.pid";
 pub struct Session {
     pub id: Option<String>,
     pub turns: u32,
+    global_profile: String,
     pub tokens: i64,
     pub cost_usd: Option<f64>,
     pub turn_started_at: Option<i64>,
@@ -152,17 +156,21 @@ struct Turn {
 
 async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
+    let engine = ctx.store.setting("orchestrator_engine")?;
+    let global_profile = profile_for_prompt(&ctx.store, None);
     let (resume, tokens_before, cost_before) = {
         let mut session = ctx.session.lock().expect("session lock");
         session.begin_run();
-        if session.turns >= max_turns.max(1) {
+        let must_refresh = engine == "codex" && session.global_profile != global_profile;
+        if session.turns >= max_turns.max(1) || must_refresh {
             session.id = None;
             session.turns = 0;
         }
+        session.global_profile.clone_from(&global_profile);
         (session.id.clone(), session.tokens, session.cost_usd)
     };
     let resumed = resume.is_some();
-    let spec = turn_spec(ctx, inbox, resume)?;
+    let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
     let total_cost = |run: Option<f64>| match (cost_before, run) {
         (Some(before), Some(run)) => Some(before + run),
         (before, run) => run.or(before),
@@ -195,10 +203,16 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
 }
 
 /// What Pneuma is asked to run for this turn; every turn starts from the saved state.
-fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result<RunSpec> {
+fn turn_spec(
+    ctx: &Ctx,
+    inbox: &[ChatMessage],
+    resume: Option<String>,
+    engine: String,
+    global_profile: &str,
+) -> Result<RunSpec> {
     let parts = ContextParts::load(&ctx.store)?;
-    let saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
-    let engine = ctx.store.setting("orchestrator_engine")?;
+    let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
+    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     // Codex has no system prompt: Pneuma puts this text in front of a session's first prompt.
@@ -210,7 +224,7 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
         effort: ctx.store.setting("orchestrator_effort")?,
         cwd,
         resume,
-        extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),
+        extra_system: needs_system.then(|| system_prompt(global_profile)),
         prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
         env: ctx.agent_env("orchestrator".into(), url)?,
         ..RunSpec::default()

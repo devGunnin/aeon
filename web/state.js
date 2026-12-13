@@ -25,7 +25,7 @@ export const state = {
   stream: [],
 };
 
-const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log"];
+const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile"];
 const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));
 
 export function subscribe(topic, listener) {
@@ -77,8 +77,9 @@ function applyEvent(event) {
   if (event.kind === "chat") addMessages([data], { fresh: true });
   else if (event.kind === "item") putItem(data.item);
   else if (event.kind === "setting" && data.key === "calm") setCalm(data.value === "on");
+  else if (event.kind === "repo" || (event.kind === "setting" && data.key === "profile_updates")) emit("profile");
   else if (event.kind === "merge") refreshItem(event.item_id);
-  else if (event.kind === "memory" || event.kind === "directive") emit(event.kind, data);
+  else if (event.kind === "memory" || event.kind === "directive" || event.kind === "profile") emit(event.kind, data);
 }
 
 async function refreshItem(id) {

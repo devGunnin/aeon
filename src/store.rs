@@ -1,7 +1,7 @@
 //! The one SQLite file: settings, repos, chat and the event log. Items and memory have
 //! their own modules. The daemon and the `agora` CLI both open it; WAL lets them share.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS bus_cursor (id INTEGER PRIMARY KEY, position INTEGER 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (
   name TEXT PRIMARY KEY, path TEXT NOT NULL, base TEXT NOT NULL, delivery TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS profile_suggestions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT, base TEXT NOT NULL, text TEXT NOT NULL,
+  announcement INTEGER);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE,
   repo TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
@@ -55,7 +58,7 @@ CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.
-pub const SETTINGS: [(&str, &str, &str); 10] = [
+pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("max_agents", "2", "worker agents that may run at once"),
     ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
     ("orchestrator_engine", "claude-code", "claude-code or codex"),
@@ -65,6 +68,7 @@ pub const SETTINGS: [(&str, &str, &str); 10] = [
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
+    ("profile_updates", "ask", "ask for approval or apply profile suggestions automatically"),
     (origin::SETTING, "", "comma-separated reverse proxy origins, read at startup"),
 ];
 
@@ -75,6 +79,7 @@ pub fn now() -> i64 {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    pub(crate) profile_dir: PathBuf,
     pub(crate) redactor: Redactor,
 }
 
@@ -86,7 +91,8 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA).context("could not create the schema")?;
-        Ok(Store { conn: Mutex::new(conn), redactor: Redactor::default() })
+        let profile_dir = path.parent().unwrap_or(Path::new("")).join("profile");
+        Ok(Store { conn: Mutex::new(conn), profile_dir, redactor: Redactor::default() })
     }
 
     pub(crate) fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -105,15 +111,7 @@ impl Store {
     }
 
     pub fn setting(&self, key: &str) -> Result<String> {
-        let default = SETTINGS.iter().find(|(name, _, _)| *name == key);
-        let Some((_, default, _)) = default else { bail!("unknown setting `{key}`") };
-        let stored: Option<String> = self.read(|conn| {
-            let sql = "SELECT value FROM settings WHERE key = ?1";
-            Ok(conn.query_row(sql, [key], |row| row.get(0)).optional()?)
-        })?;
-        // Older homes used an empty effort to request the engine default.
-        let stored = stored.filter(|v| key != "orchestrator_effort" || !v.trim().is_empty());
-        Ok(stored.unwrap_or_else(|| default.to_string()))
+        self.read(|conn| setting(conn, key))
     }
 
     pub fn setting_number(&self, key: &str) -> Result<f64> {
@@ -127,6 +125,7 @@ impl Store {
             AllowedOrigin::parse_list(value).context("invalid allow_origin setting")?;
         }
         let range = match key {
+            "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
             "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
                 Some("nonempty")
             }
@@ -225,12 +224,32 @@ impl Store {
         text: &str,
         delivered: bool,
     ) -> Result<ChatMessage> {
+        self.insert_chat_record(tx, role, text, delivered, false)
+    }
+
+    pub(crate) fn insert_profile_reply(&self, tx: &Transaction, text: &str) -> Result<ChatMessage> {
+        self.insert_chat_record(tx, "operator", text, true, true)
+    }
+
+    fn insert_chat_record(
+        &self,
+        tx: &Transaction,
+        role: &str,
+        text: &str,
+        delivered: bool,
+        profile_reply: bool,
+    ) -> Result<ChatMessage> {
+        assert!(!profile_reply || (delivered && role == "operator"));
         let text = self.redactor.redact(text);
         let at = now();
         let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
         tx.execute(sql, params![role, text, at, delivered])?;
         let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
-        append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
+        let mut data = serde_json::to_value(&message)?;
+        if profile_reply {
+            data["command"] = json!(true);
+        }
+        append_event(tx, "chat", None, data)?;
         Ok(message)
     }
 
@@ -292,6 +311,7 @@ impl Store {
                                      WHERE kind = 'item' AND item_id = ?1),
                      said AS (SELECT id, json_extract(data, '$.text') AS text FROM events
                               WHERE kind = 'chat' AND json_extract(data, '$.role') = 'operator'
+                                AND json_extract(data, '$.command') IS NOT TRUE
                                 AND json_extract(data, '$.text') NOT LIKE '/%'),
                      origin(id) AS (SELECT COALESCE(MAX(said.id), 0) FROM said, born
                                     WHERE said.id < born.id),
@@ -311,7 +331,9 @@ impl Store {
     /// Everything the operator ever said in chat, commands aside.
     pub fn operator_words(&self) -> Result<Vec<String>> {
         self.read(|conn| {
-            let sql = "SELECT text FROM chat WHERE role = 'operator' AND text NOT LIKE '/%'
+            let sql = "SELECT json_extract(data, '$.text') AS text FROM events
+                       WHERE kind = 'chat' AND json_extract(data, '$.role') = 'operator'
+                         AND json_extract(data, '$.command') IS NOT TRUE AND text NOT LIKE '/%'
                        ORDER BY id";
             let mut query = conn.prepare(sql)?;
             let rows = query.query_map([], |row| row.get(0))?;
@@ -348,6 +370,16 @@ impl Store {
     pub fn log_event(&self, kind: &str, item_id: Option<i64>, data: Value) -> Result<()> {
         self.write(|tx| append_event(tx, kind, item_id, data))
     }
+}
+
+pub(crate) fn setting(conn: &Connection, key: &str) -> Result<String> {
+    let default = SETTINGS.iter().find(|(name, _, _)| *name == key);
+    let Some((_, default, _)) = default else { bail!("unknown setting `{key}`") };
+    let sql = "SELECT value FROM settings WHERE key = ?1";
+    let stored: Option<String> = conn.query_row(sql, [key], |row| row.get(0)).optional()?;
+    // Older homes used an empty effort to request the engine default.
+    let stored = stored.filter(|v| key != "orchestrator_effort" || !v.trim().is_empty());
+    Ok(stored.unwrap_or_else(|| default.to_string()))
 }
 
 pub(crate) fn append_event(

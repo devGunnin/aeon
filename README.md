@@ -39,7 +39,7 @@ access to run jobs on this machine. Keep it private.
 
 ## The orchestrator and its tools
 
-The orchestrator is one agent in one conversation. Its whole prompt is about 410 tokens
+The orchestrator is one agent in one conversation. Its base system prompt is under 600 tokens
 (`ORCHESTRATOR_PROMPT` in `src/context.rs`); its tools are the `agora` command in its own
 shell:
 
@@ -52,10 +52,34 @@ shell:
 | `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
 | `agora remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `agora directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
+| `agora profile show\|set\|suggest [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin. |
 | `agora context` | Print the session start again. |
 
 The operator has the same command, plus `agora chat TEXT`, `agora repo add|remove` and
 `agora config [KEY [VALUE]]` (agent cap, load limit, models, default time limit, ...).
+
+## Operator profile
+
+Keep durable preferences in **Profile** in the web app, or edit the Markdown files under
+`$AGORA_HOME/profile/` by hand. `global.md` lives at a fixed position in the orchestrator's
+system prompt. `repos/<name>.md` comes into the current turn when the operator names that
+repo or references one of its items, or when the queue reports news for it. Other repos
+appear as names in a one-line index. The orchestrator reads the repo's rules before
+queueing and writes the applicable instructions into the worker's brief. The queue
+confirmation repeats the repo rules for the orchestrator. Agora asks the orchestrator to
+condense profiles above roughly 1500 tokens globally or 1000 per repo. Use directives for
+instructions you expect to clear soon.
+
+When the orchestrator learns a durable preference, `agora profile suggest [--repo R] TEXT`
+posts a diff in chat and in Profile. Approve or reject it in Profile, or reply `yes`
+to a just-posted, sole pending suggestion.
+`agora config profile_updates auto` applies future suggestions immediately and posts a
+short confirmation. The default is `ask`. The operator can save edits directly in Profile
+or with `agora profile set`. Profiles, approval mode and pending suggestions survive restarts.
+
+Write repo rules in plain language, such as “Never merge this repo” or “Run `make test`
+before pushing.” The orchestrator follows these rules when deciding what work to do and
+what to ask of a worker.
 
 ## Memory: why it never forgets
 
@@ -173,6 +197,7 @@ only the API below.
 - **Queue** is the board (waiting with the reason, running, done, failed). An item's page
   has its live log, its diff, its pull request, cost and time, and Cancel and Retry.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
+- **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
   blockers and decisions, and makes the page hold still: no motion, one line per agent.
   A system set to reduce motion gets the still page always.
@@ -218,7 +243,7 @@ wildcard. Host names are case-insensitive.
 ## API
 
 HTTP and WebSocket on 127.0.0.1: chat, items, their logs and diffs, live agents, memory,
-directives, events. See [docs/api.md](docs/api.md). `/calm` and `/status` are chat
+directives, profiles, events. See [docs/api.md](docs/api.md). `/calm` and `/status` are chat
 commands the harness answers itself.
 
 ## Development

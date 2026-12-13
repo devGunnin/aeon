@@ -104,6 +104,7 @@ a {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -445,7 +446,7 @@ textarea {
 
 /* ---- phone: sections move to a bar at the thumb ---- */
 
-@media (max-width: 47.99rem) {
+@media (max-width: 53.99rem) {
   :root {
     --gap: 1rem;
     --bar-height: calc(3.25rem + env(safe-area-inset-bottom));
@@ -499,6 +500,22 @@ textarea {
 
   #toasts {
     bottom: calc(var(--bar-height) + 4.5rem);
+  }
+}
+
+@media (max-width: 26rem) {
+  :root {
+    --bar-height: calc(5.5rem + env(safe-area-inset-bottom));
+  }
+
+  .nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(2, 1fr);
+  }
+
+  .nav a {
+    justify-content: center;
   }
 }
 

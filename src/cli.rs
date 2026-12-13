@@ -14,6 +14,7 @@ use crate::daemon::{Config, Daemon};
 use crate::model::{Delivery, Item, NewItem, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::origin::AllowedOrigin;
+use crate::profile::{MODE, budget_note};
 use crate::shell::Shell;
 use crate::store::{SETTINGS, Store};
 use crate::{chat, ship};
@@ -88,6 +89,11 @@ enum Command {
     Directive {
         #[command(subcommand)]
         action: DirectiveAction,
+    },
+    /// Show, edit or suggest an update to the operator profile
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
     },
     /// Print the session start: directives, memory index, open items
     Context,
@@ -181,6 +187,26 @@ enum RepoAction {
     },
 }
 
+#[derive(Subcommand)]
+enum ProfileAction {
+    Show {
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Replace the Markdown; changes from the orchestrator follow the approval setting
+    Set(ProfileWrite),
+    /// Propose a replacement, or apply it in auto mode
+    Suggest(ProfileWrite),
+}
+
+#[derive(Args)]
+struct ProfileWrite {
+    #[arg(long)]
+    repo: Option<String>,
+    /// Full Markdown to save. `-` reads it from stdin
+    text: String,
+}
+
 pub fn home_dir(given: Option<PathBuf>) -> Result<PathBuf> {
     let home = match given.or_else(|| std::env::var_os("AGORA_HOME").map(PathBuf::from)) {
         Some(home) => home,
@@ -249,6 +275,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Recall { query } => recall(&store, &query.join(" "))?,
         Command::Directive { action } => directive(&store, action)?,
+        Command::Profile { action } => profile(&store, action, caller.as_deref())?,
         Command::Context => print!("{}", session_start(&ContextParts::load(&store)?)),
         Command::Repos => store.repos()?.iter().for_each(|repo| {
             println!(
@@ -260,7 +287,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             )
         }),
         Command::Repo { action } => repo(&store, action)?,
-        Command::Config { key, value } => config(&store, key, value)?,
+        Command::Config { key, value } => {
+            ensure!(
+                key.as_deref() != Some(MODE) || value.is_none() || caller.is_none(),
+                "only the operator sets {MODE}"
+            );
+            config(&store, key, value)?;
+        }
         Command::Status => println!("{}", chat::status_text(&store)?),
         Command::Chat { text } => {
             ensure!(caller.is_none(), "only the operator chats: this is for their own terminal");
@@ -316,12 +349,14 @@ fn serve_origins(flags: Vec<AllowedOrigin>) -> Result<Option<Vec<AllowedOrigin>>
     }
 }
 
-fn brief_text(given: &str) -> Result<String> {
+fn argument_text(given: &str, what: &str) -> Result<String> {
     if given != "-" {
         return Ok(given.to_string());
     }
     let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).context("could not read the brief from stdin")?;
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .with_context(|| format!("could not read the {what} from stdin"))?;
     Ok(text)
 }
 
@@ -332,31 +367,15 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
     );
     if let Some(item) = store.item_by_key(args.key.as_deref())? {
         println!("already queued under this key: {}", line(&item));
+        print_repo_profile(store, &item.repo);
         return Ok(());
     }
-    let (onto, onto_pr) = match args.onto.as_deref().and_then(|onto| onto.strip_prefix('#')) {
-        Some(number) => {
-            ensure!(
-                number.bytes().all(|c| c.is_ascii_digit()),
-                "`#{number}` is no pull request number"
-            );
-            let number = number
-                .parse::<i64>()
-                .ok()
-                .filter(|number| *number > 0)
-                .with_context(|| format!("`#{number}` is no pull request number"))?;
-            let repo = store.repo(&args.repo)?;
-            let (branch, target) =
-                ship::select_pull_request(&Shell::default(), Path::new(&repo.path), number).await?;
-            (Some(branch), Some(target))
-        }
-        None => (args.onto, None),
-    };
+    let (onto, onto_pr) = queue_target(store, &args.repo, args.onto).await?;
     let new = NewItem {
         key: args.key,
         repo: args.repo,
         title: args.title,
-        brief: brief_text(&args.brief)?,
+        brief: argument_text(&args.brief, "brief")?,
         priority: args.priority,
         depends_on: args.after,
         stack_on: args.stack,
@@ -372,7 +391,72 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
     let (item, created) = store.queue_item(&new)?;
     let note = if created { "queued" } else { "already queued under this key" };
     println!("{note}: {}", line(&item));
+    print_repo_profile(store, &item.repo);
     Ok(())
+}
+
+async fn queue_target(
+    store: &Store,
+    repo: &str,
+    onto: Option<String>,
+) -> Result<(Option<String>, Option<crate::model::PullRequestTarget>)> {
+    let Some(number) = onto.as_deref().and_then(|onto| onto.strip_prefix('#')) else {
+        return Ok((onto, None));
+    };
+    ensure!(number.bytes().all(|c| c.is_ascii_digit()), "`#{number}` is no pull request number");
+    let number = number
+        .parse::<i64>()
+        .ok()
+        .filter(|number| *number > 0)
+        .with_context(|| format!("`#{number}` is no pull request number"))?;
+    let repo = store.repo(repo)?;
+    let (branch, target) =
+        ship::select_pull_request(&Shell::default(), Path::new(&repo.path), number).await?;
+    Ok((Some(branch), Some(target)))
+}
+
+fn print_repo_profile(store: &Store, repo: &str) {
+    match store.profile(Some(repo)) {
+        Ok(text) if !text.trim().is_empty() => {
+            println!("\n{repo} profile rules\n{text}");
+            print_budget_note(Some(repo), &text);
+        }
+        Ok(_) => {}
+        Err(err) => eprintln!("Could not print the {repo} profile: {err:#}"),
+    }
+}
+
+fn profile(store: &Store, action: ProfileAction, caller: Option<&str>) -> Result<()> {
+    ensure!(caller != Some("worker"), "only the operator and orchestrator access profiles");
+    match action {
+        ProfileAction::Show { repo } => {
+            let text = store.profile(repo.as_deref())?;
+            print!("{text}");
+            print_budget_note(repo.as_deref(), &text);
+        }
+        ProfileAction::Set(document) => write_profile(store, document, caller.is_some())?,
+        ProfileAction::Suggest(document) => write_profile(store, document, true)?,
+    }
+    Ok(())
+}
+
+fn write_profile(store: &Store, document: ProfileWrite, suggest: bool) -> Result<()> {
+    let text = argument_text(&document.text, "profile")?;
+    let repo = document.repo.as_deref();
+    if suggest {
+        println!("{}", store.suggest_profile(repo, &text)?);
+    } else {
+        store.set_profile(repo, &text, None)?;
+        println!("Profile saved.");
+    }
+    print_budget_note(repo, &text);
+    Ok(())
+}
+
+fn print_budget_note(repo: Option<&str>, text: &str) {
+    if let Some(note) = budget_note(repo, text) {
+        eprintln!("{note}");
+    }
 }
 
 fn recall(store: &Store, query: &str) -> Result<()> {

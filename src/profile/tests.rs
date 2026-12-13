@@ -1,0 +1,226 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::chat::operator_says;
+use crate::context::{
+    ContextParts, ORCHESTRATOR_PROMPT, profile_for_prompt, session_start, system_prompt,
+    turn_repo_profiles, turn_start,
+};
+use crate::model::{Delivery, NewItem, Repo};
+
+static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let temp = std::env::temp_dir();
+        loop {
+            let seq = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+            let path = temp.join(format!("agora-profile-{}-{seq}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("could not create a profile fixture: {err}"),
+            }
+        }
+    }
+
+    fn open(&self) -> Store {
+        Store::open(&self.0.join("agora.db")).unwrap()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if let Err(err) = fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove profile fixture: {err}");
+        }
+    }
+}
+
+fn add_repo(store: &Store, name: &str) {
+    let repo = Repo {
+        name: name.into(),
+        path: "/some/repo".into(),
+        base: "main".into(),
+        delivery: Delivery::Local,
+    };
+    store.add_repo(&repo).unwrap();
+}
+
+#[test]
+fn profile_budgets_are_advisory_to_the_orchestrator() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "demo");
+    for (repo, max) in [(None, 6000), (Some("demo"), 4000)] {
+        let original = "é".repeat(max);
+        assert!(budget_note(repo, &original).is_none());
+        let oversized = format!("{original}a");
+        store.set_profile(repo, &oversized, None).unwrap();
+        assert_eq!(store.profile(repo).unwrap(), oversized);
+        let prompt = profile_for_prompt(&store, repo);
+        assert!(prompt.starts_with(&oversized));
+        assert!(prompt.ends_with(&format!("condense it toward {}.]", max / 4)));
+    }
+    assert!(store.profile_suggestions().unwrap().is_empty());
+    assert!(store.profile(Some("../global")).is_err());
+}
+
+#[test]
+fn ask_mode_posts_a_diff_and_waits_for_the_operator() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "demo");
+    assert_eq!(store.setting(MODE).unwrap(), "ask");
+    let text = "Never merge.\nRun the tests before pushing.\n";
+    store.suggest_profile(Some("demo"), text).unwrap();
+    let [proposal]: [Suggestion; 1] = store.profile_suggestions().unwrap().try_into().unwrap();
+    assert!(proposal.diff.contains("+Run the tests before pushing."));
+    assert!(proposal.diff.contains("+Never merge."));
+    assert!(store.chat(None, 1).unwrap()[0].text.contains(&proposal.diff));
+    assert!(!home.0.join("profile/repos/demo.md").exists());
+
+    // Simulate restarting before the operator answered.
+    drop(store);
+    let store = home.open();
+    let replies = operator_says(&store, "yes").unwrap();
+    assert_eq!(replies.len(), 2);
+    assert!(replies[1].text.starts_with("Updated"));
+    assert_eq!(fs::read_to_string(home.0.join("profile/repos/demo.md")).unwrap(), text);
+    assert!(store.profile_suggestions().unwrap().is_empty());
+    assert!(store.undelivered_chat().unwrap().is_empty());
+    assert!(
+        store.operator_words().unwrap().is_empty(),
+        "profile yes cannot also authorize a merge"
+    );
+}
+
+#[test]
+fn rejecting_a_suggestion_keeps_the_profile() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "demo");
+    store.set_profile(Some("demo"), "Existing text\n", None).unwrap();
+    store.suggest_profile(Some("demo"), "Replacement\n").unwrap();
+    let id = store.profile_suggestions().unwrap()[0].id;
+    store.resolve_profile(id, false).unwrap();
+    assert_eq!(store.profile(Some("demo")).unwrap(), "Existing text\n");
+    assert!(store.profile_suggestions().unwrap().is_empty());
+    assert!(store.resolve_profile(id, true).is_err());
+}
+
+#[test]
+fn auto_mode_survives_restart_and_updates_with_one_chat_line() {
+    let home = Home::new();
+    let store = home.open();
+    assert!(store.set_setting(MODE, "maybe").is_err());
+    store.set_setting(MODE, "auto").unwrap();
+    drop(store);
+    let store = home.open();
+    assert_eq!(store.setting(MODE).unwrap(), "auto");
+    store.suggest_profile(None, "Keep replies short.\n").unwrap();
+    assert_eq!(
+        fs::read_to_string(home.0.join("profile/global.md")).unwrap(),
+        "Keep replies short.\n"
+    );
+    assert!(store.profile_suggestions().unwrap().is_empty());
+    let chat = store.chat(None, 10).unwrap();
+    assert_eq!(chat.len(), 1);
+    assert_eq!(chat[0].text, "Updated global profile.");
+}
+
+#[test]
+fn a_stale_suggestion_does_not_overwrite_a_manual_edit() {
+    let home = Home::new();
+    let store = home.open();
+    store.set_profile(None, "Before\n", None).unwrap();
+    store.suggest_profile(None, "Suggested\n").unwrap();
+    let id = store.profile_suggestions().unwrap()[0].id;
+    fs::write(home.0.join("profile/global.md"), "Manual edit\n").unwrap();
+    assert!(store.set_profile(None, "Old web draft\n", Some("Before\n")).is_err());
+    assert!(store.resolve_profile(id, true).unwrap_err().to_string().contains("changed since"));
+    assert_eq!(store.profile(None).unwrap(), "Manual edit\n");
+    assert_eq!(store.profile_suggestions().unwrap()[0].id, id);
+}
+
+#[test]
+fn a_yes_after_another_operator_message_needs_an_explicit_approval() {
+    let home = Home::new();
+    let store = home.open();
+    store.suggest_profile(None, "Persistent preference\n").unwrap();
+    let id = store.profile_suggestions().unwrap()[0].id;
+    operator_says(&store, "Can you check the queue too?").unwrap();
+    assert_eq!(operator_says(&store, "yes").unwrap().len(), 1);
+    assert_eq!(store.profile(None).unwrap(), "");
+    store.resolve_profile(id, true).unwrap();
+    assert_eq!(store.profile(None).unwrap(), "Persistent preference\n");
+}
+
+fn message(role: &str, text: &str) -> ChatMessage {
+    ChatMessage { id: 1, role: role.into(), text: text.into(), at: 0 }
+}
+
+#[test]
+fn the_turn_loads_one_or_three_touched_repos_and_indexes_the_rest() {
+    let home = Home::new();
+    let store = home.open();
+    for name in ["api", "docs", "tools", "web"] {
+        add_repo(&store, name);
+        store.set_profile(Some(name), &format!("{name} rule contents"), None).unwrap();
+    }
+    let new = NewItem {
+        repo: "tools".into(),
+        title: "Docs update".into(),
+        brief: "Fix it".into(),
+        engine: "claude-code".into(),
+        model: "haiku".into(),
+        effort: "low".into(),
+        ..NewItem::default()
+    };
+    let (item, _) = store.queue_item(&new).unwrap();
+    let one = turn_repo_profiles(&store, &[message("operator", "Queue a change in web.")]).unwrap();
+    let inbox = [
+        message("operator", "Queue changes in web and api."),
+        message("event", &format!("#{} docs update finished", item.id)),
+    ];
+    let three = turn_repo_profiles(&store, &inbox).unwrap();
+    let other = turn_repo_profiles(&store, &[message("operator", "Anything else?")]).unwrap();
+
+    assert!(one.contains("web rule contents"));
+    assert_eq!(one.matches("rule contents").count(), 1);
+    for repo in ["api", "tools", "web"] {
+        assert!(three.contains(&format!("{repo} rule contents")));
+    }
+    assert_eq!(three.matches("rule contents").count(), 3);
+    let index = "Repos with profile rules: api, docs, tools, web.";
+    assert!(one.contains(index) && three.contains(index));
+    assert_eq!(other.trim(), index);
+    let parts = ContextParts::load(&store).unwrap();
+    assert!(!session_start(&parts).contains("rule contents"));
+    assert!(!turn_start(&parts).contains("rule contents"));
+}
+
+#[test]
+fn global_profile_uses_a_fixed_system_position_across_repo_turns() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "demo");
+    store.set_profile(None, "Keep status replies short.", None).unwrap();
+    store.set_profile(Some("demo"), "Only demo gets this.", None).unwrap();
+    let global = profile_for_prompt(&store, None);
+    let system = system_prompt(&global);
+    let profile_offset = ORCHESTRATOR_PROMPT.len() + "\n\n# Global operator profile\n".len();
+    assert_eq!(&system[..ORCHESTRATOR_PROMPT.len()], ORCHESTRATOR_PROMPT);
+    assert_eq!(&system[profile_offset..], global);
+    let turn = turn_repo_profiles(&store, &[message("operator", "Queue for demo")]).unwrap();
+    assert!(turn.contains("Only demo gets this.") && !turn.contains(&global));
+    assert_eq!(system_prompt(&profile_for_prompt(&store, None)), system);
+    store.set_profile(None, "New global preference.", None).unwrap();
+    let updated = system_prompt(&profile_for_prompt(&store, None));
+    assert_eq!(&updated[..profile_offset], &system[..profile_offset]);
+    assert_eq!(&updated[profile_offset..], "New global preference.");
+}
