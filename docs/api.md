@@ -150,5 +150,10 @@ never sees them.
 The client may send `{"type": "chat", "text": "..."}`, which is `POST /api/chat`; the
 stored messages come back as `chat` events.
 
-A typical client loads `/api/chat`, `/api/items?all=true` and `/api/agents`, then
-connects with `after` set to `last_event_id` from `/api/status` and applies events.
+### Loading initial snapshots
+
+1. Read `last_event_id` from `/api/status` and save it.
+2. Load `/api/chat`, `/api/items?all=true` and `/api/agents`.
+3. Connect to `/api/ws?after=ID` using the saved cursor to replay events that arrived
+   while the snapshots were loading. Deduplicate replayed events by event ID and
+   upsert items and chat messages by their IDs since they can already be in the snapshots.

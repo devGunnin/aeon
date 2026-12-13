@@ -41,6 +41,102 @@ async fn deliver(world: &World, item: &Item) -> anyhow::Result<ship::Shipped> {
 }
 
 #[tokio::test]
+async fn push_merge_leaves_ahead_local_base_commits_unpublished() {
+    let world = World::new("push-merge-ahead", Delivery::Push);
+    let item = work(&world, "main");
+    let shipped = commit(&world);
+    git(&world.repo, &["push", "origin", BRANCH]);
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let outcome = Outcome { commit_sha: Some(shipped.clone()), ..Outcome::default() };
+    let item = store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
+
+    git(&world.repo, &["checkout", "main"]);
+    git(&world.repo, &["merge", "--ff-only", &shipped]);
+    let extra = commit(&world);
+    assert_ne!(extra, shipped);
+    store.post_chat("operator", ASKED, true).unwrap();
+
+    merge(&world, &item).await.unwrap();
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/heads/main"]), extra);
+    assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/main"]), shipped);
+    assert!(store.item(item.id).unwrap().merged_at.is_some());
+}
+
+#[tokio::test]
+async fn identity_walk_uses_push_destination_and_fresh_refs() {
+    let world = World::new("identity-push-url", Delivery::Push);
+    let push_repo = world.root.join("push.git");
+    let push_url = push_repo.to_str().unwrap();
+    git(&world.root, &["clone", "-q", "--bare", "remote.git", push_url]);
+    let item = work(&world, "main");
+    git(
+        &world.repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "foreign work",
+            "--author=Foreign <foreign@example.test>",
+        ],
+    );
+    let foreign = git(&world.repo, &["rev-parse", "HEAD"]);
+    git(&world.repo, &["push", "origin", "HEAD:refs/heads/upstream-work"]);
+    assert_eq!(git(&world.repo, &["rev-parse", "origin/upstream-work"]), foreign);
+    let head = commit(&world);
+    git(&world.repo, &["remote", "set-url", "--push", "origin", push_url]);
+
+    let error = deliver(&world, &item).await.expect_err("only the fetch remote has foreign work");
+    assert!(error.to_string().contains("identity refusal"), "{error:#}");
+    assert!(git(&push_repo, &["branch", "--list", BRANCH]).is_empty());
+
+    git(&world.repo, &["push", push_url, &format!("{foreign}:refs/heads/shared")]);
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(git(&push_repo, &["rev-parse", BRANCH]), head);
+
+    git(&push_repo, &["branch", "-D", BRANCH, "shared"]);
+    let error = deliver(&world, &item).await.expect_err("the push remote no longer has it");
+    assert!(error.to_string().contains("identity refusal"), "{error:#}");
+
+    let missing_repo = world.root.join("missing.git");
+    git(&world.repo, &["remote", "set-url", "--push", "origin", missing_repo.to_str().unwrap()]);
+    let error = deliver(&world, &item).await.expect_err("the push destination cannot be verified");
+    assert!(
+        error.to_string().contains("could not verify the origin push destination"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn identity_walk_accepts_published_history_when_the_remote_tip_advances() {
+    let world = World::new("identity-advanced-remote", Delivery::Push);
+    let upstream = world.root.join("upstream");
+    git(&world.root, &["clone", "-q", "remote.git", "upstream"]);
+    git(&upstream, &["config", "user.name", "Upstream Contributor"]);
+    git(&upstream, &["config", "user.email", "upstream@example.test"]);
+    git(&upstream, &["commit", "--allow-empty", "-qm", "published upstream history"]);
+    let start = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["push", "origin", "main"]);
+    git(&world.repo, &["pull", "--ff-only", "origin", "main"]);
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/remotes/origin/main"]), start);
+
+    let item = work(&world, "main");
+    let head = commit(&world);
+    git(&upstream, &["commit", "--allow-empty", "-qm", "advance main during the item"]);
+    let advanced = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["push", "origin", "main"]);
+    let local_tip =
+        Shell::default().ask("git", &world.repo, &["cat-file", "-e", &advanced]).await.unwrap();
+    assert!(local_tip.is_none(), "the worktree should not have the new main tip");
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(git(&world.remote, &["rev-parse", BRANCH]), head);
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/remotes/origin/main"]), start);
+}
+
+#[tokio::test]
 async fn untracked_file_prevents_success_without_a_commit() {
     let world = World::new("shipping-untracked-only", Delivery::Local);
     let item = work(&world, "main");
@@ -153,11 +249,15 @@ case "$1" in
     -G)
         [ "$*" = '-G -- git@github-work' ]
         echo 'hostname github.com' ;;
+    *git-upload-pack*)
+        exec git-upload-pack '{}'
+        ;;
     *)
         exec git-receive-pack '{}'
         ;;
 esac
 "#,
+            world.remote.display(),
             world.remote.display()
         ),
     )

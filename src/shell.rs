@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, Command};
 
 use crate::redact::redact;
@@ -63,10 +63,32 @@ impl Shell {
         Ok(command)
     }
 
-    async fn output(&self, program: &str, dir: &Path, args: &[&str]) -> Result<(bool, String)> {
+    async fn output(
+        &self,
+        program: &str,
+        dir: &Path,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Result<(bool, String)> {
         let mut command = self.command(program, dir, args)?;
-        let output =
-            command.output().await.with_context(|| format!("could not run `{program}`"))?;
+        let output = if let Some(input) = input {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("could not start `{program}`"))?;
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            let send = async move { stdin.write_all(input.as_bytes()).await };
+            let (sent, output) = tokio::join!(send, child.wait_with_output());
+            let output = output.with_context(|| format!("could not wait for `{program}`"))?;
+            if output.status.success() {
+                sent.with_context(|| format!("could not send input to `{program}`"))?;
+            }
+            output
+        } else {
+            command.output().await.with_context(|| format!("could not run `{program}`"))?
+        };
         if output.status.success() {
             return Ok((true, String::from_utf8_lossy(&output.stdout).into_owned()));
         }
@@ -106,7 +128,18 @@ impl Shell {
 
     /// `run` for output whose outer whitespace means something, such as a diff.
     pub async fn run_untrimmed(&self, program: &str, dir: &Path, args: &[&str]) -> Result<String> {
-        let (ok, text) = self.output(program, dir, args).await?;
+        self.run_with_input(program, dir, args, None).await
+    }
+
+    /// The command's untrimmed stdout after it read `input`, when given, on its stdin.
+    async fn run_with_input(
+        &self,
+        program: &str,
+        dir: &Path,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Result<String> {
+        let (ok, text) = self.output(program, dir, args, input).await?;
         if !ok {
             let shown = args.iter().take(3).copied().collect::<Vec<_>>().join(" ");
             bail!("`{program} {shown}` failed: {}", redact(&text));
@@ -116,12 +149,21 @@ impl Shell {
 
     /// Like `run` for a command whose failure is an answer: `None` on a non-zero exit.
     pub async fn ask(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Option<String>> {
-        let (ok, text) = self.output(program, dir, args).await?;
+        let (ok, text) = self.output(program, dir, args, None).await?;
         Ok(ok.then(|| text.trim().to_string()))
     }
 
     pub async fn git(&self, dir: &Path, args: &[&str]) -> Result<String> {
         self.run("git", dir, args).await
+    }
+
+    pub(crate) async fn git_with_input(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        input: &str,
+    ) -> Result<String> {
+        Ok(self.run_with_input("git", dir, args, Some(input)).await?.trim().to_string())
     }
 }
 
@@ -175,6 +217,16 @@ mod tests {
         assert!(!whole.cut && whole.code == Some(0) && whole.stdout.starts_with(b"git version"));
         let cut = shell.git_capped(Path::new("."), &["help", "-a"], 64).await.unwrap();
         assert!(cut.cut && cut.stdout.len() == 64);
+    }
+
+    #[tokio::test]
+    async fn input_reaches_git_and_only_an_untrimmed_run_keeps_the_line_end() {
+        let (shell, dir) = (Shell::default(), Path::new("."));
+        let args = ["hash-object", "--stdin"];
+        let fed = shell.git_with_input(dir, &args, "hello\n").await.unwrap();
+        assert_eq!(fed, "ce013625030ba8dba906f756967f9e9ca394464a");
+        let empty = shell.run_untrimmed("git", dir, &args).await.unwrap();
+        assert_eq!(empty, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n");
     }
 
     #[test]

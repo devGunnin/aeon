@@ -237,18 +237,17 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
         let unchecked = "spend limit not checked: the engine reported no cost";
         ctx.store.log_event("limit", Some(id), limit(unchecked))?;
     }
-    if !ctx.store.set_shipping(id)? {
+    if !ctx.store.set_shipping(id, &done.final_text)? {
         return Ok(());
     }
-    ship_item(ctx, id, repo, &done.final_text).await
+    ship_item(ctx, id, repo).await
 }
 
 /// Ships a `shipping` item and settles it. Also the restart path for an interrupted ship.
-pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo, report: &str) -> Result<()> {
-    let item = ctx.store.item(id)?;
+pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
+    let mut item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Shipping, "item #{id} is not shipping");
-    let report =
-        if report.is_empty() { item.result.clone().unwrap_or_default() } else { report.into() };
+    let report = item.result.take().unwrap_or_default();
     let shipped = match ship::ship(&ctx.shell, repo, &item, &report).await {
         Ok(shipped) => shipped,
         Err(err) => {
@@ -272,21 +271,32 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo, report: &str) -> Result<
         result: Some(result),
         error: None,
     };
-    ctx.store.finish_item(id, ItemState::Succeeded, &outcome)?;
+    let cleanup_repo = (left == 0).then_some(repo.path.as_str());
+    ctx.store.finish_item_with_cleanup(id, ItemState::Succeeded, &outcome, cleanup_repo)?;
     if left > 0 {
         return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
     }
+    if let Err(err) = clean_worktree(ctx, id, &repo.path, dir).await {
+        eprintln!("agora: item #{id} could not finish worktree cleanup: {err:#}");
+    }
+    Ok(())
+}
+
+pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &str) -> Result<()> {
+    assert!(Path::new(repo_path).is_absolute());
+    assert!(Path::new(dir).is_absolute());
     // Git's final check must also see untracked files created after shipping's status check.
     let _one_at_a_time = ctx.worktrees.lock().await;
     let remove = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", dir];
-    let removed = ctx.shell.git(Path::new(&repo.path), &remove).await;
-    match removed {
-        Ok(_) => Ok(()),
-        Err(err) => {
-            let why = format!("{err:#}");
-            ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "why": why }))
-        }
+    let removed = ctx.shell.git(Path::new(repo_path), &remove).await;
+    if let Err(err) = removed
+        && Path::new(dir)
+            .try_exists()
+            .with_context(|| format!("could not check {dir} after {err}"))?
+    {
+        return ctx.store.finish_worktree_cleanup(id, Some((dir, &format!("{err:#}"))));
     }
+    ctx.store.finish_worktree_cleanup(id, None)
 }
 
 fn slug(title: &str) -> String {
@@ -313,11 +323,11 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
     let target_branch = item.onto.as_deref().unwrap_or(&own_branch);
     ensure!(target_branch != repo.base, "{}", on_base(target_branch));
     let shell = &ctx.shell;
-    let has_origin = shell.ask("git", repo_dir, &["remote", "get-url", "origin"]).await?.is_some();
-    if has_origin {
-        shell.git(repo_dir, &["fetch", "origin", "--prune"]).await?;
-    }
-    let remote = |branch: &str| if has_origin { format!("origin/{branch}") } else { branch.into() };
+    let pr_head = item.onto_pr.as_ref().map(|_| target_branch);
+    let has_origin = fetch_origin(shell, repo_dir, pr_head).await?;
+    let remote = |branch: &str| {
+        if has_origin { format!("refs/remotes/origin/{branch}") } else { branch.into() }
+    };
     let dir = worktree_dir(&ctx.home, &repo.name, item.id);
     if let Some(branch) = &item.onto
         && item.branch.is_some()
@@ -330,6 +340,11 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
     let (branch, base, start, flag) = if let Some(parent) = item.stack_on {
         let parent = ctx.store.item(parent)?;
+        ensure!(
+            parent.repo == item.repo,
+            "stack parent #{} is from a different repository",
+            parent.id
+        );
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
         (own_branch, on.clone(), on, "-b")
     } else if let Some(onto) = &item.onto {
@@ -353,6 +368,22 @@ pub fn worktree_dir(home: &Path, repo: &str, id: i64) -> PathBuf {
     assert!(id > 0, "item ids start at 1");
     assert!(!repo.is_empty() && !repo.contains('/'), "`{repo}` is no repository name");
     home.join("worktrees").join(repo).join(id.to_string())
+}
+
+async fn fetch_origin(shell: &Shell, repo_dir: &Path, pr_head: Option<&str>) -> Result<bool> {
+    let has_origin = shell.ask("git", repo_dir, &["remote", "get-url", "origin"]).await?.is_some();
+    if !has_origin {
+        ensure!(pr_head.is_none(), "a selected pull request requires the origin remote");
+        return Ok(false);
+    }
+    shell.git(repo_dir, &["fetch", "origin", "--prune"]).await?;
+    if let Some(head) = pr_head {
+        let head_ref = format!("refs/heads/{head}");
+        shell.git(repo_dir, &["check-ref-format", &head_ref]).await?;
+        let refspec = format!("+{head_ref}:refs/remotes/origin/{head}");
+        shell.git(repo_dir, &["fetch", "origin", &refspec]).await?;
+    }
+    Ok(true)
 }
 
 async fn prepare_onto_retry(

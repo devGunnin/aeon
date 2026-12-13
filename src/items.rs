@@ -54,8 +54,12 @@ impl Store {
             depends_on.extend(new.stack_on);
             depends_on.sort_unstable();
             depends_on.dedup();
-            for id in &depends_on {
-                ensure!(load(tx, *id)?.is_some(), "item #{id} does not exist");
+            for &id in &depends_on {
+                let parent = load(tx, id)?.with_context(|| format!("item #{id} does not exist"))?;
+                ensure!(
+                    new.stack_on != Some(id) || parent.repo == repo.name,
+                    "cannot stack on item #{id} from a different repository; use --after to order them"
+                );
             }
             let sql = "INSERT INTO items (key, repo, title, brief, priority, state, depends_on,
                          stack_on, onto, engine, model, effort, heavy, time_limit_secs,
@@ -101,22 +105,20 @@ impl Store {
         self.read(|conn| load(conn, id))?.with_context(|| format!("no item #{id}"))
     }
 
+    pub(crate) fn item_by_key(&self, key: Option<&str>) -> Result<Option<Item>> {
+        self.read(|conn| find_by_key(conn, key))
+    }
+
     /// Open items only, or every item; in queue order.
     pub fn items(&self, include_settled: bool) -> Result<Vec<Item>> {
         self.read(|conn| {
             let mut query = conn.prepare(
                 "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
+                 WHERE ?1 OR state NOT IN ('succeeded', 'failed', 'cancelled')
                  ORDER BY priority DESC, id",
             )?;
-            let rows = query.query_map([], |row| Ok(from_row(row)))?;
-            let mut items = Vec::new();
-            for row in rows {
-                let item = row??;
-                if include_settled || item.state.is_open() {
-                    items.push(item);
-                }
-            }
-            Ok(items)
+            let rows = query.query_map([include_settled], |row| Ok(from_row(row)))?;
+            rows.map(|row| row?).collect()
         })
     }
 
@@ -192,21 +194,34 @@ impl Store {
 
     /// Moves a finished run on to shipping. `false`: a cancel was asked for meanwhile,
     /// and the item is cancelled instead.
-    pub fn set_shipping(&self, id: i64) -> Result<bool> {
+    pub fn set_shipping(&self, id: i64, report: &str) -> Result<bool> {
+        let report = clip(&redact(report), RESULT_CHARS);
         self.write(|tx| {
             if cancel_if_requested(tx, id)? {
                 return Ok(false);
             }
-            let sql = "UPDATE items SET state = 'shipping', activity = 'shipping', pid = NULL
+            let sql = "UPDATE items SET state = 'shipping', activity = 'shipping', pid = NULL,
+                         result = ?2
                        WHERE id = ?1 AND state = 'running'";
-            ensure!(tx.execute(sql, [id])? == 1, "item #{id} is not running");
+            ensure!(tx.execute(sql, params![id, report])? == 1, "item #{id} is not running");
             item_event(tx, id, "shipping").map(|_| true)
         })
     }
 
     /// Settles an active item and tells the orchestrator, unless it was cancelled.
     pub fn finish_item(&self, id: i64, state: ItemState, outcome: &Outcome) -> Result<Item> {
+        self.finish_item_with_cleanup(id, state, outcome, None)
+    }
+
+    pub(crate) fn finish_item_with_cleanup(
+        &self,
+        id: i64,
+        state: ItemState,
+        outcome: &Outcome,
+        cleanup_repo_path: Option<&str>,
+    ) -> Result<Item> {
         ensure!(!state.is_open(), "finish needs a settled state, got {}", state.as_str());
+        assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
         self.write(|tx| {
             let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
                          pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
@@ -226,10 +241,40 @@ impl Store {
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
             let item = item_event(tx, id, state.as_str())?;
+            if let Some(path) = cleanup_repo_path {
+                assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
+                let sql = "INSERT INTO worktree_cleanup (item_id, repo_path) VALUES (?1, ?2)";
+                tx.execute(sql, params![id, path])?;
+            }
             if state != ItemState::Cancelled {
                 insert_chat(tx, "event", &outcome_line(&item), false)?;
             }
             Ok(item)
+        })
+    }
+
+    pub(crate) fn pending_worktree_cleanup(&self) -> Result<Vec<(i64, String, String)>> {
+        self.read(|conn| {
+            let sql = "SELECT item_id, repo_path, worktree FROM worktree_cleanup
+                       JOIN items ON items.id = item_id ORDER BY item_id";
+            let mut query = conn.prepare(sql)?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn finish_worktree_cleanup(
+        &self,
+        id: i64,
+        kept: Option<(&str, &str)>,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let removed = tx.execute("DELETE FROM worktree_cleanup WHERE item_id = ?1", [id])?;
+            assert_eq!(removed, 1, "cleanup must be pending for item #{id}");
+            if let Some((dir, why)) = kept {
+                append_event(tx, "worktree", Some(id), json!({ "kept": dir, "why": why }))?;
+            }
+            Ok(())
         })
     }
 

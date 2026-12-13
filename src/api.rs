@@ -138,8 +138,7 @@ async fn json_errors(request: Request, next: Next) -> Response {
 
 #[derive(Deserialize)]
 struct Page {
-    #[serde(default)]
-    after: i64,
+    after: Option<i64>,
     limit: Option<i64>,
 }
 
@@ -272,7 +271,7 @@ async fn directive_clear(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
 }
 
 async fn events(State(ctx): Shared, Query(page): Query<Page>) -> Reply {
-    Ok(Json(json!({ "events": ctx.store.events(page.after, page.limit())? })))
+    Ok(Json(json!({ "events": ctx.store.events(page.after.unwrap_or(0), page.limit())? })))
 }
 
 async fn repos(State(ctx): Shared) -> Reply {

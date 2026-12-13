@@ -227,7 +227,7 @@ impl Queue {
         self.shut_down().await;
     }
 
-    /// Items a dead daemon left active: stop what still runs, then queue or ship again.
+    /// Recover unfinished cleanup and work after a daemon restart.
     async fn recover(&mut self) -> Result<()> {
         self.event_cursor = self.ctx.store.last_event_id()?;
         self.log_cursor = self.ctx.store.last_log_id()?;
@@ -235,6 +235,11 @@ impl Queue {
         let pid = std::fs::read_to_string(self.ctx.home.join(orchestrator::PID_FILE)).ok();
         let pid = pid.and_then(|text| text.trim().parse().ok());
         stop_stale_agent(pid, &orchestrator_dir.to_string_lossy()).await;
+        for (id, repo_path, dir) in self.ctx.store.pending_worktree_cleanup()? {
+            if let Err(err) = worker::clean_worktree(&self.ctx, id, &repo_path, &dir).await {
+                eprintln!("agora: item #{id} could not finish worktree cleanup: {err:#}");
+            }
+        }
         for item in self.ctx.store.items(false)? {
             match item.state {
                 ItemState::Running => {
@@ -379,7 +384,7 @@ async fn run_or_ship(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>, ship_only: bo
     }
     let shipped = async {
         let repo = ctx.store.repo(&ctx.store.item(id)?.repo)?;
-        worker::ship_item(&ctx, id, &repo, "").await
+        worker::ship_item(&ctx, id, &repo).await
     };
     if let Err(err) = shipped.await {
         eprintln!("agora: item #{id} could not be shipped after the restart: {err:#}");
