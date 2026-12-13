@@ -30,7 +30,11 @@ fn startup_names_the_required_pneuma_revision_if_serve_exits() {
 }
 
 async fn first_worker_follow_up(world: World) {
-    let brief = "RUN: pneuma send orchestrator 'please queue the follow-up'";
+    // Keep the worker's completion event from starting the first turn.
+    let brief = concat!(
+        "RUN: pneuma send orchestrator 'please queue the follow-up' && ",
+        r#"timeout 4s sh -c 'until [ -s "$AGORA_HOME/fake-pneuma.log" ]; do sleep 0.025; done'"#,
+    );
     let (ok, output) =
         world.agora(&[QUEUE, &["--title", "First worker", "--brief", brief]].concat());
     assert!(ok, "{output}");
