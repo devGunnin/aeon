@@ -104,7 +104,10 @@ engine that compacts a long session by itself takes nothing away.
 
 The orchestrator and workers share Pneuma's bus. Address them as `orchestrator`
 and `item-4` (for item #4). Workers ask the orchestrator to queue more work by
-message. They can choose and start their own helpers directly.
+message. The orchestrator answers simple questions directly. It queues reviews,
+tests, investigations and coding, then returns to chat. Agora delivers outcomes on a later turn.
+
+Only workers start helpers and wait for them. For example, a worker can run
 
 ```sh
 pneuma send orchestrator "Please queue a follow-up for the mobile layout"
@@ -176,6 +179,15 @@ diverged it fails instead of dropping either side, and it also fails when the br
 checked out in another worktree (git's own rule). With `--onto #N`, Agora selects an
 open, same-repository pull request on `origin` and records its base. A push updates that
 pull request, which is also the target of any later `agora merge`.
+
+For “get PR #42 merge-ready”, the orchestrator queues one item with `--onto '#42'`.
+The worker reviews the PR, fixes issues, runs tests and reports whether it’s ready and
+why. The orchestrator reads the verdict with `agora show ID` and reports back.
+A request for readiness alone never authorizes a merge. If the operator asks in chat
+and repo rules allow it, merge only the item that shipped the reviewed head.
+A review with no changes ships no commit of its own. For example, if item 7 shipped
+that head, ask for “merge item 7” in chat. The merge command treats `#42` as an
+item number, even in “merge PR #42”.
 
 Limits per run: `--time-limit` (off by default, 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
