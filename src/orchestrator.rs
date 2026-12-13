@@ -110,6 +110,7 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
 }
 
 async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    crate::bus::consume_before_turn(ctx).await?;
     let inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());

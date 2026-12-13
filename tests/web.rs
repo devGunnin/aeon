@@ -690,3 +690,41 @@ async fn registry_supplies_helper_status_without_exposing_prompts() {
     assert!(prompt.contains("[event] item-4 registered helper review (codex, sol, medium)"));
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_running_turn_keeps_its_helpers_inbox_report() {
+    timeout(EDGE_WAIT, helper_during_turn()).await.expect("helper delivery between turns");
+}
+
+async fn helper_during_turn() {
+    let world = World::new("web-inbox", Delivery::Local);
+    let gate = world.home.join("gate");
+    assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    let daemon = world.start().await;
+    let mut socket = connect(daemon.addr).await;
+    let prompt = r#"RUN: timeout 4 head -1 "$AGORA_HOME/gate""#;
+    daemon.ctx.store.post_chat("operator", prompt, false).unwrap();
+    agent_in(daemon.addr, "orchestrator", "tool").await;
+
+    // The helper's finished record delivers its report. Wake the stream with a second send.
+    let job =
+        json!({"id":"helper","parent":"orchestrator","engine":"codex","model":"m","effort":"high"});
+    let registered = json!({"type":"register","job":job});
+    let finished = json!({"type":"finished","id":"helper","ts":42,
+        "done":{"status":"ok","final_text":"reviewed"}});
+    std::fs::write(world.home.join("bus.jsonl"), format!("{registered}\n{finished}\n")).unwrap();
+    let (_, addr) = bus_server(&world);
+    let headers = format!("Host: {addr}\r\nAuthorization: Bearer test-bus\r\n");
+    let wake = json!({"from":"other","to":"item-1","text":"ping","ts":43});
+    assert_eq!(http_with(addr, "POST", "/send", &headers, Some(wake)).await.0, 200);
+    read_until(&mut socket, |frame| frame["event"]["data"]["role"] == "event").await;
+    assert!(!world.home.join("bus.consumed").exists(), "the running engine owns its inbox");
+    assert_eq!(world.orchestrator_prompts().len(), 1);
+
+    let mut release = std::fs::OpenOptions::new().read(true).write(true).open(gate).unwrap();
+    std::io::Write::write_all(&mut release, b"continue\n").unwrap();
+    let prompt = wait_for("next turn", || world.orchestrator_prompts().get(1).cloned()).await;
+    assert!(prompt.contains("helper finished (ok): reviewed"), "{prompt}");
+    assert!(world.home.join("bus.consumed").exists());
+    daemon.stop().await.unwrap();
+}

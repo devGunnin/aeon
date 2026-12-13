@@ -30,6 +30,7 @@ pub(crate) struct Bus {
     url: Option<String>,
     runs: HashMap<String, Run>,
     messages: Vec<Message>,
+    orchestrator_unread: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +69,9 @@ enum Change {
     Send {
         message: Message,
     },
+    Consume {
+        id: String,
+    },
     Cancel,
     #[serde(other)]
     Other,
@@ -83,7 +87,7 @@ impl Bus {
         json!({"type":"bus","reset":true,"runs":runs,"messages":self.messages}).to_string()
     }
 
-    fn apply(&mut self, change: Change, ctx: &Ctx, offset: i64) -> Result<bool> {
+    fn apply(&mut self, change: Change, ctx: &Ctx, offset: i64) -> Result<()> {
         let mut message = None;
         let run = match change {
             Change::Register { mut job } => {
@@ -117,16 +121,19 @@ impl Bus {
                 message = Some(sent);
                 None
             }
-            Change::Cancel | Change::Other => return Ok(false),
+            Change::Consume { id } if id == "orchestrator" => {
+                self.orchestrator_unread = false;
+                return Ok(());
+            }
+            Change::Consume { .. } | Change::Cancel | Change::Other => return Ok(()),
         };
-        let mut consume = false;
         if let Some(m) = &mut message {
             m.from = redact(&m.from);
             m.to = redact(&m.to);
             m.text = redact(&m.text);
             if m.to == "orchestrator" {
                 notify(ctx, offset, &format!("{}: {}", m.from, m.text))?;
-                consume = true;
+                self.orchestrator_unread = true;
             }
         }
         if self.url.is_some() && ctx.live.receiver_count() > 0 {
@@ -134,7 +141,7 @@ impl Bus {
             let _ = ctx.live.send(frame.to_string());
         }
         self.messages.extend(message);
-        Ok(consume)
+        Ok(())
     }
 }
 
@@ -149,6 +156,19 @@ fn notify(ctx: &Ctx, offset: i64, text: &str) -> Result<()> {
         }
         Ok(())
     })
+}
+
+// Only the turn owner can drain the inbox. A running engine may be waiting on it.
+pub(crate) async fn consume_before_turn(ctx: &Ctx) -> Result<()> {
+    let url = {
+        let bus = ctx.bus.lock().unwrap();
+        if !bus.orchestrator_unread {
+            return Ok(());
+        }
+        bus.url()?.to_owned()
+    };
+    request(&url, "/inbox").await?.collect().await?;
+    Ok(())
 }
 
 async fn request(url: &str, route: &str) -> Result<hyper::body::Incoming> {
@@ -189,7 +209,6 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
     let mut view = Bus::default();
     let mut initial = true;
     loop {
-        let mut consume = false;
         let mut refresh = initial;
         while reader.read_until(b'\n', &mut line).await? > 0 {
             if !line.ends_with(b"\n") {
@@ -200,13 +219,10 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
             refresh |= matches!(change, Change::Cancel);
             line.clear();
             if initial {
-                consume |= view.apply(change, ctx, offset)?;
+                view.apply(change, ctx, offset)?;
             } else {
-                consume |= ctx.bus.lock().unwrap().apply(change, ctx, offset)?;
+                ctx.bus.lock().unwrap().apply(change, ctx, offset)?;
             }
-        }
-        if consume {
-            request(url, "/inbox").await?.collect().await?;
         }
         // Cancellation may also change descendants that already finished.
         if refresh {
