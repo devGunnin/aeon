@@ -203,6 +203,7 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     // Codex has no system prompt: Pneuma puts this text in front of a session's first prompt.
     let needs_system = resume.is_none() || engine == "claude-code";
+    let url = ctx.bus.lock().unwrap().url()?.to_owned();
     Ok(RunSpec {
         engine,
         model: ctx.store.setting("orchestrator_model")?,
@@ -211,7 +212,7 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
         resume,
         extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),
         prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
-        env: ctx.agent_env("orchestrator".into())?,
+        env: ctx.agent_env("orchestrator".into(), url)?,
         ..RunSpec::default()
     })
 }

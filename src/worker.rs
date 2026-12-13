@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -69,6 +70,9 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         Some(_) => worker_resume_prompt(&item),
         None => worker_prompt(&item, &workspace.branch, &workspace.base),
     };
+    let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
+        return Ok(());
+    };
     let spec = RunSpec {
         engine: item.engine.clone(),
         model: item.model.clone(),
@@ -77,11 +81,24 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         resume: resume.cloned(),
         time_limit_secs: item.time_limit_secs,
         prompt,
-        env: ctx.agent_env(format!("item-{id}"))?,
+        env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
     let done = run_agent(ctx, &item, &spec, cancel).await?;
     settle(ctx, &item, &repo, done, cancel.reason()).await
+}
+
+async fn wait_for_bus(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<Option<String>> {
+    loop {
+        if stop_preparing(ctx, id, cancel)? {
+            return Ok(None);
+        }
+        let url = ctx.bus.lock().unwrap().url().map(str::to_owned);
+        if let Ok(url) = url {
+            return Ok(Some(url));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {

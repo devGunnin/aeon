@@ -66,9 +66,12 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub(crate) fn agent_env(&self, name: String) -> Result<Vec<(String, std::ffi::OsString)>> {
+    pub(crate) fn agent_env(
+        &self,
+        name: String,
+        url: String,
+    ) -> Result<Vec<(String, std::ffi::OsString)>> {
         let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
-        let url = self.bus.lock().unwrap().url()?.to_owned();
         Ok(vec![
             ("PNEUMA_BUS".into(), url.into()),
             ("PNEUMA_NAME".into(), name.into()),
@@ -193,6 +196,7 @@ impl Daemon {
         assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
         let (stop, stopped) = watch::channel(false);
         let (stop_bus, stopping) = tokio::sync::oneshot::channel();
+        bus::wait_for_journal(&ctx.home).await?;
         let process = bus::launch(&ctx).await?;
         let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));

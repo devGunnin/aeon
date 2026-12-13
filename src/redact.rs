@@ -17,7 +17,7 @@ const TOKEN_PREFIXES: [&str; 11] = [
     "AKIA",
 ];
 /// Words after which the next word is a secret (`Authorization: Bearer <token>`).
-const SECRET_LABELS: [&str; 3] = ["bearer ", "x-access-token:", "/#"];
+const SECRET_LABELS: [&str; 2] = ["bearer ", "x-access-token:"];
 const MIN_TOKEN_CHARS: usize = 16;
 
 fn is_token_char(c: char) -> bool {
@@ -52,8 +52,11 @@ fn prev_is_word(text: &str, at: usize) -> bool {
 
 /// If a secret starts here: how many leading bytes to keep, and where the secret ends.
 fn token_at(rest: &str, lower_rest: &str, at_word_start: bool) -> Option<(usize, usize)> {
-    if !at_word_start && !rest.starts_with("/#") {
+    if !at_word_start {
         return None;
+    }
+    if let Some(range) = bus_token_at(rest) {
+        return Some(range);
     }
     let token_len = |from: &str| from.find(|c| !is_token_char(c)).unwrap_or(from.len());
     for label in SECRET_LABELS {
@@ -67,6 +70,25 @@ fn token_at(rest: &str, lower_rest: &str, at_word_start: bool) -> Option<(usize,
     }
     let len = token_len(rest);
     (len >= MIN_TOKEN_CHARS).then_some((0, len))
+}
+
+fn bus_token_at(rest: &str) -> Option<(usize, usize)> {
+    let authority = rest.strip_prefix("http://127.0.0.1:")?;
+    let port_len = authority.bytes().take_while(u8::is_ascii_digit).count();
+    authority[..port_len].parse::<u16>().ok()?;
+    let fragment = authority[port_len..].strip_prefix("/#")?;
+    let (token, tail) = fragment.split_at_checked(32)?;
+    if !token.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
+        return None;
+    }
+    let next = tail.trim_start_matches(['.', ',', ';', ':', '!', '?']).chars().next();
+    if next.is_some_and(|c| {
+        !c.is_whitespace() && !matches!(c, '"' | '\'' | '`' | '<' | '>' | ')' | ']' | '}')
+    }) {
+        return None;
+    }
+    let start = rest.len() - fragment.len();
+    Some((start, start + token.len()))
 }
 
 #[cfg(test)]
@@ -84,6 +106,7 @@ mod tests {
         assert_eq!(redact(header), "curl -H 'Authorization: Bearer [redacted]' https://x");
         let bus = "http://127.0.0.1:4242/#0123456789abcdef0123456789abcdef";
         assert_eq!(redact(bus), "http://127.0.0.1:4242/#[redacted]");
+        assert_eq!(redact(&format!("see ({bus}).")), "see (http://127.0.0.1:4242/#[redacted]).");
         let url = "https://x-access-token:abcdefghijklmnopqrstu@github.com/a/b";
         assert_eq!(redact(url), "https://x-access-token:[redacted]@github.com/a/b");
         let key = format!("key {}{} done", "sk-", "proj0123456789abcdef");
@@ -98,6 +121,11 @@ mod tests {
             "sk-short",
             "the bearer of news",
             "naïve café ☕ ghp_",
+            "https://example.com/#/settings/notifications",
+            "/#installation-instructions",
+            "http://127.0.0.1:4242/#installation-instructions",
+            "http://127.0.0.1:4242/#0123456789abcdef0123456789abcdef-details",
+            "https://example.com/#0123456789abcdef0123456789abcdef",
         ] {
             assert_eq!(redact(text), text);
         }

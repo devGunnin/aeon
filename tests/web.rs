@@ -624,6 +624,59 @@ fn bus_server(world: &World) -> (i32, SocketAddr) {
 }
 
 #[tokio::test]
+async fn a_worker_prepared_during_a_bus_restart_waits_and_runs() {
+    let mut world = World::new("bus-drop-during-prep", Delivery::Local);
+    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake")).unwrap();
+    world.pneuma = world.bin.join("pneuma");
+    std::fs::write(
+        &world.pneuma,
+        r#"#!/bin/sh
+if [ "$1" = serve ] && [ -f "$AGORA_HOME/bus.server" ]; then
+    touch "$AGORA_HOME/bus-restarting"
+    for n in $(seq 1 100); do
+        [ -f "$AGORA_HOME/restart-bus" ] && break
+        sleep 0.05
+    done
+fi
+exec pneuma-fake "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&world.pneuma, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = world.start().await;
+    let prepared = timeout(EDGE_WAIT, async {
+        let prep = daemon.ctx.worktrees.lock().await;
+        let item = world.queue("Try after reconnect", &commit_brief("after.txt"), |_| {});
+        world.wait_item(item.id, ItemState::Running).await;
+        agora::pneuma::signal(bus_server(&world).0, libc::SIGKILL);
+        wait_for("the bus to start reconnecting", || {
+            world.home.join("bus-restarting").exists().then_some(())
+        })
+        .await;
+        drop(prep);
+        wait_for("the prepared worktree", || world.store().item(item.id).unwrap().worktree).await;
+        world.store().item(item.id).unwrap()
+    })
+    .await
+    .expect("worktree prepared during the bus outage");
+
+    std::fs::write(world.home.join("restart-bus"), "").unwrap();
+    let done = timeout(
+        EDGE_WAIT,
+        wait_for("the worker to finish", || {
+            let item = world.store().item(prepared.id).unwrap();
+            matches!(item.state, ItemState::Succeeded | ItemState::Failed).then_some(item)
+        }),
+    )
+    .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(prepared.state, ItemState::Running, "{prepared:?}");
+    let done = done.expect("worker finished after the bus returned");
+    assert_eq!(done.state, ItemState::Succeeded, "{done:?}");
+    assert_eq!(done.attempt, 1);
+}
+
+#[tokio::test]
 async fn bus_wakes_the_orchestrator_and_replays_threads_only_to_the_web() {
     timeout(EDGE_WAIT, exercise_bus()).await.expect("bus restart and delivery");
 }

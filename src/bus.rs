@@ -2,7 +2,11 @@
 //! supplies the same changes without gaps or duplicates across reconnects.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +28,10 @@ use crate::pneuma::{Done, signal};
 use crate::redact::redact;
 use crate::shell::without_provider_keys;
 use crate::store::insert_chat;
+
+// R7 can take up to three seconds to kill engine groups and two more to drain output.
+const STOP_GRACE: Duration = Duration::from_secs(6);
+const JOURNAL: &str = "bus.jsonl";
 
 #[derive(Default)]
 pub(crate) struct Bus {
@@ -202,7 +210,7 @@ async fn request(url: &str, route: &str) -> Result<hyper::body::Incoming> {
 
 async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
     let mut events = request(url, "/events").await?;
-    let file = tokio::fs::File::open(ctx.home.join("bus.jsonl")).await?;
+    let file = tokio::fs::File::open(ctx.home.join(JOURNAL)).await?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut offset = 0;
@@ -243,13 +251,37 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
     }
 }
 
+pub(crate) async fn wait_for_journal(home: &Path) -> Result<()> {
+    let file = match File::open(home.join(JOURNAL)) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).context("could not open the Pneuma journal"),
+    };
+    // Pneuma holds this lock through shutdown, including engine cleanup.
+    tokio::time::timeout(STOP_GRACE, async {
+        loop {
+            // SAFETY: the file owns the descriptor for the lifetime of the lock.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != ErrorKind::WouldBlock {
+                return Err(err).context("could not lock the Pneuma journal");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("the previous Pneuma server still holds the journal")?
+}
+
 pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let mut command = Command::new(&ctx.pneuma);
     without_provider_keys(&mut command);
     command
         .arg("serve")
         .arg("--state")
-        .arg(ctx.home.join("bus.jsonl"))
+        .arg(ctx.home.join(JOURNAL))
         .env("AGORA_HOME", &ctx.home)
         .env(AGENT_ENV, "bus")
         .env("PATH", agent_path(ctx)?)
@@ -261,7 +293,7 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let parent = std::process::id() as i32;
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if libc::getppid() != parent {
@@ -289,7 +321,13 @@ pub(crate) async fn supervise(
                 if let Some(pid) = child.id() {
                     signal(pid as i32, libc::SIGTERM);
                 }
-                let status = child.wait().await?;
+                let status = match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    Ok(status) => status?,
+                    Err(_) => {
+                        child.kill().await.context("could not kill pneuma serve")?;
+                        bail!("pneuma serve did not shut down after SIGTERM");
+                    }
+                };
                 if !status.success() && status.code().is_some() {
                     bail!("pneuma serve stopped with {status}");
                 }
