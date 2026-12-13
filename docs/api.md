@@ -20,9 +20,8 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
 
 **Message**: `{"id": 12, "role": "operator", "text": "...", "at": 1797112030}`.
 `role` is `operator`, `orchestrator`, `system` (the harness: answers to chat commands,
-failed turns) or `event` (queue news written for the orchestrator, such as
-`#4 "Add login" succeeded: https://...`, worker helper registrations and messages to
-`orchestrator`).
+failed turns) or `event` (item success, failure or blocking, and messages addressed
+to `orchestrator`, including its own helpers’ final reports).
 
 **Item**:
 
@@ -64,7 +63,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 
 **Log entry**: `{"id": 301, "item_id": 4, "at": 1797112030, "kind": "tool", "text": "Bash: cargo test"}`.
 What a worker's runs said and did. `kind` is `text` (a message of the agent), `tool`
-(`Name: summary`) or `note` (the harness: `run 2 started`, and at its end
+(`Name: summary`) or `note` (run starts, worker helper registrations and endings such as
 `the agent finished`, `the agent failed: <error>`, `cancelled` or `timed out`). `text` is
 redacted and at most 8000 characters. Ids only grow, over all items.
 

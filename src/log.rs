@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 
 use crate::items::clip;
 use crate::model::LogEntry;
@@ -36,13 +36,30 @@ pub fn run_started(attempt: i64) -> String {
 
 impl Store {
     pub fn append_log(&self, item_id: i64, kind: &str, text: &str) -> Result<()> {
+        self.write(|tx| self.insert_log(tx, item_id, kind, text))
+    }
+
+    pub(crate) fn insert_log(
+        &self,
+        tx: &Transaction,
+        item_id: i64,
+        kind: &str,
+        text: &str,
+    ) -> Result<()> {
         assert!(item_id > 0, "item ids start at 1");
         assert!(matches!(kind, "note" | "text" | "tool"), "unknown log kind {kind}");
         let text = clip(&self.redactor.redact(text), TEXT_CHARS);
-        self.write(|tx| {
-            let sql = "INSERT INTO item_log (item_id, at, kind, text) VALUES (?1, ?2, ?3, ?4)";
-            tx.execute(sql, params![item_id, now(), kind, text])?;
-            Ok(())
+        let sql = "INSERT INTO item_log (item_id, at, kind, text) VALUES (?1, ?2, ?3, ?4)";
+        tx.execute(sql, params![item_id, now(), kind, text])?;
+        Ok(())
+    }
+
+    pub(crate) fn run_notes(&self, item_id: i64) -> Result<Vec<String>> {
+        self.read(|conn| {
+            let sql = "SELECT text FROM item_log WHERE item_id = ?1 AND kind = 'note' ORDER BY id";
+            let mut query = conn.prepare(sql)?;
+            let rows = query.query_map([item_id], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

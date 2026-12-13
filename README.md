@@ -113,9 +113,16 @@ pneuma wait "$id"
 pneuma inbox
 ```
 
-Agora feeds messages to `orchestrator` and worker helper registrations into the
-next turn. Final usage includes the whole helper tree. Existing items without an
-effort and the orchestrator default to `high`.
+A turn starts when the operator sends a message, an item succeeds, fails or becomes
+blocked, or a message arrives for `orchestrator`. That includes a final report
+from a helper the orchestrator started. Agora waits 100 ms before reading the inbox to group nearby
+messages. Anything arriving during the run stays queued for the next turn.
+
+Worker helper registrations appear in the web item log and in `agora show ID`
+under `run_notes`. Registrations and progress updates stay out of the inbox.
+Each turn already includes a compact view of open items and their current activity.
+Final usage includes the whole helper tree. Existing items without an effort and
+the orchestrator default to `high`.
 
 ## The queue
 

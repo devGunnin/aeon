@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -114,6 +115,11 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
 }
 
 async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    // Collect a burst across a queue tick boundary without extending the wait on each arrival.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if cancel.reason().is_some() {
+        return Ok(());
+    }
     crate::bus::consume_before_turn(ctx).await?;
     let inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
