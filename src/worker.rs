@@ -87,8 +87,33 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
+    let resuming_delivery = follow_up.is_some();
     let done = run_agent(ctx, &item, &spec, cancel, follow_up).await?;
+    if resuming_delivery
+        && done.status == "failed"
+        && let Err(err) = release_unchanged_tree(ctx, &item, &repo, &spec.cwd).await
+    {
+        ctx.store.append_log(id, "note", &format!("kept the follow-up worktree: {err:#}"))?;
+    }
     settle(ctx, &item, &repo, done, cancel.reason()).await
+}
+
+/// A missing session must not leave the PR branch checked out and block `queue --onto`.
+async fn release_unchanged_tree(ctx: &Ctx, item: &Item, repo: &Repo, dir: &Path) -> Result<()> {
+    let _guard = ctx.worktrees.lock().await;
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let checkout = Path::new(&repo.path);
+    ship::check_follow_up_tree(&ctx.shell, dir, checkout, branch, false).await?;
+    let head = ctx.shell.git(dir, &["rev-parse", "HEAD"]).await?;
+    let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
+    if Some(head.as_str()) != item.delivery_start()
+        || !ctx.shell.git(dir, &status).await?.is_empty()
+    {
+        return Ok(());
+    }
+    let path = dir.to_str().context("the worktree path is not UTF-8")?;
+    ctx.shell.git(checkout, &["worktree", "remove", path]).await?;
+    Ok(())
 }
 
 async fn wait_for_bus(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<Option<String>> {
@@ -133,73 +158,140 @@ async fn run_agent(
     cancel: &Cancel<Stop>,
     follow_up: Option<FollowUp>,
 ) -> Result<Done> {
-    let expected = follow_up.as_ref().and(spec.resume.as_ref());
-    let mut pending_message = follow_up.is_some_and(|f| f.message.is_some());
-    let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
-    let mut write_error = None;
-    let mut received_result = false;
-    let mut session_changed = false;
+    let mut run = WorkerRun {
+        live: Live { activity: Some("starting the agent".into()), ..Live::default() },
+        expected: follow_up.as_ref().and(spec.resume.as_deref()),
+        pending_message: follow_up.is_some_and(|f| f.message.is_some()),
+        session_changed: false,
+        received_result: false,
+        prior_tokens: 0,
+    };
+    if item.engine == "codex"
+        && let Some(session) = &spec.resume
+    {
+        // Older databases only have an item total. It bounds the possible overlap.
+        run.prior_tokens = ctx.store.codex_session_tokens(item.id, session)?.unwrap_or(item.tokens);
+    }
     ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
+    let mut write_error = None;
     let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
-        let line = output_line(event);
-        if let Some((_, text)) = &line {
-            live.activity = Some(activity_line(&ctx.store.redactor, text));
+        if let Err(err) = run.observe(ctx, item, cancel, event) {
+            write_error.get_or_insert(err);
         }
-        match event {
-            Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
-            Event::Session { id } => {
-                session_changed |= expected.is_some_and(|expected| expected != id);
-                live.session = Some(expected.unwrap_or(id).clone());
-            }
-            Event::Usage { tokens, cost_usd } => {
-                live.tokens = tokens.total();
-                live.cost_usd = *cost_usd;
-                check_spend(item, *cost_usd, cancel);
-            }
-            Event::Done(_) => {
-                received_result = true;
-                return;
-            }
-            Event::Unknown => return,
-            Event::Text { .. } | Event::Tool { .. } => {
-                if pending_message && live.session.is_some() && !session_changed {
-                    write_error =
-                        write_error.take().or(ctx.store.follow_up_received(item.id).err());
-                    pending_message = false;
-                }
-            }
-        }
-        let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
-        let stored = ctx.store.set_live(item, &live);
-        write_error = write_error.take().or(logged.err()).or(stored.err());
     })
     .await;
-    let stopped =
-        if received_result { Ok(()) } else { check_stop(ctx, item.id, cancel, &mut done) };
-    if let Some(expected) = expected {
-        check_session(&mut done, expected, session_changed);
+    if run.received_result {
+        done.total_tokens = Some(run.live.tokens);
+    } else {
+        check_stop(ctx, item.id, cancel, &mut done)?;
     }
-    close_run(ctx, item, live, &done, write_error.or(stopped.err()))?;
+    if let Some(expected) = run.expected {
+        check_session(&mut done, expected, run.session_changed);
+    }
+    ctx.store.append_log(item.id, "note", &ending(&done))?;
+    if let Some(err) = write_error {
+        return Err(err.context("could not record the agent's progress"));
+    }
     Ok(done)
 }
 
-fn close_run(
-    ctx: &Ctx,
-    item: &Item,
-    mut live: Live,
-    done: &Done,
-    write_error: Option<anyhow::Error>,
-) -> Result<()> {
-    let ended = ctx.store.append_log(item.id, "note", &ending(done));
-    if let Some(err) = write_error.or(ended.err()) {
-        return Err(err.context("could not record the agent's progress"));
+struct WorkerRun<'a> {
+    live: Live,
+    expected: Option<&'a str>,
+    pending_message: bool,
+    session_changed: bool,
+    received_result: bool,
+    prior_tokens: i64,
+}
+
+impl WorkerRun<'_> {
+    fn observe(
+        &mut self,
+        ctx: &Ctx,
+        item: &Item,
+        cancel: &Cancel<Stop>,
+        event: &Event,
+    ) -> Result<()> {
+        let mut codex_tokens = None;
+        match event {
+            Event::Spawned { pid } => self.live.pid = Some(i64::from(*pid)),
+            Event::Session { id } => {
+                self.session(id);
+                if self.live.session != item.session {
+                    codex_tokens = self.codex_tokens(item, self.live.tokens)?;
+                }
+            }
+            Event::Usage { tokens, cost_usd } => {
+                self.live.tokens = tokens.total();
+                self.live.cost_usd = *cost_usd;
+                check_spend(item, *cost_usd, cancel);
+                codex_tokens = self.codex_tokens(item, self.live.tokens)?;
+            }
+            Event::Done(done) => {
+                self.received_result = true;
+                if let Some(id) = &done.session {
+                    self.session(id);
+                }
+                codex_tokens = self.final_usage(item, done)?;
+            }
+            Event::Unknown => return Ok(()),
+            Event::Text { .. } | Event::Tool { .. } => {
+                if self.pending_message && self.live.session.is_some() && !self.session_changed {
+                    ctx.store.follow_up_received(item.id)?;
+                    self.pending_message = false;
+                }
+            }
+        }
+        if let Some((kind, text)) = output_line(event) {
+            self.live.activity = Some(activity_line(&ctx.store.redactor, &text));
+            ctx.store.append_log(item.id, kind, &text)?;
+        }
+        ctx.store.set_live(item, &self.live, codex_tokens)?;
+        if let Event::Done(done) = event
+            && let Some(warning) = &done.warning
+        {
+            ctx.store.append_log(item.id, "note", warning)?;
+        }
+        Ok(())
     }
-    if done.total_tokens.is_some() || done.tokens.total() > 0 {
-        live.tokens = done.usage();
+
+    fn session(&mut self, id: &str) {
+        self.session_changed |= self.expected.is_some_and(|expected| expected != id);
+        self.live.session = Some(self.expected.unwrap_or(id).to_owned());
     }
-    live.cost_usd = done.cost().or(live.cost_usd);
-    live.session = done.session.clone().or(live.session);
-    ctx.store.set_live(item, &live)
+
+    fn codex_tokens(&self, item: &Item, worker: i64) -> Result<Option<i64>> {
+        if item.engine != "codex" || self.session_changed || self.live.session.is_none() {
+            return Ok(None);
+        }
+        ensure!(worker >= 0, "negative Codex token count");
+        let prior = if self.live.session == item.session { self.prior_tokens } else { 0 };
+        Ok(Some(prior.checked_add(worker).context("Codex token count overflow")?))
+    }
+
+    fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<i64>> {
+        self.live.cost_usd = done.cost().or(self.live.cost_usd);
+        let worker = done.tokens.total();
+        if done.total_tokens.is_none() && worker == 0 {
+            return Ok(None);
+        }
+        ensure!(worker >= 0 && done.usage() >= worker, "invalid worker or helper token count");
+        self.live.tokens = done.usage();
+        // R7 warns when it could not subtract earlier Codex turns. Helpers are per-run.
+        let cumulative = done.warning.as_deref().is_some_and(|warning| {
+            warning.ends_with("token counts include the session's earlier runs")
+        });
+        if cumulative
+            && item.engine == "codex"
+            && !self.session_changed
+            && self.live.session.is_some()
+            && self.live.session == item.session
+        {
+            self.live.tokens -= self.prior_tokens.min(worker);
+            return Ok(Some(if worker == 0 { self.prior_tokens } else { worker }));
+        }
+        self.codex_tokens(item, worker)
+    }
 }
 
 fn check_session(done: &mut Done, expected: &str, changed: bool) {
@@ -298,7 +390,8 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let mut item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Shipping, "item #{id} is not shipping");
     let report = item.result.take().unwrap_or_default();
-    let shipped = match ship::ship(&ctx.shell, repo, &item, &report).await {
+    let follow_up = ctx.store.follow_up(id)?.is_some();
+    let shipped = match ship::ship(&ctx.shell, repo, &item, &report, follow_up).await {
         Ok(shipped) => shipped,
         Err(err) => {
             let outcome = Outcome {
@@ -421,8 +514,10 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
             "stack parent #{} is from a different repository",
             parent.id
         );
+        // The branch can also contain commits from an unsuccessful follow-up.
+        let start = parent.delivery_start().context("stack parent has no start commit")?.to_owned();
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
-        (own_branch, on.clone(), on, "-b")
+        (own_branch, on, start, "-b")
     } else if let Some(onto) = &item.onto {
         let start = onto_start(shell, repo_dir, onto, &remote(onto)).await?;
         let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);

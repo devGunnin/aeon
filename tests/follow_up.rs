@@ -175,6 +175,7 @@ async fn a_pr_closed_after_queueing_stops_the_push_and_a_retry_keeps_the_commit(
     assert_eq!(git(&world.remote, &["rev-parse", &branch]), tip);
     let log = fs::read_to_string(format!("{}.prompts.log", retried.worktree.unwrap())).unwrap();
     assert_eq!(log.matches(&message).count(), 1, "{log}");
+    assert!(log.contains("CLOSED"), "retry omitted the delivery failure: {log}");
     daemon.stop().await.unwrap();
 }
 

@@ -49,10 +49,14 @@ total_tokens=$(directive TOTAL_TOKENS | head -n 1)
 total_cost=$(directive TOTAL_COST | head -n 1)
 final_cost=$(directive FINAL_COST | head -n 1)
 # The result goes to the stream itself: a stop may arrive while stdout points at a file.
+warning=
+if printf '%s\n' "$prompt" | grep -q '^SESSION_TOTAL$'; then
+  warning=',"warning":"record missing: token counts include the session'\''s earlier runs"'
+fi
 exec 3>&1
 finish() {
-  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s}\n' \
-    "$1" "$2" "${final_cost:-${cost:-null}}" "${total_tokens:-100}" "${total_cost:-null}" "$session" "${3:+,\"error\":\"$3\"}" >&3
+  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s%s}\n' \
+    "$1" "$2" "${final_cost:-${cost:-null}}" "${total_tokens:-100}" "${total_cost:-null}" "$session" "$warning" "${3:+,\"error\":\"$3\"}" >&3
 }
 
 # Like the real Pneuma, a stop at any moment still ends with a result.
@@ -97,3 +101,10 @@ fi
 said=$(directive SAY | head -n 1 | tr -d '"\\')
 printf '{"type":"text","text":"%s"}\n' "${said:-done}"
 finish ok "${said:-done}"
+if printf '%s\n' "$prompt" | grep -q '^HOLD_AFTER_DONE$'; then
+  touch "$AGORA_HOME/done"
+  for i in $(seq 1 100); do
+    [ -f "$AGORA_HOME/release" ] && break
+    sleep 0.05
+  done
+fi

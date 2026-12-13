@@ -143,8 +143,13 @@ If the follow-up fails or is cancelled, the item stays succeeded with its last
 delivery and report. `agora show 4` gives the reason. You can still merge the PR,
 continue that request with `agora retry 4`, or send a replacement with `--message`.
 Usage totals include every attempt. Time and spend limits apply to each run.
+When Pneuma warns that Codex reported a session total, Agora subtracts the worker's
+previous tokens and counts helpers separately. For items predating that tracking,
+the old total can include helpers, so this fallback can undercount new tokens.
 If the session is gone, use `agora queue --onto '#7'` with a new brief for an open PR,
 or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
+If a failed request left local commits or edits, resolve them before reusing the
+branch with another worker. Stacked items start from the last successful delivery.
 
 When a worker finishes successfully with changes and no new commit, Agora uses Git's
 configured identity, hooks and ignore rules to commit the worktree. If the worker
