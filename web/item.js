@@ -108,6 +108,7 @@ function itemView(id) {
     status.hidden = true;
     header.hidden = false;
     title.textContent = item.title;
+    document.title = `#${id} ${item.title} · Agora`;
     if (previous?.state !== item.state || previous.cancel_requested !== item.cancel_requested) {
       const focused = tools.contains(document.activeElement) && document.activeElement.dataset.action;
       tools.replaceChildren(actions(item));
@@ -277,8 +278,9 @@ async function loadDiff(host, id) {
       return;
     }
     assert(typeof result.from === "string" && typeof result.to === "string", "a diff names its two ends");
+    const end = result.to === "worktree" ? "to the worktree as it is now" : `→ ${result.to.slice(0, 40)}`;
     pane.replaceChildren(diffFiles(result.diff),
-      h("p.diff-range.muted.mono", {}, `${result.from.slice(0, 10)} → ${result.to.slice(0, 40)}`,
+      h("p.diff-range.muted.mono", {}, `${result.from.slice(0, 10)} ${end}`,
         result.truncated ? " (incomplete: not all of it is shown)" : ""));
   } catch (err) {
     pane.replaceChildren(h("p.empty.muted", {}, `Could not read the diff: ${err.message}`));
@@ -312,12 +314,14 @@ export function mountItem(root, id) {
   assert(Number.isInteger(id) && id > 0, "an item page needs an item id");
   const view = itemView(id);
   root.replaceChildren(view.page);
+  const initial = state.items.get(id);
+  let stopTabs = initial ? mountTabs(view.work, id) : null;
   let refreshLive = () => {};
   const render = () => {
     refreshLive = view.show(state.items.get(id));
     refreshLive();
+    stopTabs ??= mountTabs(view.work, id);
   };
-  const initial = state.items.get(id);
   let mounted = true;
   get(`/api/items/${id}`)
     .then(({ item }) => {
@@ -333,10 +337,10 @@ export function mountItem(root, id) {
   const stops = [
     subscribe("items", (changed) => changed === id && render()),
     subscribe("agents", () => refreshLive()),
-    mountTabs(view.work, id),
   ];
   return () => {
     mounted = false;
+    stopTabs?.();
     stops.forEach((stop) => stop());
   };
 }

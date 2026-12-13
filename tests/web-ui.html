@@ -169,6 +169,9 @@
       tab.focus();
       tab.click();
       await until(() => view.querySelector(".changes"), "the diff loaded");
+      assert(document.title === `#${item.id} ${item.title} · Agora`, "the browser tab identifies the item");
+      assert(view.querySelector(".diff-range").textContent.startsWith("1234567890 to the worktree as it is now"),
+        "the diff describes the current worktree");
       const files = [...view.querySelectorAll(".diff header")].map((header) => header.textContent);
       assert(files.join(",") === "one,two", "each file has a header");
       assert(view.querySelector(".changes .add").textContent === "+<img src=x>" && !view.querySelector(".changes img"),
@@ -183,6 +186,23 @@
       view.querySelector('[data-tab="log"]').click();
       assert(view.querySelector(".run-log .mono").textContent === "Bash: test", "the live log keeps receiving tool rows");
       delete replies[path];
+    },
+    async missing_item_never_starts_log_polling() {
+      const fetch = window.fetch;
+      const requests = [];
+      window.fetch = (path) => {
+        requests.push(path);
+        return Response.json({ error: "Item not found" }, { status: 404 });
+      };
+      try {
+        unmount = mountItem(view, 999);
+        await until(() => view.textContent.includes("Item not found"), "the missing item is reported");
+        socket.dispatchEvent(new Event("open"));
+        assert(requests.length === 1 && requests[0] === "/api/items/999", "only the item detail was requested");
+        assert(!view.querySelector(".run-log"), "a missing item has no log");
+      } finally {
+        window.fetch = fetch;
+      }
     },
     async log_can_arrive_before_detail_and_follow_while_diff_is_open() {
       const fetch = window.fetch;

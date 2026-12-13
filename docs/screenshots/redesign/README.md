@@ -66,3 +66,8 @@ The desktop viewport is 1440 × 960 and the narrow viewport is 390 × 844.
 | Memory | ![Memory before](before/narrow-dark-memory.png) | ![Memory after](after/narrow-dark-memory.png) |
 | Directives | ![Directives before](before/narrow-dark-directives.png) | ![Directives after](after/narrow-dark-directives.png) |
 | Profile | ![Profile before](before/narrow-dark-profile.png) | ![Profile after](after/narrow-dark-profile.png) |
+
+## Item detail review
+
+[Before](review/before.png) and [after](review/after.png) show the browser tab
+and worktree diff range using the same Chromium fixture for item #42.
