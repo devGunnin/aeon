@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::items::clip;
+use crate::items::{clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::shell::Shell;
 use crate::store::Store;
@@ -446,25 +446,6 @@ fn without_url_user_info(remote: &str) -> String {
 
 fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
-/// The item numbers a message names, written `#4` or `item 4`.
-fn named_items(text: &str) -> Vec<i64> {
-    let number = |word: &str| -> Option<i64> {
-        let end = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
-        word[..end].parse().ok()
-    };
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    let after_item =
-        |index: usize| index > 0 && matches!(words[index - 1].as_str(), "item" | "items");
-    let named = |(index, word): (usize, &String)| {
-        let word = word.trim_start_matches(|c: char| {
-            (c.is_ascii_punctuation() && !matches!(c, '#' | '/')) || matches!(c, '“' | '‘')
-        });
-        let digits = word.strip_prefix('#').or_else(|| after_item(index).then_some(word))?;
-        number(digits)
-    };
-    words.iter().enumerate().filter_map(named).collect()
 }
 
 /// True when `asked` quotes the operator about item `id`: one of their messages, or a few

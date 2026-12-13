@@ -6,6 +6,7 @@ import { mountChat } from "./chat.js";
 import { assert, h, toast } from "./dom.js";
 import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
+import { mountProfile } from "./profile.js";
 import { mountQueue } from "./queue.js";
 import { addMessages, start, state, subscribe } from "./state.js";
 
@@ -15,6 +16,7 @@ const ROUTES = {
   queue: mountQueue,
   memory: mountMemory,
   directives: mountDirectives,
+  profile: mountProfile,
 };
 
 /** `#/queue` -> ["queue"], `#/item/4` -> ["item", "4"], anything else -> chat. */

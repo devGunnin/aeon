@@ -102,6 +102,13 @@ impl Store {
         self.read(|conn| load(conn, id))?.with_context(|| format!("no item #{id}"))
     }
 
+    pub(crate) fn item_repo(&self, id: i64) -> Result<Option<String>> {
+        self.read(|conn| {
+            let sql = "SELECT repo FROM items WHERE id = ?1";
+            Ok(conn.query_row(sql, [id], |row| row.get(0)).optional()?)
+        })
+    }
+
     pub(crate) fn item_by_key(&self, key: Option<&str>) -> Result<Option<Item>> {
         self.read(|conn| find_by_key(conn, key))
     }
@@ -443,6 +450,25 @@ pub fn outcome_line(item: &Item) -> String {
     }
     line.push_str(&format!(" (agora show {})", item.id));
     line
+}
+
+/// The item numbers a message names, written `#4` or `item 4`.
+pub(crate) fn named_items(text: &str) -> Vec<i64> {
+    let number = |word: &str| -> Option<i64> {
+        let end = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
+        word[..end].parse().ok()
+    };
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let after_item =
+        |index: usize| index > 0 && matches!(words[index - 1].as_str(), "item" | "items");
+    let named = |(index, word): (usize, &String)| {
+        let word = word.trim_start_matches(|c: char| {
+            (c.is_ascii_punctuation() && !matches!(c, '#' | '/')) || matches!(c, '“' | '‘')
+        });
+        let digits = word.strip_prefix('#').or_else(|| after_item(index).then_some(word))?;
+        number(digits)
+    };
+    words.iter().enumerate().filter_map(named).collect()
 }
 
 /// `text` cut to at most `max` characters, with an ellipsis when cut.
