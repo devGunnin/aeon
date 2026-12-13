@@ -4,6 +4,7 @@
 mod common;
 
 use std::path::Path;
+use std::{fs, os::unix::fs::PermissionsExt};
 
 use agora::context::{CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
 use agora::model::{Delivery, ItemState, NewItem, Repo};
@@ -290,13 +291,67 @@ async fn a_commit_by_another_identity_is_refused_and_nothing_is_pushed() {
     assert!(error.contains(&format!("{OPERATOR_NAME} <{OPERATOR_EMAIL}>")), "{error}");
     assert_eq!(git(&world.remote, &["branch", "--list", "agora/*"]), "", "nothing was pushed");
     assert!(failed.commit_sha.is_none() && failed.pr_url.is_none());
-
-    git(&world.repo, &["config", "--unset", "user.name"]);
-    let item = world.queue("Commit without a repo identity", brief, |_| {});
-    let failed = world.wait_item(item.id, ItemState::Failed).await;
-    let error = failed.error.unwrap();
-    assert!(error.contains("no user.name and user.email of its own"), "{error}");
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_delivery_uses_gits_effective_identity() {
+    let world = World::new("identity-global", Delivery::Local);
+    git(&world.repo, &["config", "--local", "--unset", "user.name"]);
+    git(&world.repo, &["config", "--local", "--unset", "user.email"]);
+    let config = world.bin.join("gitconfig");
+    fs::write(&config, "[user]\nname = Global User\nemail = global@example.test\n").unwrap();
+    let wrapper = world.bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+export GIT_CONFIG_GLOBAL="$(dirname "$0")/gitconfig" GIT_CONFIG_NOSYSTEM=1
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
+PATH=${PATH#*:}
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let brief = format!(
+        "{}\nRUN: git rev-parse HEAD > \"$AGORA_HOME/worker-head\"",
+        commit_brief("delivered.txt")
+    );
+    let queued = world.queue("Use the global identity", &brief, |_| {});
+    let daemon = world.start().await;
+    let item = wait_for("local delivery to finish", || {
+        let item = world.store().item(queued.id).unwrap();
+        (!item.state.is_open()).then_some(item)
+    })
+    .await;
+    fs::write(config, "[user]\nuseConfigOnly = true\n").unwrap();
+    let missing =
+        world.queue("Commit without a configured identity", &commit_brief("missing.txt"), |_| {});
+    let failed = world.wait_item(missing.id, ItemState::Failed).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(item.state, ItemState::Succeeded, "{:?}", item.error);
+    let head = fs::read_to_string(world.home.join("worker-head")).unwrap();
+    let branch = item.branch.unwrap();
+    assert_eq!(item.commit_sha.as_deref(), Some(head.trim()));
+    assert_eq!(git(&world.repo, &["rev-parse", &branch]), head.trim());
+    let identity = "Global User <global@example.test>";
+    let format = "--format=%an <%ae>%n%cn <%ce>";
+    assert_eq!(
+        git(&world.repo, &["log", "-1", format, &branch]),
+        format!("{identity}\n{identity}")
+    );
+    assert!(item.pr_url.is_none());
+
+    let error = failed.error.unwrap();
+    assert!(error.starts_with("identity refusal:"), "{error}");
+    assert!(
+        error.contains("`git config user.name ...` and `git config user.email ...`"),
+        "{error}"
+    );
+    assert!(failed.commit_sha.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

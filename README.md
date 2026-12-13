@@ -135,8 +135,10 @@ finishes by committing. There is no review contract and no parsing of what it sa
 
 When the worker is done the daemon ships: it refuses when any commit the push would
 publish (all that `origin` lacks, also ones from before the run) has an author or
-committer other than the identity in the repository's own config (`git config --local`;
-a global identity does not count), pushes the commit it checked, and opens the pull request with
+committer other than Git's configured identity for the registered checkout. Git can
+use global or system config when the repository has no local identity. If Git has no
+configured identity, set it with `git config user.name ...` and `git config user.email ...`.
+Agora pushes the commit it checked and opens the pull request with
 `gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
 commit it records is `git rev-parse HEAD` of what it shipped. A worker that changed
 nothing succeeds with its report; one that committed nothing but left changes fails; files
