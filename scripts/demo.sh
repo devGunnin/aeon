@@ -9,9 +9,10 @@ agora=${AGORA_BIN:-$root/target/debug/agora}
 [ -x "$agora" ] || (cd "$root" && cargo build)
 [ -x "$agora" ] || { echo "demo: no agora binary at $agora; set AGORA_BIN" >&2; exit 1; }
 demo=${AGORA_DEMO_DIR:-$(mktemp -d)}
+mkdir -p -- "$demo"
+demo=$(CDPATH= cd -- "$demo" && pwd -P)
 home=$demo/home
 plays=$demo/plays
-mkdir -p "$demo"
 entries=$(ls -A "$demo") || { echo "demo: $demo cannot be listed; give AGORA_DEMO_DIR a new or empty directory" >&2; exit 1; }
 [ -z "$entries" ] || { echo "demo: $demo is not empty; give AGORA_DEMO_DIR a new or empty directory" >&2; exit 1; }
 # Made here and new: no `git init` ever runs in a directory that was already there.

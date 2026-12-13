@@ -2,7 +2,7 @@
 
 import { get, post } from "./api.js";
 import { meander } from "./agents.js";
-import { assert, clock, cost, duration, h, present, toast, tokens } from "./dom.js";
+import { assert, clock, cost, duration, h, nowSecs, present, toast, tokens } from "./dom.js";
 import { inline, markdown } from "./markdown.js";
 import { putItem, state, subscribe } from "./state.js";
 
@@ -15,27 +15,24 @@ function fact(label, value) {
   return h("div.item-fact", {}, h("dt", {}, label), h("dd", {}, value));
 }
 
-function facts(item, agent) {
+function updateLiveFacts(head, item, rows) {
+  const agent = state.agents.find((each) => each.item_id === item.id);
+  head.dataset.phase = phaseOf(item, agent);
   const live = agent ?? item;
-  const end = item.finished_at ?? Math.floor(Date.now() / 1000);
-  const time = item.started_at ? duration(agent ? agent.elapsed_secs : end - item.started_at) : null;
-  const pr = item.pr_url && h("a", { href: item.pr_url, target: "_blank", rel: "noopener noreferrer" }, item.pr_url);
-  return h(
-    "dl.item-facts",
-    {},
-    fact("Repository", item.repo),
-    fact("Agent", [item.engine, item.model, item.effort].filter(Boolean).join(" ")),
-    fact("Run", item.attempt > 0 ? String(item.attempt) : null),
-    fact("Time", time),
-    fact("Tokens", item.started_at ? tokens(live.tokens) : null),
-    fact("Cost", item.started_at ? cost(live.cost_usd) : null),
-    fact("Branch", item.branch),
-    fact("Commit", item.commit_sha?.slice(0, 12)),
-    fact("Pull request", pr),
-    fact("Merged", item.merged_at ? clock(item.merged_at) : null),
-    fact("Waiting", item.waiting),
-    fact("Now", agent?.activity),
-  );
+  const end = item.finished_at ?? nowSecs();
+  const values = [
+    item.started_at ? duration(agent?.elapsed_secs ?? end - item.started_at) : "",
+    item.started_at ? tokens(live.tokens) : "",
+    item.started_at ? cost(live.cost_usd) : "",
+    agent?.activity ?? "",
+  ];
+  assert(rows.length === values.length, "every live fact has a row");
+  for (const [index, row] of rows.entries()) {
+    const value = row.lastElementChild;
+    assert(value?.tagName === "DD", "a fact row ends with its value");
+    if (value.textContent !== values[index]) value.textContent = values[index];
+    row.hidden = values[index] === "";
+  }
 }
 
 function actions(item) {
@@ -71,9 +68,28 @@ function section(className, title, body) {
 }
 
 function renderHead(head, item) {
-  const agent = state.agents.find((each) => each.item_id === item.id);
-  head.dataset.phase = phaseOf(item, agent);
   assert(typeof item.title === "string" && typeof item.state === "string", "an item has a title and a state");
+  const liveRows = ["Time", "Tokens", "Cost", "Now"].map((label) =>
+    h("div.item-fact", {}, h("dt", {}, label), h("dd")),
+  );
+  const [time, usage, spend, activity] = liveRows;
+  const pr = item.pr_url && h("a", { href: item.pr_url, target: "_blank", rel: "noopener noreferrer" }, item.pr_url);
+  const facts = h(
+    "dl.item-facts",
+    {},
+    fact("Repository", item.repo),
+    fact("Agent", [item.engine, item.model, item.effort].filter(Boolean).join(" ")),
+    fact("Run", item.attempt > 0 ? String(item.attempt) : null),
+    time,
+    usage,
+    spend,
+    fact("Branch", item.branch),
+    fact("Commit", item.commit_sha?.slice(0, 12)),
+    fact("Pull request", pr),
+    fact("Merged", item.merged_at ? clock(item.merged_at) : null),
+    fact("Waiting", item.waiting),
+    activity,
+  );
   const briefText = h("div.prose", {}, markdown(item.brief ?? ""));
   const brief = h("details.item-brief", {}, h("summary", {}, "The brief"), briefText);
   const parts = [
@@ -81,13 +97,14 @@ function renderHead(head, item) {
     h("h1.page-title", {}, h("span.item-id", {}, `#${item.id}`), ` ${item.title}`),
     h("p.item-state", {}, h("span.state", { dataset: { state: item.state } }, item.state)),
     meander(),
-    facts(item, agent),
+    facts,
     actions(item),
     item.error && section("item-error", "Why it failed", h("p", {}, item.error)),
     item.result && section("item-result", "The agent's report", h("div.prose", {}, markdown(item.result))),
     item.brief && brief,
   ];
   head.replaceChildren(...present(parts));
+  return () => updateLiveFacts(head, item, liveRows);
 }
 
 function logLine(entry) {
@@ -244,9 +261,12 @@ export function mountItem(root, id) {
   const head = h("header.item-head", {});
   const work = h("section.item-work", {});
   root.replaceChildren(h("div.page", {}, head, work));
+  let refreshLive = () => {};
   const render = () => {
     const item = state.items.get(id);
-    if (item) renderHead(head, item);
+    if (!item) return;
+    refreshLive = renderHead(head, item);
+    refreshLive();
   };
   head.append(h("p.empty", {}, `Loading item #${id}.`));
   get(`/api/items/${id}`)
@@ -254,7 +274,7 @@ export function mountItem(root, id) {
     .catch((err) => head.replaceChildren(h("a.back", { href: "#/queue" }, "Queue"), h("p.empty", {}, err.message)));
   const stops = [
     subscribe("items", (changed) => changed === id && render()),
-    subscribe("agents", render),
+    subscribe("agents", () => refreshLive()),
     mountTabs(work, id),
   ];
   return () => stops.forEach((stop) => stop());

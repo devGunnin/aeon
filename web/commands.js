@@ -82,11 +82,12 @@ export function suggestions(text) {
 
 /** Runs a command this app handles itself. False: the text is for the daemon. */
 export async function runLocal(text) {
-  const [name, ...rest] = text.trim().split(/\s+/);
+  const trimmed = text.trim();
+  const [name] = trimmed.split(/\s/, 1);
   const command = COMMANDS.find((each) => each.name === name.toLowerCase());
   if (!command || !command.local) return false;
   try {
-    await command.local(rest.join(" "));
+    await command.local(trimmed.slice(name.length).trimStart());
   } catch (err) {
     // A refused command is an answer for the operator, shown where they asked.
     addNote(`${name}: ${err.message}`);

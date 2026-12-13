@@ -1,6 +1,6 @@
 // The queue board: what waits and why, what runs, what shipped, what failed.
 
-import { assert, clock, cost, duration, h } from "./dom.js";
+import { assert, clock, cost, duration, h, nowSecs } from "./dom.js";
 import { state, subscribe } from "./state.js";
 
 const SETTLED_SHOWN = 25;
@@ -32,14 +32,16 @@ function outcome(item) {
 }
 
 function runtime(item) {
-  if (!item.started_at) return "";
-  const end = item.finished_at ?? Math.floor(Date.now() / 1000);
-  return duration(end - item.started_at);
+  if (item.started_at == null || item.state === "queued" || item.state === "blocked") return null;
+  const active = item.state === "running" || item.state === "shipping";
+  const end = active ? nowSecs() : item.finished_at;
+  return end == null ? null : duration(end - item.started_at);
 }
 
 function card(item) {
   const meta = [item.repo, [item.model, item.effort].filter(Boolean).join(" ")];
-  if (item.started_at) meta.push(runtime(item), cost(item.cost_usd));
+  const elapsed = runtime(item);
+  if (elapsed !== null) meta.push(elapsed, cost(item.cost_usd));
   else meta.push(`queued ${clock(item.created_at)}`);
   return h(
     "a.card",

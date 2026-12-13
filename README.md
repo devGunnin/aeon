@@ -178,6 +178,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+Run the browser regressions with `node --test tests/web-ui.test.mjs` (Node and Chromium).
+Set `CHROMIUM` to use a different Chromium binary.
+
 The tests call no model. `tests/fake/pneuma` stands in for Pneuma and obeys directive
 lines in the prompt, so an end-to-end test is: the operator's chat message makes the
 orchestrator run `agora queue`, the worker commits, the daemon pushes to a local bare

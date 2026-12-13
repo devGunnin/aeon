@@ -1,0 +1,146 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Agora browser tests</title>
+<link rel="stylesheet" href="../web/base.css">
+<link rel="stylesheet" href="../web/agents.css">
+<link rel="stylesheet" href="../web/board.css">
+<link rel="stylesheet" href="../web/chat.css">
+<main id="view"></main>
+<div id="toasts"></div>
+<pre id="results"></pre>
+<script type="module">
+  import { mountChat } from "../web/chat.js";
+  import { runLocal } from "../web/commands.js";
+  import { assert } from "../web/dom.js";
+  import { mountItem } from "../web/item.js";
+  import { mountQueue } from "../web/queue.js";
+  import { putItem, start, subscribe } from "../web/state.js";
+
+  const view = document.querySelector("#view");
+  const results = document.querySelector("#results");
+  const now = Math.floor(Date.now() / 1000);
+  const item = {
+    id: 1, title: "Check the release notes", brief: "Check the changes in **the brief**.",
+    state: "running", repo: "demo", model: "sonnet", created_at: now - 60,
+    started_at: now - 40, tokens: 0, cost_usd: 0.42, attempt: 2,
+  };
+  const agent = { item_id: item.id, phase: "tool", elapsed_secs: 42, tokens: 2300,
+    cost_usd: 0.65, activity: "Bash: cargo test" };
+  const titled = { ...item, id: 2, title: 'Fix "tests" succeeded: misleading output' };
+  let socket;
+  let directive;
+  let unmount;
+
+  window.WebSocket = class extends EventTarget {
+    constructor() {
+      super();
+      socket = this;
+    }
+  };
+  function frame(message) {
+    socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+  }
+
+  const replies = {
+    "/api/status": { last_event_id: 0, max_agents: 3 },
+    "/api/items?all=true": { items: [item, titled] },
+    "/api/items/1": { item },
+    "/api/items/1/log?limit=501": { log: [] },
+    "/api/chat?limit=300": { messages: [] },
+    "/api/agents": { agents: [] },
+  };
+  window.fetch = async (path, options) => {
+    if (path === "/api/directives" && options.method === "POST") {
+      directive = JSON.parse(options.body).text;
+      return Response.json({ directive: { id: 1, text: directive } });
+    }
+    assert(Object.hasOwn(replies, path), `unexpected request ${path}`);
+    return Response.json(replies[path]);
+  };
+
+  const cases = {
+    async item_brief_and_focus_survive_agents_update() {
+      const loaded = new Promise((resolve) => {
+        const unsubscribe = subscribe("items", (id) => {
+          if (id !== item.id) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+      unmount = mountItem(view, item.id);
+      await loaded;
+      const brief = view.querySelector(".item-brief");
+      const summary = brief.querySelector("summary");
+      summary.click();
+      summary.focus();
+      assert(brief.open && document.activeElement === summary, "the operator opened and focused the brief");
+      frame({ type: "agents", agents: [agent] });
+      const currentBrief = view.querySelector(".item-brief");
+      assert(currentBrief === brief && brief.open && document.activeElement === summary,
+        `after the tick: brief open=${currentBrief.open}, focus=${document.activeElement.tagName}`);
+      assert(view.querySelector(".item-head").dataset.phase === "tool", "the phase followed the agent");
+      const facts = [...view.querySelectorAll(".item-fact dd")].map((value) => value.textContent);
+      for (const wanted of ["42s", "2.3k", "$0.65", "Bash: cargo test"]) {
+        assert(facts.includes(wanted), `the live facts show ${wanted}`);
+      }
+      const cancel = view.querySelector(".item-actions button");
+      cancel.focus();
+      frame({ type: "agents", agents: [] });
+      assert(brief.open && document.activeElement === cancel, "the cancel button keeps focus when the agent goes");
+      assert(!view.textContent.includes(agent.activity), "the departed agent's activity is gone");
+      assert(view.querySelector(".item-head").dataset.phase === "idle", "the phase resets when the agent goes");
+    },
+    queue_shows_only_current_attempt_timing() {
+      unmount = mountQueue(view);
+      const meta = () =>
+        [...view.querySelectorAll('.card[href="#/item/1"] .card-meta span')].map((part) => part.textContent);
+      for (const state of ["queued", "blocked"]) {
+        putItem({ ...item, state, finished_at: null });
+        const parts = meta();
+        assert(parts.length === 3 && parts[2].startsWith("queued "), `${state} retry metadata: ${parts.join(", ")}`);
+      }
+      for (const state of ["running", "shipping"]) {
+        putItem({ ...item, state, finished_at: item.started_at + 5 });
+        const parts = meta();
+        assert(parts.length === 4 && parts[2] !== "5s" && parts[3] === "$0.42", `${state} uses the current clock`);
+      }
+      putItem({ ...item, state: "failed", finished_at: item.started_at + 5 });
+      const parts = meta();
+      assert(parts[2] === "5s" && parts[3] === "$0.42", "a finished attempt has a final duration and cost");
+    },
+    async directive_preserves_internal_whitespace() {
+      const text = "Keep  both spaces.\n\n\tAnd this indentation.";
+      assert(await runLocal(`/DiReCtIvE\t ${text}  `), "the directive ran locally");
+      assert(directive === text, `the API received ${JSON.stringify(directive)}`);
+    },
+    notice_tone_follows_its_reported_outcome() {
+      unmount = mountChat(view);
+      const notices = [
+        [item, "blocked: dependency #3 failed", "warn"],
+        [titled, 'failed: tool printed "build" succeeded: unexpectedly', "bad"],
+        [item, "succeeded: branch/failed-tests", "good"],
+      ];
+      for (const [index, [target, outcome, tone]] of notices.entries()) {
+        const text = `#${target.id} "${target.title}" ${outcome} (agora show ${target.id})`;
+        frame({ type: "event", event: { id: index + 1, kind: "chat",
+          data: { id: index + 10, role: "event", at: now, text } } });
+        const actual = view.querySelector(".dialogue").lastElementChild.dataset.tone;
+        assert(actual === tone, `${outcome} rendered as ${actual}, expected ${tone}`);
+      }
+    },
+  };
+
+  await start();
+  for (const [name, run] of Object.entries(cases)) {
+    try {
+      await run();
+      results.append(`PASS ${name}\n`);
+    } catch (err) {
+      results.append(`FAIL ${name}: ${err.message}\n`);
+    } finally {
+      unmount?.();
+      unmount = undefined;
+    }
+  }
+  results.dataset.complete = "yes";
+</script>

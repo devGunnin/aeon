@@ -11,11 +11,19 @@ import { addMessages, state, subscribe } from "./state.js";
 
 const SPEAKERS = { operator: "You", orchestrator: "Orchestrator", system: "Agora", event: "Queue" };
 const NEAR_BOTTOM_PX = 120;
-const TONES = [
-  [/\bsucceeded\b|\bmerged\b/, "good"],
-  [/\bfailed\b/, "bad"],
-  [/\bblocked\b|\bcancelled\b/, "warn"],
-];
+const TONES = { succeeded: "good", merged: "good", failed: "bad", blocked: "warn", cancelled: "warn" };
+
+function noticeTone(message) {
+  if (message.role !== "event") return "plain";
+  const id = /^#(\d+) "/.exec(message.text)?.[1];
+  const item = state.items.get(Number(id));
+  if (!item) return "plain";
+  // Only read the outcome after the full title, which can itself contain quotes.
+  const prefix = `#${id} "${item.title}" `;
+  if (!message.text.startsWith(prefix)) return "plain";
+  const [outcome] = message.text.slice(prefix.length).split(/[: ]/, 1);
+  return Object.hasOwn(TONES, outcome) ? TONES[outcome] : "plain";
+}
 
 function said(message) {
   if (message.role === "orchestrator") return h("div.said.prose", {}, markdown(message.text));
@@ -29,7 +37,7 @@ function said(message) {
 function turn(message, previous, fresh) {
   assert(message.role in SPEAKERS, `unknown chat role ${message.role}`);
   const follows = previous !== undefined && previous.role === message.role;
-  const tone = TONES.find(([pattern]) => pattern.test(message.text))?.[1] ?? "plain";
+  const tone = noticeTone(message);
   const speaker = h(
     "div.speaker",
     {},
