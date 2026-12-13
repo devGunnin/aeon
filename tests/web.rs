@@ -515,7 +515,7 @@ async fn a_running_item_shows_its_phase_and_uncommitted_change() {
         (&json!("idle"), &json!(0), &Value::Null)
     );
 
-    world.queue("Quiet", "SLEEP: 30", |_| {});
+    let quiet_item = world.queue("Quiet", "SLEEP: 30", |_| {});
     let quiet = agent_in(daemon.addr, "item-1", "starting").await;
     assert_eq!(quiet["repo"], "demo");
     assert!(quiet["quiet_secs"].as_i64().unwrap() >= 0);
@@ -524,6 +524,8 @@ async fn a_running_item_shows_its_phase_and_uncommitted_change() {
     wait_for("the run's opening note", || store.item_log(1, None, 1).unwrap().pop()).await;
     let (_, unchanged) = http(daemon.addr, "GET", "/api/items/1/diff", None).await;
     assert_eq!((&unchanged["diff"], &unchanged["to"]), (&json!(""), &json!("worktree")));
+    store.cancel_item(quiet_item.id).unwrap();
+    world.wait_item(quiet_item.id, ItemState::Cancelled).await;
 
     let work = "RUN: printf 'more\\n\\n' >> README.md && printf 'fresh\\n' > new.txt\nSLEEP: 30";
     world.queue("Busy", work, |_| {});
