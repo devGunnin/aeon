@@ -1,8 +1,9 @@
 // One item: its facts, what it was asked, how it ended, its live log and its diff.
 
 import { get, post } from "./api.js";
-import { meander } from "./agents.js";
-import { assert, clock, cost, duration, h, nowSecs, present, toast, tokens } from "./dom.js";
+import { choices } from "./agents.js";
+import { assert, clock, cost, duration, h, icon, pageTitle, present, toast, tokens } from "./dom.js";
+import { active, elapsedTime, story, updateSignal } from "./queue.js";
 import { inline, markdown } from "./markdown.js";
 import { putItem, state, subscribe } from "./state.js";
 
@@ -15,16 +16,18 @@ function fact(label, value) {
   return h("div.item-fact", {}, h("dt", {}, label), h("dd", {}, value));
 }
 
-function updateLiveFacts(head, item, rows) {
-  const agent = state.agents.find((each) => each.item_id === item.id);
-  head.dataset.phase = phaseOf(item, agent);
-  const live = agent ?? item;
-  const end = item.finished_at ?? nowSecs();
+function updateLiveFacts(info, item, rows, meter) {
+  const agent = active(item) && state.agents.find((each) => each.item_id === item.id);
+  info.dataset.phase = agent?.phase ?? ({ succeeded: "done", failed: "failed", cancelled: "cancelled" }[item.state] ?? "idle");
+  updateSignal(meter, item, agent);
+  const live = agent || item;
+  const started = item.started_at != null && !["queued", "blocked"].includes(item.state);
+  const elapsed = elapsedTime(item, agent);
   const values = [
-    item.started_at ? duration(agent?.elapsed_secs ?? end - item.started_at) : "",
-    item.started_at ? tokens(live.tokens) : "",
-    item.started_at ? cost(live.cost_usd) : "",
-    agent?.activity ?? "",
+    started && elapsed != null ? duration(elapsed) : "",
+    started && live.tokens != null ? tokens(live.tokens) : "",
+    started ? cost(live.cost_usd) : "",
+    active(item) && (agent || item.activity || item.cancel_requested) ? story(item, agent) : "",
   ];
   assert(rows.length === values.length, "every live fact has a row");
   for (const [index, row] of rows.entries()) {
@@ -38,7 +41,10 @@ function updateLiveFacts(head, item, rows) {
 function actions(item) {
   const act = async (verb, done) => {
     try {
-      putItem((await post(`/api/items/${item.id}/${verb}`)).item);
+      const result = await post(`/api/items/${item.id}/${verb}`);
+      assert(result.item?.id === item.id, "the action returned the requested item");
+      assert(typeof result.item.state === "string", "the action returned an item state");
+      putItem(result.item);
       toast(done);
     } catch (err) {
       toast(err.message, "error");
@@ -50,83 +56,114 @@ function actions(item) {
   const cancel = () => act("cancel", `Cancelling #${item.id}`);
   const retry = () => act("retry", `Queued #${item.id} again`);
   return h(
-    "div.item-actions",
+    "div.item-actions.inline",
     {},
-    open && h("button.button", { type: "button", onclick: cancel }, "Cancel item"),
-    again && h("button.button.button-primary", { type: "button", onclick: retry }, "Retry item"),
-    stopping && h("span.state", { dataset: { state: "blocked" } }, "stopping"),
+    open && h("button.button", { type: "button", dataset: { action: "cancel" }, onclick: cancel }, "Cancel item"),
+    again && h("button.button.primary", { type: "button", dataset: { action: "retry" }, onclick: retry }, "Retry item"),
+    stopping && h("span.muted", {}, "Stopping…"),
   );
 }
 
-function phaseOf(item, agent) {
-  if (agent) return agent.phase;
-  return { succeeded: "done", failed: "failed", cancelled: "cancelled" }[item.state] ?? "idle";
-}
-
-function section(className, title, body) {
-  return h(`section.${className}`, {}, h("h2", {}, title), body);
-}
-
-function renderHead(head, item) {
-  assert(typeof item.title === "string" && typeof item.state === "string", "an item has a title and a state");
-  const liveRows = ["Time", "Tokens", "Cost", "Now"].map((label) =>
-    h("div.item-fact", {}, h("dt", {}, label), h("dd")),
-  );
-  const [time, usage, spend, activity] = liveRows;
-  const pr = item.pr_url && h("a", { href: item.pr_url, target: "_blank", rel: "noopener noreferrer" }, item.pr_url);
-  const facts = h(
-    "dl.item-facts",
-    {},
+function itemFacts(item, rows) {
+  assert(rows.length === 4, "the facts include time, usage, spend and activity");
+  const [time, usage, spend, activity] = rows;
+  const pr = item.pr_url && (/^https?:\/\//i.test(item.pr_url)
+    ? h("a.ref", { href: item.pr_url, target: "_blank", rel: "noopener noreferrer" }, item.pr_url, " ↗")
+    : item.pr_url);
+  return h("dl.item-facts", {},
     fact("Repository", item.repo),
-    fact("Agent", [item.engine, item.model, item.effort].filter(Boolean).join(" ")),
+    fact("Agent", choices(item)),
     fact("Run", item.attempt > 0 ? String(item.attempt) : null),
-    time,
-    usage,
-    spend,
+    time, usage, spend,
     fact("Branch", item.branch),
     fact("Commit", item.commit_sha?.slice(0, 12)),
     fact("Pull request", pr),
     fact("Merged", item.merged_at ? clock(item.merged_at) : null),
-    fact("Waiting", item.waiting),
-    activity,
-  );
-  const briefText = h("div.prose", {}, markdown(item.brief ?? ""));
-  const brief = h("details.item-brief", {}, h("summary", {}, "The brief"), briefText);
-  const parts = [
-    h("a.back", { href: "#/queue" }, "Queue"),
-    h("h1.page-title", {}, h("span.item-id", {}, `#${item.id}`), ` ${item.title}`),
-    h("p.item-state", {}, h("span.state", { dataset: { state: item.state } }, item.state)),
-    meander(),
-    facts,
-    actions(item),
-    item.error && section("item-error", "Why it failed", h("p", {}, item.error)),
-    item.result && section("item-result", "The agent's report", h("div.prose", {}, markdown(item.result))),
-    item.brief && brief,
-  ];
-  head.replaceChildren(...present(parts));
-  return () => updateLiveFacts(head, item, liveRows);
+    fact("Waiting", item.waiting), activity);
+}
+
+function itemView(id) {
+  const back = h("a.back.inline", { href: "#/queue" }, icon("back", 14), "Queue");
+  const title = h("span");
+  const heading = document.createDocumentFragment();
+  heading.append(h("span.muted", {}, `#${id}`), " ", title);
+  const tools = h("div");
+  const badge = h("div.between");
+  const meter = h("span");
+  const facts = h("div");
+  const brief = h("details.brief.item-brief", {}, h("summary", {}, "Brief"), h("div.prose"));
+  const info = h("section.item-info.item-head", {}, badge, facts, brief);
+  brief.hidden = true;
+  const report = h("div.item-report");
+  const work = h("div");
+  const split = h("div.split", {}, info, h("section.run", {}, report, work));
+  const header = pageTitle(heading, tools);
+  header.hidden = true;
+  const status = h("p.empty.muted", {}, `Loading item #${id}.`);
+  const page = h("div.page.detail", {}, back, status, header, split);
+  let previous;
+  function show(item) {
+    assert(item.id === id && typeof item.title === "string", "the detail matches the requested item");
+    assert(typeof item.state === "string", "the item has a state");
+    status.hidden = true;
+    header.hidden = false;
+    title.textContent = item.title;
+    if (previous?.state !== item.state || previous.cancel_requested !== item.cancel_requested) {
+      const focused = tools.contains(document.activeElement) && document.activeElement.dataset.action;
+      tools.replaceChildren(actions(item));
+      if (focused) {
+        const next = tools.querySelector(`[data-action="${focused}"]`) ?? tools.querySelector("button") ?? back;
+        next.focus({ preventScroll: true });
+      }
+    }
+    badge.replaceChildren(h(`span.item-state.inline.${item.state}`, {}, icon(item.state), item.state), meter);
+    const rows = ["Time", "Tokens", "Cost", "Now"].map((label) => h("div.item-fact", {}, h("dt", {}, label), h("dd")));
+    const focusedPR = facts.contains(document.activeElement);
+    facts.replaceChildren(itemFacts(item, rows));
+    if (focusedPR) (facts.querySelector("a") ?? back).focus({ preventScroll: true });
+    if (previous?.brief == null) brief.open = ["queued", "blocked"].includes(item.state);
+    if (item.brief !== previous?.brief) brief.lastElementChild.replaceChildren(markdown(item.brief ?? ""));
+    brief.hidden = !item.brief;
+    if (item.error !== previous?.error || item.result !== previous?.result) {
+      report.replaceChildren(...present([
+        item.error && h("section.item-error", {}, h("h3", {}, "Why it failed"), h("p", {}, item.error)),
+        item.result && h("section.item-result", {}, h("h3", {}, "Agent report"), h("div.prose", {}, markdown(item.result))),
+      ]));
+    }
+    previous = item;
+    return () => updateLiveFacts(info, item, rows, meter);
+  }
+  return { page, status, work, show };
 }
 
 function logLine(entry) {
+  assert(typeof entry.text === "string", "a log row contains text");
+  assert(["tool", "text", "note"].includes(entry.kind), "a log row has a recognized kind");
   return h(
     "div.log-line",
     { dataset: { kind: entry.kind } },
     h("time", {}, clock(entry.at)),
-    h("span.log-text", {}, entry.kind === "text" ? inline(entry.text) : entry.text),
+    entry.kind === "tool" ? icon("terminal", 16) : h("i", { "aria-hidden": "true" }),
+    h(entry.kind === "tool" ? "span.log-text.mono" : "span.log-text.prose", {}, entry.kind === "text" ? inline(entry.text) : entry.text),
   );
 }
 
-/** Shows an item's log rows in id order; `add` skips the ones already shown. */
+function followingLog(host) {
+  return host.scrollHeight - host.scrollTop - host.clientHeight < NEAR_BOTTOM_PX;
+}
+
 function logRows(host) {
   let last = 0;
   const add = (entries, { cut = false } = {}) => {
     assert(Array.isArray(entries), "log rows come as a list");
+    assert(entries.every((entry, index) => Number.isSafeInteger(entry.id) &&
+      (index === 0 || entry.id > entries[index - 1].id)), "log row ids are ordered");
     const fresh = entries.filter((entry) => entry.id > last);
     if (fresh.length === 0) return;
-    const follow = host.scrollHeight - host.scrollTop - host.clientHeight < NEAR_BOTTOM_PX;
-    if (last === 0) host.replaceChildren(...present([cut && h("p.empty", {}, "Earlier rows are not shown.")]));
-    last = fresh[fresh.length - 1].id;
+    const follow = !host.hidden && (last === 0 || followingLog(host));
+    if (last === 0) host.replaceChildren(...present([cut && h("p.empty.muted", {}, "Earlier rows are not shown.")]));
     host.append(...fresh.map(logLine));
+    last = fresh[fresh.length - 1].id;
     if (follow) host.scrollTop = host.scrollHeight;
   };
   return { add, last: () => last };
@@ -143,8 +180,10 @@ async function readLog(id, rows, tail) {
   }
   for (;;) {
     // `after=0` reads from the first row: a log that was empty has all of it to catch up.
-    const { log } = await get(`/api/items/${id}/log?after=${rows.last()}&limit=${LOG_PAGE}`);
+    const after = rows.last();
+    const { log } = await get(`/api/items/${id}/log?after=${after}&limit=${LOG_PAGE}`);
     assert(Array.isArray(log), "the log comes as a list");
+    assert(log.every((entry) => entry.id > after), "a catch-up page advances the log cursor");
     rows.add(log);
     if (log.length < LOG_PAGE) return;
   }
@@ -191,7 +230,7 @@ function mountLog(host, id) {
     if (current) rows.add([entry]);
     else if (loading) held.push(entry);
   };
-  host.replaceChildren(h("p.empty", {}, "Nothing yet. The log fills in as the agent works."));
+  host.replaceChildren(h("p.empty.muted", {}, "Nothing yet. The log fills in as the agent works."));
   load();
   // After a dropped connection the stream has skipped rows: read them.
   const stops = [subscribe("log", onRow), subscribe("online", (online) => online && load())];
@@ -202,18 +241,31 @@ function mountLog(host, id) {
   };
 }
 
-function diffLine(line) {
-  let kind = "same";
-  if (line.startsWith("diff --git")) kind = "file";
-  else if (line.startsWith("@@")) kind = "hunk";
-  else if (/^(\+\+\+|---|index |new file|deleted file|similarity|rename )/.test(line)) kind = "meta";
-  else if (line.startsWith("+")) kind = "add";
-  else if (line.startsWith("-")) kind = "del";
-  return h("span.diff-line", { dataset: { kind } }, `${line}\n`);
+function diffFiles(patch) {
+  const files = document.createDocumentFragment();
+  let lines;
+  let header;
+  let inHunk = false;
+  for (const line of patch.replace(/\n$/, "").split("\n")) {
+    const file = line.startsWith("diff --git ");
+    if (file || !lines) {
+      inHunk = false;
+      header = h("span", {}, file ? line.slice(11) : "Changes");
+      lines = h("div.changes");
+      files.append(h("section.diff", {}, h("header", {}, icon("branch", 16), header), lines));
+    }
+    if (!inHunk && line.startsWith("--- a/")) header.textContent = line.slice(6);
+    if (!inHunk && line.startsWith("+++ b/")) header.textContent = line.slice(6);
+    if (line.startsWith("@@")) inHunk = true;
+    const kind = inHunk && line.startsWith("+") ? "add" : inHunk && line.startsWith("-") ? "remove" : "context";
+    lines.append(h(`div.${kind}`, {}, line));
+  }
+  return files;
 }
 
 async function loadDiff(host, id) {
-  host.replaceChildren(h("p.empty", {}, "Reading the diff."));
+  const pane = h("div", {}, h("p.empty.muted", {}, "Reading the diff."));
+  host.replaceChildren(pane);
   try {
     const result = await get(`/api/items/${id}/diff`);
     assert(typeof result.diff === "string", "the diff is text");
@@ -221,36 +273,36 @@ async function loadDiff(host, id) {
       let why = "The item has not started yet.";
       if (result.from) why = "Nothing has changed since the item started.";
       if (result.truncated) why = "There are changes, but none that can be shown here.";
-      host.replaceChildren(h("p.empty", {}, why));
+      pane.replaceChildren(h("p.empty.muted", {}, why));
       return;
     }
     assert(typeof result.from === "string" && typeof result.to === "string", "a diff names its two ends");
-    const end = result.to === "worktree" ? "the worktree as it is now" : result.to.slice(0, 40);
-    const range = `${result.from.slice(0, 10)} to ${end}`;
-    host.replaceChildren(
-      h("p.diff-range", {}, range, result.truncated ? " (incomplete: not all of it is shown)" : ""),
-      h("pre.diff", {}, result.diff.replace(/\n$/, "").split("\n").map(diffLine)),
-    );
+    pane.replaceChildren(diffFiles(result.diff),
+      h("p.diff-range.muted.mono", {}, `${result.from.slice(0, 10)} → ${result.to.slice(0, 40)}`,
+        result.truncated ? " (incomplete: not all of it is shown)" : ""));
   } catch (err) {
-    host.replaceChildren(h("p.empty", {}, `Could not read the diff: ${err.message}`));
+    pane.replaceChildren(h("p.empty.muted", {}, `Could not read the diff: ${err.message}`));
   }
 }
 
 function mountTabs(host, id) {
-  const log = h("div.log", { role: "log", "aria-label": "Agent log", tabindex: "0" });
+  const log = h("div.run-log", { role: "log", "aria-label": "Agent log", tabindex: "0" });
   const diff = h("div.diff-pane", { hidden: true });
   const tab = (name, label) => {
     const selected = name === "log" ? "true" : "false";
-    return h("button.tab", { type: "button", role: "tab", "aria-selected": selected, dataset: { tab: name } }, label);
+    return h("button.tab", { type: "button", "aria-pressed": selected, dataset: { tab: name } }, label);
   };
-  const tabs = h("div.tabs", { role: "tablist" }, tab("log", "Log"), tab("diff", "Diff"));
+  const tabs = h("div.tabs", { role: "group", "aria-label": "Run activity" }, tab("log", "Log"), tab("diff", "Diff"));
+  let follow = true;
   tabs.addEventListener("click", (event) => {
     const chosen = event.target.closest(".tab")?.dataset.tab;
     if (!chosen) return;
-    for (const each of tabs.children) each.setAttribute("aria-selected", String(each.dataset.tab === chosen));
+    for (const each of tabs.children) each.setAttribute("aria-pressed", String(each.dataset.tab === chosen));
+    if (!log.hidden) follow = followingLog(log);
     log.hidden = chosen !== "log";
     diff.hidden = chosen !== "diff";
     if (chosen === "diff") loadDiff(diff, id);
+    else if (follow) log.scrollTop = log.scrollHeight;
   });
   host.replaceChildren(tabs, log, diff);
   return mountLog(log, id);
@@ -258,24 +310,33 @@ function mountTabs(host, id) {
 
 export function mountItem(root, id) {
   assert(Number.isInteger(id) && id > 0, "an item page needs an item id");
-  const head = h("header.item-head", {});
-  const work = h("section.item-work", {});
-  root.replaceChildren(h("div.page", {}, head, work));
+  const view = itemView(id);
+  root.replaceChildren(view.page);
   let refreshLive = () => {};
   const render = () => {
-    const item = state.items.get(id);
-    if (!item) return;
-    refreshLive = renderHead(head, item);
+    refreshLive = view.show(state.items.get(id));
     refreshLive();
   };
-  head.append(h("p.empty", {}, `Loading item #${id}.`));
+  const initial = state.items.get(id);
+  let mounted = true;
   get(`/api/items/${id}`)
-    .then(({ item }) => putItem(item))
-    .catch((err) => head.replaceChildren(h("a.back", { href: "#/queue" }, "Queue"), h("p.empty", {}, err.message)));
+    .then(({ item }) => {
+      assert(item?.id === id, "the detail response matches the requested id");
+      if (!mounted) return;
+      const latest = state.items.get(id);
+      putItem(latest && latest !== initial ? { ...latest, brief: item.brief } : item);
+    })
+    .catch((err) => {
+      view.status.hidden = false;
+      view.status.textContent = err.message;
+    });
   const stops = [
     subscribe("items", (changed) => changed === id && render()),
     subscribe("agents", () => refreshLive()),
-    mountTabs(work, id),
+    mountTabs(view.work, id),
   ];
-  return () => stops.forEach((stop) => stop());
+  return () => {
+    mounted = false;
+    stops.forEach((stop) => stop());
+  };
 }

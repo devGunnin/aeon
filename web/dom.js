@@ -34,7 +34,7 @@ export function present(nodes) {
   return nodes.filter((node) => node !== null && node !== undefined && node !== false);
 }
 
-export function svg(tag, props = {}, ...children) {
+function svg(tag, props = {}, ...children) {
   const el = document.createElementNS(SVG_NS, tag);
   setProps(el, props);
   el.append(...children);
@@ -89,4 +89,66 @@ export function toast(text, tone = "note") {
 export function still() {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   return reduced || document.documentElement.dataset.calm === "on";
+}
+
+const paths = {
+  chat: "M20.5 11.5a8.5 8.5 0 0 1-8.7 8.4c-1.5 0-2.9-.3-4.1-.9L3 20.4l1.4-4.5A8.6 8.6 0 1 1 20.5 11.5Z",
+  agents: "M5 10a3.5 3.5 0 1 0 7 0 3.5 3.5 0 0 0-7 0ZM2 20a6.5 5 0 0 1 13 0M15 6a3.5 3.5 0 0 1 0 7M17 15a6 5 0 0 1 5 5",
+  queue: "M3 5h18v4H3zM3 13h18M3 17h13M3 21h8",
+  memory: "m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5",
+  directives: "M5 20V4m0 1c5-4 9 3 15-1v10c-6 4-10-3-15 1",
+  profile: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm6-2a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM6 18.5a7 6 0 0 1 12 0",
+  calm: "M2 10q2.5-4 5 0t5 0 5 0 5 0M2 15q2.5-4 5 0t5 0 5 0 5 0",
+  dark: "M21 13A9 9 0 1 1 11 3 8 8 0 0 0 21 13Z",
+  light: "M7.5 12a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0-9 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4",
+  auto: "M3 4h18v13H3zM8 21h8m-4-4v4",
+  next: "m9 5 7 7-7 7", back: "m14 6-6 6 6 6",
+  up: "M12 20V4m-7 7 7-7 7 7",
+  search: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6",
+  list: "M4 5h.5M4 12h.5M4 19h.5M9 5h11M9 12h11M9 19h11",
+  board: "M3 5h4v14H3zM10 5h4v9h-4zM17 5h4v11h-4z",
+  blocked: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM6 18 18 6",
+  failed: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm6-3 6 6m0-6-6 6",
+  cancelled: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm5 0h8",
+  succeeded: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm5 0 3 3 5-6",
+  queued: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM12 7v5l3 2",
+  running: "M12 3a9 9 0 1 1-9 9M3.6 9l.1-.3M5.4 5.9l.2-.2M8.4 3.8l.3-.1M12 8v8a4 4 0 0 0 0-8Z",
+  shipping: "M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6",
+  link: "M6 18 18 6M7 6h11v11",
+  terminal: "m4 6 6 6-6 6m8 0h8", branch: "M6 3v12m12-6c0 6-6 3-10 7m-5 2a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0Z",
+};
+
+export function icon(name, size = 18) {
+  assert(Object.hasOwn(paths, name), `unknown icon ${name}`);
+  assert(Number.isFinite(size) && size > 0, "an icon needs a positive size");
+  return svg("svg", {
+    "aria-hidden": "true", width: size, height: size, viewBox: "0 0 24 24", fill: "none",
+    stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round",
+  }, svg("path", { d: paths[name] }));
+}
+
+export function iconButton(name, label, props = {}) {
+  assert(typeof label === "string" && label.trim(), "an icon button needs an accessible name");
+  return h("button.icon-button", { type: "button", title: label, "aria-label": label, ...props }, icon(name));
+}
+
+export function pageTitle(title, tools = null, subtitle = null) {
+  assert(title, "a page has a title");
+  assert(tools === null || tools instanceof Node, "page actions are DOM nodes");
+  return h("header.page-title", {}, h("div", {}, h("h1", {}, title), subtitle && h("p", {}, subtitle)), tools);
+}
+
+const THINKING = [2, 4, 6, 9, 12, 10, 6, 3, 3, 5, 9, 14, 17, 14, 9, 5, 3, 2];
+const WORKING = [2, 6, 11, 5, 14, 20, 10, 4, 9, 14, 6, 12, 18, 8, 4, 9, 5, 2];
+
+export function signal(phase) {
+  assert(["starting", "thinking", "tool", "shipping"].includes(phase), "only active phases have signals");
+  const heights = phase === "thinking" ? THINKING : WORKING;
+  const bars = heights.map((height, index) => {
+    const bar = h("i");
+    bar.style.height = `${height}px`;
+    bar.style.animationDelay = `${index * -90}ms`;
+    return bar;
+  });
+  return h(`span.signal.${phase}`, { "aria-hidden": "true" }, bars);
 }

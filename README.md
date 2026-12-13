@@ -194,31 +194,30 @@ CLIs), so these rules guard against mistakes, not against an agent set on breaki
 `agora serve` serves it at <http://127.0.0.1:7420>. It is built into the binary and uses
 only the API below.
 
-![The chat beside the agents at work](docs/screenshots/desktop-light-chat.png)
+![The chat beside the agents at work](docs/screenshots/redesign/after/desktop-light-chat.png)
 
-- **Chat** with the orchestrator is the main view. Its reply appears as it is written:
-  each message and each tool it runs, while the turn is still going. Type `/` for the
-  commands (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`).
-- **Agents** shows who is working on what. Every agent has a band along which a thread
-  runs while it works: slow and blue while it thinks, fast and yellow while a tool runs,
-  green when it shipped, broken and red when it failed, and paused once it has been
-  silent for five minutes. Each card shows the engine, model and effort, with chips
-  for helpers. Expand Messages on a card or helper to see its thread, even in calm mode.
-- **Queue** is the board (waiting with the reason, running, done, failed). An item's page
-  has its live log, its diff, its pull request, cost and time, and Cancel and Retry.
+- **Chat** with the orchestrator is the main view. Messages and tool calls appear
+  as the turn unfolds. Type `/` for commands
+  (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`).
+- **Live work** beside Chat shows active workers and the reasons other items are waiting.
+  Open a worker to see its item, or open **Agents** for the orchestrator, workers and
+  their helpers. Expand **Messages** to read a thread. The activity marks slow down
+  while an agent thinks and stop when it has been quiet for five minutes.
+- **Queue** groups running, waiting, finished and failed items on a board or in a list.
+  An item's page has its brief, live log, diff, pull request, cost and time, and
+  Cancel and Retry when available.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
 - **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
-  blockers and decisions, and makes the page hold still: no motion, one line per agent.
-  A system set to reduce motion gets the still page always.
+  blockers and decisions. It condenses agent details and stops motion. Threads remain
+  available. The system’s reduced motion preference also stops animation.
 
 Light and dark follow the system until you choose one. On a phone the sections move to
 the bottom of the screen and the agents become a strip above the chat.
 
-The app is plain HTML, CSS and JavaScript modules in `web/`: no framework, no build step,
-no fonts or scripts from elsewhere. That keeps it small (about 95 kB before compression)
-and lets it ship inside the one binary. `agora serve --web web` serves the files from
-disk instead, so an edit shows on the next reload.
+The app uses plain HTML, CSS and JavaScript modules in `web/`. It needs no build step
+or external services. The binary includes Inter and IBM Plex Mono alongside the app.
+`agora serve --web web` serves the files from disk so an edit shows on the next reload.
 
 To see it at work without a model, `scripts/demo.sh [PORT [SERVE OPTIONS]]` starts a
 throwaway Agora (two small git repositories, scripted agents, nothing leaves the machine)
@@ -226,7 +225,7 @@ and prints the address to open; the port defaults to 7421, and `scripts/demo.sh 
 --web web` serves the files from disk. `AGORA_BIN` names the binary (default
 `target/debug/agora`, built if missing) and `AGORA_DEMO_DIR` the directory to use, which must
 be new or empty (default a new temporary one). Ctrl-C stops it. More pictures are in
-[docs/screenshots](docs/screenshots).
+[the redesign gallery](docs/screenshots/redesign/).
 
 ### Open it from another device (tailnet)
 

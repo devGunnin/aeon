@@ -1,5 +1,5 @@
 import { get, post, put } from "./api.js";
-import { assert, h, toast } from "./dom.js";
+import { assert, h, pageTitle, toast } from "./dom.js";
 import { subscribe } from "./state.js";
 
 const PROFILE = "/api/profile";
@@ -32,10 +32,8 @@ function approvalMode(refresh) {
     }
   });
   return {
-    element: h("section.profile-section", {},
-      h("div.profile-mode", {},
-        h("label.profile-heading", { for: select.id }, "Profile updates"),
-        select)),
+    element: h("section.between", {},
+      h("h2", {}, h("label", { for: select.id }, "Profile updates")), select),
     update(mode) {
       if (saving) return;
       current = mode;
@@ -55,26 +53,25 @@ class DocumentEditor {
     this.read = 0;
     this.error = "";
     this.scope = h("select.field", { id: "profile-scope", disabled: true });
-    this.field = h("textarea.field.profile-markdown", { id: "profile-text", rows: "8", disabled: true,
-      spellcheck: "false", "aria-describedby": "profile-document-status" });
-    this.status = h("span.profile-help", { id: "profile-document-status", role: "status" });
-    this.save = h("button.button.button-primary", { type: "submit", disabled: true }, "Save profile");
-    this.reload = h("button.button.button-quiet", { type: "button", hidden: true, onclick: () => {
+    this.field = h("textarea.field", { id: "profile-text", rows: "8", disabled: true,
+      spellcheck: "false", "aria-label": "Markdown", "aria-describedby": "profile-document-status" });
+    this.status = h("small", { id: "profile-document-status", role: "status" });
+    this.save = h("button.button.primary", { type: "submit", disabled: true }, "Save profile");
+    this.reload = h("button.button", { type: "button", hidden: true, onclick: () => {
       if (this.conflicted()) drafts.delete(this.repo);
       this.open(this.repo);
     } }, "Reload");
     this.scope.addEventListener("change", () => this.open(this.scope.value));
     this.field.addEventListener("input", () => this.edit());
-    this.element = h("form.profile-section", { onsubmit: (event) => {
+    this.element = h("form.editor", { onsubmit: (event) => {
       event.preventDefault();
       if (!this.save.disabled) this.write();
     } },
-    h("div.profile-document-head", {},
-      h("h2.profile-heading", {}, "Profile document"),
-      h("div.profile-scope", {}, h("label", { for: this.scope.id }, "Scope"), this.scope)),
-    h("label.profile-markdown-label", { for: this.field.id }, "Markdown"),
+    h("div.between", {},
+      h("h2", {}, "Profile document"),
+      h("label", {}, "Scope ", this.scope)),
     this.field,
-    h("div.profile-actions", {}, this.save, this.reload, this.status));
+    h("div.inline", {}, this.save, this.reload, this.status));
   }
 
   setRepos(repos) {
@@ -179,6 +176,18 @@ class DocumentEditor {
   }
 }
 
+function suggestionDiff(diff) {
+  assert(typeof diff === "string", "a proposed change is plain text");
+  const lines = diff.split(/(?<=\n)/).map((line) => {
+    if (line.startsWith("+") && !line.startsWith("+++ ")) return h("span.add", {}, line);
+    if (line.startsWith("-") && !line.startsWith("--- ")) return h("span.remove", {}, line);
+    return h("span", {}, line);
+  });
+  const patch = h("pre.changes", {}, lines);
+  assert(patch.textContent === diff, "formatting preserves the full suggestion");
+  return patch;
+}
+
 function suggestionCard({ id, repo, diff }, refresh) {
   const review = async (approve) => {
     approveButton.disabled = true;
@@ -194,20 +203,20 @@ function suggestionCard({ id, repo, diff }, refresh) {
       refresh();
     }
   };
-  const approveButton = h("button.button.button-primary", { type: "button", onclick: () => review(true) }, "Approve");
+  const approveButton = h("button.button.primary", { type: "button", onclick: () => review(true) }, "Approve");
   const rejectButton = h("button.button", { type: "button", onclick: () => review(false) }, "Reject");
-  const card = h("li.profile-suggestion", { dataset: { suggestion: id } },
-    h("h3", {}, `#${id} · ${repo ?? "Global"}`),
-    h("pre.profile-diff", {}, h("code", {}, diff)),
-    h("div.profile-actions", {}, approveButton, rejectButton));
+  const card = h("li.proposal", { dataset: { suggestion: id } },
+    h("h3", {}, repo ?? "Global", h("small", {}, `Suggestion #${id}`)),
+    suggestionDiff(diff),
+    h("div.inline", {}, approveButton, rejectButton));
   return card;
 }
 
 function pendingSuggestions(refresh) {
-  const empty = h("p.profile-help", {}, "No pending suggestions.");
-  const list = h("ul.profile-suggestions", {});
+  const empty = h("p.muted", {}, "No pending suggestions.");
+  const list = h("ul", {});
   return {
-    element: h("section.profile-section", {}, h("h2.profile-heading", {}, "Pending suggestions"), list, empty),
+    element: h("section", {}, h("h2", {}, "Pending suggestions"), list, empty),
     update(suggestions) {
       const cards = new Map([...list.children].map((card) => [Number(card.dataset.suggestion), card]));
       suggestions.forEach((suggestion, index) => {
@@ -238,11 +247,12 @@ export function mountProfile(root) {
   const editor = new DocumentEditor();
   const mode = approvalMode(refresh);
   const pending = pendingSuggestions(refresh);
-  const status = h("p.profile-help", { role: "status" }, "Loading profile…");
-  const retry = h("button.button.button-quiet", { type: "button", hidden: true, onclick: refresh }, "Retry");
-  const content = h("div.profile-content", { hidden: true }, mode.element, editor.element, pending.element);
-  root.replaceChildren(h("div.page.page-narrow.profile", {},
-    h("h1.page-title", {}, "Profile"), status, retry, content));
+  const status = h("p.muted", { role: "status" }, "Loading profile…");
+  const retry = h("button.button", { type: "button", hidden: true, onclick: refresh }, "Retry");
+  const content = h("div", { hidden: true }, mode.element, editor.element, pending.element);
+  root.replaceChildren(h("div.page.context.profile", {},
+    pageTitle("Profile", null, "Global preferences apply to every turn. Repository rules apply when that project comes up."),
+    status, retry, content));
 
   async function refresh() {
     if (!live) return;

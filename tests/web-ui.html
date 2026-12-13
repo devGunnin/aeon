@@ -6,11 +6,11 @@
 <link rel="stylesheet" href="../web/board.css">
 <link rel="stylesheet" href="../web/chat.css">
 <link rel="stylesheet" href="../web/profile.css">
-<main id="view"></main>
+<main id="view" style="grid-column: 1 / -1"></main>
 <div id="toasts"></div>
 <pre id="results"></pre>
 <script type="module">
-  import { mountAgents } from "../web/agents.js";
+  import { mountAgentsPage, mountLive } from "../web/agents.js";
   import { mountChat } from "../web/chat.js";
   import { runLocal } from "../web/commands.js";
   import { assert } from "../web/dom.js";
@@ -21,6 +21,8 @@
 
   const view = document.querySelector("#view");
   const results = document.querySelector("#results");
+  window.addEventListener("error", (event) => results.append(`FAIL browser error: ${event.message}\n`));
+  window.addEventListener("unhandledrejection", (event) => results.append(`FAIL rejected promise: ${event.reason}\n`));
   const now = Math.floor(Date.now() / 1000);
   const item = {
     id: 1, title: "Check the release notes", brief: "Check the changes in **the brief**.",
@@ -152,8 +154,93 @@
       assert(!view.textContent.includes(agent.activity), "the departed agent's activity is gone");
       assert(view.querySelector(".item-head").dataset.phase === "idle", "the phase resets when the agent goes");
     },
+    async item_diff_and_log_survive_live_item_updates() {
+      const path = "/api/items/1/diff";
+      const patch = [
+        "diff --git a/one b/one", "--- a/one", "+++ b/one", "@@ -1 +1 @@",
+        "-a", "+<img src=x>", "diff --git a/two b/two", "--- a/two", "+++ b/two", "@@ -1 +1 @@", "-b", "+c",
+      ];
+      replies[path] = { diff: patch.join("\n") + "\n", from: "1234567890a", to: "worktree", truncated: true };
+      unmount = mountItem(view, item.id);
+      await until(() => view.querySelector(".item-state"), "the item is loaded");
+      const brief = view.querySelector(".brief");
+      brief.open = true;
+      const tab = view.querySelector('[data-tab="diff"]');
+      tab.focus();
+      tab.click();
+      await until(() => view.querySelector(".changes"), "the diff loaded");
+      const files = [...view.querySelectorAll(".diff header")].map((header) => header.textContent);
+      assert(files.join(",") === "one,two", "each file has a header");
+      assert(view.querySelector(".changes .add").textContent === "+<img src=x>" && !view.querySelector(".changes img"),
+        "diff lines render as literal text");
+      assert(view.querySelector(".diff-range").textContent.includes("incomplete"), "truncated changes are identified");
+      putItem({ ...item, state: "failed", error: "Build failed" });
+      assert(brief.open && tab.getAttribute("aria-pressed") === "true" && document.activeElement === tab,
+        "item events preserve the open brief and selected diff");
+      assert(view.querySelector('[data-action="retry"]') && !view.querySelector('[data-action="cancel"]'),
+        "a failure changes the available actions");
+      frame({ type: "log", entry: { id: 1, item_id: item.id, kind: "tool", text: "Bash: test", at: now } });
+      view.querySelector('[data-tab="log"]').click();
+      assert(view.querySelector(".run-log .mono").textContent === "Bash: test", "the live log keeps receiving tool rows");
+      delete replies[path];
+    },
+    async log_can_arrive_before_detail_and_follow_while_diff_is_open() {
+      const fetch = window.fetch;
+      const entry = (id) => ({ id, item_id: item.id, kind: "text", text: `Message ${id}`, at: now });
+      const log = Array.from({ length: 40 }, (_, index) => entry(index + 1));
+      let resolveItem;
+      const pending = new Promise((resolve) => { resolveItem = resolve; });
+      window.fetch = (path, options) => {
+        if (path === "/api/items/1") return pending;
+        if (path === "/api/items/1/log?limit=501") return Response.json({ log });
+        if (path === "/api/items/1/diff") return Response.json({ diff: "", from: null, to: null });
+        return fetch(path, options);
+      };
+      try {
+        unmount = mountItem(view, item.id);
+        const pane = view.querySelector(".run-log");
+        const atTail = () => pane.scrollHeight - pane.clientHeight - pane.scrollTop < 2;
+        await until(() => pane.querySelectorAll(".log-line").length === 40, "the log arrived first");
+        assert(pane.scrollTop > 0 && atTail(), "the newest log entry is visible while loading item details");
+        resolveItem(Response.json({ item }));
+        await until(() => view.querySelector(".item-state"), "the item loaded");
+        view.querySelector('[data-tab="diff"]').click();
+        frame({ type: "log", entry: entry(41) });
+        view.querySelector('[data-tab="log"]').click();
+        assert(pane.textContent.includes("Message 41") && atTail(), "returning to a following log shows new entries");
+        pane.scrollTop = 0;
+        view.querySelector('[data-tab="diff"]').click();
+        frame({ type: "log", entry: entry(42) });
+        view.querySelector('[data-tab="log"]').click();
+        assert(pane.scrollTop === 0, "returning to earlier log entries keeps the reading position");
+      } finally {
+        window.fetch = fetch;
+      }
+    },
+    async item_actions_apply_the_daemon_response() {
+      const fetch = window.fetch;
+      let mutations = 0;
+      window.fetch = (path, options) => {
+        if (options.method !== "POST") return fetch(path, options);
+        const expected = mutations++ === 0 ? "cancel" : "retry";
+        assert(path === `/api/items/${item.id}/${expected}`, "the action posts to the item's endpoint");
+        return Response.json({ item: { ...item, state: expected === "cancel" ? "cancelled" : "queued" } });
+      };
+      try {
+        unmount = mountItem(view, item.id);
+        await until(() => view.querySelector('[data-action="cancel"]'), "the running item can be cancelled");
+        view.querySelector('[data-action="cancel"]').click();
+        await until(() => view.querySelector('[data-action="retry"]'), "the cancelled item can be retried");
+        view.querySelector('[data-action="retry"]').click();
+        await until(() => view.querySelector(".item-state.queued"), "the retried item is queued");
+        assert(mutations === 2 && view.querySelector('[data-action="cancel"]'), "the queued item has the right controls");
+      } finally {
+        window.fetch = fetch;
+        putItem(item);
+      }
+    },
     bus_snapshot_and_deltas_render_choices_helpers_and_threads() {
-      unmount = mountAgents(view);
+      unmount = mountAgentsPage(view);
       frame({ type: "hello" });
       const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null,
         title: "Orchestrator", phase: "idle", engine: "codex", model: "astra", effort: "high" };
@@ -196,7 +283,7 @@
       bus(false, [{ ...helperRun, status: "running" }], [{ ...received, text: "One more.", ts: now + 3 }]);
       assert(helper.querySelector(".helper-status").textContent === "running" && nestedHelper.isConnected,
         "an upsert patches a helper and keeps unrelated runs");
-      assert(view.querySelector(".glance-first").textContent.startsWith("2 agents are working"),
+      assert(view.querySelector(".page-title p").textContent.startsWith("2 working"),
         "the active count includes running helpers");
       assert(thread.open && document.activeElement === summary && thread.querySelector("li") === first
         && summary.textContent === "Messages (3)", "a delta appends without closing or rebuilding the thread");
@@ -208,12 +295,15 @@
       frame({ type: "agents", agents: [worker] });
       const message = { from: helperRun.id, to: worker.id, text: "Ready to ship.", ts: now };
       bus(true, [rootRun, helperRun], [message]);
-      unmount = mountAgents(view);
+      unmount = mountAgentsPage(view);
       const card = view.querySelector('.agent[data-agent="item-1"]');
-      card.querySelector(":scope > .agent-thread summary").click();
+      const summary = card.querySelector(":scope > .agent-thread summary");
+      summary.click();
+      summary.focus();
       putItem({ ...item, state: "succeeded", finished_at: now });
       frame({ type: "agents", agents: [] });
-      assert(card.isConnected && card.dataset.phase === "done", "the same card becomes just-finished");
+      assert(card.isConnected && card.dataset.phase === "done" && document.activeElement === summary,
+        "the same card becomes just-finished and keeps its focused summary");
       assert(card.querySelector(":scope > .agent-thread").open
         && card.querySelector(".thread-text").textContent === message.text
         && card.querySelector(".helper-chip"), "the finished card retains its open thread and helpers");
@@ -235,7 +325,7 @@
       phone.style.width = "280px";
       phone.dataset.calm = "on";
       view.replaceChildren(phone);
-      unmount = mountAgents(phone);
+      unmount = mountAgentsPage(phone);
       const card = phone.querySelector(".agent");
       for (const details of card.querySelectorAll(".agent-thread:not([hidden])")) details.open = true;
       for (const selector of [".agent-choices", ".agent-helpers", ".helper-chip strong", ".thread-text"]) {
@@ -249,23 +339,72 @@
       frame({ type: "agents", agents: [] });
       bus(true, []);
     },
-    queue_shows_only_current_attempt_timing() {
+    live_work_follows_workers_waiting_reasons_and_bus_updates() {
+      frame({ type: "agents", agents: [worker] });
+      const host = document.createElement("aside");
+      host.className = "live";
+      view.replaceChildren(host);
+      unmount = mountLive(host);
+      const card = host.querySelector(".live-worker");
+      const strip = host.querySelector(".strip");
+      const link = strip.querySelector(".ref");
+      const compact = window.matchMedia("(max-width: 960px)").matches;
+      assert((strip.getClientRects().length > 0) === compact && (card.getClientRects().length > 0) === !compact,
+        "Live work switches between the strip and the full worker list at the layout breakpoint");
+      assert(card.getAttribute("href") === "#/item/1" && link.getAttribute("href") === "#/item/1",
+        "the panel and strip link to the running worker");
+      assert(card.querySelector("h3").textContent === worker.title && card.querySelector(".signal.tool"),
+        "the worker title and phase use the agents snapshot");
+      bus(true, [rootRun, { ...helperRun, status: "running" }, nestedRun]);
+      assert(card.textContent.includes("1 helper") && card.textContent.includes("sol"), "registry choices and helpers update live");
+      putItem({ ...titled, state: "blocked", waiting: "dependency #1 failed" });
+      assert(host.querySelector(".pending small").textContent === "dependency #1 failed"
+        && host.querySelector(".waiting-heading .count").textContent === "1", "the waiting list shows the daemon reason");
+      frame({ type: "agents", agents: [{ ...worker, quiet_secs: 360 }] });
+      assert(!card.querySelector(".signal") && card.textContent.includes("Quiet for 6m") && link.textContent.includes("Quiet for 6m"),
+        "a quiet worker keeps its row and link, and displays a warning in both layouts");
+      frame({ type: "agents", agents: [{ ...worker, id: "orchestrator", kind: "orchestrator", item_id: null,
+        title: "Orchestrator", quiet_secs: 300 }] });
+      assert(!host.querySelector(".orchestrator-warning").hidden && strip.textContent.includes("Orchestrator quiet for 5m"),
+        "a quiet orchestrator remains visible when there are no workers");
+      frame({ type: "agents", agents: [] });
+      assert(!card.isConnected && !link.isConnected && !host.querySelector(".empty").hidden
+        && strip.textContent === "0 running", "the panel and strip follow the final departure");
+      putItem(titled);
+      bus(true, []);
+    },
+    async queue_shows_only_current_attempt_timing() {
+      const { clock } = await import("../web/dom.js");
       unmount = mountQueue(view);
-      const meta = () =>
-        [...view.querySelectorAll('.card[href="#/item/1"] .card-meta span')].map((part) => part.textContent);
+      const row = () => view.querySelector('[data-job="1"]');
+      const time = () => row().querySelector(".job-time span").textContent;
+      const detail = () => row().querySelector(".job-time small").textContent;
       for (const state of ["queued", "blocked"]) {
         putItem({ ...item, state, finished_at: null });
-        const parts = meta();
-        assert(parts.length === 3 && parts[2].startsWith("queued "), `${state} retry metadata: ${parts.join(", ")}`);
+        assert(time() === clock(item.created_at) && detail() === "Queued", `${state} retry shows the queue timestamp`);
+        assert(row().querySelector(".job-repo").textContent === item.repo &&
+          row().querySelector(".job-model").textContent === item.model, "retry metadata includes repository and model");
       }
       for (const state of ["running", "shipping"]) {
         putItem({ ...item, state, finished_at: item.started_at + 5 });
-        const parts = meta();
-        assert(parts.length === 4 && parts[2] !== "5s" && parts[3] === "$0.42", `${state} uses the current clock`);
+        assert(time() !== "5s" && detail() === "$0.42", `${state} uses the current clock and run cost`);
       }
+      const list = view.querySelector('[aria-label="List"]');
+      list.click();
+      assert(list.getAttribute("aria-pressed") === "true" && view.querySelector(".jobs.list"), "the list layout is selected");
+      row().focus();
+      const second = { ...agent, item_id: titled.id, activity: "Checking the next item" };
+      frame({ type: "agents", agents: [agent, second] });
+      assert(row().querySelector(".signal.shipping"), "delivery has a shipping signal");
+      assert(view.querySelector('[data-job="2"] .job-story').textContent === second.activity,
+        "the agent tick reaches jobs after the shipping signal");
+      assert(time() === "42s" && detail() === "$0.65" && document.activeElement === row(), "live usage preserves focus");
       putItem({ ...item, state: "failed", finished_at: item.started_at + 5 });
-      const parts = meta();
-      assert(parts[2] === "5s" && parts[3] === "$0.42", "a finished attempt has a final duration and cost");
+      assert(time() === "5s" && detail() === "$0.42", "a finished attempt has its final duration and cost");
+      assert(document.activeElement === row() && row().parentElement.querySelector("h2").textContent.startsWith("Failed"),
+        "the focused item follows its lane change");
+      view.querySelector('[aria-label="Board"]').click();
+      frame({ type: "agents", agents: [] });
     },
     async directive_preserves_internal_whitespace() {
       const text = "Keep  both spaces.\n\n\tAnd this indentation.";
@@ -285,6 +424,123 @@
           data: { id: index + 10, role: "event", at: now, text } } });
         const actual = view.querySelector(".dialogue").lastElementChild.dataset.tone;
         assert(actual === tone, `${outcome} rendered as ${actual}, expected ${tone}`);
+      }
+    },
+    async chat_stream_uses_reported_choices_and_retains_parts() {
+      const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null };
+      frame({ type: "agents", agents: [orchestrator] });
+      const narrow = document.createElement("section");
+      narrow.style.width = "390px";
+      narrow.style.height = "240px";
+      view.replaceChildren(narrow);
+      unmount = mountChat(narrow);
+      const draft = view.querySelector(".draft");
+      const live = view.querySelector(".conversation > aside.live");
+      const scroll = view.querySelector(".chat-scroll");
+      const model = view.querySelector(".chat-model");
+      const tool = { kind: "tool", text: "Bash: agora list" };
+      try {
+        await document.fonts.ready;
+        assert(scroll.scrollHeight > scroll.clientHeight, "the narrow dialogue has overflow");
+        assert(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2, "the initial view shows the latest chat");
+        assert(live?.querySelector(".work-heading"), "the conversation mounts live work in its aside");
+        assert(!draft.hidden && model.textContent === "claude · sonnet · low", "the active orchestrator comes from agents");
+        bus(true, [{ ...rootRun, id: "orchestrator" }]);
+        assert(model.textContent === "codex · sol · high", "the active run supplies its actual choices");
+        frame({ type: "stream", parts: [tool] });
+        const earlier = draft.querySelector(".tool-call");
+        frame({ type: "stream", parts: [tool, { kind: "text", text: "Checking **#1**." }] });
+        assert(earlier?.textContent === tool.text && earlier === draft.querySelector(".tool-call"),
+          "new output preserves the existing tool node");
+        assert(draft.querySelector('strong a.ref[href="#/item/1"]'), "stream text retains Markdown and item links");
+        frame({ type: "agents", agents: [{ ...orchestrator, phase: "idle" }] });
+        frame({ type: "stream", parts: [] });
+        assert(draft.hidden && !draft.querySelector(".tool-call"), "ending the turn clears the live draft");
+        unmount();
+        unmount = undefined;
+        frame({ type: "stream", parts: [tool] });
+        assert(draft.hidden, "unmount removes the stream subscription");
+      } finally {
+        frame({ type: "stream", parts: [] });
+        frame({ type: "agents", agents: [] });
+        bus(true, []);
+      }
+    },
+    async composer_completes_commands_and_restores_a_failed_send() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const field = form.elements.message;
+      const list = form.querySelector(".commands");
+      const shortcut = form.querySelector(".shortcut");
+      const send = form.querySelector(".send");
+      const key = (key) => field.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+      assert(send.disabled, "an empty message cannot be sent");
+      shortcut.click();
+      assert(field.value === "/" && !list.hidden && list.children.length === 12, "the shortcut opens the command menu");
+      key("ArrowDown");
+      const selected = list.querySelector('[aria-selected="true"]');
+      assert(selected.textContent.startsWith("/status") && field.getAttribute("aria-activedescendant") === selected.id,
+        "the arrow key updates the active option");
+      key("Escape");
+      assert(list.hidden && !field.hasAttribute("aria-activedescendant"), "Escape closes the menu");
+      field.dispatchEvent(new Event("input"));
+      key("ArrowDown");
+      key("Tab");
+      assert(field.value === "/status" && list.hidden && !send.disabled, "Tab completes an executable command");
+
+      const fetch = window.fetch;
+      let finish;
+      const pending = new Promise((resolve) => { finish = resolve; });
+      const sent = [];
+      window.fetch = (path, options) => {
+        assert(path === "/api/chat" && options.method === "POST", "/status is sent to the daemon");
+        sent.push(JSON.parse(options.body).text);
+        return pending;
+      };
+      try {
+        form.requestSubmit();
+        assert(send.disabled && field.value === "", "a pending request prevents duplicate sends");
+        field.value = "new message";
+        field.dispatchEvent(new Event("input"));
+        form.requestSubmit();
+        await until(() => sent.length > 0, "the request reached the daemon");
+        assert(sent.length === 1 && sent[0] === "/status", "only the completed command was sent");
+        finish(Response.json({ error: "offline" }, { status: 503 }));
+        await until(() => !send.disabled, "the composer recovered after the failed send");
+        assert(field.value === "/status\nnew message", "failure restores the command ahead of new text");
+        unmount();
+        view.replaceChildren();
+        unmount = mountChat(view);
+        assert(view.querySelector("textarea")?.value === "/status\nnew message", "leaving chat preserves its draft");
+      } finally {
+        window.fetch = fetch;
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+      }
+    },
+    async command_selection_survives_a_previous_send_finishing() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const field = form.elements.message;
+      const fetch = window.fetch;
+      let finish;
+      const pending = new Promise((resolve) => { finish = resolve; });
+      window.fetch = () => pending;
+      try {
+        field.value = "Earlier message";
+        field.dispatchEvent(new Event("input"));
+        form.requestSubmit();
+        form.querySelector(".shortcut").click();
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+        const selected = form.querySelector('[aria-selected="true"]');
+        assert(selected.textContent.startsWith("/status"), "selected the next command");
+        finish(Response.json({ messages: [] }));
+        await until(() => !form.querySelector(".send").disabled, "previous request finished");
+        assert(form.querySelector('[aria-selected="true"]') === selected, "the selection was not reset");
+      } finally {
+        window.fetch = fetch;
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
       }
     },
     async profile_edits_survive_live_updates_and_scope_changes() {
@@ -340,7 +596,7 @@
       const status = phone.querySelector("#profile-document-status");
       await until(() => mode.value === "auto" && status.textContent.includes("changed"), "the CLI setting and conflict arrived");
       assert(field.value === "# Draft" && phone.querySelector("button[type=submit]").disabled, "the conflicted draft remains readable");
-      phone.querySelector(".profile-actions .button-quiet").click();
+      phone.querySelector(".editor button[type='button']").click();
       await until(() => field.value === "# Changed", "the operator reloaded the saved text");
       field.value = "# Repo revised\n";
       field.dispatchEvent(new Event("input"));
