@@ -7,17 +7,17 @@ if [ "$1 $2" = "auth status" ]; then
   exit 0
 fi
 session=33333333-3333-4333-8333-333333333333
-system=no
+resumed= system=no
 for arg in "$@"; do
   case $arg in
-    --resume=*) session=${arg#--resume=} ;;
+    --resume=*) session=${arg#--resume=} resumed=yes ;;
     --append-system-prompt=*) system=yes ;;
   esac
 done
 prompt=$(cat)
 log=$PWD.prompts.log
 [ "$PNEUMA_RUN" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
-printf '=== session=%s system=%s\n%s\n' "$session" "$system" "$prompt" >> "$log"
+printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "$resumed" "$system" "$prompt" >> "$log"
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 
 printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake"}\n' "$session"

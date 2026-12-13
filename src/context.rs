@@ -20,6 +20,8 @@ Your tools are the `agora` command in your shell (`agora help` shows every optio
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR] [--heavy] [--time-limit SECS] \
 [--spend-limit USD] [--key K]
 - agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
+- agora retry ID --message TEXT: for a small follow-up on a succeeded item, resume its \
+worker in the same session and branch. The harness updates the same open PR.
 - agora notify TEXT: message the operator now, before your reply.
 - agora merge ID --asked QUOTE: only when the operator asked for that merge in chat; \
 QUOTE is their words.
@@ -31,7 +33,7 @@ QUOTE is their words.
 
 Each item gets one worker agent in its own git worktree. The brief is all the worker \
 knows: say what is wanted and why, and leave the how to it. Choose the repo, engine, model \
-and effort for every item. Use `pneuma send item-ID TEXT` for updates. The harness pushes a \
+and effort for every item. Use `pneuma send item-ID TEXT` for live updates. The harness pushes a \
 finished item and opens its pull request.
 
 You forget whatever you do not save. Remember facts and decisions that will matter again. \
@@ -314,7 +316,7 @@ mod tests {
             "list",
             "show",
             "cancel",
-            "retry",
+            "retry ID --message TEXT",
             "notify",
             "merge",
             "remember",

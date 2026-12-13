@@ -66,6 +66,7 @@ pub struct Done {
     pub seconds: f64,
     pub session: Option<String>,
     pub error: Option<String>,
+    pub warning: Option<String>,
 }
 
 impl Done {

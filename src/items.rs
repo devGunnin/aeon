@@ -19,6 +19,10 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+pub(crate) struct FollowUp {
+    pub message: Option<String>,
+}
+
 /// What a running agent last reported.
 #[derive(Debug, Clone, Default)]
 pub struct Live {
@@ -182,16 +186,43 @@ impl Store {
         })
     }
 
-    pub fn set_live(&self, id: i64, live: &Live) -> Result<()> {
+    pub(crate) fn codex_session_tokens(&self, id: i64, session: &str) -> Result<Option<i64>> {
+        self.read(|conn| {
+            let sql = "SELECT tokens FROM codex_session_usage WHERE item_id = ?1 AND session = ?2";
+            Ok(conn.query_row(sql, params![id, session], |row| row.get(0)).optional()?)
+        })
+    }
+
+    /// Each snapshot replaces this run's usage, added once to the totals at claim time.
+    pub(crate) fn set_live(
+        &self,
+        item: &Item,
+        live: &Live,
+        codex_tokens: Option<i64>,
+    ) -> Result<()> {
+        assert_eq!(item.state, ItemState::Running);
+        ensure!(live.tokens >= 0, "negative token count for item #{}", item.id);
+        ensure!(live.cost_usd.is_none_or(|cost| cost >= 0.0), "invalid cost for item #{}", item.id);
+        let tokens = item.tokens.checked_add(live.tokens).context("item token count overflow")?;
+        let cost = match (item.cost_usd, live.cost_usd) {
+            (Some(before), Some(run)) => Some(before + run),
+            (before, run) => run.or(before),
+        };
         self.write(|tx| {
             let sql = "UPDATE items SET activity = ?2, tokens = ?3, cost_usd = ?4,
                          session = COALESCE(?5, session), pid = COALESCE(?6, pid)
-                       WHERE id = ?1 AND state IN ('running', 'shipping')";
+                       WHERE id = ?1 AND state = 'running' AND attempt = ?7";
             let activity = live.activity.as_deref().map(|text| self.redactor.redact(text));
-            tx.execute(
-                sql,
-                params![id, activity, live.tokens, live.cost_usd, live.session, live.pid],
-            )?;
+            let args =
+                params![item.id, activity, tokens, cost, live.session, live.pid, item.attempt];
+            ensure!(tx.execute(sql, args)? == 1, "item #{} changed during the run", item.id);
+            if let Some(count) = codex_tokens {
+                ensure!(count >= 0 && count <= tokens, "invalid Codex session token count");
+                let session = live.session.as_deref().context("missing Codex session")?;
+                let sql = "INSERT OR REPLACE INTO codex_session_usage (item_id, session, tokens)
+                           VALUES (?1, ?2, ?3)";
+                tx.execute(sql, params![item.id, session, count])?;
+            }
             Ok(())
         })
     }
@@ -247,13 +278,13 @@ impl Store {
                 now()
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
-            let item = item_event(tx, id, state.as_str())?;
+            let item = settlement_event(tx, id, state)?;
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
                 let sql = "INSERT INTO worktree_cleanup (item_id, repo_path) VALUES (?1, ?2)";
                 tx.execute(sql, params![id, path])?;
             }
-            if state != ItemState::Cancelled {
+            if item.state != ItemState::Cancelled {
                 self.insert_chat(tx, "event", &outcome_line(&item), false)?;
             }
             Ok(item)
@@ -331,7 +362,7 @@ impl Store {
                     let sql = "UPDATE items SET state = 'cancelled', waiting = NULL,
                                  finished_at = ?2 WHERE id = ?1";
                     tx.execute(sql, params![id, now()])?;
-                    item_event(tx, id, "cancelled")
+                    settlement_event(tx, id, ItemState::Cancelled)
                 }
                 ItemState::Running => {
                     tx.execute("UPDATE items SET cancel_requested = 1 WHERE id = ?1", [id])?;
@@ -343,6 +374,42 @@ impl Store {
         })
     }
 
+    /// Queue the request and its message together so a restart cannot lose the prompt.
+    pub(crate) fn queue_follow_up(&self, item: &Item, message: Option<&str>) -> Result<Item> {
+        assert_eq!(item.state, ItemState::Succeeded);
+        assert!(item.session.is_some() && message.is_none_or(|text| !text.trim().is_empty()));
+        let id = item.id;
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'queued', finished_at = NULL,
+                         error = CASE WHEN ?3 THEN NULL ELSE error END
+                       WHERE id = ?1 AND state = 'succeeded' AND attempt = ?2 AND merged_at IS NULL";
+            let args = params![id, item.attempt, message.is_some()];
+            ensure!(tx.execute(sql, args)? == 1, "item #{id} changed, check it again");
+            if let Some(message) = message {
+                tx.execute(
+                    "INSERT OR REPLACE INTO worker_follow_ups (item_id, message) VALUES (?1, ?2)",
+                    params![id, self.redactor.redact(message)],
+                )?;
+            } else {
+                ensure!(load_follow_up(tx, id)?.is_some(), "item #{id} has no follow-up to retry");
+            }
+            item_event(tx, id, "follow_up")
+        })
+    }
+
+    pub(crate) fn follow_up(&self, id: i64) -> Result<Option<FollowUp>> {
+        self.read(|conn| load_follow_up(conn, id))
+    }
+
+    /// Once the agent acts on the message, ordinary retries should continue, not replay it.
+    pub(crate) fn follow_up_received(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE worker_follow_ups SET message = NULL WHERE item_id = ?1";
+            ensure!(tx.execute(sql, [id])? == 1, "no follow-up for item #{id}");
+            Ok(())
+        })
+    }
+
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
     /// and session. For a fresh `--onto` retry, keep them until preparation accepts the restart.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
@@ -351,7 +418,17 @@ impl Store {
             let state = item.state;
             let retryable =
                 matches!(state, ItemState::Failed | ItemState::Cancelled | ItemState::Blocked);
+            ensure!(
+                state != ItemState::Succeeded,
+                "item #{id} succeeded, use --message TEXT to follow up"
+            );
             ensure!(retryable, "item #{id} is {}; nothing to retry", state.as_str());
+            if fresh {
+                ensure!(
+                    load_follow_up(tx, id)?.is_none(),
+                    "cannot reset a follow-up, use `agora queue --onto` for a new worker"
+                );
+            }
             let sql = "UPDATE items SET state = 'queued', waiting = NULL, finished_at = NULL
                        WHERE id = ?1";
             tx.execute(sql, [id])?;
@@ -375,6 +452,7 @@ impl Store {
         self.write(|tx| {
             let sql = "UPDATE items SET merged_at = ?2 WHERE id = ?1 AND state = 'succeeded'";
             ensure!(tx.execute(sql, params![id, now()])? == 1, "item #{id} has not succeeded");
+            tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
             append_event(tx, "merge", Some(id), json!({ "asked": asked }))
         })
     }
@@ -399,6 +477,37 @@ fn insert_pr_target(
     Ok(())
 }
 
+fn load_follow_up(conn: &Connection, id: i64) -> Result<Option<FollowUp>> {
+    let sql = "SELECT message FROM worker_follow_ups WHERE item_id = ?1";
+    Ok(conn.query_row(sql, [id], |row| Ok(FollowUp { message: row.get(0)? })).optional()?)
+}
+
+/// Preserve the delivery and the pending request so the operator can merge or retry it.
+fn settlement_event(tx: &Transaction, id: i64, state: ItemState) -> Result<Item> {
+    assert!(!state.is_open());
+    if state == ItemState::Succeeded {
+        tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
+        return item_event(tx, id, "succeeded");
+    }
+    if load_follow_up(tx, id)?.is_none() {
+        return item_event(tx, id, state.as_str());
+    }
+    // Shipping stages the new report in items.result. The last success snapshot still
+    // holds the delivered report, even after a restart or a second failed attempt.
+    let sql = "SELECT json_extract(data, '$.item.result') FROM events
+               WHERE item_id = ?1 AND kind = 'item' AND json_extract(data, '$.what') = 'succeeded'
+               ORDER BY id DESC LIMIT 1";
+    let report: Option<String> = tx.query_row(sql, [id], |row| row.get(0))?;
+    let sql = "UPDATE items SET state = 'succeeded', result = ?2,
+                 error = CASE WHEN state = 'cancelled' THEN 'follow-up cancelled'
+                              ELSE 'follow-up failed' || COALESCE(': ' || error, '') END
+               WHERE id = ?1";
+    ensure!(tx.execute(sql, params![id, report])? == 1, "no item #{id}");
+    let item = item_event(tx, id, &format!("follow_up_{}", state.as_str()))?;
+    assert!(item.error.is_some() && item.state == ItemState::Succeeded);
+    Ok(item)
+}
+
 /// Settles a running item as cancelled when a cancel is waiting for it.
 fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
     let sql = "UPDATE items SET state = 'cancelled', activity = NULL, pid = NULL, waiting = NULL,
@@ -408,7 +517,7 @@ fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
     if tx.execute(sql, params![id, now()])? == 0 {
         return Ok(false);
     }
-    item_event(tx, id, "cancelled").map(|_| true)
+    settlement_event(tx, id, ItemState::Cancelled).map(|_| true)
 }
 
 fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
@@ -444,6 +553,11 @@ pub fn outcome_line(item: &Item) -> String {
     };
     if let Some(detail) = detail {
         line.push_str(&format!(": {}", clip(&detail, 300)));
+    }
+    if item.state == ItemState::Succeeded
+        && let Some(error) = &item.error
+    {
+        line.push_str(&format!(" ({})", clip(error, 300)));
     }
     if item.state == ItemState::Succeeded && item.commit_sha.is_none() {
         line.push_str(" (no commits, nothing shipped)");

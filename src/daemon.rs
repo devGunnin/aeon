@@ -318,7 +318,8 @@ impl Queue {
     fn apply(&mut self, decision: Decision, items: &[Item]) -> Result<()> {
         match decision {
             Decision::Start { id } => {
-                if self.ctx.store.start_item(id)? {
+                // A retry can arrive while the previous worker is still cleaning up.
+                if !self.workers.contains_key(&id) && self.ctx.store.start_item(id)? {
                     self.spawn(id, false);
                 }
             }
