@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 
 use crate::items::{clip, named_items};
-use crate::model::{ChatMessage, Directive, Item, Memory};
+use crate::model::{ChatMessage, Directive, Item};
 use crate::profile::budget_note;
 use crate::store::Store;
 
@@ -21,30 +21,28 @@ Shell tools (`agora help`):
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR] [--heavy] [--time-limit SECS] \
 [--spend-limit USD] [--key K]
 - agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- agora retry ID --message TEXT: for a small follow-up on a succeeded item, resume its \
-worker in the same session and branch. The harness updates the same open PR.
+- agora retry ID --message TEXT resumes a succeeded worker’s session and branch for a small \
+follow-up. Agora updates the same open PR.
 - agora notify TEXT: message the operator now, before your reply.
 - agora merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat.
 - agora remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - agora directive set TEXT [--replaces ID] | directive clear ID
 - agora profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown.
-- Before queueing, read repo rules with `agora profile show --repo R` and put the relevant rules in the brief.
+- Include relevant repo rules in briefs. Read missing profiles with `agora profile show --repo R`.
 
-Choose each item's repo, engine, model and effort. Each worker gets its own git worktree \
-and only your brief. Explain what and why, leave how to the worker. Send live updates with \
-`pneuma send item-ID TEXT`. Agora ships changes per repo settings.
+Choose repo, engine, model and effort per item. Workers get only your brief in a new \
+worktree. Give goals and constraints. Leave methods to them. Send updates via \
+`pneuma send item-ID TEXT`. Agora ships per repo settings.
 
 For “get PR #N merge-ready”, queue one item with `--onto '#N'` to review, fix, test and \
 report readiness with reasons. On completion, read `agora show ID` and relay the verdict. \
 Readiness alone never authorizes a merge. Use the item ID that shipped the reviewed \
 head, even if another item reviewed it.
 
-Save lasting facts and decisions. \
-Use directives for temporary instructions in the operator's words. \
-Every turn starts with your directives, memory index and open items as saved now; \
-`agora context` prints them again.
+Remember lasting facts and decisions. Use the operator's words for temporary directives. \
+Each turn includes current directives, memory index and open items (`agora context`).
 
-Your last message of a turn is your reply to the operator. Keep it short.";
+Your final message goes to the operator. Keep it short.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
@@ -142,20 +140,59 @@ fn repo_words(text: &str) -> impl Iterator<Item = &str> {
 /// What a session start is built from.
 pub struct ContextParts {
     pub directives: Vec<Directive>,
-    pub memories: Vec<Memory>,
-    pub open_items: Vec<Item>,
+    memory_lines: Vec<String>,
+    memory_count: usize,
+    item_lines: Vec<String>,
     pub recent_chat: Vec<ChatMessage>,
 }
 
 impl ContextParts {
-    pub fn load(store: &Store) -> Result<ContextParts> {
-        Ok(ContextParts {
+    pub fn load(store: &Store) -> Result<Self> {
+        Self::for_turn(store, true)
+    }
+
+    pub(crate) fn for_turn(store: &Store, fresh: bool) -> Result<Self> {
+        let (memory_lines, memory_count) = memory_index(store)?;
+        let mut item_lines =
+            store.read(|conn| crate::summary::open_lines(conn, ITEM_LINE_CHARS))?;
+        for line in &mut item_lines {
+            *line = format!("{}\n", clip(first_line(line), ITEM_LINE_CHARS));
+        }
+        Ok(Self {
             directives: store.directives()?,
-            memories: store.memories()?,
-            open_items: store.items(false)?,
-            recent_chat: store.recent_conversation(8)?,
+            memory_lines,
+            memory_count,
+            item_lines,
+            recent_chat: if fresh { store.recent_conversation(8)? } else { vec![] },
         })
     }
+}
+
+// Stop reading as soon as even the entire prompt budget couldn't hold another memory.
+fn memory_index(store: &Store) -> Result<(Vec<String>, usize)> {
+    store.read(|conn| {
+        let mut query = conn.prepare_cached(
+            "SELECT id, text FROM memories WHERE superseded_by IS NULL ORDER BY id DESC",
+        )?;
+        let mut rows = query.query([])?;
+        let mut lines = Vec::new();
+        let mut used = 0;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let text = row.get_ref(1)?.as_str()?;
+            let line = format!("[m{id}] {}\n", clip(first_line(text), MEMORY_LINE_CHARS));
+            used += estimate_tokens(&line);
+            if used > CONTEXT_BUDGET_TOKENS {
+                let sql = "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL";
+                let total = usize::try_from(conn.query_row(sql, [], |row| row.get::<_, i64>(0))?)?;
+                assert!(total > lines.len(), "the unread suffix includes this row");
+                return Ok((lines, total));
+            }
+            lines.push(line);
+        }
+        let count = lines.len();
+        Ok((lines, count))
+    })
 }
 
 /// The start of an orchestrator session: all directives in full, one line per memory,
@@ -182,49 +219,54 @@ fn saved_state(parts: &ContextParts, heading: &str, with_chat: bool) -> String {
     let directive_tokens = estimate_tokens(&out);
     assert!(directive_tokens <= DIRECTIVES_BUDGET_TOKENS + 60, "directives exceed their budget");
 
-    let item_lines: Vec<String> = parts.open_items.iter().map(item_line).collect();
-    let items = section(&item_lines, ITEMS_SHARE_TOKENS, "agora list");
-    let chat_lines: Vec<String> = parts.recent_chat.iter().rev().map(chat_line).collect();
-    let mut chat = fit(&chat_lines, CHAT_SHARE_TOKENS).0;
-    chat.reverse();
+    let items =
+        section(&parts.item_lines, parts.item_lines.len(), ITEMS_SHARE_TOKENS, "agora list");
     let headings = 40;
     let used = directive_tokens + estimate_tokens(&items) + CHAT_SHARE_TOKENS + headings;
-    let memory_lines: Vec<String> = parts.memories.iter().map(memory_line).collect();
-    let memory = section(&memory_lines, CONTEXT_BUDGET_TOKENS.saturating_sub(used), "agora recall");
+    let memory = section(
+        &parts.memory_lines,
+        parts.memory_count,
+        CONTEXT_BUDGET_TOKENS.saturating_sub(used),
+        "agora recall",
+    );
 
     out.push_str("## Memory index (newest first; `agora recall ID` gives the full text)\n");
     out.push_str(&memory);
     out.push_str("## Open items\n");
     out.push_str(&items);
-    if with_chat && !chat.is_empty() {
-        out.push_str("## Last chat lines\n");
-        out.push_str(&chat.join(""));
+    if with_chat && !parts.recent_chat.is_empty() {
+        let lines: Vec<_> = parts.recent_chat.iter().rev().map(chat_line).collect();
+        let chat = fit(&lines, CHAT_SHARE_TOKENS);
+        if !chat.is_empty() {
+            out.push_str("## Last chat lines\n");
+            for line in chat.iter().rev() {
+                out.push_str(line);
+            }
+        }
     }
     assert!(estimate_tokens(&out) <= CONTEXT_BUDGET_TOKENS, "session start exceeds its budget");
     out
 }
 
-/// The lines that fit `budget` tokens, in order, and how many did not.
-fn fit(lines: &[String], budget: usize) -> (Vec<String>, usize) {
+fn fit(lines: &[String], budget: usize) -> &[String] {
     let mut used = 0;
-    let mut kept = Vec::new();
-    for line in lines {
+    for (i, line) in lines.iter().enumerate() {
         used += estimate_tokens(line);
         if used > budget {
-            break;
+            return &lines[..i];
         }
-        kept.push(line.clone());
     }
-    let left_out = lines.len() - kept.len();
-    (kept, left_out)
+    lines
 }
 
-fn section(lines: &[String], budget: usize, more_with: &str) -> String {
-    if lines.is_empty() {
+fn section(lines: &[String], total: usize, budget: usize, more_with: &str) -> String {
+    assert!(total >= lines.len());
+    if total == 0 {
         return "(none)\n".into();
     }
     let note_tokens = 12;
-    let (kept, left_out) = fit(lines, budget.saturating_sub(note_tokens));
+    let kept = fit(lines, budget.saturating_sub(note_tokens));
+    let left_out = total - kept.len();
     let mut out = kept.join("");
     if left_out > 0 {
         out.push_str(&format!("(+{left_out} more: `{more_with}`)\n"));
@@ -234,18 +276,6 @@ fn section(lines: &[String], budget: usize, more_with: &str) -> String {
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
-}
-
-fn memory_line(memory: &Memory) -> String {
-    format!("[m{}] {}\n", memory.id, clip(first_line(&memory.text), MEMORY_LINE_CHARS))
-}
-
-fn item_line(item: &Item) -> String {
-    let mut line = format!("#{} {} {} \"{}\"", item.id, item.state.as_str(), item.repo, item.title);
-    if let Some(note) = item.waiting.as_ref().or(item.activity.as_ref()) {
-        line.push_str(&format!(" ({note})"));
-    }
-    format!("{}\n", clip(first_line(&line), ITEM_LINE_CHARS))
 }
 
 fn chat_line(message: &ChatMessage) -> String {
@@ -280,7 +310,7 @@ pub fn worker_resume_prompt(item: &Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ItemState, NewItem, Repo};
+    use crate::model::{ItemState, Memory, NewItem, Repo};
     use crate::store::Store;
 
     fn store() -> Store {
@@ -365,6 +395,8 @@ mod tests {
                 .unwrap();
         }
         let parts = ContextParts::load(&store).unwrap();
+        assert!(parts.memory_lines.len() < 60);
+        assert_eq!(parts.memory_count, 500);
         let start = session_start(&parts);
         assert!(estimate_tokens(&start) <= CONTEXT_BUDGET_TOKENS);
         for directive in &parts.directives {

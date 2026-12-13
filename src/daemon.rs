@@ -1,6 +1,8 @@
 //! The daemon: a loop that plans the queue, starts workers and orchestrator turns,
 //! and feeds the API's live stream. Pneuma owns the bus journal.
 
+mod snapshot;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -8,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use axum::extract::ws::Utf8Bytes;
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -18,7 +21,7 @@ use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
 use crate::orchestrator::{self, Session, stream_message};
 use crate::origin::{self, AllowedOrigin};
-use crate::planner::{self, Decision, PlanInput, PlanItem};
+use crate::planner::{self, Decision, PlanInput};
 use crate::pneuma::{self, Cancel};
 use crate::shell::Shell;
 use crate::store::{Store, now};
@@ -61,11 +64,22 @@ pub struct Ctx {
     /// Held while a worktree is added to or removed from a repository: git's own locks
     /// make two such commands at once fail.
     pub worktrees: tokio::sync::Mutex<()>,
-    /// JSON messages for every WebSocket client.
-    pub live: broadcast::Sender<String>,
+    pub(crate) stopped: watch::Receiver<bool>,
+    pub(crate) live: broadcast::Sender<LiveFrame>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LiveFrame {
+    pub event_id: Option<i64>,
+    pub text: Utf8Bytes,
 }
 
 impl Ctx {
+    pub(crate) fn publish(&self, event_id: Option<i64>, text: String) {
+        // Send can fail only when the last listener disconnected.
+        let _ = self.live.send(LiveFrame { event_id, text: text.into() });
+    }
+
     pub(crate) fn agent_env(
         &self,
         name: String,
@@ -92,7 +106,7 @@ impl Ctx {
             orchestrator.activity = Some("Waiting for the Pneuma bus to reconnect.".into());
         }
         let mut agents = vec![orchestrator];
-        let active = self.store.items(false)?.into_iter().filter(|item| item.state.is_active());
+        let active = self.store.active_items()?.into_iter();
         let outputs = self.store.last_outputs()?;
         agents.extend(active.map(|item| worker_view(&item, outputs.get(&item.id))));
         Ok(agents)
@@ -183,6 +197,7 @@ impl Daemon {
         };
         let mut shell = Shell::with_path_prefix(&config.path_prefix)?;
         shell.redactor = store.redactor.clone();
+        let (stop, stopped) = watch::channel(false);
         let ctx = Arc::new(Ctx {
             store,
             home: config.home.clone(),
@@ -195,19 +210,20 @@ impl Daemon {
             bus: Mutex::default(),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,
+            stopped: stopped.clone(),
         });
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await;
         let listener =
             listener.with_context(|| format!("could not bind 127.0.0.1:{}", config.port))?;
         let addr = listener.local_addr()?;
         assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
-        let (stop, stopped) = watch::channel(false);
         let (stop_bus, stopping) = tokio::sync::oneshot::channel();
         bus::wait_for_journal(&ctx.home).await?;
         let process = bus::launch(&ctx).await?;
+        let recovery_url = process.1.clone();
         let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
-        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped));
+        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped, recovery_url));
         Ok(Daemon { addr, ctx, stop, queue, server, stop_bus, bus, _lock: lock })
     }
 
@@ -244,8 +260,13 @@ impl Queue {
         }
     }
 
-    async fn run(mut self, tick: Duration, mut stopped: watch::Receiver<bool>) {
-        if let Err(err) = self.recover().await {
+    async fn run(
+        mut self,
+        tick: Duration,
+        mut stopped: watch::Receiver<bool>,
+        recovery_url: String,
+    ) {
+        if let Err(err) = self.recover(&recovery_url).await {
             eprintln!("agora: recovery after restart failed: {err:#}");
         }
         loop {
@@ -261,7 +282,7 @@ impl Queue {
     }
 
     /// Recover unfinished cleanup and work after a daemon restart.
-    async fn recover(&mut self) -> Result<()> {
+    async fn recover(&mut self, bus_url: &str) -> Result<()> {
         self.event_cursor = self.ctx.store.last_event_id()?;
         self.log_cursor = self.ctx.store.last_log_id()?;
         let orchestrator_dir = self.ctx.home.join("orchestrator");
@@ -273,12 +294,12 @@ impl Queue {
                 eprintln!("agora: item #{id} could not finish worktree cleanup: {err:#}");
             }
         }
-        for item in self.ctx.store.items(false)? {
+        for item in self.ctx.store.active_items()? {
             match item.state {
                 ItemState::Running => {
                     let dir = item.worktree.as_deref().unwrap_or_default();
                     stop_stale_agent(item.pid, dir).await;
-                    self.ctx.store.requeue_item(item.id, "recovered after a restart")?;
+                    worker::recovery::interrupted(&self.ctx, item, bus_url).await?;
                 }
                 ItemState::Shipping => self.spawn(item.id),
                 _ => {}
@@ -289,23 +310,29 @@ impl Queue {
 
     async fn tick(&mut self) -> Result<()> {
         self.reap().await;
-        let items = plan_items(&self.ctx.store)?;
-        for item in items.iter().filter(|item| item.cancel_requested) {
-            if let Some((cancel, _)) = self.workers.get(&item.id) {
+        let snapshot = snapshot::Snapshot::load(&self.ctx.store)?;
+        for id in snapshot.cancellations {
+            if let Some((cancel, _)) = self.workers.get(&id) {
                 cancel.cancel(Stop::Operator);
             }
         }
         if self.ctx.bus.lock().unwrap().url().is_err() {
             return self.broadcast();
         }
-        let input = PlanInput {
-            items: items.iter().map(PlanItem::of).collect(),
-            max_agents: self.ctx.store.setting_number("max_agents")? as usize,
-            load: host_load()?,
-            max_load: max_load(&self.ctx.store)?,
-        };
-        for decision in planner::plan(&input) {
-            self.apply(decision, &items)?;
+        if snapshot
+            .items
+            .iter()
+            .any(|item| matches!(item.state, ItemState::Queued | ItemState::Blocked))
+        {
+            let input = PlanInput {
+                items: snapshot.items,
+                max_agents: self.ctx.store.setting_number("max_agents")? as usize,
+                load: host_load()?,
+                max_load: max_load(&self.ctx.store)?,
+            };
+            for decision in planner::plan(&input) {
+                self.apply(decision, &snapshot.waiting)?;
+            }
         }
         if self.orchestrator.is_none() && self.ctx.store.has_undelivered_chat()? {
             let cancel = Cancel::default();
@@ -315,7 +342,7 @@ impl Queue {
         self.broadcast()
     }
 
-    fn apply(&mut self, decision: Decision, items: &[Item]) -> Result<()> {
+    fn apply(&mut self, decision: Decision, waiting: &HashMap<i64, String>) -> Result<()> {
         match decision {
             Decision::Start { id } => {
                 // A retry can arrive while the previous worker is still cleaning up.
@@ -324,9 +351,7 @@ impl Queue {
                 }
             }
             Decision::Wait { id, reason } => {
-                let known =
-                    items.iter().find(|item| item.id == id).and_then(|i| i.waiting.as_ref());
-                if known != Some(&reason) {
+                if waiting.get(&id) != Some(&reason) {
                     self.ctx.store.set_waiting(id, &reason)?;
                 }
             }
@@ -372,26 +397,45 @@ impl Queue {
     /// Sends new events and log rows and, when they changed, the agents overview and the
     /// orchestrator's parts to the live stream.
     fn broadcast(&mut self) -> Result<()> {
+        if self.ctx.live.receiver_count() == 0 {
+            let event = self.ctx.store.last_event_id()?;
+            let log = self.ctx.store.last_log_id()?;
+            let mut session = self.ctx.session.lock().expect("session lock");
+            // A subscriber may have joined while we looked up the two cursors.
+            if self.ctx.live.receiver_count() == 0 {
+                self.event_cursor = event;
+                self.log_cursor = log;
+                self.agents_sent.clear();
+                if session.sent_parts != session.parts {
+                    session.sent_parts = session.parts.clone();
+                }
+                return Ok(());
+            }
+        }
         // Read before the events: a turn's answer is stored before its parts are cleared.
-        let parts = self.ctx.session.lock().expect("session lock").parts.clone();
+        let changed = {
+            let session = self.ctx.session.lock().expect("session lock");
+            (session.parts != session.sent_parts).then(|| session.parts.clone())
+        };
         for event in self.ctx.store.events(self.event_cursor, 500)? {
+            assert!(event.id > self.event_cursor, "events come back in id order");
             self.event_cursor = event.id;
-            // No receiver just means no WebSocket client is connected.
-            let _ = self.ctx.live.send(json!({ "type": "event", "event": event }).to_string());
+            self.ctx
+                .publish(Some(event.id), json!({ "type": "event", "event": event }).to_string());
         }
         for entry in self.ctx.store.log_after(self.log_cursor, 500)? {
             assert!(entry.id > self.log_cursor, "log rows come back in id order");
             self.log_cursor = entry.id;
-            let _ = self.ctx.live.send(json!({ "type": "log", "entry": entry }).to_string());
+            self.ctx.publish(None, json!({ "type": "log", "entry": entry }).to_string());
         }
         let agents = json!({ "type": "agents", "agents": self.ctx.agents()? }).to_string();
         if agents != self.agents_sent {
-            let _ = self.ctx.live.send(agents.clone());
+            self.ctx.publish(None, agents.clone());
             self.agents_sent = agents;
         }
-        let mut session = self.ctx.session.lock().expect("session lock");
-        if parts != session.sent_parts {
-            let _ = self.ctx.live.send(stream_message(&parts));
+        if let Some(parts) = changed {
+            let mut session = self.ctx.session.lock().expect("session lock");
+            self.ctx.publish(None, stream_message(&parts));
             session.sent_parts = parts;
         }
         Ok(())
@@ -413,19 +457,6 @@ impl Queue {
             eprintln!("agora: agents did not stop in time; they are recovered at the next start");
         }
     }
-}
-
-/// Open items plus the items they depend on: all the planner needs.
-fn plan_items(store: &Store) -> Result<Vec<Item>> {
-    let mut items = store.items(false)?;
-    let mut wanted: Vec<i64> = items.iter().flat_map(|item| item.depends_on.clone()).collect();
-    wanted.sort_unstable();
-    wanted.dedup();
-    wanted.retain(|id| !items.iter().any(|item| item.id == *id));
-    for id in wanted {
-        items.push(store.item(id)?);
-    }
-    Ok(items)
 }
 
 fn host_load() -> Result<f64> {

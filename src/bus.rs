@@ -95,11 +95,13 @@ impl Bus {
         json!({"type":"bus","reset":true,"runs":runs,"messages":self.messages}).to_string()
     }
 
-    fn apply(&mut self, change: Change, ctx: &Ctx, offset: i64) -> Result<()> {
+    fn apply(&mut self, change: Change, ctx: &Ctx, new_offset: Option<i64>) -> Result<()> {
         let mut message = None;
         let run = match change {
             Change::Register { mut job } => {
-                record_registration(ctx, offset, &job)?;
+                if let Some(offset) = new_offset {
+                    record_registration(ctx, offset, &job)?;
+                }
                 job.status = "pending".into();
                 Some(self.runs.entry(job.id.clone()).insert_entry(job).into_mut())
             }
@@ -134,17 +136,19 @@ impl Bus {
             m.to = ctx.store.redactor.redact(&m.to);
             m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
-                let text = format!("{}: {}", m.from, m.text);
-                record_once(ctx, offset, |tx| {
-                    ctx.store.insert_chat(tx, "event", &text, false)?;
-                    Ok(())
-                })?;
+                if let Some(offset) = new_offset {
+                    let text = format!("{}: {}", m.from, m.text);
+                    record_once(ctx, offset, |tx| {
+                        ctx.store.insert_chat(tx, "event", &text, false)?;
+                        Ok(())
+                    })?;
+                }
                 self.orchestrator_unread = true;
             }
         }
         if self.url.is_some() && ctx.live.receiver_count() > 0 {
             let frame = json!({"type":"bus","reset":false,"runs":run.as_slice(),"messages":message.as_slice()});
-            let _ = ctx.live.send(frame.to_string());
+            ctx.publish(None, frame.to_string());
         }
         self.messages.extend(message);
         Ok(())
@@ -226,6 +230,24 @@ async fn request(url: &str, route: &str, body: Option<Value>) -> Result<hyper::b
     Ok(response.into_body())
 }
 
+/// A lost foreground client can still leave a complete run and helper totals on the bus.
+pub(crate) async fn completed_run(url: &str, id: &str, session: &str) -> Result<Done> {
+    let query = json!({"ids": [id], "timeout": STOP_GRACE.as_secs()});
+    let read = async {
+        let body = request(url, "/wait", Some(query)).await?.collect().await?;
+        let [record]: [Value; 1] = serde_json::from_slice(&body.to_bytes())?;
+        ensure!(record["id"] == id && record["type"] == "done", "unexpected Pneuma result");
+        let done: Done = serde_json::from_value(record)?;
+        ensure!(done.session.as_deref() == Some(session), "Pneuma session changed");
+        ensure!(
+            done.total_tokens.is_some() && done.usage() >= done.tokens.total(),
+            "missing or invalid Pneuma run totals"
+        );
+        Ok(done)
+    };
+    tokio::time::timeout(STOP_GRACE, read).await.context("recovering Pneuma usage timed out")?
+}
+
 async fn peers(url: &str) -> Result<Vec<Run>> {
     let body = request(url, "/peers", None).await?.collect().await?.to_bytes();
     serde_json::from_slice(&body).context("invalid Pneuma peers")
@@ -259,6 +281,11 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
     let file = tokio::fs::File::open(ctx.home.join(JOURNAL)).await?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
+    // Rebuild threads from the whole journal, taking write locks only for unseen records.
+    let recorded: i64 = ctx.store.read(|conn| {
+        let sql = "SELECT COALESCE(MAX(position), 0) FROM bus_cursor";
+        Ok(conn.query_row(sql, [], |row| row.get(0))?)
+    })?;
     let mut offset = 0;
     let mut view = Bus::default();
     let mut initial = true;
@@ -272,10 +299,11 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
             let change = serde_json::from_slice(&line).context("invalid Pneuma event")?;
             refresh |= matches!(change, Change::Cancel);
             line.clear();
+            let new_offset = (offset > recorded).then_some(offset);
             if initial {
-                view.apply(change, ctx, offset)?;
+                view.apply(change, ctx, new_offset)?;
             } else {
-                ctx.bus.lock().unwrap().apply(change, ctx, offset)?;
+                ctx.bus.lock().unwrap().apply(change, ctx, new_offset)?;
             }
         }
         // Cancellation may also change descendants that already finished.
@@ -288,7 +316,7 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
             }
             bus.runs = runs.into_iter().map(|run| (run.id.clone(), run)).collect();
             if ctx.live.receiver_count() > 0 {
-                let _ = ctx.live.send(bus.snapshot());
+                ctx.publish(None, bus.snapshot());
             }
             initial = false;
         }

@@ -3,8 +3,7 @@
 
 use anyhow::{Result, ensure};
 
-use crate::items::clip;
-use crate::model::{ChatMessage, ItemState};
+use crate::model::ChatMessage;
 use crate::store::Store;
 
 pub const CALM_ON: &str =
@@ -42,26 +41,5 @@ fn set_calm(store: &Store, on: bool) -> Result<String> {
 
 /// The queue at a glance, from the store alone.
 pub fn status_text(store: &Store) -> Result<String> {
-    let items = store.items(true)?;
-    let count = |state: ItemState| items.iter().filter(|item| item.state == state).count();
-    let counts: Vec<String> = ItemState::ALL
-        .into_iter()
-        .filter(|state| count(*state) > 0)
-        .map(|state| format!("{} {}", count(state), state.as_str()))
-        .collect();
-    let summary = if counts.is_empty() { "no items".to_string() } else { counts.join(", ") };
-    let calm = if store.calm()? { "on" } else { "off" };
-    let mut text = format!("Queue: {summary}. Calm mode {calm}.");
-    for item in items.iter().filter(|item| item.state.is_open()) {
-        let note = item.waiting.as_ref().or(item.activity.as_ref());
-        let note = note.map(|note| format!(" ({})", clip(note, 100))).unwrap_or_default();
-        text.push_str(&format!(
-            "\n#{} {} {} \"{}\"{note}",
-            item.id,
-            item.state.as_str(),
-            item.repo,
-            item.title
-        ));
-    }
-    Ok(text)
+    Ok(crate::summary::status(store)?.text)
 }

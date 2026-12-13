@@ -23,9 +23,16 @@ function noticeOutcome(text) {
   if (!item) return null;
   assert(item.id === Number(id), "the queue item matches the notice ID");
   assert(typeof item.title === "string", "a queue item has a title");
-  // The title can itself contain quotes and outcome words.
-  const prefix = `#${id} "${item.title}" `;
-  if (!text.startsWith(prefix)) return null;
+  // Match historical full titles first. Titles can contain quotes and outcome words.
+  let prefix = `#${id} "${item.title}" `;
+  if (!text.startsWith(prefix)) {
+    // Mirror outcome_line's first line and 140 Unicode scalar limit.
+    const [line] = item.title.split(/\r?\n/, 1);
+    const chars = Array.from(line);
+    const title = chars.length > 140 ? chars.slice(0, 139).join("") + "…" : line;
+    prefix = `#${id} "${title}" `;
+    if (!text.startsWith(prefix)) return null;
+  }
   const [outcome] = text.slice(prefix.length).split(/[: ]/, 1);
   return Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : null;
 }
@@ -59,31 +66,34 @@ function turn(message, fresh) {
   }
 }
 
-function draftPart(part, key) {
+function draftPart(part) {
   assert(part.kind === "text" || part.kind === "tool", `unknown stream part ${part.kind}`);
   assert(typeof part.text === "string", "a stream part has text");
-  const props = { dataset: { key } };
-  if (part.kind === "tool") return h("p.tool-call", props, icon("terminal", 16), part.text);
-  return h("div.draft-text.prose", props, markdown(part.text));
+  if (part.kind === "tool") return h("p.tool-call", {}, icon("terminal", 16), part.text);
+  return h("div.draft-text.prose", {}, markdown(part.text));
 }
 
-function syncDraft(draft, parts, orchestrator) {
-  const working = orchestrator && orchestrator.phase !== "idle";
-  const hidden = !working && state.stream.length === 0;
-  let changed = draft.hidden !== hidden;
-  draft.hidden = hidden;
-
+function syncDraft(draft, parts, previous, stream, hidden) {
+  assert(parts.childElementCount === previous.length, "the draft contains the previously rendered parts");
   let same = 0;
-  const keys = state.stream.map(({ kind, text }) => `${kind}:${text}`);
-  while (same < keys.length && parts.children[same]?.dataset.key === keys[same]) same += 1;
-  changed ||= same !== keys.length || same !== parts.children.length;
-  while (parts.children.length > same) parts.lastElementChild.remove();
-  for (let index = same; index < keys.length; index += 1) {
-    parts.append(draftPart(state.stream[index], keys[index]));
+  while (same < previous.length && same < stream.length) {
+    const before = previous[same];
+    const after = stream[same];
+    if (before.kind !== after.kind || before.text !== after.text) break;
+    same += 1;
   }
-  assert(parts.children.length === keys.length, "every stream part has one node");
+  const changed = draft.hidden !== hidden || same !== stream.length || same !== previous.length;
+  if (!changed) return false;
+  const suffix = document.createDocumentFragment();
+  for (let index = same; index < stream.length; index += 1) {
+    suffix.append(draftPart(stream[index]));
+  }
+  if (draft.hidden !== hidden) draft.hidden = hidden;
+  while (parts.children.length > same) parts.lastElementChild.remove();
+  parts.append(suffix);
+  assert(parts.children.length === stream.length, "every stream part has one node");
   assert(!draft.hidden || parts.childElementCount === 0, "an inactive draft has no parts");
-  return changed;
+  return true;
 }
 
 /** Returns false when delivery fails so the composer can restore the text. */
@@ -161,12 +171,18 @@ export function mountChat(root) {
   composer.refresh();
 
   const dialogue = wireDialogue(log, scroll, jump);
+  let rendered = [];
   function updateLiveTurn() {
     const orchestrator = state.agents.find((agent) => agent.kind === "orchestrator");
-    const follow = dialogue.nearBottom();
+    const stream = state.stream;
+    const hidden = (!orchestrator || orchestrator.phase === "idle") && stream.length === 0;
     const label = orchestrator ? choices(reportedChoices(orchestrator)) : "";
     if (model.textContent !== label) model.textContent = label;
-    if (syncDraft(draft, parts, orchestrator)) {
+    if (stream === rendered && draft.hidden === hidden) return;
+    const follow = dialogue.nearBottom();
+    const changed = syncDraft(draft, parts, rendered, stream, hidden);
+    rendered = stream;
+    if (changed) {
       if (follow) dialogue.toBottom();
       else if (!draft.hidden) jump.hidden = false;
     }

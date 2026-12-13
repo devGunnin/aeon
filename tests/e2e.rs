@@ -255,10 +255,13 @@ fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
 }
 
 #[test]
-fn invalid_numeric_settings_leave_the_last_valid_values_and_events_intact() {
+fn invalid_settings_leave_the_last_valid_values_and_events_intact() {
     let world = World::new("numeric-settings", Delivery::Local);
     let store = world.store();
     for (key, valid, bad) in [
+        ("calm", "on", ["yes", "1", "", "maybe"]),
+        ("merge_method", "rebase", ["fast", "sqush", "", "--merge"]),
+        ("orchestrator_engine", "codex", ["claude", "openai", "", "unknown"]),
         ("max_agents", "0", ["two", "-1", "1.5", "18446744073709551616"]),
         ("max_load", "0", ["NaN", "-1", "inf", "1e999"]),
         ("time_limit_secs", "0", ["later", "-1", "0.5", "9223372036854775808"]),
@@ -940,7 +943,8 @@ async fn a_fresh_retry_refuses_to_open_a_worktree_on_the_base_branch() {
     daemon.stop().await.unwrap();
     let error = refused.error.unwrap();
     assert!(error.contains("would land without a merge"), "{error}");
-    assert!(refused.session.is_none() && refused.worktree.is_none());
+    assert_eq!(refused.session, failed.session);
+    assert_eq!(refused.worktree, failed.worktree);
     assert_eq!(git(&world.repo, &["rev-parse", &branch]), tip);
 }
 

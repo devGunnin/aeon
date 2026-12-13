@@ -5,9 +5,9 @@ import { assert } from "./dom.js";
 const RETRY_MIN_MS = 800;
 const RETRY_MAX_MS = 10000;
 
-async function request(method, path, body) {
+async function request(method, path, body, signal) {
   assert(path.startsWith("/api/"), `${path} is not an API path`);
-  const options = { method, headers: {} };
+  const options = { method, headers: {}, signal };
   if (body !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
@@ -28,7 +28,7 @@ async function request(method, path, body) {
   return data;
 }
 
-export const get = (path) => request("GET", path);
+export const get = (path, { signal } = {}) => request("GET", path, undefined, signal);
 export const post = (path, body) => request("POST", path, body);
 export const put = (path, body) => request("PUT", path, body);
 export const del = (path) => request("DELETE", path);

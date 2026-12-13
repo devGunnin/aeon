@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use agora::diff::item_diff;
 use agora::items::Outcome;
 use agora::model::{Delivery, Item, ItemState};
 use agora::shell::Shell;
@@ -61,6 +62,34 @@ async fn push_merge_leaves_ahead_local_base_commits_unpublished() {
     merge(&world, &item).await.unwrap();
     assert_eq!(git(&world.repo, &["rev-parse", "refs/heads/main"]), extra);
     assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/main"]), shipped);
+    assert!(store.item(item.id).unwrap().merged_at.is_some());
+}
+
+#[tokio::test]
+async fn local_merge_checks_branches_even_when_tags_share_their_names() {
+    let world = World::new("local-merge-ambiguous-refs", Delivery::Local);
+    let item = work(&world, "main");
+    let shipped = commit(&world);
+    git(&world.repo, &["tag", BRANCH, &shipped]);
+    let advanced = commit(&world);
+    assert_ne!(advanced, shipped);
+    git(&world.repo, &["checkout", "main"]);
+    let base = git(&world.repo, &["rev-parse", "HEAD"]);
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let outcome = Outcome { commit_sha: Some(shipped.clone()), ..Outcome::default() };
+    let item = store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
+    store.post_chat("operator", ASKED, true).unwrap();
+
+    let error = merge(&world, &item).await.unwrap_err();
+    assert!(error.to_string().contains("moved since"), "{error:#}");
+    assert_eq!(git(&world.repo, &["rev-parse", "HEAD"]), base);
+    assert!(store.item(item.id).unwrap().merged_at.is_none());
+
+    git(&world.repo, &["branch", "-f", BRANCH, &shipped]);
+    git(&world.repo, &["tag", "main", &base]);
+    merge(&world, &item).await.unwrap();
+    assert_eq!(git(&world.repo, &["rev-parse", "HEAD"]), shipped);
     assert!(store.item(item.id).unwrap().merged_at.is_some());
 }
 
@@ -171,6 +200,82 @@ async fn agora_commits_the_staged_version_and_preserves_other_edits() {
     assert_eq!(git(&world.repo, &["show", "HEAD:staged.txt"]), "staged version");
     assert_eq!(git(&world.repo, &["status", "--porcelain"]), "D staged.txt\n?? untracked.txt");
     assert_eq!(shipped.uncommitted, 2);
+}
+
+#[tokio::test]
+async fn a_hidden_staged_gitlink_keeps_other_edits_out_of_the_commit() {
+    let world = World::new("shipping-staged-gitlink", Delivery::Local);
+    let item = work(&world, "main");
+    let link = format!("160000,{},module", item.start_sha.as_deref().unwrap());
+    fs::create_dir(world.repo.join("module")).unwrap();
+    git(&world.repo, &["update-index", "--add", "--cacheinfo", &link]);
+    git(&world.repo, &["config", "diff.ignoreSubmodules", "all"]);
+    fs::write(world.repo.join("untracked.txt"), "leave me").unwrap();
+    assert!(git(&world.repo, &["diff", "--cached", "--raw"]).is_empty());
+    assert!(
+        git(&world.repo, &["diff", "--cached", "--raw", "--ignore-submodules=none"])
+            .ends_with("module")
+    );
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert!(git(&world.repo, &["ls-tree", "HEAD", "module"]).starts_with("160000 commit "));
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "?? untracked.txt");
+    assert_eq!(shipped.uncommitted, 1);
+}
+
+#[tokio::test]
+async fn a_truncated_tracked_diff_skips_untracked_git_commands() {
+    let world = World::new("diff-tracked-cap", Delivery::Local);
+    let item = work(&world, "main");
+    world.store().cancel_item(item.id).unwrap();
+    let readme = "changed line\n".repeat(50_000);
+    assert!(readme.len() > 512 * 1024);
+    fs::write(world.repo.join("README.md"), readme).unwrap();
+    fs::write(world.repo.join("untracked.txt"), "untracked contents").unwrap();
+    let wrapper = world.bin.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --no-optional-locks ] && [ "${2:-}" = ls-files ]; then
+    echo 'unexpected untracked-file scan' >&2
+    exit 1
+fi
+PATH=${PATH#*:} exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let daemon = world.start().await;
+    let diff = item_diff(&daemon.ctx, item.id).await;
+    daemon.stop().await.unwrap();
+    let diff = diff.unwrap();
+    assert!(diff.truncated);
+    assert!(diff.diff.starts_with("diff --git a/README.md b/README.md\n"));
+    assert!(diff.diff.ends_with("+changed line\n"));
+    assert!(diff.diff.len() <= 512 * 1024);
+}
+
+#[tokio::test]
+async fn a_new_files_mode_matches_git_when_only_the_group_can_execute_it() {
+    let world = World::new("diff-group-executable", Delivery::Local);
+    let item = work(&world, "main");
+    world.store().cancel_item(item.id).unwrap();
+    let script = world.repo.join("run");
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o654)).unwrap();
+    git(&world.repo, &["add", "run"]);
+    let staged = git(&world.repo, &["diff", "--cached", "--summary"]);
+    assert_eq!(staged, "create mode 100644 run");
+    git(&world.repo, &["reset", "-q", "HEAD", "--", "run"]);
+
+    let daemon = world.start().await;
+    let diff = item_diff(&daemon.ctx, item.id).await;
+    daemon.stop().await.unwrap();
+    let diff = diff.unwrap();
+    assert!(!diff.truncated);
+    assert!(diff.diff.contains("\nnew file mode 100644\n"), "{}", diff.diff);
 }
 
 #[tokio::test]
@@ -577,4 +682,58 @@ async fn a_queued_merge_is_not_recorded_until_confirmed() {
     assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}"));
     assert_eq!(world.gh_log().matches("pr merge ").count(), 1);
     assert!(world.store().item(item.id).unwrap().merged_at.is_some());
+}
+
+#[tokio::test]
+async fn local_merge_does_not_overwrite_ignored_files_in_the_operator_checkout() {
+    let world = World::new("merge-ignored", Delivery::Local);
+    let item = work(&world, "main");
+    let config = world.repo.join("local.conf");
+    fs::write(&config, "new version").unwrap();
+    git(&world.repo, &["add", "local.conf"]);
+    let shipped = commit(&world);
+    git(&world.repo, &["switch", "main"]);
+    fs::write(world.repo.join(".git/info/exclude"), "local.conf\n").unwrap();
+    fs::write(&config, "operator version").unwrap();
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let outcome = Outcome { commit_sha: Some(shipped), ..Outcome::default() };
+    let item = store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
+    store.post_chat("operator", ASKED, true).unwrap();
+
+    let result = merge(&world, &item).await;
+    assert_eq!(fs::read_to_string(config).unwrap(), "operator version");
+    assert!(result.is_err());
+    assert_eq!(git(&world.repo, &["rev-parse", "HEAD"]), item.start_sha.unwrap());
+    assert!(store.item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn a_report_only_delivery_checks_the_branch_before_cleanup() {
+    let world = World::new("report-on-unrelated", Delivery::Local);
+    let item = work(&world, "main");
+    git(&world.repo, &["switch", "-qc", "unrelated"]);
+    let error = deliver(&world, &item).await.unwrap_err();
+    assert!(error.to_string().contains("unrelated"), "{error:#}");
+    assert_eq!(git(&world.repo, &["branch", "--show-current"]), "unrelated");
+}
+
+#[tokio::test]
+async fn changing_the_registered_base_cannot_redirect_a_local_merge() {
+    let world = World::new("merge-retarget", Delivery::Local);
+    let item = work(&world, "main");
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let outcome = Outcome { commit_sha: Some(commit(&world)), ..Outcome::default() };
+    let item = store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
+    git(&world.repo, &["switch", "-qc", "release", "main"]);
+    let mut repo = store.repo("demo").unwrap();
+    repo.base = "release".into();
+    store.add_repo(&repo).unwrap();
+    store.post_chat("operator", ASKED, true).unwrap();
+
+    let result = merge(&world, &item).await;
+    assert_eq!(git(&world.repo, &["rev-parse", "release"]), item.start_sha.unwrap());
+    assert!(result.unwrap_err().to_string().contains("base"));
+    assert!(store.item(item.id).unwrap().merged_at.is_none());
 }

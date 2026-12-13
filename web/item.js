@@ -171,19 +171,23 @@ function logRows(host) {
 }
 
 /** Reads the log's tail when `tail` is set, else every row after the last one shown. */
-async function readLog(id, rows, tail) {
+async function readLog(id, rows, tail, signal) {
   if (tail) {
     // One row more than a page tells whether the tail leaves earlier rows out.
-    const { log } = await get(`/api/items/${id}/log?limit=${LOG_PAGE + 1}`);
+    const { log } = await get(`/api/items/${id}/log?limit=${LOG_PAGE + 1}`, { signal });
+    if (signal.aborted) return;
     assert(Array.isArray(log), "the log comes as a list");
+    assert(log.length <= LOG_PAGE + 1, "the log tail fits within the requested page");
     rows.add(log.slice(-LOG_PAGE), { cut: log.length > LOG_PAGE });
     return;
   }
   for (;;) {
     // `after=0` reads from the first row: a log that was empty has all of it to catch up.
     const after = rows.last();
-    const { log } = await get(`/api/items/${id}/log?after=${after}&limit=${LOG_PAGE}`);
+    const { log } = await get(`/api/items/${id}/log?after=${after}&limit=${LOG_PAGE}`, { signal });
+    if (signal.aborted) return;
     assert(Array.isArray(log), "the log comes as a list");
+    assert(log.length <= LOG_PAGE, "the catch-up log fits within the requested page");
     assert(log.every((entry) => entry.id > after), "a catch-up page advances the log cursor");
     rows.add(log);
     if (log.length < LOG_PAGE) return;
@@ -191,12 +195,12 @@ async function readLog(id, rows, tail) {
 }
 
 /** Loads the item's log and keeps appending what the live stream brings. */
-function mountLog(host, id) {
+function mountLog(host, id, signal) {
   const rows = logRows(host);
   // Live rows wait in `held` while a load reads the older ones: shown first, they would
   // move the cursor past rows the load has yet to bring.
   let held = [];
-  let [loading, current, again, failing, mounted] = [false, false, false, false, true];
+  let [loading, current, again, failing] = [false, false, false, false];
   let retry = 0;
   // Only the first load takes the tail: later ones must not skip a row.
   let tail = true;
@@ -210,17 +214,19 @@ function mountLog(host, id) {
     try {
       do {
         again = false;
-        await readLog(id, rows, tail);
+        await readLog(id, rows, tail, signal);
+        if (signal.aborted) return;
         tail = false;
       } while (again);
       rows.add(held);
       current = true;
       failing = false;
     } catch (err) {
+      if (signal.aborted) return;
       // Tried again shortly: live rows are not shown until a load has closed the gap.
       if (!failing) toast(`Could not load the log: ${err.message}`, "error");
       failing = true;
-      if (mounted) retry = window.setTimeout(load, LOG_RETRY_MS);
+      retry = window.setTimeout(load, LOG_RETRY_MS);
     } finally {
       held = [];
       loading = false;
@@ -236,7 +242,6 @@ function mountLog(host, id) {
   // After a dropped connection the stream has skipped rows: read them.
   const stops = [subscribe("log", onRow), subscribe("online", (online) => online && load())];
   return () => {
-    mounted = false;
     window.clearTimeout(retry);
     stops.forEach((stop) => stop());
   };
@@ -264,11 +269,12 @@ function diffFiles(patch) {
   return files;
 }
 
-async function loadDiff(host, id) {
+async function loadDiff(host, id, signal) {
   const pane = h("div", {}, h("p.empty.muted", {}, "Reading the diff."));
   host.replaceChildren(pane);
   try {
-    const result = await get(`/api/items/${id}/diff`);
+    const result = await get(`/api/items/${id}/diff`, { signal });
+    if (signal.aborted) return;
     assert(typeof result.diff === "string", "the diff is text");
     if (result.diff === "") {
       let why = "The item has not started yet.";
@@ -283,11 +289,12 @@ async function loadDiff(host, id) {
       h("p.diff-range.muted.mono", {}, `${result.from.slice(0, 10)} ${end}`,
         result.truncated ? " (incomplete: not all of it is shown)" : ""));
   } catch (err) {
+    if (signal.aborted) return;
     pane.replaceChildren(h("p.empty.muted", {}, `Could not read the diff: ${err.message}`));
   }
 }
 
-function mountTabs(host, id) {
+function mountTabs(host, id, signal) {
   const log = h("div.run-log", { role: "log", "aria-label": "Agent log", tabindex: "0" });
   const diff = h("div.diff-pane", { hidden: true });
   const tab = (name, label) => {
@@ -296,41 +303,49 @@ function mountTabs(host, id) {
   };
   const tabs = h("div.tabs", { role: "group", "aria-label": "Run activity" }, tab("log", "Log"), tab("diff", "Diff"));
   let follow = true;
+  let diffRead;
   tabs.addEventListener("click", (event) => {
     const chosen = event.target.closest(".tab")?.dataset.tab;
     if (!chosen) return;
+    assert(chosen === "log" || chosen === "diff", "the activity tab selects an existing pane");
     for (const each of tabs.children) each.setAttribute("aria-pressed", String(each.dataset.tab === chosen));
     if (!log.hidden) follow = followingLog(log);
     log.hidden = chosen !== "log";
     diff.hidden = chosen !== "diff";
-    if (chosen === "diff") loadDiff(diff, id);
-    else if (follow) log.scrollTop = log.scrollHeight;
+    if (chosen === "diff") {
+      diffRead ??= loadDiff(diff, id, signal).finally(() => { diffRead = undefined; });
+    } else if (follow) {
+      log.scrollTop = log.scrollHeight;
+    }
   });
   host.replaceChildren(tabs, log, diff);
-  return mountLog(log, id);
+  return mountLog(log, id, signal);
 }
 
 export function mountItem(root, id) {
   assert(Number.isInteger(id) && id > 0, "an item page needs an item id");
   const view = itemView(id);
   root.replaceChildren(view.page);
+  const controller = new AbortController();
+  const { signal } = controller;
   const initial = state.items.get(id);
-  let stopTabs = initial ? mountTabs(view.work, id) : null;
+  let stopTabs = initial ? mountTabs(view.work, id, signal) : null;
   let refreshLive = () => {};
   const render = () => {
     refreshLive = view.show(state.items.get(id));
     refreshLive();
-    stopTabs ??= mountTabs(view.work, id);
+    stopTabs ??= mountTabs(view.work, id, signal);
   };
-  let mounted = true;
-  get(`/api/items/${id}`)
+  get(`/api/items/${id}`, { signal })
     .then(({ item }) => {
+      if (signal.aborted) return;
       assert(item?.id === id, "the detail response matches the requested id");
-      if (!mounted) return;
+      assert(typeof item.brief === "string", "the item detail includes its brief");
       const latest = state.items.get(id);
       putItem(latest && latest !== initial ? { ...latest, brief: item.brief } : item);
     })
     .catch((err) => {
+      if (signal.aborted) return;
       view.status.hidden = false;
       view.status.textContent = err.message;
     });
@@ -339,7 +354,7 @@ export function mountItem(root, id) {
     subscribe("agents", () => refreshLive()),
   ];
   return () => {
-    mounted = false;
+    controller.abort();
     stopTabs?.();
     stops.forEach((stop) => stop());
   };
