@@ -175,7 +175,7 @@ impl Store {
         })
     }
 
-    /// Records the workspace and accepts any pending fresh `--onto` retry in the same transaction.
+    /// Records the workspace and accepts a pending fresh retry in the same transaction.
     pub fn set_workspace(
         &self,
         id: i64,
@@ -197,7 +197,20 @@ impl Store {
         })
     }
 
-    pub(crate) fn fresh_onto_retry(&self, id: i64) -> Result<bool> {
+    /// Once the old tree is gone, even a failed checkout can move the branch.
+    pub(crate) fn begin_branch_reset(&self, item: &Item) -> Result<()> {
+        assert!(item.onto.is_none() && item.branch.is_some());
+        self.write(|tx| {
+            let sql = "UPDATE items SET session = NULL, base_ref = NULL, start_sha = NULL,
+                         worktree = NULL, error = NULL
+                       WHERE id = ?1 AND state = 'running' AND attempt = ?2 AND branch = ?3";
+            let changed = tx.execute(sql, params![item.id, item.attempt, item.branch])?;
+            ensure!(changed == 1, "item #{} changed before branch reset", item.id);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn fresh_retry(&self, id: i64) -> Result<bool> {
         self.read(|conn| {
             let sql = "SELECT EXISTS(SELECT 1 FROM fresh_onto_retries WHERE item_id = ?1)";
             Ok(conn.query_row(sql, [id], |row| row.get(0))?)
@@ -217,6 +230,7 @@ impl Store {
         item: &Item,
         live: &Live,
         codex_tokens: Option<i64>,
+        session_baseline: Option<i64>,
     ) -> Result<()> {
         assert_eq!(item.state, ItemState::Running);
         ensure!(live.tokens >= 0, "negative token count for item #{}", item.id);
@@ -234,6 +248,13 @@ impl Store {
             let args =
                 params![item.id, activity, tokens, cost, live.session, live.pid, item.attempt];
             ensure!(tx.execute(sql, args)? == 1, "item #{} changed during the run", item.id);
+            if let Some(prior) = session_baseline {
+                ensure!(live.session.is_some() && prior >= 0, "invalid session baseline");
+                let sql = "INSERT OR REPLACE INTO running_usage
+                           (item_id, attempt, tokens, cost_usd, session_tokens)
+                           VALUES (?1, ?2, ?3, ?4, ?5)";
+                tx.execute(sql, params![item.id, item.attempt, item.tokens, item.cost_usd, prior])?;
+            }
             if let Some(count) = codex_tokens {
                 ensure!(count >= 0 && count <= tokens, "invalid Codex session token count");
                 let session = live.session.as_deref().context("missing Codex session")?;
@@ -366,7 +387,21 @@ impl Store {
         })
     }
 
-    /// Puts an active item back in the queue (restart recovery, daemon shutdown).
+    pub(crate) fn recovered_limit(&self, id: i64, why: &str, tokens: i64) -> Result<()> {
+        ensure!(!why.is_empty() && tokens >= 0, "invalid recovered limit");
+        self.write(|tx| {
+            let data = json!({"limit": why, "tokens": tokens});
+            append_event(tx, "limit", Some(id), data)?;
+            if self.cancel_if_requested(tx, id)? {
+                return Ok(());
+            }
+            let sql = "UPDATE items SET state = 'failed', activity = NULL, pid = NULL,
+                         error = ?2, finished_at = ?3 WHERE id = ?1 AND state = 'running'";
+            ensure!(tx.execute(sql, params![id, why, now()])? == 1, "item #{id} is not running");
+            self.settle_and_notify(tx, id, ItemState::Failed, 0).map(|_| ())
+        })
+    }
+
     /// Puts an interrupted item back in the queue, unless a cancel was asked for.
     pub fn requeue_item(&self, id: i64, reason: &str) -> Result<()> {
         self.write(|tx| {
@@ -461,7 +496,7 @@ impl Store {
     }
 
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
-    /// and session. For a fresh `--onto` retry, keep them until preparation accepts the restart.
+    /// and session. Keep both until preparation accepts a fresh start.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
         self.write(|tx| {
             let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
@@ -482,18 +517,13 @@ impl Store {
             let sql = "UPDATE items SET state = 'queued', waiting = NULL, finished_at = NULL
                        WHERE id = ?1";
             tx.execute(sql, [id])?;
-            if item.onto.is_some() {
-                let sql = if fresh {
-                    "INSERT OR IGNORE INTO fresh_onto_retries (item_id) VALUES (?1)"
-                } else {
-                    "DELETE FROM fresh_onto_retries WHERE item_id = ?1"
-                };
-                tx.execute(sql, [id])?;
-            } else if fresh {
-                let sql = "UPDATE items SET session = NULL, base_ref = NULL, start_sha = NULL,
-                             worktree = NULL, error = NULL WHERE id = ?1";
-                tx.execute(sql, [id])?;
-            }
+            // The original table name predates protecting generated branches too.
+            let sql = if fresh {
+                "INSERT OR IGNORE INTO fresh_onto_retries (item_id) VALUES (?1)"
+            } else {
+                "DELETE FROM fresh_onto_retries WHERE item_id = ?1"
+            };
+            tx.execute(sql, [id])?;
             item_event(tx, id, "retried")
         })
     }

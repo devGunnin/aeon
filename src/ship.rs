@@ -148,6 +148,8 @@ pub async fn ship(
     let start = item.delivery_start().context("the item has no start commit")?;
     let checkout = Path::new(&repo.path);
     let (locked, git_dir, common) = lock_worktree(shell, dir, checkout).await?;
+    ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
+    check_branch(&locked, dir, branch).await?;
     let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
     let mut uncommitted = uncommitted_files(&locked, dir).await?;
     if head == start && uncommitted == 0 {
@@ -156,8 +158,6 @@ pub async fn ship(
         }
         return Ok(Shipped::default());
     }
-    ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
-    check_branch(&locked, dir, branch).await?;
     let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
     let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
     if head == start {
@@ -636,7 +636,10 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
         None if item.onto_pr.is_some() => {
             bail!("item #{id} did not ship to its selected pull request")
         }
-        None => merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?,
+        None => {
+            check_local_base(store, &repo, &item)?;
+            merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
+        }
     };
     store.set_merged(id, asked)?;
     Ok(merged)
@@ -694,6 +697,25 @@ async fn checked_pr_state(
     Ok(pr.state)
 }
 
+fn check_local_base(store: &Store, repo: &Repo, item: &Item) -> Result<()> {
+    // A stacked item's immediate base is its parent's branch. The root names the merge target.
+    let mut current = item;
+    let mut parent;
+    while let Some(id) = current.stack_on {
+        ensure!(id < current.id, "invalid stack parent #{id}");
+        parent = store.item(id)?;
+        ensure!(parent.repo == repo.name, "stack parent #{id} belongs to another repository");
+        current = &parent;
+    }
+    let base = current.base_ref.as_deref().context("missing recorded merge base")?;
+    ensure!(
+        base == repo.base,
+        "merge refused: repository base changed from `{base}` to `{}`",
+        repo.base
+    );
+    Ok(())
+}
+
 /// Fast-forwards the repo's base branch to the item's branch in the local repository.
 /// A stacked item brings its parent's commits along.
 async fn merge_local(
@@ -721,7 +743,7 @@ async fn merge_local(
     let head_args = ["symbolic-ref", "-q", "HEAD"];
     let checked_out = shell.ask("git", dir, &head_args).await?;
     if checked_out.as_deref() == Some(base_ref.as_str()) {
-        shell.git(dir, &["merge", "--ff-only", shipped]).await?;
+        shell.git(dir, &["merge", "--ff-only", "--no-overwrite-ignore", shipped]).await?;
     } else if shell
         .ask("git", dir, &["merge-base", "--is-ancestor", shipped, &base_ref])
         .await?

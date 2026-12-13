@@ -54,8 +54,8 @@ fn shown_worktree(ctx: &Ctx, item: &Item) -> Result<Option<PathBuf>> {
     let Some(path) = &item.worktree else {
         return Ok((!running).then(|| worktree_dir(&ctx.home, &item.repo, item.id)));
     };
-    // A fresh `--onto` retry keeps its path while the run checks the worktree or makes it again.
-    let preparing = running && ctx.store.fresh_onto_retry(item.id)?;
+    // A fresh retry keeps its path while the run checks the worktree or makes it again.
+    let preparing = running && ctx.store.fresh_retry(item.id)?;
     Ok((!preparing).then(|| PathBuf::from(path)))
 }
 

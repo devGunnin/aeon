@@ -943,7 +943,8 @@ async fn a_fresh_retry_refuses_to_open_a_worktree_on_the_base_branch() {
     daemon.stop().await.unwrap();
     let error = refused.error.unwrap();
     assert!(error.contains("would land without a merge"), "{error}");
-    assert!(refused.session.is_none() && refused.worktree.is_none());
+    assert_eq!(refused.session, failed.session);
+    assert_eq!(refused.worktree, failed.worktree);
     assert_eq!(git(&world.repo, &["rev-parse", &branch]), tip);
 }
 

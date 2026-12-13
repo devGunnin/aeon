@@ -1,5 +1,7 @@
 //! One item's run: a worktree on its own branch, one worker agent, then the ship.
 
+pub(crate) mod recovery;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,7 +52,9 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         return ship_item(ctx, id, &repo).await;
     }
     ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
-    let fresh_onto = item.onto.is_some() && ctx.store.fresh_onto_retry(id)?;
+    // Older fresh retries and interrupted branch resets keep only the generated branch.
+    let resetting = item.onto.is_none() && item.branch.is_some() && item.start_sha.is_none();
+    let fresh = resetting || ctx.store.fresh_retry(id)?;
     let follow_up = ctx.store.follow_up(id)?;
     let message = follow_up.as_ref().and_then(|f| f.message.as_deref());
     let prepared = {
@@ -59,17 +63,17 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
             return Ok(());
         }
         if follow_up.is_some() {
-            ensure!(item.session.is_some() && !fresh_onto, "follow-up needs its original session");
+            ensure!(item.session.is_some() && !fresh, "follow-up needs its original session");
             prepare_follow_up(&ctx.shell, &item, &repo, message.is_some()).await
         } else {
-            prepare(ctx, &item, &repo, fresh_onto).await
+            prepare(ctx, &item, &repo, fresh).await
         }
     };
     if stop_preparing(ctx, id, cancel)? {
         return Ok(());
     }
     let cwd = prepared?;
-    let resume = item.session.as_ref().filter(|_| !fresh_onto);
+    let resume = item.session.as_ref().filter(|_| !fresh);
     let prompt = match (resume, message) {
         (Some(_), Some(message)) => format!("Follow-up on this item:\n{message}"),
         (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `agora queue --onto`"),
@@ -94,26 +98,19 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let done = run_agent(ctx, &item, &spec, cancel, follow_up).await?;
     if resuming_delivery
         && done.status == "failed"
-        && let Err(err) = release_unchanged_tree(ctx, &item, &repo, &spec.cwd).await
+        && let Err(err) = release_unchanged_tree(ctx, &item, Path::new(&repo.path), &spec.cwd).await
     {
         ctx.store.append_log(id, "note", &format!("kept the follow-up worktree: {err:#}"))?;
     }
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
-/// A missing session must not leave the PR branch checked out and block `queue --onto`.
-async fn release_unchanged_tree(ctx: &Ctx, item: &Item, repo: &Repo, dir: &Path) -> Result<()> {
+async fn release_unchanged_tree(ctx: &Ctx, item: &Item, checkout: &Path, dir: &Path) -> Result<()> {
     let _guard = ctx.worktrees.lock().await;
     let branch = item.branch.as_deref().context("the item has no branch")?;
-    let checkout = Path::new(&repo.path);
     ship::check_follow_up_tree(&ctx.shell, dir, checkout, branch, false).await?;
     let head = ctx.shell.git(dir, &["rev-parse", "HEAD"]).await?;
-    let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
-    if Some(head.as_str()) != item.delivery_start()
-        || !ctx.shell.git(dir, &status).await?.is_empty()
-    {
-        return Ok(());
-    }
+    ensure!(Some(head.as_str()) == item.delivery_start(), "worktree HEAD moved to {head}");
     let path = dir.to_str().context("the worktree path is not UTF-8")?;
     remove_clean_worktree(&ctx.shell, checkout, path).await?;
     Ok(())
@@ -165,9 +162,7 @@ async fn run_agent(
         live: Live { activity: Some("starting the agent".into()), ..Live::default() },
         expected: follow_up.as_ref().and(spec.resume.as_deref()),
         pending_message: follow_up.is_some_and(|f| f.message.is_some()),
-        session_changed: false,
-        received_result: false,
-        prior_tokens: 0,
+        ..WorkerRun::default()
     };
     if item.engine == "codex"
         && let Some(session) = &spec.resume
@@ -183,11 +178,14 @@ async fn run_agent(
         }
     })
     .await;
-    if run.received_result {
-        done.total_tokens = Some(run.live.tokens);
-    } else {
+    if !run.received_result {
         check_stop(ctx, item.id, cancel, &mut done)?;
+        if done.total_tokens.is_some() {
+            // The bus recovered a result the foreground stream never delivered.
+            run.observe(ctx, item, cancel, &Event::Done(done.clone()))?;
+        }
     }
+    done.total_tokens = Some(run.live.tokens);
     if let Some(expected) = run.expected {
         check_session(&mut done, expected, run.session_changed);
     }
@@ -198,6 +196,7 @@ async fn run_agent(
     Ok(done)
 }
 
+#[derive(Default)]
 struct WorkerRun<'a> {
     live: Live,
     expected: Option<&'a str>,
@@ -216,12 +215,17 @@ impl WorkerRun<'_> {
         event: &Event,
     ) -> Result<()> {
         let mut codex_tokens = None;
+        let mut session_baseline = None;
         match event {
             Event::Spawned { pid } => self.live.pid = Some(i64::from(*pid)),
             Event::Session { id } => {
                 self.session(id);
-                if self.live.session != item.session {
-                    codex_tokens = self.codex_tokens(item, self.live.tokens)?;
+                if !self.session_changed {
+                    let resumed = self.live.session == item.session;
+                    session_baseline = Some(if resumed { self.prior_tokens } else { 0 });
+                    if !resumed {
+                        codex_tokens = self.codex_tokens(item, self.live.tokens)?;
+                    }
                 }
             }
             Event::Usage { tokens, cost_usd } => {
@@ -249,7 +253,7 @@ impl WorkerRun<'_> {
             self.live.activity = Some(activity_line(&ctx.store.redactor, &text));
             ctx.store.append_log(item.id, kind, &text)?;
         }
-        ctx.store.set_live(item, &self.live, codex_tokens)?;
+        ctx.store.set_live(item, &self.live, codex_tokens, session_baseline)?;
         if let Event::Done(done) = event
             && let Some(warning) = &done.warning
         {
@@ -288,7 +292,7 @@ impl WorkerRun<'_> {
             && self.live.session == item.session
         {
             self.live.tokens -= self.prior_tokens.min(worker);
-            return Ok(Some(if worker == 0 { self.prior_tokens } else { worker }));
+            return Ok(Some(self.prior_tokens.max(worker)));
         }
         self.codex_tokens(item, worker)
     }
@@ -428,8 +432,9 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
 pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &str) -> Result<()> {
     assert!(Path::new(repo_path).is_absolute());
     assert!(Path::new(dir).is_absolute());
-    let _one_at_a_time = ctx.worktrees.lock().await;
-    let removed = remove_clean_worktree(&ctx.shell, Path::new(repo_path), dir).await;
+    let item = ctx.store.item(id)?;
+    ensure!(item.worktree.as_deref() == Some(dir), "worktree changed for item #{id}");
+    let removed = release_unchanged_tree(ctx, &item, Path::new(repo_path), Path::new(dir)).await;
     if let Err(err) = removed
         && Path::new(dir)
             .try_exists()
@@ -441,6 +446,10 @@ pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &st
 }
 
 async fn remove_clean_worktree(shell: &Shell, checkout: &Path, dir: &str) -> Result<()> {
+    // Git's worktree removal silently discards ignored files.
+    let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
+    let changes = shell.git(Path::new(dir), &status).await?;
+    ensure!(changes.is_empty(), "worktree {dir} contains local files or changes");
     // Git's final check must see untracked files created after the earlier status check.
     let remove = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", dir];
     shell.git(checkout, &remove).await?;
@@ -486,9 +495,9 @@ async fn prepare_follow_up(
 }
 
 /// The item's worktree: the one it already has, or a new one from the fetched base.
-async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Result<PathBuf> {
+async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<PathBuf> {
     let repo_dir = Path::new(&repo.path);
-    if !fresh_onto
+    if !fresh
         && let (Some(dir), Some(branch)) = (&item.worktree, &item.branch)
         && item.base_ref.is_some()
         && Path::new(dir).join(".git").exists()
@@ -510,14 +519,13 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
     let dir = worktree_dir(&ctx.home, &repo.name, item.id);
     if let Some(branch) = &item.onto
         && item.branch.is_some()
-        && (fresh_onto || item.worktree.is_none())
-        && let Some(workspace) =
-            prepare_onto_retry(ctx, item, repo, branch, &dir, fresh_onto).await?
+        && (fresh || item.worktree.is_none())
+        && let Some(workspace) = prepare_onto_retry(ctx, item, repo, branch, &dir, fresh).await?
     {
         return Ok(workspace);
     }
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
-    let (branch, base, start, flag) = if let Some(parent) = item.stack_on {
+    let (branch, base, start) = if let Some(parent) = item.stack_on {
         let parent = ctx.store.item(parent)?;
         ensure!(
             parent.repo == item.repo,
@@ -527,18 +535,18 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
         // The branch can also contain commits from an unsuccessful follow-up.
         let start = parent.delivery_start().context("stack parent has no start commit")?.to_owned();
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
-        (own_branch, on, start, "-b")
+        (own_branch, on, start)
     } else if let Some(onto) = &item.onto {
         let start = onto_start(shell, repo_dir, onto, &remote(onto)).await?;
         let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
-        (onto.clone(), base.clone(), start, "-B")
+        (onto.clone(), base.clone(), start)
     } else {
-        (own_branch, repo.base.clone(), remote(&repo.base), "-b")
+        (own_branch, repo.base.clone(), remote(&repo.base))
     };
-    add_worktree(shell, repo_dir, item, dir_text, (&branch, &start, flag)).await?;
+    add_worktree(ctx, repo_dir, item, dir_text, &branch, &start, fresh).await?;
     let sha = match &item.start_sha {
-        Some(recorded) => recorded.clone(),
-        None => shell.git(&dir, &["rev-parse", "HEAD"]).await?,
+        Some(recorded) if !fresh => recorded.clone(),
+        _ => shell.git(&dir, &["rev-parse", "HEAD"]).await?,
     };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
     Ok(dir)
@@ -648,29 +656,52 @@ async fn fresh_onto_worktree(
 /// Creates the worktree at `dir` on `branch`: started from `start`, or continuing the
 /// branch when it is the one to work onto or this item's own from an earlier attempt.
 async fn add_worktree(
-    shell: &Shell,
+    ctx: &Ctx,
     repo_dir: &Path,
     item: &Item,
     dir: &str,
-    (branch, start, flag): (&str, &str, &str),
+    branch: &str,
+    start: &str,
+    fresh: bool,
 ) -> Result<()> {
-    assert!(matches!(flag, "-b" | "-B"), "unknown branch flag {flag}");
-    let leftover = item.worktree.is_none() && Path::new(dir).exists();
-    if leftover {
-        // Of a fresh retry, or of a run that died before recording it: not to be continued.
-        shell.git(repo_dir, &["worktree", "remove", "--force", dir]).await?;
+    let shell = &ctx.shell;
+    let path = Path::new(dir);
+    let recorded = item.branch.as_deref() == Some(branch);
+    if path.try_exists()? {
+        ship::check_follow_up_tree(shell, path, repo_dir, branch, false).await?;
+        if !fresh || !recorded {
+            ensure!(item.attempt > 1, "worktree {dir} already exists");
+            recover_checkout(shell, path, start).await?;
+            return Ok(());
+        }
+        remove_clean_worktree(shell, repo_dir, dir).await.context("fresh retry refused")?;
     }
-    let verify = ["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")];
-    let exists = shell.ask("git", repo_dir, &verify).await?.is_some();
-    let recorded_branch = item.branch.as_deref() == Some(branch) && exists;
-    let continues = start == branch || (recorded_branch && item.worktree.is_some());
-    let flag = if leftover || recorded_branch { "-B" } else { flag };
-    let add = if continues {
+    if fresh && recorded {
+        ctx.store.begin_branch_reset(item)?;
+    }
+    let verify = ["show-ref", "--verify", "--hash", &format!("refs/heads/{branch}")];
+    let continuing = recorded && !fresh && shell.ask("git", repo_dir, &verify).await?.is_some();
+    let add = if start == branch || continuing {
         shell.git(repo_dir, &["worktree", "add", dir, branch]).await
     } else {
+        let flag = if item.onto.is_some() || (fresh && recorded) { "-B" } else { "-b" };
         shell.git(repo_dir, &["worktree", "add", flag, branch, dir, start]).await
     };
     add.with_context(|| format!("could not create the worktree from `{start}`"))?;
+    Ok(())
+}
+
+/// The daemon stopped between creating the tree and recording it. A fetched base can advance.
+async fn recover_checkout(shell: &Shell, path: &Path, start: &str) -> Result<()> {
+    let changes = ship::uncommitted_files(shell, path).await?;
+    ensure!(changes == 0, "unrecorded worktree {} has local changes", path.display());
+    let expected = shell.git(path, &["rev-parse", "--verify", start]).await?;
+    let head = shell.git(path, &["rev-parse", "HEAD"]).await?;
+    if head != expected {
+        shell.git(path, &["merge", "--ff-only", "--no-overwrite-ignore", &expected]).await?;
+        let tip = shell.git(path, &["rev-parse", "HEAD"]).await?;
+        ensure!(tip == expected, "unrecorded worktree {} has moved past {start}", path.display());
+    }
     Ok(())
 }
 

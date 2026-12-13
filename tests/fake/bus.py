@@ -70,6 +70,15 @@ class Bus(BaseHTTPRequestHandler):
             reply = {"type": "done", "id": data["id"], **done}
         elif self.path == "/inbox" and data == {"id": "orchestrator", "timeout": 0}:
             journal.with_suffix(".consumed").touch()
+        elif self.path == "/wait" and journal.with_suffix(".result").exists():
+            reply = [json.loads(journal.with_suffix(".result").read_bytes())]
+            assert data["ids"] == [reply[0]["id"]]
+            hold = journal.with_suffix(".hold")
+            journal.with_suffix(".waiting").touch()
+            for _ in range(300):
+                if not hold.exists():
+                    break
+                Event().wait(0.01)
         elif self.path == "/send" and ready.wait(3):
             if data["to"] == "orchestrator" and not self.server.orchestrator:
                 self.send_error(400, "unknown run orchestrator")

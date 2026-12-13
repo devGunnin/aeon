@@ -146,6 +146,11 @@ decides for each waiting item whether it starts, and otherwise records why not:
 A worker starts with its item brief as the user message in Pneuma. Agora uses the
 worker's final reply as the item report and the description of a new pull request.
 
+A fresh retry on a generated branch resets its commits after checking the worktree.
+Resolve uncommitted changes, including ignored and untracked files, before starting
+over. A refusal at that check keeps the old session available for a normal retry.
+Cleanup also leaves worktrees with ignored files in place and reports their paths.
+
 For a small follow-up, the orchestrator can run
 `agora retry 4 --message "Also handle the empty case"`. The worker gets the new
 request in its saved session on the same branch. Resolve leftover worktree changes
@@ -156,6 +161,9 @@ If the follow-up fails or is cancelled, the item stays succeeded with its last
 delivery and report. `agora show 4` gives the reason. You can still merge the PR,
 continue that request with `agora retry 4`, or send a replacement with `--message`.
 Usage totals include every attempt. Time and spend limits apply to each run.
+If a Pneuma client or Agora stops after the worker reports its session, Agora
+checks the bus for final usage, including helpers, before reusing the worker name.
+If the matching result is unavailable, Agora keeps the last live usage.
 When Pneuma warns that Codex reported a session total, Agora subtracts the worker's
 previous tokens and counts helpers separately. For items predating that tracking,
 the old total can include helpers, so this fallback can undercount new tokens.

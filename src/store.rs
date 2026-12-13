@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS worker_follow_ups (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT);
 CREATE TABLE IF NOT EXISTS codex_session_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL, tokens INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS running_usage (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), attempt INTEGER NOT NULL,
+  tokens INTEGER NOT NULL, cost_usd REAL, session_tokens INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS clear_running_usage AFTER UPDATE OF state ON items
+  WHEN OLD.state = 'running' AND NEW.state != 'running'
+  BEGIN DELETE FROM running_usage WHERE item_id = NEW.id; END;
 CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFERENCES items(id));
 CREATE TABLE IF NOT EXISTS worktree_cleanup (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), repo_path TEXT NOT NULL);

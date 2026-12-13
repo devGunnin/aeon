@@ -230,6 +230,24 @@ async fn request(url: &str, route: &str, body: Option<Value>) -> Result<hyper::b
     Ok(response.into_body())
 }
 
+/// A lost foreground client can still leave a complete run and helper totals on the bus.
+pub(crate) async fn completed_run(url: &str, id: &str, session: &str) -> Result<Done> {
+    let query = json!({"ids": [id], "timeout": STOP_GRACE.as_secs()});
+    let read = async {
+        let body = request(url, "/wait", Some(query)).await?.collect().await?;
+        let [record]: [Value; 1] = serde_json::from_slice(&body.to_bytes())?;
+        ensure!(record["id"] == id && record["type"] == "done", "unexpected Pneuma result");
+        let done: Done = serde_json::from_value(record)?;
+        ensure!(done.session.as_deref() == Some(session), "Pneuma session changed");
+        ensure!(
+            done.total_tokens.is_some() && done.usage() >= done.tokens.total(),
+            "missing or invalid Pneuma run totals"
+        );
+        Ok(done)
+    };
+    tokio::time::timeout(STOP_GRACE, read).await.context("recovering Pneuma usage timed out")?
+}
+
 async fn peers(url: &str) -> Result<Vec<Run>> {
     let body = request(url, "/peers", None).await?.collect().await?.to_bytes();
     serde_json::from_slice(&body).context("invalid Pneuma peers")

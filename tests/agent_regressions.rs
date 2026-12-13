@@ -522,7 +522,7 @@ async fn an_inherited_stdout_cannot_hide_engine_exit() {
     let bin = world.bin.join("pneuma");
     script(
         &bin,
-        "#!/bin/sh\ncat >/dev/null\nsleep 5 2>/dev/null &\necho '{\"type\":\"usage\",\"input\":13}'\nexit 3\n",
+        "#!/bin/sh\ncat >/dev/null\nexec 4>\"$0.lock\"\nflock 4\nsleep 5 2>/dev/null &\necho '{\"type\":\"usage\",\"input\":13}'\nexit 3\n",
     );
     let spec = RunSpec { cwd: world.repo.clone(), prompt: "go".into(), ..Default::default() };
     let done = tokio::time::timeout(
@@ -533,6 +533,7 @@ async fn an_inherited_stdout_cannot_hide_engine_exit() {
     .expect("inherited stdout should have a drain deadline");
     assert_eq!(done.status, "failed");
     assert_eq!(done.usage(), 13);
+    assert_writer_stopped(&bin).await;
 }
 
 #[tokio::test]
@@ -616,6 +617,10 @@ wait
     let done = tokio::time::timeout(Duration::from_secs(3), result).await.unwrap();
     assert_eq!(done.status, "failed");
     assert_eq!(done.usage(), 13);
+    assert_writer_stopped(&bin).await;
+}
+
+async fn assert_writer_stopped(bin: &Path) {
     let lock = fs::File::open(bin.with_extension("lock")).unwrap();
     tokio::time::timeout(
         Duration::from_secs(1),
@@ -627,4 +632,141 @@ wait
     )
     .await
     .expect("descendant still owns the worktree");
+}
+
+#[tokio::test]
+async fn fresh_retry_preserves_untracked_work_and_the_session_for_a_normal_retry() {
+    let world = World::new("fresh-untracked", Delivery::Local);
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+    let daemon = world.start().await;
+    let item = world.queue("Retry", "FAIL: stopped", |_| {});
+    let first = settled(&world, item.id, 1).await;
+    let path = Path::new(first.worktree.as_ref().unwrap()).join("draft");
+    fs::write(&path, "keep me").unwrap();
+    world.store().retry_item(item.id, true).unwrap();
+    let refused = settled(&world, item.id, 2).await;
+    daemon.stop().await.unwrap();
+    assert!(path.exists(), "fresh retry deleted an untracked draft");
+    assert_eq!(fs::read_to_string(path).unwrap(), "keep me");
+    assert_eq!(refused.state, ItemState::Failed);
+    assert_eq!(refused.session, first.session);
+    assert_eq!(refused.worktree, first.worktree);
+    assert_eq!(refused.start_sha, first.start_sha);
+}
+
+#[tokio::test]
+async fn cleanup_keeps_ignored_local_files_out_of_the_commit_and_on_disk() {
+    let world = World::new("ignored-after-shipping", Delivery::Local);
+    fs::write(world.repo.join(".git/info/exclude"), "local.conf\n").unwrap();
+    let item = world.queue("Config", "RUN: echo private > local.conf", |_| {});
+    let daemon = world.start().await;
+    let shipped = settled(&world, item.id, 1).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(shipped.state, ItemState::Succeeded);
+    assert_eq!(shipped.commit_sha, None);
+    let path = Path::new(shipped.worktree.as_ref().unwrap()).join("local.conf");
+    assert!(path.exists(), "cleanup deleted ignored local.conf");
+    assert_eq!(fs::read_to_string(path).unwrap(), "private\n");
+}
+
+#[tokio::test]
+async fn an_unrecorded_worktree_cannot_reset_an_existing_branch() {
+    let world = World::new("unrecorded-tree", Delivery::Local);
+    let item = world.queue("Review", "SAY: done", |_| {});
+    let dir = agora::worker::worktree_dir(&world.home, "demo", item.id);
+    git(&world.repo, &["worktree", "add", "-b", "unrelated", dir.to_str().unwrap()]);
+    git(&world.repo, &["branch", "agora/1-review"]);
+    git(&world.repo, &["commit", "-qm", "advance the base", "--allow-empty"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    let before = git(&world.repo, &["rev-parse", "agora/1-review"]);
+    let daemon = world.start().await;
+    let result = settled(&world, item.id, 1).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(git(&world.repo, &["rev-parse", "agora/1-review"]), before);
+    assert_eq!(result.state, ItemState::Failed);
+    assert_eq!(git(&dir, &["branch", "--show-current"]), "unrelated");
+}
+
+#[tokio::test]
+async fn restart_does_not_remove_a_repurposed_worktree() {
+    let world = World::new("repurposed-tree", Delivery::Local);
+    let item = world.queue("Ship", &commit_brief("committed.txt"), |_| {});
+    crash_during_git(&world, "*'worktree remove '*").await;
+    let done = world.store().item(item.id).unwrap();
+    let dir = Path::new(done.worktree.as_deref().unwrap());
+    git(dir, &["switch", "--detach"]);
+    git(dir, &["commit", "-qm", "independent change", "--allow-empty"]);
+    let tip = git(dir, &["rev-parse", "HEAD"]);
+    assert_ne!(Some(&tip), done.commit_sha.as_ref());
+
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    assert!(dir.exists(), "cleanup discarded a detached commit");
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), tip);
+}
+
+#[tokio::test]
+async fn a_legacy_fresh_retry_does_not_continue_discarded_work() {
+    let world = World::new("legacy-fresh", Delivery::Local);
+    let item = world.queue("Legacy", "SAY: done", |_| {});
+    let branch = "agora/1-legacy";
+    let base = git(&world.repo, &["rev-parse", "main"]);
+    git(&world.repo, &["switch", "-qc", branch]);
+    git(&world.repo, &["commit", "-qm", "discard me", "--allow-empty"]);
+    git(&world.repo, &["switch", "main"]);
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let sql = "UPDATE items SET attempt = 1, branch = ?1 WHERE id = ?2";
+    assert_eq!(db.execute(sql, rusqlite::params![branch, item.id]).unwrap(), 1);
+
+    let daemon = world.start().await;
+    let retried = settled(&world, item.id, 2).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(retried.start_sha.as_deref(), Some(base.as_str()));
+    assert_eq!(git(&world.repo, &["rev-parse", branch]), base);
+    assert!(retried.commit_sha.is_none());
+}
+
+#[tokio::test]
+async fn a_checkout_failure_after_reset_cannot_resume_the_discarded_session() {
+    let world = World::new("partial-fresh-reset", Delivery::Local);
+    let daemon = world.start().await;
+    let item = world.queue("Reset", "FAIL: original failure", |_| {});
+    let failed = settled(&world, item.id, 1).await;
+    let hook = world.repo.join(".git/hooks/post-checkout");
+    script(&hook, "#!/bin/sh\necho interrupted >&2\nexit 1\n");
+    git(&world.repo, &["commit", "-qm", "advance", "--allow-empty"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    let base = git(&world.repo, &["rev-parse", "main"]);
+    let store = world.store();
+    store.retry_item(item.id, true).unwrap();
+    let interrupted = settled(&world, item.id, 2).await;
+    assert_eq!(interrupted.state, ItemState::Failed);
+    assert!(interrupted.error.unwrap().contains("interrupted"));
+    fs::remove_file(hook).unwrap();
+
+    store.retry_item(item.id, false).unwrap();
+    let retried = settled(&world, item.id, 3).await;
+    daemon.stop().await.unwrap();
+    assert_ne!(retried.session, failed.session);
+    assert_eq!(retried.start_sha.as_deref(), Some(base.as_str()));
+    assert!(retried.commit_sha.is_none());
+    assert_eq!(retried.error.as_deref(), Some("original failure"));
+}
+
+#[tokio::test]
+async fn restart_can_finish_an_unrecorded_checkout_after_the_base_advances() {
+    let world = World::new("unrecorded-older-base", Delivery::Local);
+    let item = world.queue("Work", "SAY: done", |_| {});
+    assert!(world.store().start_item(item.id).unwrap());
+    let dir = agora::worker::worktree_dir(&world.home, "demo", item.id);
+    git(&world.repo, &["worktree", "add", "-b", "agora/1-work", dir.to_str().unwrap()]);
+    git(&world.repo, &["commit", "-qm", "advance", "--allow-empty"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    let base = git(&world.repo, &["rev-parse", "main"]);
+    let daemon = world.start().await;
+    let done = settled(&world, item.id, 2).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert_eq!(done.start_sha.as_deref(), Some(base.as_str()));
+    assert!(done.commit_sha.is_none());
 }

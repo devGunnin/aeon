@@ -220,9 +220,10 @@ impl Daemon {
         let (stop_bus, stopping) = tokio::sync::oneshot::channel();
         bus::wait_for_journal(&ctx.home).await?;
         let process = bus::launch(&ctx).await?;
+        let recovery_url = process.1.clone();
         let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
-        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped));
+        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped, recovery_url));
         Ok(Daemon { addr, ctx, stop, queue, server, stop_bus, bus, _lock: lock })
     }
 
@@ -259,8 +260,13 @@ impl Queue {
         }
     }
 
-    async fn run(mut self, tick: Duration, mut stopped: watch::Receiver<bool>) {
-        if let Err(err) = self.recover().await {
+    async fn run(
+        mut self,
+        tick: Duration,
+        mut stopped: watch::Receiver<bool>,
+        recovery_url: String,
+    ) {
+        if let Err(err) = self.recover(&recovery_url).await {
             eprintln!("agora: recovery after restart failed: {err:#}");
         }
         loop {
@@ -276,7 +282,7 @@ impl Queue {
     }
 
     /// Recover unfinished cleanup and work after a daemon restart.
-    async fn recover(&mut self) -> Result<()> {
+    async fn recover(&mut self, bus_url: &str) -> Result<()> {
         self.event_cursor = self.ctx.store.last_event_id()?;
         self.log_cursor = self.ctx.store.last_log_id()?;
         let orchestrator_dir = self.ctx.home.join("orchestrator");
@@ -293,7 +299,7 @@ impl Queue {
                 ItemState::Running => {
                     let dir = item.worktree.as_deref().unwrap_or_default();
                     stop_stale_agent(item.pid, dir).await;
-                    self.ctx.store.requeue_item(item.id, "recovered after a restart")?;
+                    worker::recovery::interrupted(&self.ctx, item, bus_url).await?;
                 }
                 ItemState::Shipping => self.spawn(item.id),
                 _ => {}

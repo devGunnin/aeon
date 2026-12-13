@@ -489,13 +489,20 @@
     },
     notice_tone_follows_its_reported_outcome() {
       unmount = mountChat(view);
+      const long = { ...item, id: 7, title: "🌍".repeat(141) };
+      const multiline = { ...item, id: 8, title: 'Fix "build" failed today\r\nMore details' };
+      putItem(long);
+      putItem(multiline);
       const notices = [
         [item, "blocked: dependency #3 failed", "warn"],
         [titled, 'failed: tool printed "build" succeeded: unexpectedly', "bad"],
         [item, "succeeded: branch/failed-tests", "good"],
+        [long, "cancelled", "warn", "🌍".repeat(139) + "…"],
+        [multiline, "succeeded", "good", 'Fix "build" failed today'],
+        [multiline, "failed", "bad"],
       ];
-      for (const [index, [target, outcome, tone]] of notices.entries()) {
-        const text = `#${target.id} "${target.title}" ${outcome} (agora show ${target.id})`;
+      for (const [index, [target, outcome, tone, title = target.title]] of notices.entries()) {
+        const text = `#${target.id} "${title}" ${outcome} (agora show ${target.id})`;
         frame({ type: "event", event: { id: index + 1, kind: "chat",
           data: { id: index + 10, role: "event", at: now, text } } });
         const actual = view.querySelector(".dialogue").lastElementChild.dataset.tone;

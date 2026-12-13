@@ -196,18 +196,20 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
     };
     let pid = child.id().expect("a child that was just spawned has a pid");
     on_event(&Event::Spawned { pid });
-    let credential = spec
-        .env
-        .iter()
-        .find(|(key, _)| key == "PNEUMA_BUS")
-        .and_then(|(_, url)| bus_credential(url.to_str()?))
-        .map(str::to_owned);
+    let env = |name: &str| spec.env.iter().find(|(key, _)| key == name)?.1.to_str();
+    let bus = env("PNEUMA_BUS");
+    let credential = bus.and_then(bus_credential).map(str::to_owned);
     let stderr = read_tail(child.stderr.take().expect("stderr is piped"), credential);
     tokio::pin!(stderr);
-    let mut last_usage = (Tokens::default(), None);
+    let mut last = Done::default();
     let mut observe = |event: &Event| {
-        if let Event::Usage { tokens, cost_usd } = event {
-            last_usage = (*tokens, *cost_usd);
+        match event {
+            Event::Session { id } => last.session = Some(id.clone()),
+            Event::Usage { tokens, cost_usd } => {
+                last.tokens = *tokens;
+                last.cost_usd = *cost_usd;
+            }
+            _ => {}
         }
         on_event(event);
     };
@@ -223,11 +225,20 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
             }
         }
     };
-    result.unwrap_or_else(|err| {
-        let stderr = tail.unwrap_or_else(|err| format!("could not drain stderr: {err}"));
-        let (tokens, cost_usd) = last_usage;
-        Done { tokens, cost_usd, ..failed(format!("{err:#}: {}", stderr.trim())) }
-    })
+    let error = match result {
+        Ok(done) => return done,
+        Err(err) => err,
+    };
+    let stderr = tail.unwrap_or_else(|err| format!("could not drain stderr: {err}"));
+    let mut why = format!("{error:#}: {}", stderr.trim());
+    // A streamed session proves this run registered. Before that, /wait could return an old run.
+    if let (Some(url), Some(id), Some(session)) = (bus, env("PNEUMA_NAME"), &last.session) {
+        match crate::bus::completed_run(url, id, session).await {
+            Ok(record) => last = record,
+            Err(err) => why.push_str(&format!(" (could not recover totals: {err:#})")),
+        }
+    }
+    Done { status: "failed".into(), error: Some(why), final_text: String::new(), ..last }
 }
 
 async fn exchange<R: Clone + Send + Sync + 'static>(
@@ -243,43 +254,78 @@ async fn exchange<R: Clone + Send + Sync + 'static>(
         stdin.write_all(prompt.as_bytes()).await.context("could not hand the prompt to pneuma")
     };
     let pipes = async { tokio::try_join!(input, read_events(stdout, observe)) };
-    let exit = wait_for_exit(child, pid, cancel);
+    let exit = wait_for_exit(pid, cancel);
     tokio::pin!(pipes, exit);
-    let (status, result) = tokio::select! {
+    let result = tokio::select! {
         result = &mut pipes => {
-            if result.is_err() {
-                signal(-(pid as i32), libc::SIGKILL);
+            if result.is_ok() {
+                exit.await?;
             }
-            (exit.await, result)
+            result
         }
-        status = &mut exit => {
+        stopped = &mut exit => {
+            stopped?;
             // A descendant can inherit stdout even after the CLI has exited.
-            let result = tokio::time::timeout(PIPE_DRAIN_WAIT, pipes).await
-                .context("pneuma ended without a result before its pipe drain deadline")?;
-            (status, result)
+            tokio::time::timeout(PIPE_DRAIN_WAIT, pipes).await
+                .context("pneuma ended without a result before its pipe drain deadline")
+                .and_then(|result| result)
         }
     };
-    let status = status.context("could not reap pneuma")?;
+    // Keep the leader unreaped until the last group signal so its ID cannot be recycled.
+    if !matches!(result, Ok(((), Some(_)))) || cancel.reason().is_some() {
+        signal(-(pid as i32), libc::SIGKILL);
+    }
+    let status = child.wait().await.context("could not reap pneuma")?;
     let (_, done) = result?;
     done.with_context(|| format!("pneuma ended without a result ({status})"))
 }
 
 async fn wait_for_exit<R: Clone + Send + Sync + 'static>(
-    child: &mut Child,
     pid: u32,
     cancel: &Cancel<R>,
-) -> std::io::Result<std::process::ExitStatus> {
+) -> Result<()> {
+    let exited = observe_exit(pid);
+    tokio::pin!(exited);
     tokio::select! {
-        biased;
         _ = cancel.cancelled() => signal(pid as i32, libc::SIGTERM),
-        status = child.wait() => return status,
+        status = &mut exited => return status,
     }
-    let stopped = tokio::time::timeout(STOP_GRACE, child.wait()).await;
-    // A cancelled leader can exit before its descendants release their pipes and worktree.
-    signal(-(pid as i32), libc::SIGKILL);
-    match stopped {
+    match tokio::time::timeout(STOP_GRACE, exited).await {
         Ok(status) => status,
-        Err(_) => child.wait().await,
+        Err(_) => {
+            signal(-(pid as i32), libc::SIGKILL);
+            Ok(())
+        }
+    }
+}
+
+async fn observe_exit(pid: u32) -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut changes = signal(SignalKind::child()).context("could not monitor pneuma")?;
+    while !has_exited(pid)? {
+        changes.recv().await.context("lost the child signal stream")?;
+    }
+    Ok(())
+}
+
+fn has_exited(pid: u32) -> Result<bool> {
+    assert!(pid > 1, "expected a child process");
+    loop {
+        // SAFETY: waitid fills this writable buffer. WNOWAIT leaves reaping to Child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        if unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err).context("could not check whether pneuma exited");
+        }
+        // SAFETY: on success the initialized field identifies the exited child, or zero.
+        let exited = unsafe { info.si_pid() };
+        assert!(exited == 0 || exited == pid as i32);
+        return Ok(exited != 0);
     }
 }
 

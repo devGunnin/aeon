@@ -23,9 +23,16 @@ function noticeOutcome(text) {
   if (!item) return null;
   assert(item.id === Number(id), "the queue item matches the notice ID");
   assert(typeof item.title === "string", "a queue item has a title");
-  // The title can itself contain quotes and outcome words.
-  const prefix = `#${id} "${item.title}" `;
-  if (!text.startsWith(prefix)) return null;
+  // Match historical full titles first. Titles can contain quotes and outcome words.
+  let prefix = `#${id} "${item.title}" `;
+  if (!text.startsWith(prefix)) {
+    // Mirror outcome_line's first line and 140 Unicode scalar limit.
+    const [line] = item.title.split(/\r?\n/, 1);
+    const chars = Array.from(line);
+    const title = chars.length > 140 ? chars.slice(0, 139).join("") + "…" : line;
+    prefix = `#${id} "${title}" `;
+    if (!text.startsWith(prefix)) return null;
+  }
   const [outcome] = text.slice(prefix.length).split(/[: ]/, 1);
   return Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : null;
 }
