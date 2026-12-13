@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
-use crate::context::{worker_prompt, worker_resume_prompt};
+use crate::context::worker_resume_prompt;
 use crate::daemon::Ctx;
 use crate::items::{Live, Outcome, clip};
 use crate::log::{output_line, run_started};
@@ -25,12 +25,6 @@ pub enum Stop {
     Operator,
     Shutdown,
     SpendLimit(String),
-}
-
-struct Workspace {
-    dir: PathBuf,
-    branch: String,
-    base: String,
 }
 
 /// Runs a claimed item to a settled state. Every failure ends in the item's `error`.
@@ -64,11 +58,11 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     if stop_preparing(ctx, id, cancel)? {
         return Ok(());
     }
-    let workspace = prepared?;
+    let cwd = prepared?;
     let resume = item.session.as_ref().filter(|_| !fresh_onto);
     let prompt = match resume {
         Some(_) => worker_resume_prompt(&item),
-        None => worker_prompt(&item, &workspace.branch, &workspace.base),
+        None => item.brief.clone(),
     };
     let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
         return Ok(());
@@ -77,7 +71,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         engine: item.engine.clone(),
         model: item.model.clone(),
         effort: item.effort.clone(),
-        cwd: workspace.dir.clone(),
+        cwd,
         resume: resume.cloned(),
         time_limit_secs: item.time_limit_secs,
         prompt,
@@ -315,14 +309,14 @@ fn slug(title: &str) -> String {
 }
 
 /// The item's worktree: the one it already has, or a new one from the fetched base.
-async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Result<Workspace> {
+async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Result<PathBuf> {
     if !fresh_onto
-        && let (Some(dir), Some(branch), Some(base)) =
-            (&item.worktree, &item.branch, &item.base_ref)
+        && let (Some(dir), Some(branch)) = (&item.worktree, &item.branch)
+        && item.base_ref.is_some()
         && Path::new(dir).join(".git").exists()
     {
         ensure!(*branch != repo.base, "{}", on_base(branch));
-        return Ok(Workspace { dir: dir.into(), branch: branch.clone(), base: base.clone() });
+        return Ok(dir.into());
     }
     let repo_dir = Path::new(&repo.path);
     ensure!(repo_dir.join(".git").exists(), "{} is not a git repository", repo.path);
@@ -367,7 +361,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
         None => shell.git(&dir, &["rev-parse", "HEAD"]).await?,
     };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
-    Ok(Workspace { dir, branch, base })
+    Ok(dir)
 }
 
 /// Where an item's worktree is made: one directory per item, by its repository's name.
@@ -400,7 +394,7 @@ async fn prepare_onto_retry(
     branch: &str,
     default_dir: &Path,
     fresh: bool,
-) -> Result<Option<Workspace>> {
+) -> Result<Option<PathBuf>> {
     let dir = item.worktree.as_deref().map_or(default_dir, Path::new);
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
     let refused =
@@ -420,7 +414,7 @@ async fn prepare_onto_retry(
     }
     let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
     ctx.store.set_workspace(item.id, branch, base, start, dir_text)?;
-    Ok(Some(Workspace { dir: dir.into(), branch: branch.into(), base: base.clone() }))
+    Ok(Some(dir.into()))
 }
 
 fn on_base(branch: &str) -> String {

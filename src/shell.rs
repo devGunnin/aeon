@@ -1,8 +1,11 @@
 //! Runs `git` and `gh`. Agora passes no credentials: both use their own login.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -37,6 +40,8 @@ pub struct Capped {
 pub struct Shell {
     pub path: Option<OsString>,
     pub(crate) redactor: Redactor,
+    git_lock: Option<Arc<File>>,
+    git_context: Option<(PathBuf, PathBuf)>,
 }
 
 impl Shell {
@@ -51,6 +56,22 @@ impl Shell {
         Ok(Shell { path: Some(path), ..Shell::default() })
     }
 
+    /// A lock that remains held by Git if the daemon exits while Git is writing.
+    pub(crate) async fn with_git_lock(&self, path: PathBuf) -> Result<Shell> {
+        let lock = tokio::task::spawn_blocking(move || -> Result<File> {
+            let file = OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;
+            file.lock().with_context(|| format!("could not lock {}", path.display()))?;
+            Ok(file)
+        })
+        .await??;
+        Ok(Shell { git_lock: Some(Arc::new(lock)), ..self.clone() })
+    }
+
+    pub(crate) fn with_git_context(&self, git_dir: PathBuf, index: PathBuf) -> Shell {
+        assert!(git_dir.is_absolute() && index.is_absolute(), "Git paths must be absolute");
+        Shell { git_context: Some((git_dir, index)), ..self.clone() }
+    }
+
     fn command(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Command> {
         ensure!(dir.is_dir(), "{} is not a directory", dir.display());
         let mut command = Command::new(program);
@@ -60,6 +81,21 @@ impl Shell {
         without_provider_keys(&mut command);
         if let Some(path) = &self.path {
             command.env("PATH", path);
+        }
+        if let Some((git_dir, index)) = &self.git_context {
+            command.env("GIT_DIR", git_dir).env("GIT_INDEX_FILE", index).env("GIT_WORK_TREE", dir);
+        }
+        if let Some(lock) = &self.git_lock {
+            let fd = lock.as_raw_fd();
+            // SAFETY: fcntl clears close-on-exec on the child's copy of an open descriptor.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
         Ok(command)
     }
@@ -195,7 +231,10 @@ fn whole_lines(text: &[u8], max: usize) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::fs::OpenOptions;
     use std::path::Path;
+    use std::process::Stdio;
+    use std::time::Duration;
 
     use super::{PROVIDER_KEYS, STDERR_BYTES, Shell, whole_lines};
 
@@ -209,6 +248,30 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert_eq!(removed, PROVIDER_KEYS.map(OsStr::new));
+    }
+
+    #[tokio::test]
+    async fn a_live_git_process_keeps_the_lock_when_its_parent_drops_it() {
+        let dir = std::env::temp_dir();
+        let lock = dir.join(format!("agora-git-inherited-{}.lock", std::process::id()));
+        OpenOptions::new().write(true).create_new(true).open(&lock).unwrap();
+        let shell = Shell::default().with_git_lock(lock.clone()).await.unwrap();
+        let mut child = shell
+            .command("sh", &dir, &["-c", "read -r line"])
+            .unwrap()
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        drop(shell);
+        let competing = OpenOptions::new().write(true).open(&lock).unwrap();
+        assert!(matches!(competing.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(child.stdin.take());
+        let status =
+            tokio::time::timeout(Duration::from_secs(2), child.wait()).await.unwrap().unwrap();
+        assert_eq!(status.code(), Some(1), "the child exited after stdin closed");
+        competing.try_lock().unwrap();
+        std::fs::remove_file(lock).unwrap();
     }
 
     #[tokio::test]

@@ -1,5 +1,4 @@
-//! Every word Agora itself says to an agent: the orchestrator's prompt, the start of
-//! its sessions (built from memory, so nothing is forgotten) and the worker's prompt.
+//! The orchestrator's prompts and the message for resuming an interrupted worker.
 
 use std::collections::BTreeSet;
 
@@ -54,7 +53,6 @@ const ITEMS_SHARE_TOKENS: usize = 350;
 const CHAT_SHARE_TOKENS: usize = 150;
 const MEMORY_LINE_CHARS: usize = 100;
 const ITEM_LINE_CHARS: usize = 140;
-const NAME_CHARS: usize = 70;
 
 /// A token estimate that needs no tokenizer: four characters a token, rounded up.
 pub fn estimate_tokens(text: &str) -> usize {
@@ -265,33 +263,11 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
     prompt
 }
 
-/// What Agora adds after the brief of an item. Budget: 200 tokens.
-pub fn worker_suffix(item: &Item, branch: &str, base: &str) -> String {
-    format!(
-        "\n\n---\nYou are the worker on this item, in your own git worktree of `{repo}` on \
-         branch `{branch}`, started from `{base}`. Goal: {title}\n\
-         Work as you see fit: use any tool, and start helper agents, a reviewer among them, \
-         as useful. For more queue items, `pneuma send orchestrator TEXT`.\n\
-         Finish by committing your work on this branch with the repository's configured git \
-         identity. Do not push or open a pull request: the harness does both. End with a \
-         short report of what you did; it becomes the pull request's description.",
-        repo = clip(&item.repo, NAME_CHARS),
-        branch = clip(branch, NAME_CHARS),
-        base = clip(base, NAME_CHARS),
-        title = clip(&item.title, 120),
-    )
-}
-
-pub fn worker_prompt(item: &Item, branch: &str, base: &str) -> String {
-    format!("{}{}", item.brief, worker_suffix(item, branch, base))
-}
-
 /// The prompt that continues an earlier run of the item in the same session.
 pub fn worker_resume_prompt(item: &Item) -> String {
     let why = item.error.as_deref().unwrap_or("it was interrupted");
     format!(
-        "Your earlier run on this item stopped: {}. Continue in the same worktree and finish \
-         by committing, as before.",
+        "Your earlier run on this item stopped: {}. Continue where you left off.",
         clip(why, 300)
     )
 }
@@ -350,30 +326,6 @@ mod tests {
             "profile show",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
-        }
-    }
-
-    #[test]
-    fn agora_adds_at_most_200_tokens_to_a_brief() {
-        let store = store();
-        let item = queue(&store, &"a very long title ".repeat(40));
-        let branch = format!("agora/123456-{}", "x".repeat(400));
-        let suffix = worker_suffix(&item, &branch, &branch);
-        let tokens = estimate_tokens(&suffix);
-        assert!(tokens <= 200, "{tokens} tokens");
-        assert!(suffix.split_whitespace().count() * 3 / 2 <= 200);
-        let prompt = worker_prompt(&item, "agora/1-x", "main");
-        assert!(prompt.starts_with("do it\n"), "the brief comes first, untouched");
-        for must in [
-            "`demo`",
-            "`agora/1-x`",
-            "`main`",
-            "any tool",
-            "helper agents",
-            "reviewer",
-            "committing",
-        ] {
-            assert!(prompt.contains(must), "the worker prompt says `{must}`");
         }
     }
 
