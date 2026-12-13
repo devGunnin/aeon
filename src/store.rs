@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS items (
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
 CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFERENCES items(id));
+CREATE TABLE IF NOT EXISTS follow_ups (
+  follow_item INTEGER NOT NULL REFERENCES items(id), follow_attempt INTEGER NOT NULL,
+  follow_limit INTEGER NOT NULL, exchanges INTEGER NOT NULL,
+  first_tokens INTEGER NOT NULL, first_cost_usd REAL,
+  worker_tokens INTEGER NOT NULL, worker_cost_usd REAL,
+  orchestrator_tokens INTEGER NOT NULL, orchestrator_cost_usd REAL,
+  PRIMARY KEY (follow_item, follow_attempt));
 CREATE TABLE IF NOT EXISTS worktree_cleanup (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), repo_path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS onto_pull_requests (
@@ -66,6 +73,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("orchestrator_effort", "high", "effort of the orchestrator"),
     ("time_limit_secs", "0", "default runaway guard per item run (0 = none)"),
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
+    ("follow_up_limit", "3", "orchestrator follow-ups to a finished worker per run (0 = off)"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
     ("profile_updates", "ask", "ask for approval or apply profile suggestions automatically"),
@@ -136,6 +144,7 @@ impl Store {
             "time_limit_secs" if !value.parse::<i64>().is_ok_and(|n| n >= 0) => {
                 Some("a nonnegative integer in seconds")
             }
+            "follow_up_limit" if value.parse::<u32>().is_err() => Some("a nonnegative integer"),
             "max_session_turns" if !value.parse::<u32>().is_ok_and(|n| n > 0) => {
                 Some("a positive integer up to 4294967295")
             }

@@ -9,6 +9,8 @@
 #   COST: <usd>        report this cost
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
+# The orchestrator's follow-up runs on an item obey no directives: each takes the next line of
+# $AGORA_HOME/follow-ups as its reply (DELIVERED when none is left; `\n` breaks lines there).
 # The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
 [ "$1" = serve ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
 [ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
@@ -38,6 +40,18 @@ done
 printf '%s %s\n' "$PNEUMA_NAME" "$PNEUMA_BUS" >> "$AGORA_HOME/runs.log"
 cd "$cwd" || exit 2
 session=${resume:-fake-$$}
+case $PNEUMA_NAME in
+  review-*)
+    printf '=== name=%s session=%s resumed=%s\n%s\n' "$PNEUMA_NAME" "$session" "${resume:+yes}" "$prompt" >> "$AGORA_HOME/follow-ups.log"
+    reply=DELIVERED
+    if [ -s "$AGORA_HOME/follow-ups" ]; then
+      reply=$(head -n 1 "$AGORA_HOME/follow-ups")
+      sed -i 1d "$AGORA_HOME/follow-ups"
+    fi
+    printf '{"type":"session","id":"%s"}\n' "$session"
+    printf '{"type":"done","status":"ok","final_text":"%s","tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":null,"seconds":0.1,"session":"%s"}\n' "$reply" "$session"
+    exit 0 ;;
+esac
 log=$PWD.prompts.log
 [ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"

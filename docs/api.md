@@ -40,6 +40,7 @@ failed turns) or `event` (queue news written for the orchestrator, such as
 | `branch`, `base_ref`, `start_sha`, `worktree` | Where it works, once started. |
 | `session`, `pid`, `attempt` | The agent's session to resume, its process, and the run count. |
 | `activity`, `tokens`, `cost_usd` | What the agent is doing now, and its usage in this run. Final usage includes descendants and sums reported costs only (`null` if none). |
+| `follow_up` | The current run's conversation between the orchestrator and the finished worker, `null` before a run: `limit` (0 = off), `exchanges`, and `first_`, `worker_` and `orchestrator_` `tokens` and `cost_usd` for the first turn, the follow-up turns and the orchestrator's reads. `tokens` and `cost_usd` above include all three. |
 | `commit_sha`, `pr_url`, `result`, `error` | The outcome: shipped commit, pull request, the worker's report, why it failed. |
 | `created_at`, `started_at`, `finished_at`, `merged_at`, `cancel_requested` | Lifecycle. |
 

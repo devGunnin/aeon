@@ -71,7 +71,7 @@ impl Ctx {
         name: String,
         url: String,
     ) -> Result<Vec<(String, std::ffi::OsString)>> {
-        let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
+        let role = if orchestrator::is_orchestrator(&name) { "orchestrator" } else { "worker" };
         Ok(vec![
             ("PNEUMA_BUS".into(), url.into()),
             ("PNEUMA_NAME".into(), name.into()),

@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
 use crate::model::{Delivery, Item, NewItem, Repo};
-use crate::orchestrator::AGENT_ENV;
+use crate::orchestrator::{AGENT_ENV, is_orchestrator};
 use crate::origin::AllowedOrigin;
 use crate::profile::{MODE, budget_note};
 use crate::shell::Shell;
@@ -235,7 +235,7 @@ fn agent_role() -> Option<String> {
         return caller;
     }
     let root = std::env::var_os("PNEUMA_PARENT").is_none();
-    let orchestrator = root && std::env::var("PNEUMA_RUN").as_deref() == Ok("orchestrator");
+    let orchestrator = root && std::env::var("PNEUMA_RUN").is_ok_and(|run| is_orchestrator(&run));
     Some(if orchestrator { "orchestrator" } else { "worker" }.into())
 }
 
