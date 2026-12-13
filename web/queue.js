@@ -1,95 +1,147 @@
-// The queue board: what waits and why, what runs, what shipped, what failed.
-
-import { assert, clock, cost, duration, h, nowSecs } from "./dom.js";
+import { QUIET_SECS } from "./agents.js";
+import { assert, clock, cost, duration, h, icon, iconButton, nowSecs, pageTitle, signal, still } from "./dom.js";
 import { state, subscribe } from "./state.js";
 
 const SETTLED_SHOWN = 25;
-const COLUMNS = [
-  { title: "Waiting", states: ["queued", "blocked"], empty: "Nothing waits." },
-  { title: "Running", states: ["running", "shipping"], empty: "No agent is working." },
-  { title: "Done", states: ["succeeded"], empty: "Nothing has shipped yet." },
-  { title: "Failed", states: ["failed", "cancelled"], empty: "Nothing failed." },
+const GROUPS = [
+  ["Running", ["running", "shipping"]],
+  ["Waiting", ["queued", "blocked"]],
+  ["Done", ["succeeded"]],
+  ["Failed", ["failed", "cancelled"]],
 ];
+let layout = "board";
 
-/** The one line that says most about the item in its current state. */
-function story(item) {
-  if (item.state === "queued") return item.waiting || "next in line";
-  if (item.state === "blocked") return item.waiting || "blocked";
-  if (item.state === "running" || item.state === "shipping") {
-    // Item events do not follow an agent's every step; the agents feed does.
-    const agent = state.agents.find((each) => each.item_id === item.id);
-    return agent?.activity || item.activity || item.state;
+export const active = (item) => item.state === "running" || item.state === "shipping";
+const quiet = (item, agent) => item.state === "running" && agent?.quiet_secs >= QUIET_SECS;
+
+export function story(item, agent) {
+  if (item.state === "queued") return item.waiting || "Next in line";
+  if (item.state === "blocked") return item.waiting || "Blocked";
+  if (active(item)) {
+    if (item.cancel_requested) return "Stopping…";
+    const activity = agent?.activity || item.activity || item.state;
+    return quiet(item, agent) ? `Quiet for ${duration(agent.quiet_secs)} · ${activity}` : activity;
   }
-  if (item.state === "succeeded") return outcome(item);
-  return item.error || item.state;
+  if (item.state !== "succeeded") return item.error || item.state;
+  if (item.merged_at) return "Merged";
+  if (item.pr_url) return "Pull request open";
+  if (item.commit_sha) return item.branch ? `Committed on ${item.branch}` : `Commit ${item.commit_sha.slice(0, 10)}`;
+  return "No changes";
 }
 
-function outcome(item) {
-  if (item.merged_at) return "merged";
-  if (item.pr_url) return "pull request open";
-  if (item.commit_sha) return item.branch ? `committed on ${item.branch}` : `commit ${item.commit_sha.slice(0, 10)}`;
-  return "no changes";
+export function updateSignal(host, item, agent) {
+  const phase = item.state === "shipping" ? "shipping" : agent?.phase;
+  const visible = active(item) && !item.cancel_requested && !quiet(item, agent);
+  const next = visible && ["starting", "tool", "thinking", "shipping"].includes(phase) ? phase : "";
+  if (host.dataset.phase === next) return;
+  host.dataset.phase = next;
+  host.replaceChildren(...(next ? [signal(next)] : []));
 }
 
-function runtime(item) {
-  if (item.started_at == null || item.state === "queued" || item.state === "blocked") return null;
-  const active = item.state === "running" || item.state === "shipping";
-  const end = active ? nowSecs() : item.finished_at;
-  return end == null ? null : duration(end - item.started_at);
+function setText(host, value) {
+  if (host.textContent !== value) host.textContent = value;
 }
 
-function card(item) {
-  const meta = [item.repo, [item.model, item.effort].filter(Boolean).join(" ")];
-  const elapsed = runtime(item);
-  if (elapsed !== null) meta.push(elapsed, cost(item.cost_usd));
-  else meta.push(`queued ${clock(item.created_at)}`);
-  return h(
-    "a.card",
-    { href: `#/item/${item.id}`, dataset: { state: item.state } },
-    h("span.card-title", {}, h("span.card-id", {}, `#${item.id}`), ` ${item.title}`),
-    h("span.card-story", {}, story(item)),
-    h("span.card-meta", {}, meta.map((text) => h("span", {}, text))),
-  );
+export function elapsedTime(item, agent) {
+  if (item.state === "queued" || item.state === "blocked") return null;
+  if (active(item) && agent?.elapsed_secs != null) return agent.elapsed_secs;
+  const end = active(item) ? nowSecs() : item.finished_at;
+  return item.started_at == null || end == null ? null : end - item.started_at;
 }
 
-function column(spec, items) {
-  const mine = items.filter((item) => spec.states.includes(item.state));
-  const settled = spec.title === "Done" || spec.title === "Failed";
-  if (settled) mine.sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0));
-  const shown = settled ? mine.slice(0, SETTLED_SHOWN) : mine;
-  const body = shown.length > 0 ? shown.map(card) : [h("p.column-empty", {}, spec.empty)];
-  if (mine.length > shown.length) {
-    body.push(h("p.column-empty", {}, `and ${mine.length - shown.length} older`));
+function updateRow(row, item, agent) {
+  const waiting = item.state === "queued" || item.state === "blocked";
+  const time = row.querySelector(".job-time");
+  if (waiting) {
+    setText(time.firstElementChild, clock(item.created_at));
+    setText(time.lastElementChild, "Queued");
+  } else {
+    const elapsed = elapsedTime(item, agent);
+    setText(time.firstElementChild, elapsed == null ? "—" : duration(elapsed));
+    setText(time.lastElementChild, elapsed == null ? "" : cost((agent ?? item).cost_usd));
   }
-  return h(
-    "section.column",
-    { dataset: { column: spec.title.toLowerCase() } },
-    h("h2.column-title", {}, spec.title, h("span.column-count", {}, String(mine.length))),
-    ...body,
-  );
+  setText(row.querySelector(".job-story"), story(item, agent));
+  updateSignal(row.querySelector(".job-signal"), item, agent);
+}
+
+function job(item, agent) {
+  assert(Number.isSafeInteger(item.id) && item.id > 0, "each job links to an item");
+  assert(typeof item.title === "string", "each job has a title");
+  const row = h(`a.job.${item.state}`, { href: `#/item/${item.id}`, dataset: { job: item.id } },
+    h("span.state-symbol", { title: item.state, "aria-label": item.state, role: "img" }, icon(item.state, 19)),
+    h("span.job-id.mono", {}, `#${item.id}`),
+    h("span.job-title", {}, h("strong", {}, item.title), h("span.job-story")),
+    h("span.job-repo", {}, item.repo),
+    h("span.job-model", {}, item.model, h("small", {}, item.effort)),
+    h("span.job-signal"), h("span.job-time.mono", {}, h("span"), h("small")),
+    h("span.arrow", {}, icon("next", 14)));
+  updateRow(row, item, agent);
+  return row;
+}
+
+function group(title, states, items, agents) {
+  const members = items.filter((item) => states.includes(item.state));
+  const settled = title === "Done" || title === "Failed";
+  if (settled) members.sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0));
+  else members.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.id - b.id);
+  const shown = settled ? members.slice(0, SETTLED_SHOWN) : members;
+  return h("section", {}, h("h2", {}, title, h("span.count", {}, String(members.length))),
+    ...shown.map((item) => job(item, active(item) ? agents.get(item.id) : null)),
+    !shown.length && h("p.empty.muted", {}, "No items"),
+    members.length > shown.length && h("p.empty.muted", {}, `and ${members.length - shown.length} older`));
+}
+
+function moveJobs(host, update) {
+  if (still() || !host.childElementCount) return update();
+  const before = new Map(Array.from(host.querySelectorAll(".job"), (row) => [row.dataset.job, row.getBoundingClientRect()]));
+  update();
+  for (const row of host.querySelectorAll(".job")) {
+    const from = before.get(row.dataset.job);
+    if (!from) continue;
+    const to = row.getBoundingClientRect();
+    const x = from.left - to.left;
+    const y = from.top - to.top;
+    if (x || y) row.animate([{ transform: `translate(${x}px,${y}px)`, background: "var(--soft)" }, { transform: "none" }],
+      { duration: 420, easing: "cubic-bezier(.2,.75,.2,1)" });
+  }
 }
 
 export function mountQueue(root) {
-  const board = h("div.board", {});
-  const lede = h("p.page-lede", {});
-  root.replaceChildren(h("div.page", {}, h("h1.page-title", {}, "Queue"), lede, board));
+  const jobs = h(`div.jobs.${layout}`);
+  const subtitle = h("span");
+  const controls = h("div.segmented", { role: "group", "aria-label": "Layout" });
+  for (const [name, label] of [["list", "List"], ["board", "Board"]]) {
+    controls.append(iconButton(name, label, { "aria-pressed": String(name === layout), onclick: () => {
+      if (name === layout) return;
+      moveJobs(jobs, () => jobs.classList.replace(layout, name));
+      layout = name;
+      for (const button of controls.children) button.setAttribute("aria-pressed", String(button.title === label));
+    } }));
+  }
+  root.replaceChildren(h("div.page.queue", {}, pageTitle("Queue", controls, subtitle), jobs));
   const render = () => {
     const items = [...state.items.values()];
-    assert(items.every((item) => typeof item.state === "string"), "every item has a state");
-    lede.textContent =
-      items.length === 0
-        ? "The queue is empty. Ask the orchestrator for something in the chat and it shows up here."
-        : `Up to ${state.maxAgents} agents work at once; the rest wait their turn, highest priority first.`;
-    board.replaceChildren(...COLUMNS.map((spec) => column(spec, items)));
+    assert(items.every((item) => GROUPS.some(([, states]) => states.includes(item.state))), "each item has a queue lane");
+    const running = items.filter(active).length;
+    const agents = new Map(state.agents.map((agent) => [agent.item_id, agent]));
+    subtitle.replaceChildren(...(items.length ? [`${running} of ${state.maxAgents} workers active · Highest priority first`] :
+      ["No items yet. ", h("a.ref", { href: "#/chat" }, "Ask the orchestrator"), " to start something."]));
+    const focused = document.activeElement?.closest(".job")?.dataset.job;
+    const top = root.scrollTop;
+    moveJobs(jobs, () => jobs.replaceChildren(...GROUPS.map(([name, states]) => group(name, states, items, agents))));
+    root.scrollTop = top;
+    if (focused) jobs.querySelector(`[data-job="${focused}"]`)?.focus({ preventScroll: true });
   };
-  let activities = "";
-  const renderIfActivityChanged = () => {
-    const now = state.agents.map((agent) => `${agent.id}:${agent.activity}`).join("|");
-    if (now === activities) return;
-    activities = now;
-    render();
+  const refresh = () => {
+    const workers = new Map(state.agents.map((agent) => [agent.item_id, agent]));
+    for (const row of jobs.querySelectorAll(".job.running, .job.shipping")) {
+      const id = Number(row.dataset.job);
+      const item = state.items.get(id);
+      assert(item && active(item), "each live queue row represents an active item");
+      updateRow(row, item, workers.get(id));
+    }
   };
   render();
-  const stops = [subscribe("items", render), subscribe("agents", renderIfActivityChanged)];
+  const stops = [subscribe("items", render), subscribe("agents", refresh)];
   return () => stops.forEach((stop) => stop());
 }

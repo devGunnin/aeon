@@ -1,119 +1,125 @@
-// Long-term memory and standing directives: what outlives every session.
-
 import { del, get, post } from "./api.js";
-import { assert, clock, h, toast } from "./dom.js";
+import { assert, clock, h, icon, pageTitle, toast } from "./dom.js";
 import { subscribe } from "./state.js";
 
 const SEARCH_DELAY_MS = 200;
-const MEMORY_LEDE =
-  "What the orchestrator chose to remember. Every turn starts with these, " +
-  "so nothing depends on one session's context.";
-const NO_MEMORY = "Nothing is remembered yet. Tell the orchestrator to remember something.";
-const DIRECTIVES_LEDE =
-  "Standing instructions in your own words. The orchestrator reads all of them, " +
-  "word for word, before every turn.";
 
-function row(entry, removeLabel, remove) {
-  assert(Number.isInteger(entry.id), "a memory or directive has an id");
+function row(entry, label, remove) {
+  assert(Number.isSafeInteger(entry.id) && entry.id > 0, "a memory or directive has an id");
   assert(typeof entry.text === "string", "a memory or directive has text");
-  return h(
-    "li.note",
-    {},
-    h("p.note-text", {}, entry.text),
-    h(
-      "div.note-foot",
-      {},
-      h("span", {}, `number ${entry.id}, saved ${clock(entry.created_at)}`),
-      h("button.button.button-quiet", { type: "button", onclick: () => remove(entry) }, removeLabel),
-    ),
-  );
-}
-
-async function attempt(work, failure) {
-  try {
-    await work();
-  } catch (err) {
-    toast(`${failure}: ${err.message}`, "error");
-  }
+  return h("li", {},
+    h("div", {}, h("p", {}, entry.text), h("small", {}, `#${entry.id} · Saved ${clock(entry.created_at)}`)),
+    h("button.button.quiet", { type: "button", onclick: () => remove(entry) }, label));
 }
 
 export function mountMemory(root) {
   const label = "Search memory";
-  const search = h("input.field", { type: "search", name: "q", placeholder: label, "aria-label": label });
-  const list = h("ul.notes", {});
-  root.replaceChildren(
-    h(
-      "div.page.page-narrow",
-      {},
-      h("h1.page-title", {}, "Memory"),
-      h("p.page-lede", {}, MEMORY_LEDE),
-      h("div.notes-tools", {}, search),
-      list,
-    ),
-  );
-  const forget = (memory) =>
-    attempt(async () => {
-      await del(`/api/memory/${memory.id}`);
-      toast(`Forgot memory ${memory.id}`);
-      await load();
-    }, "Could not forget it");
-  const load = () =>
-    attempt(async () => {
-      const words = search.value.trim();
+  const search = h("input", { type: "search", name: "q", placeholder: label, "aria-label": label });
+  const list = h("ul.notes");
+  root.replaceChildren(h("div.page.context", {},
+    pageTitle("Memory", null, "The orchestrator reads these notes at the start of every turn."),
+    h("label.search.field", {}, icon("search"), search), list));
+
+  let timer;
+  let latest = 0;
+  async function load() {
+    const request = ++latest;
+    const words = search.value.trim().replace(/^#(?=\d+$)/, "");
+    try {
       const { memories } = await get(`/api/memory?q=${encodeURIComponent(words)}`);
+      if (request !== latest || !list.isConnected) return;
       assert(Array.isArray(memories), "memories come as a list");
-      const none = words === "" ? NO_MEMORY : "No memory has all of these words.";
-      const rows = memories.map((memory) => row(memory, "Forget", forget));
-      list.replaceChildren(...(rows.length > 0 ? rows : [h("li.empty", {}, none)]));
-    }, "Could not load the memory");
-  let timer = 0;
+      const empty = words ? "No matching memories." : "Nothing remembered yet.";
+      const rows = memories.map((entry) => row(entry, "Forget", forget));
+      list.replaceChildren(...(rows.length ? rows : [h("li.muted", {}, empty)]));
+    } catch (err) {
+      if (request === latest) list.replaceChildren(h("li", {}, `Could not load memory: ${err.message}`));
+    }
+  }
+  async function forget(entry) {
+    try {
+      const { forgotten } = await del(`/api/memory/${entry.id}`);
+      assert(forgotten === entry.id, "the deleted memory matches the request");
+      toast(`Forgot memory #${entry.id}`);
+      if (list.isConnected) await load();
+    } catch (err) {
+      toast(`Could not forget it: ${err.message}`, "error");
+    }
+  }
   search.addEventListener("input", () => {
+    latest += 1;
     window.clearTimeout(timer);
     timer = window.setTimeout(load, SEARCH_DELAY_MS);
   });
+  const stop = subscribe("memory", load);
   load();
-  return subscribe("memory", load);
+  return () => {
+    stop();
+    window.clearTimeout(timer);
+    latest += 1;
+  };
+}
+
+function directiveForm(load) {
+  const field = h("textarea", {
+    rows: 2, name: "directive", placeholder: "Write an instruction…", "aria-label": "New directive",
+  });
+  const add = h("button.button.primary", { type: "submit", disabled: true }, "Add directive");
+  const form = h("form.directive", {}, field, add);
+  const paint = () => { add.disabled = field.disabled || !field.value.trim(); };
+  field.addEventListener("input", paint);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = field.value.trim();
+    if (!text || add.disabled) return;
+    field.disabled = true;
+    paint();
+    try {
+      const { directive } = await post("/api/directives", { text });
+      assert(Number.isSafeInteger(directive.id), "an added directive has an id");
+      assert(typeof directive.text === "string", "an added directive has text");
+      field.value = "";
+      toast(`Added directive #${directive.id}`);
+      if (form.isConnected) await load();
+    } catch (err) {
+      toast(`Could not add the directive: ${err.message}`, "error");
+    } finally {
+      field.disabled = false;
+      paint();
+    }
+  });
+  return form;
 }
 
 export function mountDirectives(root) {
-  const example = "Always open pull requests as drafts";
-  const field = h("textarea.field", { rows: "2", name: "directive", placeholder: example, "aria-label": "New directive" });
-  const add = h("button.button.button-primary", { type: "submit" }, "Add directive");
-  const form = h("form.directive-form", {}, field, add);
-  const list = h("ul.notes", {});
-  root.replaceChildren(
-    h(
-      "div.page.page-narrow",
-      {},
-      h("h1.page-title", {}, "Directives"),
-      h("p.page-lede", {}, DIRECTIVES_LEDE),
-      form,
-      list,
-    ),
-  );
-  const clear = (directive) =>
-    attempt(async () => {
-      await del(`/api/directives/${directive.id}`);
-      toast(`Cleared directive ${directive.id}`);
-      await load();
-    }, "Could not clear it");
-  const load = () =>
-    attempt(async () => {
+  const list = h("ul.notes");
+  root.replaceChildren(h("div.page.context", {},
+    pageTitle("Directives", null, "Standing instructions the orchestrator reads word for word before each turn."),
+    directiveForm(load), list));
+
+  let latest = 0;
+  async function load() {
+    const request = ++latest;
+    try {
       const { directives } = await get("/api/directives");
+      if (request !== latest || !list.isConnected) return;
       assert(Array.isArray(directives), "directives come as a list");
-      const rows = directives.map((directive) => row(directive, "Clear", clear));
-      list.replaceChildren(...(rows.length > 0 ? rows : [h("li.empty", {}, "No directives stand.")]));
-    }, "Could not load the directives");
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const text = field.value.trim();
-    if (text === "") return;
-    attempt(async () => {
-      await post("/api/directives", { text });
-      field.value = "";
-      await load();
-    }, "Could not add the directive");
-  });
+      const rows = directives.map((entry) => row(entry, "Clear", clear));
+      list.replaceChildren(...(rows.length ? rows : [h("li.muted", {}, "No standing directives.")]));
+    } catch (err) {
+      if (request === latest) list.replaceChildren(h("li", {}, `Could not load directives: ${err.message}`));
+    }
+  }
+  async function clear(entry) {
+    try {
+      const { cleared } = await del(`/api/directives/${entry.id}`);
+      assert(cleared === entry.id, "the deleted directive matches the request");
+      toast(`Cleared directive #${entry.id}`);
+      if (list.isConnected) await load();
+    } catch (err) {
+      toast(`Could not clear it: ${err.message}`, "error");
+    }
+  }
   load();
   return subscribe("directive", load);
 }

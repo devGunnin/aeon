@@ -1,71 +1,76 @@
-// The message field: grows with its text, completes slash commands, sends on Enter.
-
-import { assert, h } from "./dom.js";
 import { suggestions } from "./commands.js";
+import { assert, h, icon } from "./dom.js";
 
-const MAX_FIELD_PX = 220;
+const MAX_FIELD_PX = 180;
+const COMMAND_LIST_ID = "commands";
 
-function suggestionRow(command, selected, pick) {
-  return h(
-    "button.suggestion",
-    {
-      type: "button",
-      role: "option",
-      "aria-selected": selected ? "true" : "false",
-      // mousedown, not click: the field must keep its focus.
-      onmousedown: (event) => {
-        event.preventDefault();
-        pick(command);
-      },
-    },
-    h("span.suggestion-name", {}, [command.name, command.args].filter(Boolean).join(" ")),
-    h("span.suggestion-help", {}, command.help),
-  );
+function suggestionRow(command, index, pick) {
+  assert(command.name.startsWith("/"), "a command starts with /");
+  assert(Number.isInteger(index) && index >= 0, "a suggestion has an option index");
+  return h("button.suggestion", {
+    type: "button", id: `command-${index}`, role: "option", tabindex: "-1", "aria-selected": "false",
+    onmousedown: (event) => event.preventDefault(),
+    onclick: () => pick(command),
+  },
+  h("span.suggestion-name", {}, command.name, command.args && h("small", {}, ` ${command.args}`)),
+  h("span.suggestion-help", {}, command.help));
 }
 
-/** The command list above the field: what it offers follows the field's text. */
-function createSuggestions(field) {
-  const list = h("div.suggestions", { role: "listbox", "aria-label": "Commands", hidden: true });
+function createSuggestions(field, shortcut) {
+  const list = h("div.commands", { id: COMMAND_LIST_ID, role: "listbox", "aria-label": "Commands", hidden: true });
   let offered = [];
   let selected = 0;
 
-  function offer() {
-    offered = suggestions(field.value).filter((command) => command.name !== field.value);
-    selected = Math.min(selected, Math.max(0, offered.length - 1));
-    list.hidden = offered.length === 0;
-    list.replaceChildren(...offered.map((command, index) => suggestionRow(command, index === selected, pick)));
+  function select() {
+    const option = list.children[selected];
+    assert(option && offered[selected], "the selected command has an option");
+    assert(option.parentElement === list, "the selected option belongs to this menu");
+    list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+    option.setAttribute("aria-selected", "true");
+    field.setAttribute("aria-activedescendant", option.id);
+    option.scrollIntoView({ block: "nearest" });
+  }
+
+  function show(open) {
+    list.hidden = !open;
+    shortcut.setAttribute("aria-expanded", String(open));
+    if (!open) field.removeAttribute("aria-activedescendant");
   }
 
   function pick(command) {
-    assert(typeof command.name === "string" && command.name.startsWith("/"), "a command starts with /");
+    assert(offered.includes(command), "only an offered command can be completed");
+    assert(command.name.startsWith("/"), "a command starts with /");
     field.value = command.args ? `${command.name} ` : command.name;
-    offer();
-    field.focus();
+    field.focus({ preventScroll: true });
+    field.dispatchEvent(new Event("input"));
+  }
+
+  function offer() {
+    offered = suggestions(field.value).filter((command) => command.name !== field.value.toLowerCase());
+    selected = 0;
+    list.replaceChildren(...offered.map((command, index) => suggestionRow(command, index, pick)));
+    show(offered.length > 0);
+    if (offered.length > 0) select();
   }
 
   return {
-    list,
-    offer,
-    isOpen: () => offered.length > 0,
-    restart: () => {
-      selected = 0;
-      offer();
-    },
+    list, offer,
+    isOpen: () => !list.hidden,
     move: (step) => {
-      assert(offered.length > 0, "nothing is offered to move through");
+      assert(offered.length > 0 && !list.hidden, "the menu must be open to move selection");
+      assert(step === 1 || step === -1, "selection moves by one option");
       selected = (selected + step + offered.length) % offered.length;
-      offer();
+      select();
     },
     pickSelected: () => pick(offered[selected]),
-    close: () => {
-      offered = [];
-      list.hidden = true;
-    },
+    close: () => show(false),
   };
 }
 
-/** What a key does in the field; true when it was used up. */
-function handleKey(event, commands, submit) {
+function handleKey(event, commands, form) {
+  assert(event.currentTarget === form.elements.message, "composer shortcuts come from the message field");
+  assert(typeof event.key === "string", "a keyboard event has a key");
+  if (event.isComposing) return false;
   if (commands.isOpen()) {
     if (event.key === "ArrowDown") commands.move(1);
     else if (event.key === "ArrowUp") commands.move(-1);
@@ -74,61 +79,78 @@ function handleKey(event, commands, submit) {
     else return false;
     return true;
   }
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return false;
-  // On a touch keyboard Enter makes a new line; the button sends.
-  if (window.matchMedia("(pointer: coarse)").matches) return false;
-  submit();
+  if (event.key !== "Enter" || event.shiftKey || window.matchMedia("(pointer: coarse)").matches) return false;
+  form.requestSubmit();
   return true;
 }
 
-/** Builds the composer; `send(text)` resolves to whether it went: if not, the text stays. */
+function bindShortcuts(form, commands, shortcut) {
+  const field = form.elements.message;
+  assert(field instanceof HTMLTextAreaElement, "the composer has a message field");
+  assert(shortcut.form === form, "the shortcut belongs to the composer");
+  field.addEventListener("keydown", (event) => {
+    if (handleKey(event, commands, form)) event.preventDefault();
+  });
+  field.addEventListener("blur", commands.close);
+  field.addEventListener("focus", commands.offer);
+  shortcut.addEventListener("click", () => {
+    field.value = field.value ? "" : "/";
+    field.focus({ preventScroll: true });
+    field.dispatchEvent(new Event("input"));
+  });
+}
+
+/** Builds the composer. A failed send restores the text in front of any new input. */
 export function createComposer(send) {
   assert(typeof send === "function", "the composer needs send()");
   const field = h("textarea.composer-field", {
-    rows: "1",
-    name: "message",
-    placeholder: "Message the orchestrator, or type / for commands",
-    "aria-label": "Message the orchestrator",
-    autocomplete: "off",
+    rows: 1, name: "message", placeholder: "Message the orchestrator…",
+    "aria-label": "Message the orchestrator", autocomplete: "off",
+    "aria-autocomplete": "list", "aria-controls": COMMAND_LIST_ID,
   });
-  const commands = createSuggestions(field);
-  const button = h("button.composer-send", { type: "submit" }, "Send");
-  const form = h("form.composer", {}, commands.list, field, button);
+  const shortcut = h("button.shortcut", {
+    type: "button", "aria-controls": COMMAND_LIST_ID, "aria-expanded": "false",
+  }, h("kbd", {}, "/"), "Commands");
+  const commands = createSuggestions(field, shortcut);
+  const button = h("button.send", { type: "submit", "aria-label": "Send message", disabled: true }, icon("up", 19));
+  const form = h("form.composer", {}, commands.list, field, h("div.between", {}, shortcut, button));
+  assert(field.form === form && button.form === form, "composer controls belong to the same form");
+  let pending = false;
 
-  function grow() {
+  function updateField() {
     field.style.height = "auto";
     field.style.height = `${Math.min(field.scrollHeight, MAX_FIELD_PX)}px`;
+    shortcut.disabled = field.value !== "" && field.value !== "/";
+    button.disabled = pending || !field.value.trim();
+    if (document.activeElement === field) commands.offer();
+    else commands.close();
   }
 
-  async function submit() {
+  async function submit(event) {
+    event.preventDefault();
+    assert(event.currentTarget === form, "the send came from this composer");
     const text = field.value.trim();
-    if (text === "" || button.disabled) return;
-    button.disabled = true;
+    if (pending || !text) return;
+    pending = true;
     field.value = "";
+    updateField();
+    assert(button.disabled, "only one request can be sent at a time");
+    if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
     let sent = false;
     try {
       sent = await send(text);
     } finally {
-      // A message that was not sent goes back, in front of what was typed meanwhile.
-      if (!sent) field.value = [text, field.value].filter((part) => part !== "").join("\n");
-      button.disabled = false;
-      grow();
-      commands.offer();
+      pending = false;
+      if (sent) button.disabled = !field.value.trim();
+      else {
+        field.value = [text, field.value].filter(Boolean).join("\n");
+        updateField();
+      }
     }
   }
 
-  field.addEventListener("input", () => {
-    grow();
-    commands.restart();
-  });
-  field.addEventListener("keydown", (event) => {
-    if (handleKey(event, commands, submit)) event.preventDefault();
-  });
-  field.addEventListener("blur", commands.close);
-  field.addEventListener("focus", commands.offer);
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    submit();
-  });
-  return { form, field };
+  field.addEventListener("input", updateField);
+  bindShortcuts(form, commands, shortcut);
+  form.addEventListener("submit", submit);
+  return { form, field, refresh: updateField };
 }

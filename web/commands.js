@@ -59,18 +59,18 @@ function help() {
 
 /** Commands without `local` are sent to the daemon as chat. */
 export const COMMANDS = [
-  { name: "/calm", args: "[on|off]", help: "Report only outcomes, blockers and decisions; hold the interface still" },
-  { name: "/status", args: "", help: "Show the queue at a glance" },
-  { name: "/agents", args: "", help: "Open the agents overview", local: go("#/agents") },
-  { name: "/queue", args: "", help: "Open the queue board", local: go("#/queue") },
+  { name: "/calm", args: "[on|off]", help: "Limit updates and pause motion" },
+  { name: "/status", args: "", help: "Summarize the queue" },
+  { name: "/agents", args: "", help: "See what agents are doing", local: go("#/agents") },
+  { name: "/queue", args: "", help: "Open the queue", local: go("#/queue") },
   { name: "/cancel", args: "ID", help: "Stop an item", local: cancel },
-  { name: "/retry", args: "ID", help: "Queue a failed, cancelled or blocked item again", local: retry },
-  { name: "/directive", args: "TEXT", help: "Add a standing directive, in your words", local: directive },
-  { name: "/directives", args: "", help: "Open the standing directives", local: go("#/directives") },
-  { name: "/memory", args: "", help: "Open the long-term memory", local: go("#/memory") },
-  { name: "/forget", args: "ID", help: "Remove a memory", local: forget },
-  { name: "/theme", args: "[light|dark|auto]", help: "Switch the theme", local: theme },
-  { name: "/help", args: "", help: "List these commands", local: help },
+  { name: "/retry", args: "ID", help: "Requeue an item", local: retry },
+  { name: "/directive", args: "TEXT", help: "Add a standing instruction", local: directive },
+  { name: "/directives", args: "", help: "Read standing instructions", local: go("#/directives") },
+  { name: "/memory", args: "", help: "Open long-term memory", local: go("#/memory") },
+  { name: "/forget", args: "ID", help: "Forget a memory", local: forget },
+  { name: "/theme", args: "[light|dark|auto]", help: "Change appearance", local: theme },
+  { name: "/help", args: "", help: "List all commands", local: help },
 ];
 
 /** Commands to offer while `text` is still a command name being typed. */

@@ -41,7 +41,7 @@ function inlineToken(token) {
     const split = token.indexOf("](");
     return external(token.slice(split + 2, -1), token.slice(1, split));
   }
-  if (token.startsWith("#")) return h("a.item-ref", { href: `#/item/${token.slice(1)}` }, token);
+  if (token.startsWith("#")) return h("a.item-ref.ref", { href: `#/item/${token.slice(1)}` }, token);
   return external(token, token);
 }
 

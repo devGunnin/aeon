@@ -1,393 +1,136 @@
-/* The queue board, the item page, and the memory and directives pages. */
-
-/* ---- board ---- */
-
-.board {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1.75rem 1.5rem;
-  margin-top: 2rem;
-  align-items: start;
-}
-
-.column {
-  display: grid;
-  gap: 0.6rem;
-  min-width: 0;
-}
-
-.column-title {
+.queue { max-width: 1360px }
+.queue .page-title { margin-bottom: 36px }
+.queue .segmented button { flex: auto }
+.jobs { isolation: isolate }
+.jobs h2 {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--edge);
+}
+.jobs section + section { margin-top: 28px }
+.job {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 20px minmax(28px, max-content) minmax(0, 1fr) 8% 16% 74px 80px 14px;
+  gap: 12px;
+  position: relative;
+  padding: 14px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.job + .job { border-top: 1px solid var(--line) }
+.job::before {
+  content: "";
+  position: absolute;
+  inset: 1px 0;
+  border-radius: 4px;
+  transition: box-shadow 160ms, background-color 160ms;
+  z-index: -1;
+}
+.job:hover::before { background: var(--soft); box-shadow: 10px 0 var(--soft), -10px 0 var(--soft) }
+.job strong { display: block; font-size: 15px; font-weight: 550; margin-bottom: 3px }
+.job-story, .job-id, .job .state-symbol, .job .arrow { color: var(--muted) }
+.job .arrow { justify-self: end }
+.job-model small, .job-time small { display: block; font-size: 12px }
+.job-model small { text-transform: capitalize }
+.job-time { text-align: right; font-size: 13px }
+.job-time small { font: 12px/1.6 Inter, sans-serif }
+.job:is(.running, .shipping) .state-symbol { color: var(--accent) }
+.job:is(.blocked, .failed) :is(.job-story, .state-symbol),
+.item-state:is(.running, .shipping, .failed, .blocked) { color: var(--accent-ink) }
+
+@media (min-width: 961px) {
+  .queue:has(.board) { max-width: 1680px; --gutter: 3vw }
+  .jobs.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px }
+  .jobs.board section + section { margin-top: 0 }
+  .board .job {
+    grid-template-columns: fit-content(30%) minmax(0, 1fr) auto;
+    grid-template-areas: "symbol id signal" "title title title" "repo model time";
+    align-items: start;
+    gap: 10px 8px;
+    padding-block: 20px;
+  }
+  .board .state-symbol { grid-area: symbol }
+  .board .job-id { grid-area: id }
+  .board .job-title { grid-area: title }
+  .board .job-repo { grid-area: repo }
+  .board .job-time { grid-area: time; justify-self: end }
+  .board .job-signal { grid-area: signal; height: 20px; justify-self: end }
+  .board .job-model { grid-area: model }
+  .board .arrow { display: none }
+  .board :is(.job-repo, .job-model, .job-time) { font-size: 12px; margin-top: 4px }
+}
+
+.detail .back { color: var(--muted); margin: 0 0 32px -4px; font-size: 13px }
+.detail .back:hover { color: var(--ink) }
+.detail .page-title .inline { flex-shrink: 0; flex-wrap: wrap }
+.detail h1 .muted { font-weight: 420 }
+.detail .split {
+  display: grid;
+  grid-template-columns: minmax(250px, 32%) minmax(0, 1fr);
+  gap: 7%;
+  border-top: 1px solid var(--line);
+  padding-top: 32px;
+}
+.item-state { text-transform: capitalize; font-weight: 550 }
+.item-info dl { margin: 24px 0; font-size: 13px }
+.item-info .item-fact { display: grid; grid-template-columns: 88px minmax(0, 1fr); padding-block: 7px }
+.item-info dt { color: var(--muted) }
+.item-info dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.brief { border-top: 1px solid var(--line); padding: 20px 0 }
+.brief summary { font-weight: 560 }
+.brief .prose, .item-report :is(p, .prose) { margin-top: 12px; line-height: 1.7 }
+.item-report section { margin-bottom: 24px }
+.item-error p, .log-text { white-space: pre-wrap; overflow-wrap: anywhere }
+.run .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line) }
+.run .tabs button { color: var(--muted); font-weight: 520; padding-bottom: 14px; border-bottom: 2px solid transparent }
+.run .tabs [aria-pressed="true"] { color: var(--ink); border-color: var(--accent) }
+.run-log, .run .diff { padding-top: 16px; animation: rise 180ms var(--ease) }
+.run-log { max-height: 32rem; overflow: auto }
+.run-log .log-line {
+  display: grid;
+  grid-template-columns: 7ch 16px minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 12px;
   align-items: baseline;
-  gap: 0.5rem;
-  padding-bottom: 0.45rem;
-  border-bottom: 2px solid var(--ink);
-  font: 400 var(--step-2) / 1.2 var(--display);
 }
+.run-log svg, .run-log i { align-self: start; color: var(--muted); margin-top: 2px }
+.run-log i { background: var(--edge); justify-self: center; height: 6px; width: 6px; border-radius: 50%; margin-top: 8px }
+.run-log .mono { font-size: 13px }
+.run .diff header { display: flex; align-items: center; gap: 8px; font-weight: 550; margin: 8px 0 16px }
+.run .diff, .run .changes { overflow-wrap: anywhere }
 
-.column[data-column="running"] .column-title {
-  border-bottom-color: var(--lapis);
-}
-
-.column[data-column="done"] .column-title {
-  border-bottom-color: var(--malachite);
-}
-
-.column[data-column="failed"] .column-title {
-  border-bottom-color: var(--cinnabar);
-}
-
-.column-count {
-  font: 600 var(--step--1) / 1 var(--text);
-  color: var(--soft);
-}
-
-.column-empty {
-  color: var(--faint);
-  font-size: 0.9375rem;
-  padding: 0.25rem 0;
-}
-
-.card {
-  display: grid;
-  gap: 0.3rem;
-  padding: 0.7rem 0.8rem;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  color: var(--ink);
-  text-decoration: none;
-  min-width: 0;
-}
-
-.card:hover {
-  border-color: var(--ink);
-}
-
-.card-title {
-  font-weight: 600;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-
-.card-id {
-  color: var(--lapis);
-}
-
-.card-story {
-  font-size: 0.9375rem;
-  color: var(--soft);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-
-.card[data-state="blocked"] .card-story {
-  color: var(--saffron);
-  font-weight: 500;
-}
-
-.card[data-state="failed"] .card-story {
-  color: var(--cinnabar);
-}
-
-.card[data-state="blocked"] {
-  border-left: 3px solid var(--saffron-bright);
-}
-
-.card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.1rem 0.9rem;
-  font-size: var(--step--1);
-  color: var(--faint);
-}
-
-/* ---- item page ---- */
-
-.back {
-  display: inline-block;
-  margin-bottom: 0.75rem;
-  font-size: 0.9375rem;
-}
-
-.back::before {
-  content: "\2039\00a0";
-}
-
-.item-id {
-  color: var(--lapis);
-}
-
-.item-state {
-  margin-top: 0.5rem;
-}
-
-.item-head .meander {
-  margin: 1rem 0 1.1rem;
-}
-
-.item-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
-  gap: 0.9rem 1.5rem;
-}
-
-.item-fact {
-  min-width: 0;
-}
-
-.item-fact dt {
-  font-size: var(--step--1);
-  color: var(--faint);
-}
-
-.item-fact dd {
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.item-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin-top: 1.25rem;
-}
-
-.item-actions:empty {
-  display: none;
-}
-
-.item-error,
-.item-result,
-.item-brief {
-  margin-top: 1.5rem;
-  max-width: 44rem;
-}
-
-.item-error h2,
-.item-result h2,
-.item-brief summary {
-  font: 400 var(--step-1) / 1.3 var(--display);
-  margin-bottom: 0.4rem;
-}
-
-.item-brief summary {
-  cursor: pointer;
-}
-
-.item-error {
-  padding: 0.8rem 1rem;
-  background: var(--cinnabar-wash);
-  border-left: 3px solid var(--cinnabar);
-  border-radius: 0 4px 4px 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.item-work {
-  margin-top: 2rem;
-}
-
-.tabs {
-  display: flex;
-  gap: 1.5rem;
-  border-bottom: 1px solid var(--rule);
-}
-
-.tab {
-  padding: 0.5rem 0;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  background: none;
-  color: var(--soft);
-  cursor: pointer;
-  font: 400 var(--step-1) / 1.3 var(--display);
-}
-
-.tab[aria-selected="true"] {
-  color: var(--ink);
-  border-bottom-color: var(--lapis);
-}
-
-.log,
-.diff {
-  font: var(--step--1) / 1.6 var(--mono);
-}
-
-.log {
-  max-height: 32rem;
-  overflow-y: auto;
-  padding: 0.75rem 0;
-}
-
-.log .empty,
-.diff-pane .empty {
-  font: var(--step-0) / 1.5 var(--text);
-}
-
-.log-line {
-  display: grid;
-  grid-template-columns: minmax(4.5rem, max-content) minmax(0, 1fr);
-  gap: 0.75rem;
-  padding: 0.15rem 0;
-}
-
-.log-line time {
-  color: var(--faint);
-  white-space: nowrap;
-}
-
-.log-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.log-line[data-kind="text"] .log-text {
-  font: var(--step-0) / 1.5 var(--text);
-}
-
-.log-line[data-kind="tool"] .log-text {
-  color: var(--soft);
-  padding-left: 0.6rem;
-  border-left: 2px solid var(--saffron-bright);
-}
-
-.log-line[data-kind="note"] .log-text {
-  color: var(--lapis);
-  font-weight: 600;
-}
-
-.diff-range {
-  padding: 0.75rem 0 0.5rem;
-  font-size: var(--step--1);
-  color: var(--soft);
-}
-
-.diff {
-  overflow-x: auto;
-  padding: 0.5rem 0;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  tab-size: 4;
-}
-
-.diff-line {
-  display: block;
-  padding: 0 0.9rem;
-  min-width: max-content;
-}
-
-.diff-line[data-kind="add"] {
-  background: var(--malachite-wash);
-}
-
-.diff-line[data-kind="del"] {
-  background: var(--cinnabar-wash);
-}
-
-.diff-line[data-kind="hunk"] {
-  color: var(--lapis);
-}
-
-.diff-line[data-kind="meta"] {
-  color: var(--faint);
-}
-
-.diff-line[data-kind="file"] {
-  font-weight: 700;
-  margin-top: 0.6rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--rule);
-}
-
-.diff-line[data-kind="file"]:first-child {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-
-/* ---- memory and directives ---- */
-
-.notes-tools,
-.directive-form {
-  margin-top: 1.5rem;
-}
-
-.directive-form {
-  display: grid;
-  gap: 0.6rem;
-  justify-items: start;
-}
-
-.notes {
-  list-style: none;
-  padding: 0;
-  margin-top: 1.25rem;
-}
-
-.note {
-  padding: 0.9rem 0;
-  border-top: 1px solid var(--rule);
-}
-
-.note-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.note-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-top: 0.2rem;
-  font-size: var(--step--1);
-  color: var(--faint);
-}
-
-/* ---- phone and narrow windows ---- */
-
-@media (max-width: 61.99rem) {
-  .board {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 960px) {
+  .queue .segmented { display: none }
+  .job {
+    grid-template-columns: 20px max-content fit-content(24%) 1fr 80px;
+    grid-template-areas: "symbol id title title time" ". . repo model .";
+    gap: 8px;
   }
+  .job .state-symbol { grid-area: symbol }
+  .job-id { grid-area: id }
+  .job-title { grid-area: title }
+  .job-time { grid-area: time }
+  .job-model, .job-repo { font-size: 12px; color: var(--muted) }
+  .job-repo { grid-area: repo }
+  .job-model { grid-area: model }
+  .job-model small { display: inline; margin-left: 6px }
+  .job-signal, .job .arrow { display: none }
+  .detail .split { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 24px }
+  .item-info dl { margin: 12px 0 }
+  .item-info .item-fact { padding-block: 4px }
 }
-
-@media (max-width: 47.99rem) {
-  .board {
-    grid-template-columns: minmax(0, 1fr);
-    margin-top: 1.25rem;
+@media (max-width: 560px) {
+  .job {
+    grid-template-columns: 18px max-content fit-content(22%) minmax(0, 1fr) fit-content(25%);
+    grid-template-areas: "symbol id repo model time" "title title title title title";
+    align-items: start;
   }
-
-  .item-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .log-line {
-    grid-template-columns: minmax(3.4rem, max-content) minmax(0, 1fr);
-    gap: 0.5rem;
-  }
-}
-
-/* ---- calm: denser cards ---- */
-
-[data-calm="on"] .card {
-  padding: 0.45rem 0.7rem;
-  gap: 0.1rem;
-}
-
-[data-calm="on"] .card-story {
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
-}
-
-[data-calm="on"] .card-meta,
-[data-calm="on"] .item-head .meander {
-  display: none;
+  .job-model small, .job-time small { display: none }
+  .job-time { font-size: 11px }
+  .job strong { margin-bottom: 2px }
+  .queue .page-title { margin-bottom: 12px }
 }
