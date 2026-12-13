@@ -16,12 +16,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 cd "$cwd" || exit 2
-# The orchestrator's follow-up on a finished worker: the demo needs no conversation.
-case $PNEUMA_NAME in
-  review-*)
-    printf '{"type":"done","status":"ok","final_text":"DELIVERED","session":"%s"}\n' "${resume:-demo-$$}"
-    exit 0 ;;
-esac
 plays=${AGORA_DEMO_PLAYS:?set AGORA_DEMO_PLAYS to the directory of plays}
 session=${resume:-demo-$$}
 tokens=$((8000 + $$ % 3000))
