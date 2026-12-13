@@ -82,7 +82,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
-    let (done, _) = run_agent(ctx, &item, &spec, cancel, None).await?;
+    let done = run_agent(ctx, &item, &spec, cancel, None).await?;
     follow_up::record_first_turn(ctx, id)?;
     let stop = cancel.reason();
     if done.status != "ok" {
@@ -143,7 +143,6 @@ struct Mirror {
     live: Live,
     write_error: Option<anyhow::Error>,
     received_result: bool,
-    streamed: i64,
 }
 
 impl Mirror {
@@ -164,9 +163,6 @@ impl Mirror {
             Event::Spawned { pid } => self.live.pid = Some(i64::from(*pid)),
             Event::Session { id } => self.live.session = Some(id.clone()),
             Event::Usage { tokens, cost_usd } => {
-                if cost_usd.is_none() {
-                    self.streamed = tokens.total();
-                }
                 self.live.tokens = base.unwrap_or_default().tokens + tokens.total();
                 // A resumed session's cost arrives at the end, and counts its earlier runs.
                 if base.is_none() {
@@ -189,14 +185,13 @@ impl Mirror {
 
 /// Runs the agent, mirroring what it does into the item's row and log as it happens.
 /// `base` is what a follow-up run adds to; its caller then records its exact totals.
-/// Also returns what the run's own messages added up to.
 pub(crate) async fn run_agent(
     ctx: &Ctx,
     item: &Item,
     spec: &RunSpec,
     cancel: &Cancel<Stop>,
     base: Option<Spend>,
-) -> Result<(Done, i64)> {
+) -> Result<Done> {
     let so_far = base.unwrap_or_default();
     let mut mirror = Mirror {
         live: Live {
@@ -213,7 +208,7 @@ pub(crate) async fn run_agent(
     let mut done =
         pneuma::run(&ctx.pneuma, spec, cancel, |event| mirror.see(ctx, item, base, cancel, event))
             .await;
-    let Mirror { live, write_error, received_result, streamed } = mirror;
+    let Mirror { live, write_error, received_result } = mirror;
     // Corrected before the closing note, so the log names a stopped run as cancelled too.
     let stopped = if received_result { Ok(false) } else { stop_requested(ctx, item.id, cancel) };
     if matches!(stopped, Ok(true)) {
@@ -227,7 +222,7 @@ pub(crate) async fn run_agent(
     if base.is_none() {
         record_final_usage(ctx, item.id, live, &done)?;
     }
-    Ok((done, streamed))
+    Ok(done)
 }
 
 fn record_final_usage(ctx: &Ctx, id: i64, mut live: Live, done: &Done) -> Result<()> {

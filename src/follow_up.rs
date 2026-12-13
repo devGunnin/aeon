@@ -37,12 +37,11 @@ impl Spend {
     }
 }
 
-/// What a resumed run used by itself. A resumed Claude Code session reports the totals of
-/// the whole session: then `session` (the totals before this run) is taken off.
-/// `streamed` is what the run's own messages added up to while it ran.
-fn own_spend(engine: &str, done: &Done, session: &mut Spend, streamed: i64) -> Spend {
-    assert!(session.tokens >= 0 && streamed >= 0, "token counts are never negative");
-    let cumulative = engine == "claude-code" && done.tokens.total() >= session.tokens + streamed;
+/// What a resumed run used by itself. Claude Code prices a resumed run's result with the
+/// totals of the whole session: then `session` (the totals before this run) is taken off.
+fn own_spend(engine: &str, done: &Done, session: &mut Spend) -> Spend {
+    assert!(session.tokens >= 0 && done.tokens.total() >= 0, "token counts are never negative");
+    let cumulative = engine == "claude-code" && !done.lost && done.cost_usd.is_some();
     let reported = Spend { tokens: done.usage(), cost_usd: done.cost() };
     if !cumulative {
         *session = session.plus(Spend { tokens: done.tokens.total(), cost_usd: done.cost_usd });
@@ -51,7 +50,7 @@ fn own_spend(engine: &str, done: &Done, session: &mut Spend, streamed: i64) -> S
     let before = *session;
     *session = Spend { tokens: done.tokens.total(), cost_usd: done.cost_usd.or(before.cost_usd) };
     let cost_usd = reported.cost_usd.map(|cost| (cost - before.cost_usd.unwrap_or(0.0)).max(0.0));
-    Spend { tokens: reported.tokens - before.tokens, cost_usd }
+    Spend { tokens: (reported.tokens - before.tokens).max(0), cost_usd }
 }
 
 fn add(tokens: &mut i64, cost_usd: &mut Option<f64>, spent: Spend) {
@@ -221,21 +220,18 @@ impl Talk<'_> {
     async fn ask_orchestrator(&mut self, url: String) -> Result<std::result::Result<String, Step>> {
         let spec = self.orchestrator_spec(url).await?;
         self.save(Some("the orchestrator is reading the worker's reply"))?;
-        let mut streamed = 0;
         let mut unrecorded = None;
-        let done = pneuma::run(&self.ctx.pneuma, &spec, self.cancel, |event| match event {
+        let done = pneuma::run(&self.ctx.pneuma, &spec, self.cancel, |event| {
             // A restart finds the process to stop by the item's pid.
-            Event::Spawned { pid } => {
+            if let Event::Spawned { pid } = event {
                 unrecorded = self.save_live(None, Some(i64::from(*pid))).err();
             }
-            Event::Usage { tokens, cost_usd: None } => streamed = tokens.total(),
-            _ => {}
         })
         .await;
         if let Some(err) = unrecorded {
             return Err(err.context("could not record the orchestrator's process"));
         }
-        let own = own_spend(&spec.engine, &done, &mut self.orchestrator_session, streamed);
+        let own = own_spend(&spec.engine, &done, &mut self.orchestrator_session);
         let record = &mut self.record;
         add(&mut record.orchestrator_tokens, &mut record.orchestrator_cost_usd, own);
         self.save(None)?;
@@ -265,9 +261,8 @@ impl Talk<'_> {
             ..self.worker.clone()
         };
         let base = self.spent();
-        let (done, streamed) =
-            worker::run_agent(self.ctx, &self.item, &spec, self.cancel, Some(base)).await?;
-        let own = own_spend(&spec.engine, &done, &mut self.worker_session, streamed);
+        let done = worker::run_agent(self.ctx, &self.item, &spec, self.cancel, Some(base)).await?;
+        let own = own_spend(&spec.engine, &done, &mut self.worker_session);
         add(&mut self.record.worker_tokens, &mut self.record.worker_cost_usd, own);
         self.save(None)?;
         if done.status == "ok" && !done.final_text.trim().is_empty() {
@@ -347,32 +342,30 @@ mod tests {
     #[test]
     fn a_resumed_claude_session_is_charged_for_its_own_run_only() {
         let mut session = Spend { tokens: 1000, cost_usd: Some(0.5) };
-        let own = own_spend("claude-code", &done(1300, 0.625), &mut session, 300);
+        let own = own_spend("claude-code", &done(1300, 0.625), &mut session);
         assert_eq!(own, Spend { tokens: 300, cost_usd: Some(0.125) });
         assert_eq!(session, Spend { tokens: 1300, cost_usd: Some(0.625) });
     }
 
     #[test]
     fn totals_of_the_run_alone_are_taken_as_reported() {
-        for engine in ["claude-code", "codex"] {
+        let lost = Done { lost: true, ..done(1300, 3.0) };
+        let unpriced = Done { cost_usd: None, ..done(1300, 0.0) };
+        let codex = done(1300, 3.0);
+        for (engine, run) in [("claude-code", lost), ("claude-code", unpriced), ("codex", codex)] {
             let mut session = Spend { tokens: 1000, cost_usd: Some(0.5) };
-            let own = own_spend(engine, &done(300, 0.125), &mut session, 300);
-            assert_eq!(own, Spend { tokens: 300, cost_usd: Some(0.125) }, "{engine}");
-            assert_eq!(session, Spend { tokens: 1300, cost_usd: Some(0.625) }, "{engine}");
+            let own = own_spend(engine, &run, &mut session);
+            assert_eq!(own, Spend { tokens: 1300, cost_usd: run.cost_usd }, "{engine}");
+            assert_eq!(session.tokens, 2300, "{engine}");
         }
     }
 
     #[test]
     fn a_cumulative_total_with_nothing_new_is_not_charged_again() {
         let mut session = Spend { tokens: 1000, cost_usd: Some(0.5) };
-        let own = own_spend("claude-code", &done(1000, 0.5), &mut session, 0);
+        let own = own_spend("claude-code", &done(1000, 0.5), &mut session);
         assert_eq!(own, Spend { tokens: 0, cost_usd: Some(0.0) });
         assert_eq!(session, Spend { tokens: 1000, cost_usd: Some(0.5) });
-
-        let mut session = Spend { tokens: 1000, cost_usd: None };
-        let unpriced = Done { cost_usd: None, ..done(1000, 0.0) };
-        let own = own_spend("claude-code", &unpriced, &mut session, 0);
-        assert_eq!(own, Spend { tokens: 0, cost_usd: None });
     }
 
     #[test]

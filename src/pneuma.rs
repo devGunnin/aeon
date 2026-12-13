@@ -66,6 +66,9 @@ pub struct Done {
     pub seconds: f64,
     pub session: Option<String>,
     pub error: Option<String>,
+    /// No `done` line came: the usage is the last usage event's, counted as this run's own.
+    #[serde(skip)]
+    pub lost: bool,
 }
 
 impl Done {
@@ -224,7 +227,7 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
     };
     done.unwrap_or_else(|| {
         let why = format!("pneuma ended without a result ({status:?}): {}", stderr.trim());
-        Done { tokens: used.0, cost_usd: used.1, ..failed(why) }
+        Done { tokens: used.0, cost_usd: used.1, lost: true, ..failed(why) }
     })
 }
 

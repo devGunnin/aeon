@@ -110,7 +110,7 @@ async fn without_a_commit_from_the_follow_up_agora_still_commits() {
     // The same, when the lost run's usage event carries a cost, on either side.
     let priced = "Commit it.\\nCOST: 3\\nUSED_OUTPUT: 120\\nEXIT";
     for (title, reply, worker, orchestrator) in
-        [("Priced worker", priced, 100, 10), ("Priced orchestrator", "DIE", 0, 10)]
+        [("Priced worker", priced, 200, 10), ("Priced orchestrator", "DIE", 0, 10)]
     {
         replies(&world, &[reply]);
         let item = world.queue(title, &format!("RUN: echo p > {worker}.txt\nSAY: ok"), |new| {
@@ -135,6 +135,45 @@ async fn without_a_commit_from_the_follow_up_agora_still_commits() {
     let events = world.store().events(0, 1000).unwrap();
     assert!(events.iter().any(|e| e.kind == "limit" && e.item_id == Some(costly.id)));
     daemon.stop().await.unwrap();
+}
+
+/// Runs an item whose first turn cost $0.50 until its spend limit ends the follow-up.
+async fn over_limit_after_a_priced_first_turn(world: &World, title: &str, limit: f64) -> Item {
+    let item = world.queue(title, "COST: 0.5\nSAY: ok", |new| {
+        new.spend_limit_usd = Some(limit);
+    });
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    let report = done.result.as_deref().unwrap();
+    let note = format!("spend limit ${limit:.2} reached at ");
+    assert!(report.contains(&note), "{title}: {report}");
+    done
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_priced_worker_follow_up_is_counted_in_full_after_a_priced_first_turn() {
+    let world = World::new("followup-lost-worker", Delivery::Local);
+    replies(&world, &["Commit it.\\nCOST: 3\\nUSED_OUTPUT: 1220\\nEXIT"]);
+    let daemon = world.start().await;
+    let item = over_limit_after_a_priced_first_turn(&world, "Lost worker", 3.2).await;
+    daemon.stop().await.unwrap();
+
+    let record = item.follow_up.unwrap();
+    assert_eq!((record.first_tokens, record.first_cost_usd), (100, Some(0.5)));
+    assert_eq!((record.worker_tokens, record.worker_cost_usd), (1300, Some(3.0)));
+    assert_eq!((item.tokens, item.cost_usd), (1410, Some(3.5)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_priced_orchestrator_follow_up_is_counted_in_full_after_a_priced_exchange() {
+    let world = World::new("followup-lost-orchestrator", Delivery::Local);
+    replies(&world, &["Keep going.\\nPRICE: 0.5\\nSAY: more", "DIE"]);
+    let daemon = world.start().await;
+    let item = over_limit_after_a_priced_first_turn(&world, "Lost orchestrator", 3.7).await;
+    daemon.stop().await.unwrap();
+
+    let record = item.follow_up.unwrap();
+    assert_eq!((record.orchestrator_tokens, record.orchestrator_cost_usd), (20, Some(3.5)));
+    assert_eq!((item.tokens, item.cost_usd), (220, Some(4.0)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
