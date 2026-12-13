@@ -275,7 +275,7 @@ impl Store {
     }
 
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
-    /// and session; `fresh` forgets both, so the next run starts from the base.
+    /// and session; `fresh` forgets both and keeps the branch name for the reset.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
         self.write(|tx| {
             let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
@@ -287,7 +287,7 @@ impl Store {
                        WHERE id = ?1";
             tx.execute(sql, [id])?;
             if fresh {
-                let sql = "UPDATE items SET session = NULL, branch = NULL, base_ref = NULL,
+                let sql = "UPDATE items SET session = NULL, base_ref = NULL,
                              start_sha = NULL, worktree = NULL WHERE id = ?1";
                 tx.execute(sql, [id])?;
             }

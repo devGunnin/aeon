@@ -132,14 +132,18 @@ fn normalized(text: &str) -> String {
 /// The item numbers a message names, written `#4` or `item 4`.
 fn named_items(text: &str) -> Vec<i64> {
     let number = |word: &str| -> Option<i64> {
-        let digits = word.chars().skip_while(|c| !c.is_ascii_digit());
-        digits.take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+        let end = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
+        word[..end].parse().ok()
     };
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
     let after_item =
         |index: usize| index > 0 && matches!(words[index - 1].as_str(), "item" | "items");
     let named = |(index, word): (usize, &String)| {
-        (word.contains('#') || after_item(index)).then(|| number(word)).flatten()
+        let word = word.trim_start_matches(|c: char| {
+            (c.is_ascii_punctuation() && !matches!(c, '#' | '/')) || matches!(c, '“' | '‘')
+        });
+        let digits = word.strip_prefix('#').or_else(|| after_item(index).then_some(word))?;
+        number(digits)
     };
     words.iter().enumerate().filter_map(named).collect()
 }
@@ -243,5 +247,17 @@ mod tests {
         assert!(!operator_said("Please merge", 2, &said), "a shorter quote changes nothing");
         assert_eq!(named_items("merge #3, item 4 and Items 12."), [3, 4, 12]);
         assert!(named_items("merge it, C# is fine, 2 of them").is_empty());
+    }
+
+    #[test]
+    fn a_url_fragment_does_not_name_a_merge_item() {
+        let message = "Please merge only item #1. Notes: https://example.test/v2#changes";
+        let said = [message.to_string()];
+        assert!(operator_said(message, 1, &said));
+        assert!(!operator_said(message, 2, &said), "the link must not authorize item #2");
+        assert_eq!(
+            named_items("merge (#1), with notes in v2#3 and item https://example.test/#4"),
+            [1]
+        );
     }
 }

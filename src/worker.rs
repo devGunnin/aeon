@@ -264,6 +264,9 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     }
     let repo_dir = Path::new(&repo.path);
     ensure!(repo_dir.join(".git").exists(), "{} is not a git repository", repo.path);
+    let own_branch = format!("agora/{}-{}", item.id, slug(&item.title));
+    let target_branch = item.onto.as_deref().unwrap_or(&own_branch);
+    ensure!(target_branch != repo.base, "{}", on_base(target_branch));
     let shell = &ctx.shell;
     let has_origin = shell.ask("git", repo_dir, &["remote", "get-url", "origin"]).await?.is_some();
     if has_origin {
@@ -272,13 +275,11 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     let remote = |branch: &str| if has_origin { format!("origin/{branch}") } else { branch.into() };
     let dir = ctx.home.join("worktrees").join(&repo.name).join(item.id.to_string());
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
-    let own_branch = format!("agora/{}-{}", item.id, slug(&item.title));
     let (branch, base, start, flag) = if let Some(parent) = item.stack_on {
         let parent = ctx.store.item(parent)?;
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
         (own_branch, on.clone(), on, "-b")
     } else if let Some(onto) = &item.onto {
-        ensure!(*onto != repo.base, "{}", on_base(onto));
         let start = onto_start(shell, repo_dir, onto, &remote(onto)).await?;
         (onto.clone(), repo.base.clone(), start, "-B")
     } else {
@@ -294,9 +295,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
 }
 
 fn on_base(branch: &str) -> String {
-    format!(
-        "work on the base branch `{branch}` would land without a merge: queue it without --onto"
-    )
+    format!("work on the base branch `{branch}` would land without a merge")
 }
 
 /// Creates the worktree at `dir` on `branch`: started from `start`, or continuing the
@@ -316,9 +315,9 @@ async fn add_worktree(
     }
     let verify = ["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")];
     let exists = shell.ask("git", repo_dir, &verify).await?.is_some();
-    let continues = start == branch || (item.branch.as_deref() == Some(branch) && exists);
-    // The leftover's branch is this item's own (onto branches continue): start it over.
-    let flag = if leftover { "-B" } else { flag };
+    let recorded_branch = item.branch.as_deref() == Some(branch) && exists;
+    let continues = start == branch || (recorded_branch && item.worktree.is_some());
+    let flag = if leftover || recorded_branch { "-B" } else { flag };
     let add = if continues {
         shell.git(repo_dir, &["worktree", "add", dir, branch]).await
     } else {
