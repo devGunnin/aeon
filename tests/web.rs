@@ -140,7 +140,8 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     let mut child = Command::new(agora_bin())
         .arg("--home")
         .arg(&world.home)
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--pneuma"])
+        .arg(&world.pneuma)
         .args(flags)
         .env("AGORA_ALLOW_ORIGIN", env)
         .stdout(Stdio::piped())
@@ -613,4 +614,79 @@ fn no_link_leads_the_read_of_a_new_file_out_of_its_root() {
     std::fs::create_dir(&root).unwrap();
     assert!(!root.join("dir/inside").exists());
     assert_eq!(new_file(&pinned, "dir/inside", 4096, DiffKind::Auto).unwrap(), inside);
+}
+
+fn bus_server(world: &World) -> (i32, SocketAddr) {
+    let server = std::fs::read_to_string(world.home.join("bus.server")).unwrap();
+    let (pid, url) = server.split_once(' ').unwrap();
+    let addr = url.strip_prefix("http://").unwrap().split_once("/#").unwrap().0;
+    (pid.parse().unwrap(), addr.parse().unwrap())
+}
+
+#[tokio::test]
+async fn bus_wakes_the_orchestrator_and_replays_threads_only_to_the_web() {
+    timeout(EDGE_WAIT, exercise_bus()).await.expect("bus restart and delivery");
+}
+
+async fn exercise_bus() {
+    let world = World::new("web-bus", Delivery::Local);
+    let daemon = world.start().await;
+    let (pid, addr) = bus_server(&world);
+    let mut socket = connect(daemon.addr).await;
+    read_until(&mut socket, |frame| frame["type"] == "bus").await;
+    let message =
+        json!({"from":"item-4","to":"orchestrator","text":"please queue tests","ts":42.0});
+    let headers = format!("Host: {addr}\r\nAuthorization: Bearer test-bus\r\n");
+    let sent = http_with(addr, "POST", "/send", &headers, Some(message.clone())).await;
+    assert_eq!(sent.0, 200);
+    let delivered = |frame: &Value| frame["type"] == "bus" && frame["messages"][0] == message;
+    let frames = read_until(&mut socket, delivered).await;
+    assert!(!frames.last().unwrap().to_string().contains("test-bus"));
+    wait_for("the answer", || {
+        let prompts = world.orchestrator_prompts();
+        (world.home.join("bus.consumed").exists()
+            && prompts.first()?.contains("[event] item-4: please queue tests"))
+        .then_some(())
+    })
+    .await;
+
+    agora::pneuma::signal(pid, libc::SIGKILL);
+    let restored =
+        read_until(&mut socket, |frame| frame["reset"] == true && delivered(frame)).await;
+    assert_eq!(restored.last().unwrap()["messages"], json!([message]));
+    let (new_pid, new_addr) = bus_server(&world);
+    assert_ne!(pid, new_pid);
+    assert_eq!(
+        world.store().chat(None, 20).unwrap().iter().filter(|m| m.role == "event").count(),
+        1
+    );
+    let (_, reply) =
+        http(daemon.addr, "POST", "/api/chat", Some(json!({"text":"SAY: again"}))).await;
+    assert_eq!(reply["messages"][0]["role"], "operator");
+    wait_for("another turn", || (world.orchestrator_prompts().len() == 2).then_some(())).await;
+    let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
+    assert!(runs.ends_with(&format!("orchestrator http://{new_addr}/#test-bus\n")));
+    daemon.stop().await.unwrap();
+    assert!(!agora::pneuma::is_alive(new_pid));
+}
+
+#[tokio::test]
+async fn registry_supplies_helper_status_without_exposing_prompts() {
+    let world = World::new("web-registry", Delivery::Local);
+    let job = json!({"id":"review","parent":"item-4","engine":"codex","model":"sol",
+        "effort":"medium","prompt":"private task"});
+    let registered = json!({"type":"register","job":job});
+    let peer = json!({"id":"review","parent":"item-4","engine":"codex","model":"sol",
+        "effort":"medium","status":"running","task":"private task"});
+    std::fs::write(world.home.join("bus.jsonl"), format!("{registered}\n")).unwrap();
+    std::fs::write(world.home.join("bus.peers"), json!([peer]).to_string()).unwrap();
+    let daemon = world.start().await;
+    let mut socket = connect(daemon.addr).await;
+    let frames = read_until(&mut socket, |frame| frame["runs"][0]["id"] == "review").await;
+    let frame = frames.last().unwrap();
+    assert_eq!(frame["runs"][0]["status"], "running");
+    assert!(!frame.to_string().contains("private task"));
+    let prompt = wait_for("helper notification", || world.orchestrator_prompts().pop()).await;
+    assert!(prompt.contains("[event] item-4 registered helper review (codex, sol, medium)"));
+    daemon.stop().await.unwrap();
 }

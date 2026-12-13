@@ -32,11 +32,39 @@ fn queue_requires_every_worker_choice() {
     assert!(world.store().items(true).unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn worker_cannot_queue_and_usage_includes_helpers() {
+    let world = World::new("helper-totals", Delivery::Local);
+    let daemon = world.start().await;
+    let brief = "RUN: agora queue --engine codex --model sol --effort low --repo demo \
+                 --title child --brief task 2> \"$AGORA_HOME/refusal\"\n\
+                 COST: 0.15\nTOTAL_TOKENS: 452\nTOTAL_COST: 0.72";
+    world.queue("Parent", brief, |_| {});
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((item.tokens, item.cost_usd), (452, Some(0.72)));
+    let refusal = std::fs::read_to_string(world.home.join("refusal")).unwrap();
+    assert!(refusal.contains("pneuma send orchestrator"), "{refusal}");
+    assert_eq!(world.store().items(true).unwrap().len(), 1);
+    daemon.stop().await.unwrap();
+}
+
 /// The operator's message that makes the fake orchestrator queue an item whose worker
 /// commits `greeting.txt`.
 const QUEUE_BY_CHAT: &str = "RUN: printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
 && git commit -q -m greeting\\nSAY: added the greeting\\n' | agora queue --engine claude-code --model opus --effort high --repo demo \
 --title 'Add a greeting' --key greet-1 --brief -";
+
+fn assert_worker_stream(seen: &[Value]) {
+    let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
+    assert_eq!(kinds[..2], ["hello", "agents"]);
+    assert!(
+        seen.iter()
+            .any(|m| m["event"]["kind"] == "chat" && m["event"]["data"]["role"] == "operator")
+    );
+    let mut agents = seen.iter().flat_map(|m| m["agents"].as_array().cloned().unwrap_or_default());
+    let worker = agents.rfind(|agent| agent["kind"] == "worker").expect("a live worker");
+    assert_eq!((worker["item_id"].as_i64(), worker["model"].as_str()), (Some(1), Some("opus")));
+}
 
 async fn say(addr: std::net::SocketAddr, text: &str) -> Value {
     let (status, body) = http(addr, "POST", "/api/chat", Some(json!({ "text": text }))).await;
@@ -105,17 +133,14 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
 
+    let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
+    let bus = runs.lines().next().unwrap().split_once(' ').unwrap().1;
+    assert!(bus.starts_with("http://127.0.0.1:"));
+    assert_eq!(runs, format!("orchestrator {bus}\nitem-1 {bus}\norchestrator {bus}\n"));
+
     let mut seen = vec![serde_json::from_str::<Value>(&hello).unwrap()];
     seen.extend(stream_until_success(&mut socket).await);
-    let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
-    assert_eq!(kinds[..2], ["hello", "agents"]);
-    assert!(
-        seen.iter()
-            .any(|m| m["event"]["kind"] == "chat" && m["event"]["data"]["role"] == "operator")
-    );
-    let mut agents = seen.iter().flat_map(|m| m["agents"].as_array().cloned().unwrap_or_default());
-    let worker = agents.rfind(|agent| agent["kind"] == "worker").expect("a live worker");
-    assert_eq!((worker["item_id"].as_i64(), worker["model"].as_str()), (Some(1), Some("opus")));
+    assert_worker_stream(&seen);
 
     let (_, events) = http(daemon.addr, "GET", "/api/events?after=0", None).await;
     let whats: Vec<&str> = events["events"]
@@ -356,8 +381,11 @@ async fn the_harness_starts_a_new_session_when_one_is_lost_or_long() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_cannot_run_is_reported_in_the_chat() {
     let mut world = World::new("no-pneuma", Delivery::Local);
-    world.pneuma = world.root.join("missing-pneuma");
+    let path = world.bin.join("missing-pneuma");
+    std::os::unix::fs::symlink(&world.pneuma, &path).unwrap();
+    world.pneuma = path;
     let daemon = world.start().await;
+    std::fs::remove_file(&world.pneuma).unwrap();
     say(daemon.addr, "hello?").await;
     let notice = wait_for("the notice", || chat_texts(&world, "system").first().cloned()).await;
     assert!(notice.starts_with("The orchestrator could not answer (could not start"), "{notice}");
@@ -1069,7 +1097,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
 /// The same flow through the real Pneuma and its Claude Code adapter, with a fake
 /// `claude`. Needs a built Pneuma: `AGORA_TEST_PNEUMA=/path/to/pneuma cargo test -- --ignored`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs AGORA_TEST_PNEUMA=/path/to/pneuma"]
+#[ignore = "needs AGORA_TEST_PNEUMA with R7 allowing repeated orchestrator names"]
 async fn the_flow_works_through_the_real_pneuma() {
     let pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set");
     let mut world = World::new("real-pneuma", Delivery::Pr);

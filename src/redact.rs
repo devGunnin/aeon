@@ -1,5 +1,5 @@
 //! Keeps credentials out of the database: text that came from an agent or a command is
-//! passed through `redact` before it is stored. Agora itself never handles a credential.
+//! passed through `redact` before it is stored.
 
 const MASK: &str = "[redacted]";
 /// Prefixes of well-known tokens; the token runs until a character no token contains.
@@ -17,7 +17,7 @@ const TOKEN_PREFIXES: [&str; 11] = [
     "AKIA",
 ];
 /// Words after which the next word is a secret (`Authorization: Bearer <token>`).
-const SECRET_LABELS: [&str; 2] = ["bearer ", "x-access-token:"];
+const SECRET_LABELS: [&str; 3] = ["bearer ", "x-access-token:", "/#"];
 const MIN_TOKEN_CHARS: usize = 16;
 
 fn is_token_char(c: char) -> bool {
@@ -52,7 +52,7 @@ fn prev_is_word(text: &str, at: usize) -> bool {
 
 /// If a secret starts here: how many leading bytes to keep, and where the secret ends.
 fn token_at(rest: &str, lower_rest: &str, at_word_start: bool) -> Option<(usize, usize)> {
-    if !at_word_start {
+    if !at_word_start && !rest.starts_with("/#") {
         return None;
     }
     let token_len = |from: &str| from.find(|c| !is_token_char(c)).unwrap_or(from.len());
@@ -82,6 +82,8 @@ mod tests {
         assert_eq!(redact(text), "push with [redacted] to origin");
         let header = "curl -H 'Authorization: Bearer abcdefghijklmnop.qrstuvwxyz' https://x";
         assert_eq!(redact(header), "curl -H 'Authorization: Bearer [redacted]' https://x");
+        let bus = "http://127.0.0.1:4242/#0123456789abcdef0123456789abcdef";
+        assert_eq!(redact(bus), "http://127.0.0.1:4242/#[redacted]");
         let url = "https://x-access-token:abcdefghijklmnopqrstu@github.com/a/b";
         assert_eq!(redact(url), "https://x-access-token:[redacted]@github.com/a/b");
         let key = format!("key {}{} done", "sk-", "proj0123456789abcdef");

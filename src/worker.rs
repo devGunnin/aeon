@@ -11,7 +11,6 @@ use crate::daemon::Ctx;
 use crate::items::{Live, Outcome, clip};
 use crate::log::{output_line, run_started};
 use crate::model::{Delivery, Item, ItemState, Repo};
-use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::redact;
 use crate::shell::Shell;
@@ -78,7 +77,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         resume: resume.cloned(),
         time_limit_secs: item.time_limit_secs,
         prompt,
-        env: worker_env(ctx),
+        env: ctx.agent_env(format!("item-{id}"))?,
         ..RunSpec::default()
     };
     let done = run_agent(ctx, &item, &spec, cancel).await?;
@@ -98,15 +97,6 @@ fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
         return Ok(true);
     }
     Ok(false)
-}
-
-fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
-    let mut env = vec![
-        (AGENT_ENV.to_string(), "worker".into()),
-        ("AGORA_HOME".to_string(), ctx.home.clone().into_os_string()),
-    ];
-    env.extend(ctx.shell.path.iter().map(|path| ("PATH".to_string(), path.clone())));
-    env
 }
 
 /// What the agent does right now, for its row. Masked before the cut: the start of a
@@ -156,7 +146,7 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
-    live.tokens = live.tokens.max(done.usage());
+    live.tokens = done.total_tokens.unwrap_or_else(|| live.tokens.max(done.tokens.total()));
     live.cost_usd = done.cost().or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
     ctx.store.set_live(item.id, &live)?;

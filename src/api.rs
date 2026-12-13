@@ -324,9 +324,13 @@ async fn greet(socket: &mut WebSocket, ctx: &Ctx, last_event_id: i64) -> anyhow:
 /// One client: the greeting, the stored events after `after` when it is given
 /// (0 = all), then every event as it happens. The client may send a `chat` message.
 async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
-    let mut live = ctx.live.subscribe();
+    let (mut live, snapshot) = {
+        let bus = ctx.bus.lock().unwrap();
+        (ctx.live.subscribe(), bus.snapshot())
+    };
     let last_event_id = ctx.store.last_event_id()?;
     greet(&mut socket, &ctx, last_event_id).await?;
+    socket.send(Message::Text(snapshot.into())).await?;
     let mut sent = match after {
         Some(after) => replay(&mut socket, &ctx, after.max(0)).await?,
         None => last_event_id,

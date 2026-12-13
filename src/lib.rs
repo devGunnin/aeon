@@ -1,6 +1,7 @@
 //! Agora: one orchestrator the operator talks to, a work queue, long-term memory.
 
 pub mod api;
+mod bus;
 pub mod chat;
 pub mod cli;
 pub mod context;

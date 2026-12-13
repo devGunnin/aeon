@@ -13,6 +13,7 @@ use crate::model::{ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS bus_cursor (id INTEGER PRIMARY KEY, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (
   name TEXT PRIMARY KEY, path TEXT NOT NULL, base TEXT NOT NULL, delivery TEXT NOT NULL);

@@ -24,6 +24,7 @@ async fn both_live_agent_endpoints_mask_secrets_in_worker_text_and_tools() {
 
 async fn assert_redacted_activity(kind: &str) {
     let mut world = World::new(&format!("live-{kind}-redaction"), Delivery::Local);
+    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake-serve")).unwrap();
     world.pneuma = world.bin.join("pneuma");
     let text = "t".repeat(188);
     let tool = "s".repeat(182);
@@ -75,7 +76,7 @@ async fn assert_redacted_activity(kind: &str) {
 
 fn activity_script(text_event: &Value, tool_event: &Value) -> String {
     format!(
-        "#!/bin/sh\ncat >/dev/null\ntrap 'exit 0' TERM\n\
+        "#!/bin/sh\n[ \"$1\" = serve ] && exec pneuma-fake-serve \"$@\"\ncat >/dev/null\ntrap 'exit 0' TERM\n\
          for phase in text tool; do\n\
            case $phase in\n\
              text) printf '%s\\n' '{text_event}' ;;\n\
@@ -347,10 +348,11 @@ async fn an_operator_cancel_during_preparation_prevents_agent_start() {
 #[tokio::test]
 async fn shutdown_requeues_a_worker_when_pneuma_exits_without_a_result() {
     let mut world = World::new("shutdown-without-result", Delivery::Local);
+    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake-serve")).unwrap();
     world.pneuma = world.bin.join("pneuma");
     script(
         &world.pneuma,
-        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"id\":\"no-result\"}'\nexec sleep 4\n",
+        "#!/bin/sh\n[ \"$1\" = serve ] && exec pneuma-fake-serve \"$@\"\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"id\":\"no-result\"}'\nexec sleep 4\n",
     );
     let item = world.queue("Stop a silent agent", "Wait for shutdown", |_| {});
     let daemon = world.start().await;

@@ -26,8 +26,14 @@ agora chat "Add a dark mode toggle to web"                 # or POST /api/chat, 
 ```
 
 State lives in one directory, `$AGORA_HOME` (default `~/.local/share/agora`): the SQLite
-file `agora.db`, the items' worktrees, and the orchestrator's working directory.
+file `agora.db`, Pneuma's private `bus.jsonl` journal, the items' worktrees and the
+orchestrator's working directory. Keep the journal private. It contains raw prompts,
+results and messages.
 `agora serve --pneuma PATH` or `$AGORA_PNEUMA` names a Pneuma that is not on `PATH`.
+
+Use a Pneuma build with `serve --state` and reusable run names (R7). Agora starts one
+local server, restarts it if it exits and stops it after the agents. Its URL in
+`PNEUMA_BUS` grants access to run jobs on this machine. Keep it private.
 
 ## The orchestrator and its tools
 
@@ -37,7 +43,7 @@ shell:
 
 | Command | What it does |
 | --- | --- |
-| `agora queue --repo R --title T --brief TEXT` | Queue an item. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--engine`, `--model`, `--effort`, `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `agora queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `agora notify TEXT` | Message the operator now. |
@@ -66,6 +72,24 @@ counted (`+212 more: agora recall`). A new session starts after a daemon restart
 lost the session (unless the lost turn had already used a tool: then the failure is
 reported instead of doing things twice). Because the block is in front of every turn, an
 engine that compacts a long session by itself takes nothing away.
+
+## Helpers and messages
+
+The orchestrator and workers share Pneuma's bus. Address them as `orchestrator`
+and `item-4` (for item #4). Workers ask the orchestrator to queue more work by
+message. They can choose and start their own helpers directly.
+
+```sh
+pneuma send orchestrator "Please queue a follow-up for the mobile layout"
+id=$(pneuma run --detach --engine codex --model gpt-6.2-sol --effort high "Review the form")
+pneuma send "$id" "Check keyboard navigation too"
+pneuma wait "$id"
+pneuma inbox
+```
+
+Agora feeds messages to `orchestrator` and worker helper registrations into the
+next turn. Final usage includes the whole helper tree. Existing items without an
+effort and the orchestrator default to `high`.
 
 ## The queue
 
@@ -98,7 +122,7 @@ checked out in another worktree (git's own rule). With `--onto #N`, Agora select
 open, same-repository pull request on `origin` and records its base. A push updates that
 pull request, which is also the target of any later `agora merge`.
 
-Limits per run: `--time-limit` (default 4 h, a runaway guard; 0 for none) covers the
+Limits per run: `--time-limit` (off by default, 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
 against the cost the engine reports, during the run and at its end. A trip fails the item
 and is recorded as a `limit` event, as is a spend limit the engine gave no cost for.
@@ -111,11 +135,11 @@ stops the agents the dead one left behind.
 
 Only these, and nothing else is policed:
 
-- **No credentials.** Agora never reads, stores or passes one: `git`, `gh` and the CLIs
+- **Subscription login.** `git`, `gh` and the CLIs
   use their own logins. An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `CODEX_API_KEY` in
   the daemon's environment is kept from every process it starts, so agents work on the
   subscription login. Text from agents and commands is stripped of anything shaped like
-  an access token before it is stored.
+  an access token before it enters Agora's chat or logs.
 - **Identity.** Nothing is pushed unless every new commit is by the repository's own git
   identity.
 - **Merge only on the operator's word.** `agora merge` needs their quoted words from the
@@ -142,8 +166,8 @@ only the API below.
 - **Agents** shows who is working on what. Every agent has a band along which a thread
   runs while it works: slow and blue while it thinks, fast and yellow while a tool runs,
   green when it shipped, broken and red when it failed, and paused once it has been
-  silent for five minutes. Beside it: item, repo, model, time, tokens, cost and what it
-  is doing right now. The sentence above the list is the whole queue in one line.
+  silent for five minutes. Each card shows the engine, model and effort, with chips
+  for helpers. Expand Messages on a card or helper to see its thread, even in calm mode.
 - **Queue** is the board (waiting with the reason, running, done, failed). An item's page
   has its live log, its diff, its pull request, cost and time, and Cancel and Retry.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
@@ -206,7 +230,7 @@ cargo test
 Run the browser regressions with `node --test tests/web-ui.test.mjs` (Node and Chromium).
 Set `CHROMIUM` to use a different Chromium binary.
 
-The tests call no model. `tests/fake/pneuma` stands in for Pneuma and obeys directive
+The demo and tests use Python 3 for a scripted bus. The tests call no model. `tests/fake/pneuma` stands in for Pneuma and obeys directive
 lines in the prompt, so an end-to-end test is: the operator's chat message makes the
 orchestrator run `agora queue`, the worker commits, the daemon pushes to a local bare
 remote and opens the pull request with a fake `gh`. One ignored test runs the same flow
@@ -223,7 +247,7 @@ AGORA_TEST_PNEUMA=/path/to/pneuma cargo test --test e2e -- --ignored
 | `src/worker.rs`, `src/ship.rs` | An item's run; identity check, push, pull request, merge. |
 | `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Agora writes. |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
-| `src/pneuma.rs` | Running an agent through the `pneuma` CLI. |
+| `src/pneuma.rs`, `src/bus.rs` | Running agents and following the shared Pneuma server. |
 | `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `agora` command. |
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
 | `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view. |

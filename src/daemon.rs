@@ -1,5 +1,5 @@
 //! The daemon: a loop that plans the queue, starts workers and orchestrator turns,
-//! and feeds the API's live stream. All lasting state is in the store.
+//! and feeds the API's live stream. Pneuma owns the bus journal.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
+use crate::bus::{self, Bus};
 use crate::items::Outcome;
 use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
@@ -56,6 +57,7 @@ pub struct Ctx {
     pub web_dir: Option<PathBuf>,
     pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub session: Mutex<Session>,
+    pub(crate) bus: Mutex<Bus>,
     /// Held while a worktree is added to or removed from a repository: git's own locks
     /// make two such commands at once fail.
     pub worktrees: tokio::sync::Mutex<()>,
@@ -64,6 +66,18 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    pub(crate) fn agent_env(&self, name: String) -> Result<Vec<(String, std::ffi::OsString)>> {
+        let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
+        let url = self.bus.lock().unwrap().url()?.to_owned();
+        Ok(vec![
+            ("PNEUMA_BUS".into(), url.into()),
+            ("PNEUMA_NAME".into(), name.into()),
+            (orchestrator::AGENT_ENV.into(), role.into()),
+            ("AGORA_HOME".into(), self.home.clone().into_os_string()),
+            ("PATH".into(), orchestrator::agent_path(self)?),
+        ])
+    }
+
     /// The live overview: the orchestrator, then one agent per active item.
     pub fn agents(&self) -> Result<Vec<AgentView>> {
         let effort = self.store.setting("orchestrator_effort")?;
@@ -139,6 +153,8 @@ pub struct Daemon {
     stop: watch::Sender<bool>,
     queue: JoinHandle<()>,
     server: JoinHandle<()>,
+    stop_bus: tokio::sync::oneshot::Sender<()>,
+    bus: JoinHandle<Result<()>>,
     /// Held while the daemon lives: one daemon per home.
     _lock: std::fs::File,
 }
@@ -166,6 +182,7 @@ impl Daemon {
             web_dir: config.web_dir.clone(),
             allow_origins,
             session: Mutex::new(Session::default()),
+            bus: Mutex::default(),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,
         });
@@ -175,17 +192,22 @@ impl Daemon {
         let addr = listener.local_addr()?;
         assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
         let (stop, stopped) = watch::channel(false);
+        let (stop_bus, stopping) = tokio::sync::oneshot::channel();
+        let process = bus::launch(&ctx).await?;
+        let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
         let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped));
-        Ok(Daemon { addr, ctx, stop, queue, server, _lock: lock })
+        Ok(Daemon { addr, ctx, stop, queue, server, stop_bus, bus, _lock: lock })
     }
 
     /// Stops the agents, puts their items back in the queue and ends the tasks.
     pub async fn stop(self) -> Result<()> {
         self.stop.send_replace(true);
-        self.queue.await.context("the queue task panicked")?;
+        let queue = self.queue.await;
+        let _ = self.stop_bus.send(());
+        self.bus.await.context("the bus task panicked")??;
         self.server.await.context("the API task panicked")?;
-        Ok(())
+        queue.context("the queue task panicked")
     }
 }
 
@@ -261,6 +283,9 @@ impl Queue {
             if let Some((cancel, _)) = self.workers.get(&item.id) {
                 cancel.cancel(Stop::Operator);
             }
+        }
+        if self.ctx.bus.lock().unwrap().url().is_err() {
+            return self.broadcast();
         }
         let input = PlanInput {
             items: items.iter().map(PlanItem::of).collect(),

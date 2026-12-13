@@ -9,6 +9,7 @@
 <div id="toasts"></div>
 <pre id="results"></pre>
 <script type="module">
+  import { mountAgents } from "../web/agents.js";
   import { mountChat } from "../web/chat.js";
   import { runLocal } from "../web/commands.js";
   import { assert } from "../web/dom.js";
@@ -26,6 +27,13 @@
   };
   const agent = { item_id: item.id, phase: "tool", elapsed_secs: 42, tokens: 2300,
     cost_usd: 0.65, activity: "Bash: cargo test" };
+  const worker = { ...agent, id: "item-1", kind: "worker", title: item.title, repo: item.repo,
+    engine: "claude", model: "sonnet", effort: "low", quiet_secs: 0 };
+  const rootRun = { id: worker.id, parent: null, engine: "codex", model: "sol", effort: "high", status: "running" };
+  const helperRun = { id: "helper-a", parent: worker.id, engine: "claude", model: "fable",
+    effort: "medium", status: "pending" };
+  const nestedRun = { ...helperRun, id: "helper-b", parent: helperRun.id, status: "timed_out" };
+  const literalMessage = '<img src="x">\n  keep the indentation';
   const titled = { ...item, id: 2, title: 'Fix "tests" succeeded: misleading output' };
   let socket;
   let directive;
@@ -39,6 +47,10 @@
   };
   function frame(message) {
     socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+  }
+
+  function bus(reset, runs, messages = []) {
+    frame({ type: "bus", reset, runs, messages });
   }
 
   const replies = {
@@ -89,6 +101,97 @@
       assert(brief.open && document.activeElement === cancel, "the cancel button keeps focus when the agent goes");
       assert(!view.textContent.includes(agent.activity), "the departed agent's activity is gone");
       assert(view.querySelector(".item-head").dataset.phase === "idle", "the phase resets when the agent goes");
+    },
+    bus_snapshot_and_deltas_render_choices_helpers_and_threads() {
+      unmount = mountAgents(view);
+      frame({ type: "hello" });
+      frame({ type: "agents", agents: [worker] });
+      frame({ type: "stream", parts: [] });
+      const card = view.querySelector('.agent[data-agent="item-1"]');
+      const choices = card.querySelector(".agent-choices");
+      assert(choices.textContent === "claude · sonnet · low", "agents supply choices before the registry arrives");
+      const sent = { from: worker.id, to: helperRun.id, text: literalMessage, ts: now };
+      const received = { from: helperRun.id, to: worker.id, text: "Got it.", ts: now + 1 };
+      const nested = { from: nestedRun.id, to: helperRun.id, text: "Timed out.", ts: now + 2 };
+      bus(true, [rootRun, helperRun, nestedRun], [sent, received, nested]);
+      assert(choices.textContent === "codex · sol · high", "the registry supplies the reported choices");
+      assert(card.querySelector(".agent-phase").textContent === "running a tool", "agents still supply the phase");
+      const helper = card.querySelector('.agent-helper[data-agent="helper-a"]');
+      const chip = helper.querySelector(".helper-chip");
+      assert(chip.querySelector("strong").textContent === helperRun.id, "the chip names the helper");
+      assert(chip.querySelector(".helper-choices").textContent === "claude · fable · medium"
+        && chip.querySelector(".helper-status").textContent === "pending", "the chip shows its choices and state");
+      const nestedHelper = helper.querySelector('.agent-helper[data-agent="helper-b"]');
+      assert(nestedHelper.querySelector(".helper-status").textContent === "timed out"
+        && nestedHelper.querySelector(".thread-text").textContent === nested.text,
+        "a nested helper keeps its own status and thread");
+      const thread = card.querySelector(":scope > .agent-thread");
+      const summary = thread.querySelector("summary");
+      summary.click();
+      summary.focus();
+      assert(thread.open && document.activeElement === summary, "the operator opened the thread");
+      const first = thread.querySelector("li");
+      assert(first.querySelector(".thread-text").textContent === literalMessage && !first.querySelector("img"),
+        "the message is literal text");
+      const meta = [...thread.querySelectorAll(".thread-meta")];
+      assert(meta.length === 2 && meta[0].textContent.startsWith("Sent to helper-a")
+        && meta[1].textContent.startsWith("Received from helper-a"), "the root thread shows only its sent and received messages");
+      assert(meta[0].querySelector("time").dateTime === new Date(now * 1000).toISOString(), "the timestamp uses Unix seconds");
+      bus(false, [{ ...helperRun, status: "running" }], [{ ...received, text: "One more.", ts: now + 3 }]);
+      assert(helper.querySelector(".helper-status").textContent === "running" && nestedHelper.isConnected,
+        "an upsert patches a helper and keeps unrelated runs");
+      assert(view.querySelector(".glance-first").textContent.startsWith("2 agents are working"),
+        "the active count includes running helpers");
+      assert(thread.open && document.activeElement === summary && thread.querySelector("li") === first
+        && summary.textContent === "Messages (3)", "a delta appends without closing or rebuilding the thread");
+      frame({ type: "agents", agents: [{ ...worker, phase: "thinking" }] });
+      assert(thread.open && document.activeElement === summary && summary.textContent === "Messages (3)",
+        "agent frames leave registry messages and thread focus intact");
+    },
+    bus_details_follow_finished_cards_and_reset_on_reconnect() {
+      frame({ type: "agents", agents: [worker] });
+      const message = { from: helperRun.id, to: worker.id, text: "Ready to ship.", ts: now };
+      bus(true, [rootRun, helperRun], [message]);
+      unmount = mountAgents(view);
+      const card = view.querySelector('.agent[data-agent="item-1"]');
+      card.querySelector(":scope > .agent-thread summary").click();
+      putItem({ ...item, state: "succeeded", finished_at: now });
+      frame({ type: "agents", agents: [] });
+      assert(card.isConnected && card.dataset.phase === "done", "the same card becomes just-finished");
+      assert(card.querySelector(":scope > .agent-thread").open
+        && card.querySelector(".thread-text").textContent === message.text
+        && card.querySelector(".helper-chip"), "the finished card retains its open thread and helpers");
+      frame({ type: "hello" });
+      frame({ type: "stream", parts: [] });
+      bus(true, [{ ...rootRun, status: "ok" }]);
+      assert(!card.querySelector(".agent-helper"), "the reconnect snapshot removes absent helpers");
+      const thread = card.querySelector(":scope > .agent-thread");
+      assert(thread.hidden && !thread.querySelector("li"), "the reconnect snapshot replaces message history");
+    },
+    bus_details_wrap_in_a_narrow_calm_view() {
+      frame({ type: "agents", agents: [worker] });
+      const long = "long-id".repeat(60);
+      const helper = { ...nestedRun, id: long };
+      bus(true, [{ ...rootRun, model: long }, helperRun, helper], [
+        { from: helper.id, to: worker.id, text: long, ts: now },
+      ]);
+      const phone = document.createElement("section");
+      phone.style.width = "280px";
+      phone.dataset.calm = "on";
+      view.replaceChildren(phone);
+      unmount = mountAgents(phone);
+      const card = phone.querySelector(".agent");
+      for (const details of card.querySelectorAll(".agent-thread:not([hidden])")) details.open = true;
+      for (const selector of [".agent-choices", ".agent-helpers", ".helper-chip strong", ".thread-text"]) {
+        const elements = [...card.querySelectorAll(selector)];
+        assert(elements.some((element) => element.clientWidth > 0), `${selector} is visible in calm mode`);
+        for (const element of elements) {
+          assert(element.scrollWidth <= element.clientWidth, `${selector} wraps within the card`);
+        }
+      }
+      assert(card.scrollWidth <= card.clientWidth, "the narrow card has no horizontal overflow");
+      frame({ type: "agents", agents: [] });
+      bus(true, []);
     },
     queue_shows_only_current_attempt_timing() {
       unmount = mountQueue(view);

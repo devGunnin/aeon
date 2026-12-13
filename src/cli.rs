@@ -221,13 +221,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let caller = agent_role();
     match cli.command {
         Command::Serve { .. } => unreachable!("handled above"),
-        Command::Queue(args) => {
-            ensure!(
-                caller.as_deref() != Some("worker"),
-                "ask the orchestrator to queue work with `pneuma send orchestrator TEXT`"
-            );
-            queue(&store, args).await?
-        }
+        Command::Queue(args) => queue(&store, args, caller.as_deref()).await?,
         Command::List { all } => {
             store.items(all)?.iter().for_each(|item| println!("{}", line(item)))
         }
@@ -328,7 +322,11 @@ fn brief_text(given: &str) -> Result<String> {
     Ok(text)
 }
 
-async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
+async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<()> {
+    ensure!(
+        caller != Some("worker"),
+        "ask the orchestrator to queue work with `pneuma send orchestrator TEXT`"
+    );
     if let Some(item) = store.item_by_key(args.key.as_deref())? {
         println!("already queued under this key: {}", line(&item));
         return Ok(());

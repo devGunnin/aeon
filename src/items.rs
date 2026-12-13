@@ -30,17 +30,22 @@ pub struct Live {
     pub pid: Option<i64>,
 }
 
+fn validate_item(new: &NewItem) -> Result<()> {
+    ensure!(!new.title.trim().is_empty(), "an item needs a title");
+    ensure!(!new.brief.trim().is_empty(), "an item needs a brief");
+    ensure!(new.stack_on.is_none() || new.onto.is_none(), "use --stack or --onto, not both");
+    let engine = &new.engine;
+    ensure!(matches!(engine.as_str(), "claude-code" | "codex"), "unknown engine `{engine}`");
+    ensure!(!new.model.trim().is_empty(), "--model is required");
+    ensure!(!new.effort.trim().is_empty(), "--effort is required");
+    Ok(())
+}
+
 impl Store {
     /// Queues an item; a known idempotency key returns the item queued before (`false`).
     pub fn queue_item(&self, new: &NewItem) -> Result<(Item, bool)> {
-        ensure!(!new.title.trim().is_empty(), "an item needs a title");
-        ensure!(!new.brief.trim().is_empty(), "an item needs a brief");
-        ensure!(new.stack_on.is_none() || new.onto.is_none(), "use --stack or --onto, not both");
+        validate_item(new)?;
         let repo = self.repo(&new.repo)?;
-        let engine = &new.engine;
-        ensure!(matches!(engine.as_str(), "claude-code" | "codex"), "unknown engine `{engine}`");
-        ensure!(!new.model.trim().is_empty(), "--model is required");
-        ensure!(!new.effort.trim().is_empty(), "--effort is required");
         let default_limit = self.setting_number("time_limit_secs")? as i64;
         let time_limit = new.time_limit_secs.or(Some(default_limit)).filter(|secs| *secs > 0);
         let key = new.key.as_deref();
@@ -77,7 +82,7 @@ impl Store {
                     serde_json::to_string(&depends_on)?,
                     new.stack_on,
                     new.onto,
-                    engine,
+                    new.engine,
                     new.model,
                     new.effort,
                     new.heavy,

@@ -27,7 +27,8 @@ QUOTE is their words.
 
 Each item gets one worker agent in its own git worktree. The brief is all the worker \
 knows: say what is wanted and why, and leave the how to it. Choose the repo, engine, model \
-and effort for every item. Use `pneuma send item-ID TEXT` for updates. The harness pushes a finished item and opens its pull request.
+and effort for every item. Use `pneuma send item-ID TEXT` for updates. The harness pushes a \
+finished item and opens its pull request.
 
 You forget whatever you do not save. Remember facts, decisions and preferences that will \
 matter again. Save a standing instruction of the operator as a directive, in their words. \

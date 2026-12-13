@@ -149,6 +149,7 @@ fn failed(error: String) -> Done {
 fn command(bin: &Path, spec: &RunSpec) -> Command {
     let mut command = Command::new(bin);
     without_provider_keys(&mut command);
+    command.env_remove("PNEUMA_RUN").env_remove("PNEUMA_PARENT").env_remove("PNEUMA_DEPTH");
     command.arg("run").args(["--engine", &spec.engine, "--model", &spec.model]);
     command.arg("--cwd").arg(&spec.cwd);
     command.arg(format!("--effort={}", spec.effort));
@@ -364,10 +365,11 @@ echo '{"type":"done","status":"ok"}'
             Event::Usage { tokens, cost_usd: None }
         );
         assert_eq!(tokens.total(), 100);
-        let done = r#"{"type":"done","status":"ok","final_text":"hi","tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":0.5,"seconds":4.5,"session":"s1"}"#;
+        let done = r#"{"type":"done","status":"ok","final_text":"hi","total_tokens":251,"total_cost_usd":0.8,"tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":0.5,"seconds":4.5,"session":"s1"}"#;
         let Event::Done(done) = serde_json::from_str::<Event>(done).unwrap() else { panic!() };
         assert_eq!((done.status.as_str(), done.session.as_deref()), ("ok", Some("s1")));
         assert_eq!((done.tokens.total(), done.cost_usd), (10, Some(0.5)));
+        assert_eq!((done.usage(), done.cost()), (251, Some(0.8)));
         let tool = r#"{"type":"tool","name":"Bash","summary":"ls"}"#;
         let expected = Event::Tool { name: "Bash".into(), summary: "ls".into() };
         assert_eq!(serde_json::from_str::<Event>(tool).unwrap(), expected);

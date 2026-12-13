@@ -210,20 +210,19 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
         resume,
         extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),
         prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
-        env: vec![
-            ("AGORA_HOME".into(), ctx.home.clone().into_os_string()),
-            (AGENT_ENV.into(), "orchestrator".into()),
-            ("PATH".into(), orchestrator_path(ctx)?),
-        ],
+        env: ctx.agent_env("orchestrator".into())?,
         ..RunSpec::default()
     })
 }
 
-/// The orchestrator's `PATH`: this very `agora` first, so its tool is always found.
-fn orchestrator_path(ctx: &Ctx) -> Result<OsString> {
+/// Engines inherit the server's PATH. Make both tools available to helpers too.
+pub(crate) fn agent_path(ctx: &Ctx) -> Result<OsString> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let base = ctx.shell.path.clone().unwrap_or(inherited);
-    let dirs = std::iter::once(ctx.agora_dir.clone()).chain(std::env::split_paths(&base));
+    let pneuma = ctx.pneuma.parent().filter(|p| p.is_absolute());
+    let dirs = std::iter::once(ctx.agora_dir.clone())
+        .chain(pneuma.map(std::path::Path::to_path_buf))
+        .chain(std::env::split_paths(&base));
     std::env::join_paths(dirs).context("a PATH entry contains a separator")
 }
 

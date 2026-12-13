@@ -1,0 +1,307 @@
+//! Pneuma owns the bus. Its event stream wakes us and its matching JSONL journal
+//! supplies the same changes without gaps or duplicates across reconnects.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use axum::body::Body;
+use http_body_util::BodyExt;
+use hyper::Request;
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::oneshot;
+
+use crate::daemon::Ctx;
+use crate::orchestrator::{AGENT_ENV, agent_path};
+use crate::pneuma::{Done, signal};
+use crate::redact::redact;
+use crate::shell::without_provider_keys;
+use crate::store::insert_chat;
+
+#[derive(Default)]
+pub(crate) struct Bus {
+    url: Option<String>,
+    runs: HashMap<String, Run>,
+    messages: Vec<Message>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Run {
+    id: String,
+    parent: Option<String>,
+    engine: String,
+    model: String,
+    effort: String,
+    #[serde(default)]
+    status: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Message {
+    from: String,
+    to: String,
+    text: String,
+    ts: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Change {
+    Register {
+        job: Run,
+    },
+    Started {
+        id: String,
+    },
+    Finished {
+        id: String,
+        done: Done,
+        ts: f64,
+    },
+    Send {
+        message: Message,
+    },
+    Cancel,
+    #[serde(other)]
+    Other,
+}
+
+impl Bus {
+    pub fn url(&self) -> Result<&str> {
+        self.url.as_deref().context("Pneuma bus is restarting")
+    }
+
+    pub fn snapshot(&self) -> String {
+        let runs: Vec<_> = self.runs.values().collect();
+        json!({"type":"bus","reset":true,"runs":runs,"messages":self.messages}).to_string()
+    }
+
+    fn apply(&mut self, change: Change, ctx: &Ctx, offset: i64) -> Result<bool> {
+        let mut message = None;
+        let run = match change {
+            Change::Register { mut job } => {
+                if let Some(parent) = job.parent.as_ref().filter(|id| id.starts_with("item-")) {
+                    let text = format!(
+                        "{parent} registered helper {} ({}, {}, {})",
+                        job.id, job.engine, job.model, job.effort
+                    );
+                    notify(ctx, offset, &text)?;
+                }
+                job.status = "pending".into();
+                Some(self.runs.entry(job.id.clone()).insert_entry(job).into_mut())
+            }
+            Change::Started { id } => {
+                let run = self.runs.get_mut(&id).context("start without a registered run")?;
+                run.status = "running".into();
+                Some(run)
+            }
+            Change::Finished { id, done, ts } => {
+                let run = self.runs.get_mut(&id).context("finish without a registered run")?;
+                run.status = done.status;
+                // Pneuma delivers this to the parent as part of finished, with no separate send.
+                if let Some(to) = &run.parent {
+                    let summary = done.error.unwrap_or(done.final_text);
+                    let text = format!("{id} finished ({}): {summary}", run.status);
+                    message = Some(Message { from: id, to: to.clone(), text, ts });
+                }
+                Some(run)
+            }
+            Change::Send { message: sent } => {
+                message = Some(sent);
+                None
+            }
+            Change::Cancel | Change::Other => return Ok(false),
+        };
+        let mut consume = false;
+        if let Some(m) = &mut message {
+            m.from = redact(&m.from);
+            m.to = redact(&m.to);
+            m.text = redact(&m.text);
+            if m.to == "orchestrator" {
+                notify(ctx, offset, &format!("{}: {}", m.from, m.text))?;
+                consume = true;
+            }
+        }
+        if self.url.is_some() && ctx.live.receiver_count() > 0 {
+            let frame = json!({"type":"bus","reset":false,"runs":run.as_slice(),"messages":message.as_slice()});
+            let _ = ctx.live.send(frame.to_string());
+        }
+        self.messages.extend(message);
+        Ok(consume)
+    }
+}
+
+// Commit the event and its journal position together before draining Pneuma's inbox.
+fn notify(ctx: &Ctx, offset: i64, text: &str) -> Result<()> {
+    ctx.store.write(|tx| {
+        let sql = "INSERT INTO bus_cursor VALUES (1, ?1)
+                   ON CONFLICT(id) DO UPDATE SET position=?1 WHERE position < ?1";
+        let fresh = tx.execute(sql, [offset])?;
+        if fresh == 1 {
+            insert_chat(tx, "event", text, false)?;
+        }
+        Ok(())
+    })
+}
+
+async fn request(url: &str, route: &str) -> Result<hyper::body::Incoming> {
+    let (base, token) = url.split_once("/#").context("invalid Pneuma URL")?;
+    let addr: SocketAddr = base.strip_prefix("http://").context("expected HTTP")?.parse()?;
+    ensure!(addr.ip().is_loopback() && !token.is_empty(), "expected a private local bus");
+    let stream = tokio::net::TcpStream::connect(addr).await?;
+    let (mut client, connection) =
+        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        if let Err(err) = connection.await {
+            eprintln!("agora: bus connection: {err}");
+        }
+    });
+    let request = Request::builder()
+        .uri(route)
+        .header("Host", addr.to_string())
+        .header("Authorization", format!("Bearer {token}"));
+    let request = if route == "/inbox" {
+        request
+            .method("POST")
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"id":"orchestrator","timeout":0}"#))?
+    } else {
+        request.body(Body::empty())?
+    };
+    let response = client.send_request(request).await?;
+    ensure!(response.status().is_success(), "bus {route}: {}", response.status());
+    Ok(response.into_body())
+}
+
+async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
+    let mut events = request(url, "/events").await?;
+    let file = tokio::fs::File::open(ctx.home.join("bus.jsonl")).await?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut offset = 0;
+    let mut view = Bus::default();
+    let mut initial = true;
+    loop {
+        let mut consume = false;
+        let mut refresh = initial;
+        while reader.read_until(b'\n', &mut line).await? > 0 {
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            offset += line.len() as i64;
+            let change = serde_json::from_slice(&line).context("invalid Pneuma event")?;
+            refresh |= matches!(change, Change::Cancel);
+            line.clear();
+            if initial {
+                consume |= view.apply(change, ctx, offset)?;
+            } else {
+                consume |= ctx.bus.lock().unwrap().apply(change, ctx, offset)?;
+            }
+        }
+        if consume {
+            request(url, "/inbox").await?.collect().await?;
+        }
+        // Cancellation may also change descendants that already finished.
+        if refresh {
+            let peers = request(url, "/peers").await?.collect().await?.to_bytes();
+            let runs: Vec<Run> = serde_json::from_slice(&peers)?;
+            let mut bus = ctx.bus.lock().unwrap();
+            if initial {
+                *bus = std::mem::take(&mut view);
+                bus.url = Some(url.to_owned());
+            }
+            bus.runs = runs.into_iter().map(|run| (run.id.clone(), run)).collect();
+            if ctx.live.receiver_count() > 0 {
+                let _ = ctx.live.send(bus.snapshot());
+            }
+            initial = false;
+        }
+        events.frame().await.context("Pneuma event stream closed")??;
+    }
+}
+
+pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
+    let mut command = Command::new(&ctx.pneuma);
+    without_provider_keys(&mut command);
+    command
+        .arg("serve")
+        .arg("--state")
+        .arg(ctx.home.join("bus.jsonl"))
+        .env("AGORA_HOME", &ctx.home)
+        .env(AGENT_ENV, "bus")
+        .env("PATH", agent_path(ctx)?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    // SAFETY: only async-signal-safe system calls between fork and exec.
+    let parent = std::process::id() as i32;
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().context("could not start pneuma serve")?;
+    let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
+    let url = lines.next_line().await?.context("pneuma serve exited without a URL")?;
+    ensure!(url.starts_with("http://127.0.0.1:") && url.contains("/#"), "invalid Pneuma URL");
+    Ok((child, url))
+}
+
+pub(crate) async fn supervise(
+    ctx: Arc<Ctx>,
+    (mut child, mut url): (Child, String),
+    mut stop: oneshot::Receiver<()>,
+) -> Result<()> {
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stop => {
+                if let Some(pid) = child.id() {
+                    signal(pid as i32, libc::SIGTERM);
+                }
+                let status = child.wait().await?;
+                if !status.success() && status.code().is_some() {
+                    bail!("pneuma serve stopped with {status}");
+                }
+                return Ok(());
+            }
+            status = child.wait() => {
+                eprintln!("agora: pneuma serve exited ({}), restarting", status?);
+                ctx.bus.lock().unwrap().url = None;
+            }
+            Err(err) = follow(&ctx, &url) => {
+                ctx.bus.lock().unwrap().url = None;
+                eprintln!("agora: bus subscription failed: {err:#}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+        }
+        loop {
+            tokio::select! {
+                _ = &mut stop => return Ok(()),
+                result = launch(&ctx) => match result {
+                    Ok(restarted) => {
+                        (child, url) = restarted;
+                        break;
+                    }
+                    Err(err) => eprintln!("agora: bus restart failed: {err:#}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}

@@ -1,7 +1,7 @@
 // Boot: load the first picture, route by the URL's hash, wire the top bar.
 
 import { post } from "./api.js";
-import { mountAgents, mountAgentsPage } from "./agents.js";
+import { mountAgents, mountAgentsPage, workingCount } from "./agents.js";
 import { mountChat } from "./chat.js";
 import { assert, h, toast } from "./dom.js";
 import { mountItem } from "./item.js";
@@ -63,13 +63,14 @@ function wireCounts() {
   const queue = document.getElementById("count-queue");
   assert(agents !== null && queue !== null, "the nav has its two counts");
   const paint = () => {
-    const working = state.agents.filter((agent) => agent.phase !== "idle").length;
+    const working = workingCount();
     const waiting = (item) => item.state === "queued" || item.state === "blocked";
     const open = [...state.items.values()].filter(waiting).length;
     agents.textContent = working > 0 ? String(working) : "";
     queue.textContent = open > 0 ? String(open) : "";
   };
   subscribe("agents", paint);
+  subscribe("bus", paint);
   subscribe("items", paint);
   paint();
 }
