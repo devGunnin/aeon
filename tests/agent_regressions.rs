@@ -7,10 +7,26 @@ use std::time::Duration;
 
 use agora::items::Outcome;
 use agora::model::{Delivery, Item, ItemState};
+use agora::pneuma::{self, Cancel, RunSpec};
 use agora::shell::Shell;
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+
+#[tokio::test]
+async fn a_run_without_done_counts_its_last_usage_once() {
+    let world = World::new("lost-usage", Delivery::Local);
+    let spec = RunSpec {
+        cwd: world.repo.clone(),
+        env: vec![("AGORA_HOME".into(), world.home.clone().into())],
+        prompt: "COST: 1.25\nEXIT".into(),
+        ..RunSpec::default()
+    };
+    let done = pneuma::run(&world.pneuma, &spec, &Cancel::<()>::default(), |_| {}).await;
+    assert_eq!(done.status, "failed");
+    assert!(done.error.as_deref().unwrap().contains("ended without a result"));
+    assert_eq!((done.usage(), done.cost()), (100, Some(1.25)));
+}
 
 #[tokio::test]
 async fn both_live_agent_endpoints_mask_secrets_in_orchestrator_text_and_tools() {

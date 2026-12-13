@@ -58,8 +58,13 @@ finish() {
 napping=
 trap '[ -n "$napping" ] && kill "$napping"; finish cancelled stopped; exit 130' TERM INT
 printf '{"type":"session","id":"%s"}\n' "$session"
+lost=no
+if printf '%s\n' "$prompt" | grep -q '^EXIT$'; then
+  printf '{"type":"usage","input":10,"cost_usd":0.25}\n'
+  lost=yes
+fi
 printf '{"type":"usage","input":10,"output":20,"cache_read":30,"cache_write":40,"cost_usd":%s}\n' "${cost:-null}"
-printf '%s\n' "$prompt" | grep -q '^EXIT$' && exit 3
+[ "$lost" = yes ] && exit 3
 
 directive RUN > "$log.$$.run"
 number=0
