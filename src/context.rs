@@ -37,7 +37,7 @@ Every turn starts with your directives, memory index and open items as saved now
 
 Your last message of a turn is your reply to the operator. Keep it short.";
 
-pub const CALM_LINE: &str = "[calm mode: reply only with outcomes, blockers and decisions, one line each; omit everything else, including what did not happen]";
+pub const CALM_LINE: &str = "[calm mode: one line per outcome, blocker or decision; omit all else, including empty queues and what did not happen]";
 
 /// Budget of the session start, and the share all directives together may take.
 pub const CONTEXT_BUDGET_TOKENS: usize = 1500;
@@ -398,7 +398,7 @@ mod tests {
         let fresh = turn_prompt("# Session start\n", true, &inbox[..1]);
         assert_eq!(
             fresh,
-            "# Session start\n\n[calm mode: reply only with outcomes, blockers and decisions, one line each; omit everything else, including what did not happen]\n[operator] ship it\n"
+            "# Session start\n\n[calm mode: one line per outcome, blocker or decision; omit all else, including empty queues and what did not happen]\n[operator] ship it\n"
         );
         assert_eq!(ItemState::parse("queued"), Some(ItemState::Queued));
     }
