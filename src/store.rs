@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS items (
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
 CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFERENCES items(id));
+CREATE TABLE IF NOT EXISTS worktree_cleanup (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), repo_path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS onto_pull_requests (
   id INTEGER PRIMARY KEY REFERENCES items(id),
   target_number INTEGER NOT NULL, target_base TEXT NOT NULL, target_url TEXT NOT NULL);
@@ -113,6 +115,22 @@ impl Store {
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
+        let range = match key {
+            "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
+            "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
+                Some("a finite nonnegative number")
+            }
+            "time_limit_secs" if !value.parse::<i64>().is_ok_and(|n| n >= 0) => {
+                Some("a nonnegative integer in seconds")
+            }
+            "max_session_turns" if !value.parse::<u32>().is_ok_and(|n| n > 0) => {
+                Some("a positive integer up to 4294967295")
+            }
+            _ => None,
+        };
+        if let Some(range) = range {
+            bail!("setting `{key}` must be {range}");
+        }
         self.write(|tx| {
             let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -206,14 +224,22 @@ impl Store {
         })
     }
 
-    /// Messages after `after`, oldest first; with `after` 0 the latest `limit`.
-    pub fn chat(&self, after: i64, limit: i64) -> Result<Vec<ChatMessage>> {
+    /// Messages after `after`, or the latest `limit` without a cursor, oldest first.
+    pub fn chat(&self, after: Option<i64>, limit: i64) -> Result<Vec<ChatMessage>> {
         ensure!(limit > 0, "limit must be positive");
-        let sql = "SELECT id, role, text, at FROM (
-                     SELECT * FROM chat WHERE id > ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id";
-        let sql_forward = "SELECT id, role, text, at FROM chat WHERE id > ?1 ORDER BY id LIMIT ?2";
-        let sql = if after == 0 { sql } else { sql_forward };
-        self.read(|conn| chat_rows(conn, sql, &[after, limit]))
+        self.read(|conn| match after {
+            Some(after) => chat_rows(
+                conn,
+                "SELECT id, role, text, at FROM chat WHERE id > ?1 ORDER BY id LIMIT ?2",
+                &[after, limit],
+            ),
+            None => chat_rows(
+                conn,
+                "SELECT id, role, text, at FROM (
+                     SELECT * FROM chat ORDER BY id DESC LIMIT ?1) ORDER BY id",
+                &[limit],
+            ),
+        })
     }
 
     /// The last `limit` lines the operator and the orchestrator exchanged, oldest first.

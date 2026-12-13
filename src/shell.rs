@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::redact::redact;
@@ -27,7 +28,13 @@ impl Shell {
         Ok(Shell { path: Some(path) })
     }
 
-    async fn output(&self, program: &str, dir: &Path, args: &[&str]) -> Result<(bool, String)> {
+    async fn output(
+        &self,
+        program: &str,
+        dir: &Path,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Result<(bool, String)> {
         ensure!(dir.is_dir(), "{} is not a directory", dir.display());
         let mut command = Command::new(program);
         command.args(args).current_dir(dir).stdin(Stdio::null());
@@ -36,8 +43,24 @@ impl Shell {
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
-        let output =
-            command.output().await.with_context(|| format!("could not run `{program}`"))?;
+        let output = if let Some(input) = input {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("could not start `{program}`"))?;
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            let send = async move { stdin.write_all(input.as_bytes()).await };
+            let (sent, output) = tokio::join!(send, child.wait_with_output());
+            let output = output.with_context(|| format!("could not wait for `{program}`"))?;
+            if output.status.success() {
+                sent.with_context(|| format!("could not send input to `{program}`"))?;
+            }
+            output
+        } else {
+            command.output().await.with_context(|| format!("could not run `{program}`"))?
+        };
         if output.status.success() {
             return Ok((true, String::from_utf8_lossy(&output.stdout).trim().to_string()));
         }
@@ -46,7 +69,17 @@ impl Shell {
 
     /// The command's trimmed stdout; a non-zero exit is an error carrying its stderr.
     pub async fn run(&self, program: &str, dir: &Path, args: &[&str]) -> Result<String> {
-        let (ok, text) = self.output(program, dir, args).await?;
+        self.run_with_input(program, dir, args, None).await
+    }
+
+    async fn run_with_input(
+        &self,
+        program: &str,
+        dir: &Path,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Result<String> {
+        let (ok, text) = self.output(program, dir, args, input).await?;
         if !ok {
             let shown = args.iter().take(3).copied().collect::<Vec<_>>().join(" ");
             bail!("`{program} {shown}` failed: {}", redact(&text));
@@ -56,11 +89,20 @@ impl Shell {
 
     /// Like `run` for a command whose failure is an answer: `None` on a non-zero exit.
     pub async fn ask(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Option<String>> {
-        let (ok, text) = self.output(program, dir, args).await?;
+        let (ok, text) = self.output(program, dir, args, None).await?;
         Ok(ok.then_some(text))
     }
 
     pub async fn git(&self, dir: &Path, args: &[&str]) -> Result<String> {
         self.run("git", dir, args).await
+    }
+
+    pub(crate) async fn git_with_input(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        input: &str,
+    ) -> Result<String> {
+        self.run_with_input("git", dir, args, Some(input)).await
     }
 }

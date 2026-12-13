@@ -282,6 +282,10 @@ fn brief_text(given: &str) -> Result<String> {
 }
 
 async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
+    if let Some(item) = store.item_by_key(args.key.as_deref())? {
+        println!("already queued under this key: {}", line(&item));
+        return Ok(());
+    }
     let (onto, onto_pr) = match args.onto.as_deref().and_then(|onto| onto.strip_prefix('#')) {
         Some(number) => {
             ensure!(

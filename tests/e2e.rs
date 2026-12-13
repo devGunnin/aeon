@@ -6,7 +6,7 @@ mod common;
 use std::path::Path;
 
 use agora::context::{CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
-use agora::model::{Delivery, ItemState};
+use agora::model::{Delivery, ItemState, NewItem, Repo};
 use common::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ async fn stream_until_success(socket: &mut Socket) -> Vec<Value> {
 }
 
 fn chat_texts(world: &World, role: &str) -> Vec<String> {
-    let chat = world.store().chat(0, 100).unwrap();
+    let chat = world.store().chat(Some(0), 100).unwrap();
     chat.into_iter().filter(|message| message.role == role).map(|message| message.text).collect()
 }
 
@@ -116,6 +116,60 @@ async fn queueing_the_same_key_twice_makes_one_item() {
     let (ok, second) = world.agora(&args);
     assert!(ok && second.starts_with("already queued under this key: #1 "), "{second}");
     assert_eq!(world.store().items(true).unwrap().len(), 1);
+}
+
+#[test]
+fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
+    let world = World::new("onto-pr-key", Delivery::Pr);
+    git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
+    world.selected_pr("main", false);
+    let args = [
+        "queue",
+        "--repo",
+        "demo",
+        "--title",
+        "Extend PR",
+        "--brief",
+        "Add tests",
+        "--onto",
+        "#12",
+        "--key",
+        "extend-pr-12",
+    ];
+    let (ok, text) = world.agora(&args);
+    assert!(ok, "{text}");
+    let calls = world.gh_log();
+    let fixture = world.root.join("gh-selected.json");
+    let open = std::fs::read_to_string(&fixture).unwrap();
+    std::fs::write(fixture, open.replace("\"OPEN\"", "\"CLOSED\"")).unwrap();
+
+    let (ok, text) = world.agora(&args);
+    assert!(ok && text.starts_with("already queued under this key: #1"), "{text}");
+    assert_eq!(world.gh_log(), calls);
+    assert_eq!(world.store().items(true).unwrap().len(), 1);
+}
+
+#[test]
+fn invalid_numeric_settings_leave_the_last_valid_values_and_events_intact() {
+    let world = World::new("numeric-settings", Delivery::Local);
+    let store = world.store();
+    for (key, valid, bad) in [
+        ("max_agents", "0", ["two", "-1", "1.5", "18446744073709551616"]),
+        ("max_load", "0", ["NaN", "-1", "inf", "1e999"]),
+        ("time_limit_secs", "0", ["later", "-1", "0.5", "9223372036854775808"]),
+        ("max_session_turns", "1", ["0", "-1", "1.5", "4294967296"]),
+    ] {
+        store.set_setting(key, valid).unwrap();
+        let event = store.last_event_id().unwrap();
+        for value in bad {
+            let error = store.set_setting(key, value).expect_err("invalid setting was accepted");
+            assert!(error.to_string().contains(key), "{error:#}");
+        }
+        assert_eq!(store.setting(key).unwrap(), valid);
+        assert_eq!(store.last_event_id().unwrap(), event);
+    }
+    store.set_setting("max_load", "2.5").unwrap();
+    assert_eq!(store.setting_number("max_load").unwrap(), 2.5);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -448,6 +502,33 @@ async fn a_failed_dependency_blocks_and_a_stacked_item_builds_on_its_parent() {
     daemon.stop().await.unwrap();
 }
 
+#[test]
+fn cross_repo_ordering_is_allowed_but_cross_repo_stacking_is_refused() {
+    let world = World::new("cross-repo-stack", Delivery::Local);
+    let parent = world.queue("Parent", "Write a note", |_| {});
+    let store = world.store();
+    let first = store.repo("demo").unwrap();
+    let second_path = world.root.join("second");
+    git(&world.root, &["clone", "-q", "remote.git", second_path.to_str().unwrap()]);
+    let second = Repo { name: "second".into(), path: second_path.display().to_string(), ..first };
+    store.add_repo(&second).unwrap();
+    let mut new = NewItem {
+        repo: second.name,
+        title: "Child".into(),
+        brief: "Write another note".into(),
+        stack_on: Some(parent.id),
+        depends_on: vec![parent.id],
+        ..NewItem::default()
+    };
+    let error = store.queue_item(&new).expect_err("cannot stack across repositories");
+    assert!(error.to_string().contains("different repository"), "{error:#}");
+    assert_eq!(store.items(true).unwrap().len(), 1);
+    new.stack_on = None;
+    let (ordered, created) = store.queue_item(&new).unwrap();
+    assert!(created);
+    assert_eq!(ordered.depends_on, [parent.id]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_onto_an_existing_branch_adds_its_commits_there() {
     let world = World::new("onto", Delivery::Push);
@@ -519,6 +600,47 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
     assert_eq!(text, format!("merged {SELECTED_PR_URL}"));
     assert!(world.gh_log().contains(&format!("pr merge {SELECTED_PR_URL} --squash")));
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn onto_pr_fetches_the_selected_head_in_a_single_branch_checkout() {
+    let world = World::new("onto-pr-single-branch", Delivery::Pr);
+    git(&world.repo, &["checkout", "-qb", "feature"]);
+    git(&world.repo, &["commit", "--allow-empty", "-qm", "existing PR work"]);
+    let pr_head = git(&world.repo, &["rev-parse", "HEAD"]);
+    git(&world.repo, &["push", "origin", "feature"]);
+    git(&world.repo, &["checkout", "main"]);
+    git(&world.repo, &["branch", "-D", "feature"]);
+    git(&world.repo, &["branch", "-rD", "origin/feature"]);
+    git(
+        &world.repo,
+        &["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"],
+    );
+    world.selected_pr("main", false);
+    let (ok, queued) = world.agora(&[
+        "queue",
+        "--repo",
+        "demo",
+        "--title",
+        "Continue a PR in a narrow clone",
+        "--brief",
+        &commit_brief("single.txt"),
+        "--onto",
+        "#12",
+    ]);
+    assert!(ok, "{queued}");
+
+    let daemon = world.start().await;
+    let store = world.store();
+    let done = wait_for("delivery to settle", || {
+        let item = store.item(1).unwrap();
+        (!item.state.is_open()).then_some(item)
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(done.state, ItemState::Succeeded, "{done:#?}");
+    assert_eq!(done.start_sha.as_deref(), Some(pr_head.as_str()));
+    assert_eq!(git(&world.remote, &["show", "feature:single.txt"]), "content");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -864,6 +986,40 @@ async fn the_api_serves_only_this_machine_and_stores_no_credentials() {
     }
 }
 
+#[tokio::test]
+async fn chat_after_zero_gets_the_first_page_and_no_cursor_gets_the_latest() {
+    let world = World::new("chat-pagination", Delivery::Local);
+    for n in 1..=6 {
+        world.store().post_chat("system", &format!("message {n}"), true).unwrap();
+    }
+    let daemon = world.start().await;
+    for (query, expected) in [("after=0&", [1, 2]), ("after=2&", [3, 4]), ("", [5, 6])] {
+        let (status, body) =
+            http(daemon.addr, "GET", &format!("/api/chat?{query}limit=2"), None).await;
+        assert_eq!(status, 200, "{body}");
+        let ids: Vec<i64> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, expected, "{query}");
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[test]
+fn api_snapshot_instructions_save_the_cursor_before_snapshots_and_deduplicate_replay() {
+    let guide = include_str!("../docs/api.md");
+    let (_, steps) =
+        guide.split_once("### Loading initial snapshots").expect("snapshot instructions");
+    let (_, snapshots) = steps.split_once("1. Read `last_event_id` from `/api/status`").unwrap();
+    assert!(snapshots.contains("2. Load `/api/chat`, `/api/items?all=true` and `/api/agents`"));
+    let (_, replay) =
+        snapshots.split_once("3. Connect to `/api/ws?after=ID` using the saved cursor").unwrap();
+    assert!(replay.contains("Deduplicate"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_websocket_replays_from_zero_and_unreadable_input_gets_a_json_error() {
     let world = World::new("replay", Delivery::Local);
@@ -905,7 +1061,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
     };
     let before_shipping = running("Cancelled as the run ended");
     store.cancel_item(before_shipping).unwrap();
-    assert!(!store.set_shipping(before_shipping).unwrap(), "the cancel wins over delivery");
+    assert!(!store.set_shipping(before_shipping, "").unwrap(), "the cancel wins over delivery");
     assert_eq!(store.item(before_shipping).unwrap().state, ItemState::Cancelled);
 
     let at_shutdown = running("Cancelled as the daemon stopped");
@@ -914,7 +1070,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
     assert_eq!(store.item(at_shutdown).unwrap().state, ItemState::Cancelled);
 
     let shipping = running("Cancelled too late");
-    assert!(store.set_shipping(shipping).unwrap());
+    assert!(store.set_shipping(shipping, "").unwrap());
     let refusal = store.cancel_item(shipping).unwrap_err().to_string();
     assert!(refusal.contains("too late to cancel"), "{refusal}");
 

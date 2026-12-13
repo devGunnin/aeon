@@ -177,12 +177,19 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         return failed(format!("could not hand the prompt to pneuma: {err}"));
     }
     drop(stdin);
-    let stderr = tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped")));
+    let mut stderr = tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped")));
     let done = read_events(&mut child, pid, cancel, &mut on_event).await;
     let status = child.wait().await;
     // A process the agent left behind may hold stderr open: do not wait for it.
-    let stderr = tokio::time::timeout(STDERR_WAIT, stderr).await;
-    let stderr = stderr.ok().and_then(Result::ok).unwrap_or_default();
+    let stderr = match tokio::time::timeout(STDERR_WAIT, &mut stderr).await {
+        Ok(Ok(Ok(tail))) => tail,
+        Ok(Ok(Err(err))) => format!("could not read stderr: {err}"),
+        Ok(Err(err)) => format!("stderr reader failed: {err}"),
+        Err(_) => {
+            stderr.abort();
+            "stderr did not close before its drain deadline".into()
+        }
+    };
     done.unwrap_or_else(|| {
         failed(format!("pneuma ended without a result ({status:?}): {}", stderr.trim()))
     })
@@ -225,12 +232,20 @@ async fn read_events<R: Clone + Send + Sync + 'static>(
     done
 }
 
-async fn read_tail(mut stderr: impl AsyncReadExt + Unpin) -> String {
-    let mut bytes = Vec::new();
-    // A read error only shortens the diagnostic text; the run's result does not depend on it.
-    let _ = stderr.read_to_end(&mut bytes).await;
-    let from = bytes.len().saturating_sub(STDERR_TAIL_BYTES);
-    String::from_utf8_lossy(&bytes[from..]).into_owned()
+async fn read_tail(mut stderr: impl AsyncReadExt + Unpin) -> std::io::Result<String> {
+    let mut tail = Vec::with_capacity(2 * STDERR_TAIL_BYTES);
+    let mut chunk = [0; STDERR_TAIL_BYTES];
+    loop {
+        let read = stderr.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        assert!(read <= chunk.len(), "read past the chunk");
+        tail.extend_from_slice(&chunk[..read]);
+        tail.drain(..tail.len().saturating_sub(STDERR_TAIL_BYTES));
+        assert!(tail.len() <= STDERR_TAIL_BYTES, "the stderr tail must stay bounded");
+    }
+    Ok(String::from_utf8_lossy(&tail).into_owned())
 }
 
 /// Sends `signal` to a process (or, for a negative id, a process group) we started.
@@ -250,7 +265,80 @@ pub fn is_alive(pid: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, ReadBuf};
+
     use super::*;
+
+    /// Serves `data` in short reads and records the largest buffer it was offered.
+    struct Source {
+        data: Vec<u8>,
+        sent: usize,
+        largest_offer: usize,
+    }
+
+    impl AsyncRead for Source {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            self.largest_offer = self.largest_offer.max(buf.remaining());
+            let len = buf.remaining().min(self.data.len() - self.sent).min(701);
+            buf.put_slice(&self.data[self.sent..self.sent + len]);
+            self.sent += len;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_is_read_in_bounded_memory() {
+        let data: Vec<u8> = (0..1_000_000).map(|i| b'a' + (i % 23) as u8).collect();
+        let expected = String::from_utf8(data[data.len() - STDERR_TAIL_BYTES..].to_vec()).unwrap();
+        let mut source = Source { data, sent: 0, largest_offer: 0 };
+        assert_eq!(read_tail(&mut source).await.unwrap(), expected);
+        // A buffer that grows with the input means every byte is being retained.
+        assert!(source.largest_offer <= STDERR_TAIL_BYTES, "offered {}", source.largest_offer);
+    }
+
+    #[tokio::test]
+    async fn stderr_reader_stops_when_the_drain_deadline_expires() {
+        let dir = std::env::temp_dir().join(format!("agora-stderr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("pneuma");
+        // The helper keeps stderr and writes to it until the pipe breaks, for 3s at most.
+        let script = r#"#!/bin/sh
+cat >/dev/null
+( trap '' PIPE
+  i=0
+  while [ $i -lt 30 ]; do
+    sleep 0.1
+    echo x >&2 || { echo closed >"$0.reader"; exit; }
+    i=$((i + 1))
+  done
+  echo open >"$0.reader" ) >/dev/null &
+echo '{"type":"done","status":"ok"}'
+"#;
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = RunSpec { cwd: dir.clone(), prompt: "go".into(), ..RunSpec::default() };
+        let done = run(&bin, &spec, &Cancel::<()>::default(), |_| {}).await;
+        assert_eq!(done.status, "ok", "{done:?}");
+        let marker = dir.join("pneuma.reader");
+        let seen = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match std::fs::read_to_string(&marker) {
+                    Ok(seen) if seen.ends_with('\n') => break seen,
+                    _ => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        });
+        assert_eq!(seen.await.expect("the helper reports").trim(), "closed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_every_line_of_the_contract() {

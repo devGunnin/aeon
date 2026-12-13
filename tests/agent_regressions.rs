@@ -5,7 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
+use agora::items::Outcome;
 use agora::model::{Delivery, Item, ItemState};
+use agora::shell::Shell;
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -222,6 +224,105 @@ PATH=${PATH#*:} exec git "$@"
         }),
         "{events:#?}"
     );
+    fs::remove_file(world.bin.join("git")).unwrap();
+    fs::remove_file(Path::new(dir).join("late.txt")).unwrap();
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    assert!(Path::new(dir).join(".git").is_file(), "restart should respect a kept worktree");
+}
+
+#[tokio::test]
+async fn restart_removes_a_worktree_after_a_crash_between_success_and_cleanup() {
+    let world = World::new("cleanup-after-crash", Delivery::Local);
+    let item = world.queue("Ship before a crash", &commit_brief("committed.txt"), |_| {});
+    crash_during_git(&world, "*'worktree remove '*").await;
+    let done = world.store().item(item.id).unwrap();
+    assert_eq!(done.state, ItemState::Succeeded, "{done:#?}");
+    let dir = Path::new(done.worktree.as_deref().unwrap());
+    assert!(dir.join(".git").is_file(), "cleanup was interrupted");
+
+    let daemon = world.start().await;
+    let cleanup = tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_for("cleanup on startup", || (!dir.exists()).then_some(())),
+    )
+    .await;
+    daemon.stop().await.unwrap();
+    cleanup.expect("restart should remove the clean worktree");
+    let branch = done.branch.unwrap();
+    assert_eq!(git(&world.repo, &["show", &format!("{branch}:committed.txt")]), "content");
+}
+
+#[tokio::test]
+async fn restart_ships_the_current_redacted_report_after_a_crash_during_push() {
+    let world = World::new("shipping-report-after-crash", Delivery::Pr);
+    let fixture_token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let brief = commit_brief("report.txt")
+        .replace("SAY: added report.txt", &format!("SAY: current report {fixture_token}"));
+    let item = world.queue("Keep the report", &brief, |_| {});
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let old = Outcome { result: Some("stale report".into()), ..Outcome::default() };
+    store.finish_item(item.id, ItemState::Failed, &old).unwrap();
+    store.retry_item(item.id, false).unwrap();
+    crash_during_git(&world, "'push '*").await;
+    let shipping = store.item(item.id).unwrap();
+    assert_eq!(shipping.state, ItemState::Shipping);
+
+    let daemon = world.start().await;
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(done.attempt, 2, "recovery should only ship");
+    assert_eq!(shipping.result.as_deref(), Some("current report [redacted]"));
+    assert_eq!(done.result, shipping.result);
+    let calls = world.gh_log();
+    assert!(calls.contains("--body current report [redacted]"), "{calls}");
+    assert!(!calls.contains(fixture_token));
+}
+
+async fn crash_during_git(world: &World, pattern: &str) {
+    let marker = world.root.join("git-at-crash-point");
+    let wrapper = world.bin.join("git");
+    script(
+        &wrapper,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+    {pattern})
+        parent=$PPID
+        touch '{}'
+        tries=0
+        while kill -0 "$parent" 2>/dev/null && [ "$tries" -lt 200 ]; do
+            sleep 0.025
+            tries=$((tries + 1))
+        done
+        exit 1 ;;
+esac
+PATH=${{PATH#*:}} exec git "$@"
+"#,
+            marker.display()
+        ),
+    );
+    let path = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap().path.unwrap();
+    let mut daemon = tokio::process::Command::new(agora_bin());
+    let mut child = daemon
+        .arg("--home")
+        .arg(&world.home)
+        .args(["serve", "--port", "0", "--pneuma"])
+        .arg(&world.pneuma)
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let reached = tokio::time::timeout(
+        Duration::from_secs(4),
+        wait_for("Git crash point", || marker.is_file().then_some(())),
+    )
+    .await;
+    child.kill().await.unwrap();
+    fs::remove_file(wrapper).unwrap();
+    reached.expect("daemon reached the intercepted Git command");
 }
 
 #[tokio::test]

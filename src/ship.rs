@@ -1,6 +1,7 @@
 //! Shipping, done by the harness and never by an agent: check who authored the commits,
 //! push, open the pull request. Merging happens only on the operator's word.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -151,22 +152,31 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let on_branch = shell.git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     ensure!(on_branch == branch, "the worktree is on `{on_branch}`, not on `{branch}`");
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
-    let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, "HEAD"]).await?;
+    let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
-    check_identity(shell, repo, dir, start, &head).await?;
-
     if repo.delivery == Delivery::Local {
+        check_identity(shell, repo, dir, start, &head, None).await?;
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
+    let remote = origin_push_url(shell, dir).await?;
     let selected_url = if let Some(target) = &item.onto_pr {
-        Some(check_selected_pr_for_push(shell, dir, item, target, branch).await?)
+        Some(check_selected_pr_for_push(shell, dir, item, target, branch, &remote).await?)
     } else {
         None
     };
+    check_identity(shell, repo, dir, start, &head, Some(&remote)).await?;
+    ensure!(
+        origin_push_url(shell, dir).await? == remote,
+        "identity refusal: origin's push URL changed before delivery"
+    );
     // The commit that was checked, even if the branch moved on meanwhile.
-    shell.git(dir, &["push", "origin", &format!("{head}:refs/heads/{branch}")]).await?;
+    shell
+        .git(dir, &["push", "--no-follow-tags", "origin", &format!("{head}:refs/heads/{branch}")])
+        .await?;
     let pr_url = match (selected_url, repo.delivery) {
-        (None, Delivery::Pr) => Some(pull_request(shell, dir, repo, item, branch, report).await?),
+        (None, Delivery::Pr) => {
+            Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?)
+        }
         (url, _) => url,
     };
     Ok(Shipped { commit: Some(head), pr_url, uncommitted })
@@ -178,6 +188,7 @@ async fn check_selected_pr_for_push(
     item: &Item,
     target: &PullRequestTarget,
     branch: &str,
+    remote: &str,
 ) -> Result<String> {
     ensure!(
         item.onto.as_deref() == Some(branch)
@@ -185,11 +196,42 @@ async fn check_selected_pr_for_push(
         "the worktree does not match selected pull request #{}",
         target.number
     );
-    let remote = shell.git(dir, &["remote", "get-url", "--push", "--all", "origin"]).await?;
-    ensure!(remote.lines().count() == 1, "--onto #PR requires one origin push URL");
-    let pr = open_pull_request_by_number(shell, dir, target.number, &remote).await?;
+    let pr = open_pull_request_by_number(shell, dir, target.number, remote).await?;
     pr.check_target(target, branch)?;
     Ok(pr.url)
+}
+
+async fn origin_push_url(shell: &Shell, dir: &Path) -> Result<String> {
+    let remote = shell.git(dir, &["remote", "get-url", "--push", "--all", "origin"]).await?;
+    ensure!(remote.lines().count() == 1, "identity refusal: delivery requires one origin push URL");
+    Ok(remote)
+}
+
+async fn advertised_exclusions(
+    shell: &Shell,
+    dir: &Path,
+    remote: &str,
+    hash_len: usize,
+) -> Result<String> {
+    let read_url = shell.git(dir, &["ls-remote", "--get-url", "--", remote]).await?;
+    ensure!(read_url == remote, "identity refusal: the push URL resolves elsewhere for ls-remote");
+    let refs = shell
+        .git(dir, &["ls-remote", "--refs", "--", remote])
+        .await
+        .context("identity refusal: could not verify the origin push destination")?;
+    let mut exclusions = String::new();
+    for line in refs.lines() {
+        let (sha, name) = line.split_once('\t').context("invalid ref advertised by origin")?;
+        ensure!(
+            sha.len() == hash_len
+                && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && name.starts_with("refs/"),
+            "invalid ref advertised by origin"
+        );
+        // Unknown tips cannot exempt any commits from the identity check.
+        writeln!(exclusions, "^{sha}^{{commit}}").expect("writing to a String cannot fail");
+    }
+    Ok(exclusions)
 }
 
 /// Refuses unless every commit this ship would publish was authored and committed by
@@ -200,6 +242,7 @@ async fn check_identity(
     dir: &Path,
     start: &str,
     head: &str,
+    remote: Option<&str>,
 ) -> Result<()> {
     let own = Path::new(&repo.path);
     let name = shell.ask("git", own, &["config", "--local", "user.name"]).await?;
@@ -211,12 +254,16 @@ async fn check_identity(
          them with `git config user.name ...` and `git config user.email ...` in {})",
         repo.path
     );
-    // A push publishes everything `origin` lacks, commits from before this run included;
-    // a local delivery adds only the run's own.
-    let local = repo.delivery == Delivery::Local;
-    let range = if local { format!("{start}..{head}") } else { head.to_string() };
     let format = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce";
-    let log = shell.git(dir, &["log", format, &range, "--not", "--remotes=origin"]).await?;
+    let log = if let Some(remote) = remote {
+        let exclusions = advertised_exclusions(shell, dir, remote, head.len()).await?;
+        shell
+            .git_with_input(dir, &["log", format, "--ignore-missing", head, "--stdin"], &exclusions)
+            .await?
+    } else {
+        let range = format!("{start}..{head}");
+        shell.git(dir, &["log", format, &range, "--not", "--remotes=origin"]).await?
+    };
     for line in log.lines() {
         let fields: Vec<&str> = line.split('\u{1f}').collect();
         ensure!(fields.len() == 5, "unexpected git log line: {line}");
@@ -244,10 +291,10 @@ async fn pull_request(
     item: &Item,
     branch: &str,
     report: &str,
+    remote: &str,
 ) -> Result<String> {
     let base = item.base_ref.as_deref().unwrap_or(&repo.base);
-    let remote = shell.git(dir, &["remote", "get-url", "--push", "origin"]).await?;
-    let origin = gh_repository(shell, dir, &remote).await?;
+    let origin = gh_repository(shell, dir, remote).await?;
     ensure!(!origin.is_empty(), "origin has no repository URL");
     if let Some(url) = open_pull_request(shell, dir, &origin, base, branch).await? {
         return Ok(url);
@@ -479,22 +526,28 @@ async fn checked_pr_state(
 /// A stacked item brings its parent's commits along.
 async fn merge_local(shell: &Shell, repo: &Repo, item: &Item) -> Result<String> {
     let branch = item.branch.as_deref().context("the item has no branch")?;
-    let shipped = item.commit_sha.as_deref();
-    ensure!(shipped.is_some(), "item #{} shipped no commit", item.id);
+    let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
     let base = repo.base.as_str();
     let dir = Path::new(&repo.path);
     let tip = shell.git(dir, &["rev-parse", branch]).await?;
-    ensure!(Some(tip.as_str()) == shipped, "{branch} moved since item #{} shipped", item.id);
+    ensure!(tip == shipped, "{branch} moved since item #{} shipped", item.id);
+    let base_ref = format!("refs/heads/{base}");
     let head_args = ["symbolic-ref", "--short", "-q", "HEAD"];
     let checked_out = shell.ask("git", dir, &head_args).await?;
     if checked_out.as_deref() == Some(base) {
-        shell.git(dir, &["merge", "--ff-only", branch]).await?;
-    } else {
+        shell.git(dir, &["merge", "--ff-only", shipped]).await?;
+    } else if shell
+        .ask("git", dir, &["merge-base", "--is-ancestor", shipped, &base_ref])
+        .await?
+        .is_none()
+    {
         // Without `+` the fetch refuses anything but a fast-forward.
-        shell.git(dir, &["fetch", ".", &format!("{branch}:{base}")]).await?;
+        shell.git(dir, &["fetch", ".", &format!("{shipped}:{base_ref}")]).await?;
     }
     if repo.delivery == Delivery::Push {
-        shell.git(dir, &["push", "origin", base]).await?;
+        shell
+            .git(dir, &["push", "--no-follow-tags", "origin", &format!("{shipped}:{base_ref}")])
+            .await?;
     }
     Ok(format!("fast-forwarded {base} to {branch}"))
 }
