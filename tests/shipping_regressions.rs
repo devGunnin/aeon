@@ -109,6 +109,34 @@ async fn identity_walk_uses_push_destination_and_fresh_refs() {
 }
 
 #[tokio::test]
+async fn identity_walk_accepts_published_history_when_the_remote_tip_advances() {
+    let world = World::new("identity-advanced-remote", Delivery::Push);
+    let upstream = world.root.join("upstream");
+    git(&world.root, &["clone", "-q", "remote.git", "upstream"]);
+    git(&upstream, &["config", "user.name", "Upstream Contributor"]);
+    git(&upstream, &["config", "user.email", "upstream@example.test"]);
+    git(&upstream, &["commit", "--allow-empty", "-qm", "published upstream history"]);
+    let start = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["push", "origin", "main"]);
+    git(&world.repo, &["pull", "--ff-only", "origin", "main"]);
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/remotes/origin/main"]), start);
+
+    let item = work(&world, "main");
+    let head = commit(&world);
+    git(&upstream, &["commit", "--allow-empty", "-qm", "advance main during the item"]);
+    let advanced = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["push", "origin", "main"]);
+    let local_tip =
+        Shell::default().ask("git", &world.repo, &["cat-file", "-e", &advanced]).await.unwrap();
+    assert!(local_tip.is_none(), "the worktree should not have the new main tip");
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(git(&world.remote, &["rev-parse", BRANCH]), head);
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/remotes/origin/main"]), start);
+}
+
+#[tokio::test]
 async fn untracked_file_prevents_success_without_a_commit() {
     let world = World::new("shipping-untracked-only", Delivery::Local);
     let item = work(&world, "main");

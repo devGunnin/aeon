@@ -219,7 +219,7 @@ async fn advertised_exclusions(
         .git(dir, &["ls-remote", "--refs", "--", remote])
         .await
         .context("identity refusal: could not verify the origin push destination")?;
-    let mut exclusions = String::new();
+    let mut tips = Vec::new();
     for line in refs.lines() {
         let (sha, name) = line.split_once('\t').context("invalid ref advertised by origin")?;
         ensure!(
@@ -228,10 +228,54 @@ async fn advertised_exclusions(
                 && name.starts_with("refs/"),
             "invalid ref advertised by origin"
         );
-        // Unknown tips cannot exempt any commits from the identity check.
-        writeln!(exclusions, "^{sha}^{{commit}}").expect("writing to a String cannot fail");
+        tips.push(sha);
+    }
+    tips.sort_unstable();
+    tips.dedup();
+    fetch_missing_tips(shell, dir, remote, &tips).await?;
+
+    let mut exclusions = String::new();
+    for tip in tips {
+        writeln!(exclusions, "^{tip}^{{commit}}").expect("writing to a String cannot fail");
     }
     Ok(exclusions)
+}
+
+async fn fetch_missing_tips(shell: &Shell, dir: &Path, remote: &str, tips: &[&str]) -> Result<()> {
+    if tips.is_empty() {
+        return Ok(());
+    }
+    let revisions = format!("{}\n", tips.join("\n"));
+    let args = ["cat-file", "--batch-check=%(objectname)"];
+    let objects = shell.git_with_input(dir, &args, &revisions).await?;
+    let lines = objects.lines();
+    ensure!(lines.clone().count() == tips.len(), "Git did not report every advertised tip");
+    let mut missing = String::new();
+    for (tip, object) in tips.iter().zip(lines) {
+        if let Some(sha) = object.strip_suffix(" missing") {
+            ensure!(sha == *tip, "Git reported an unexpected missing tip");
+            writeln!(missing, "{sha}").expect("writing to a String cannot fail");
+        } else {
+            ensure!(object == *tip, "Git reported an unexpected advertised tip");
+        }
+    }
+    if !missing.is_empty() {
+        // Fetch these exact objects without updating any local or remote-tracking refs.
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            "--stdin",
+            "--",
+            remote,
+        ];
+        shell.git_with_input(dir, &args, &missing).await.context(
+            "identity refusal: could not fetch advertised tips from the origin push destination",
+        )?;
+    }
+    Ok(())
 }
 
 /// Refuses unless every commit this ship would publish was authored and committed by
@@ -257,6 +301,7 @@ async fn check_identity(
     let format = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce";
     let log = if let Some(remote) = remote {
         let exclusions = advertised_exclusions(shell, dir, remote, head.len()).await?;
+        // Advertised refs may also point at non-commit objects, such as a tag on a blob.
         shell
             .git_with_input(dir, &["log", format, "--ignore-missing", head, "--stdin"], &exclusions)
             .await?
