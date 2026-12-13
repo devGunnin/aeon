@@ -561,7 +561,13 @@ async fn cancel_stops_a_running_agent_and_retry_continues_its_session() {
     let item = world.queue("Long job", &brief, |_| {});
     let daemon = world.start().await;
     let store = world.store();
-    wait_for("a session", || store.item(item.id).unwrap().session).await;
+    wait_for("the worker's commit before cancellation", || {
+        let running = store.item(item.id).unwrap();
+        let branch = running.branch?;
+        let tip = git(&world.repo, &["rev-parse", &branch]);
+        (tip != running.start_sha?).then_some(running.session?)
+    })
+    .await;
     let (_, agents) = http(daemon.addr, "GET", "/api/agents", None).await;
     assert_eq!(agents["agents"][1]["id"], "item-1", "{agents}");
     assert_eq!(agents["agents"][1]["state"], "running");
