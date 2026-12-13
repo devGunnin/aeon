@@ -103,14 +103,15 @@ case "$*" in
         fi ;;
     'pr create '*)
         head=$(git rev-parse "refs/heads/$4")
-        printf '{{"state":"OPEN","headRefOid":"%s"}}\n' "$head" > "$root/gh-status.json"
+        printf '{{"state":"OPEN","headRefOid":"%s","baseRefName":"%s"}}\n' "$head" "$6" > "$root/gh-status.json"
         echo 'Creating pull request'
         echo '{PR_URL}' ;;
     'pr merge '*)
         if [ -f "$root/gh-after-merge.json" ]; then
             cp "$root/gh-after-merge.json" "$root/gh-status.json"
         else
-            printf '{{"state":"MERGED","headRefOid":"%s"}}\n' "$6" > "$root/gh-status.json"
+            sed 's/"state":"OPEN"/"state":"MERGED"/' "$root/gh-status.json" > "$root/gh-merged.json"
+            mv "$root/gh-merged.json" "$root/gh-status.json"
         fi ;;
     *) echo "unexpected gh arguments: $*" >&2; exit 1 ;;
 esac

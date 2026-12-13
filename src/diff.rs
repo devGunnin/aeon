@@ -46,8 +46,8 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     Ok(finished(patch, from, to))
 }
 
-/// Where the item's worktree is, if it may be read. A fresh retry forgets the path and
-/// can leave the worktree behind, changes and all; a run still preparing one owns it.
+/// Where the item's worktree is, if it may be read. An older fresh retry forgot the path
+/// and could leave the worktree behind, changes and all; a run preparing one owns it.
 fn shown_worktree(ctx: &Ctx, item: &Item) -> Option<PathBuf> {
     assert!(item.start_sha.is_some(), "a worktree is diffed from the item's start commit");
     if let Some(path) = &item.worktree {

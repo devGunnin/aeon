@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS items (
   activity TEXT, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
+CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFERENCES items(id));
 CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL,
   superseded_by INTEGER);

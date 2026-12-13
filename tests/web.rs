@@ -162,10 +162,24 @@ async fn a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree() {
     })
     .await;
     assert!(refused.error.as_deref().unwrap().contains("fresh retry refused"), "{refused:?}");
-    assert!(refused.worktree.is_none(), "the fresh retry forgot the worktree it left in place");
+    assert_eq!(refused.worktree, failed.worktree, "a refused retry keeps its worktree");
     let after = item_diff(daemon.addr).await;
-    daemon.stop().await.unwrap();
     assert_eq!(after, before, "the changes to reconcile are still shown");
+
+    forget_worktree(&world, item.id);
+    let forgotten = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(forgotten, before, "the worktree is found where it was made");
+}
+
+/// Leaves the item as an older fresh `--onto` retry did: its worktree on disk, unrecorded.
+fn forget_worktree(world: &World, id: i64) {
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let changed = db.execute("UPDATE items SET worktree = NULL WHERE id = ?1", [id]).unwrap();
+    assert_eq!(changed, 1, "item #{id} is in the store");
+    let item = world.store().item(id).unwrap();
+    assert!(item.worktree.is_none() && item.start_sha.is_some(), "{item:?}");
 }
 
 #[tokio::test]
