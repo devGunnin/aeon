@@ -1,0 +1,644 @@
+//! Shipping, done by the harness and never by an agent: check who authored the commits,
+//! push, open the pull request. Merging happens only on the operator's word.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+
+use crate::items::clip;
+use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
+use crate::redact::redact;
+use crate::shell::Shell;
+use crate::store::Store;
+
+const PR_BODY_CHARS: usize = 6000;
+const MIN_QUOTE_CHARS: usize = 8;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Shipped {
+    /// `git rev-parse HEAD` of what was shipped; `None` when there was nothing to ship.
+    pub commit: Option<String>,
+    pub pr_url: Option<String>,
+    /// Changed or new files the worker left uncommitted beside its commits.
+    pub uncommitted: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedPullRequest {
+    url: String,
+    state: String,
+    base_ref_name: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestStatus {
+    state: String,
+    head_ref_oid: String,
+    base_ref_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectedPullRequest {
+    number: i64,
+    url: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+    #[serde(flatten)]
+    status: PullRequestStatus,
+}
+
+impl SelectedPullRequest {
+    fn check_repository(&self) -> Result<()> {
+        ensure!(
+            !self.is_cross_repository,
+            "pull request #{} is from a fork; --onto supports only same-repository pull requests",
+            self.number
+        );
+        Ok(())
+    }
+
+    fn check_target(&self, target: &PullRequestTarget, branch: &str) -> Result<()> {
+        self.check_repository()?;
+        ensure!(
+            self.number == target.number && self.url == target.url,
+            "expected pull request {}, found {}",
+            target.url,
+            self.url
+        );
+        ensure!(
+            self.head_ref_name == branch,
+            "pull request {} has head `{}`, expected `{branch}`",
+            target.url,
+            self.head_ref_name
+        );
+        ensure!(
+            self.status.base_ref_name == target.base,
+            "pull request {} targets `{}`, expected `{}`",
+            target.url,
+            self.status.base_ref_name,
+            target.base
+        );
+        Ok(())
+    }
+}
+
+pub(crate) async fn select_pull_request(
+    shell: &Shell,
+    dir: &Path,
+    number: i64,
+) -> Result<(String, PullRequestTarget)> {
+    let remote = shell.git(dir, &["remote", "get-url", "origin"]).await?;
+    let pr = open_pull_request_by_number(shell, dir, number, &remote).await?;
+    pr.check_repository()?;
+    ensure!(pr.number == number, "expected pull request #{number}, found #{}", pr.number);
+    ensure!(
+        pr.url.starts_with("https://") || pr.url.starts_with("http://"),
+        "gh returned an invalid pull request URL"
+    );
+    let target = PullRequestTarget { number, base: pr.status.base_ref_name, url: pr.url };
+    Ok((pr.head_ref_name, target))
+}
+
+async fn open_pull_request_by_number(
+    shell: &Shell,
+    dir: &Path,
+    number: i64,
+    remote: &str,
+) -> Result<SelectedPullRequest> {
+    let origin = gh_repository(shell, dir, remote).await?;
+    let pr = view_selected_pull_request(shell, dir, &number.to_string(), Some(&origin)).await?;
+    ensure!(pr.status.state == "OPEN", "pull request #{} is {}", pr.number, pr.status.state);
+    Ok(pr)
+}
+
+async fn view_selected_pull_request(
+    shell: &Shell,
+    dir: &Path,
+    reference: &str,
+    origin: Option<&str>,
+) -> Result<SelectedPullRequest> {
+    let fields = "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository";
+    let mut view = vec!["pr", "view", reference, "--json", fields];
+    if let Some(origin) = origin {
+        view.extend(["--repo", origin]);
+    }
+    let output = shell.run("gh", dir, &view).await?;
+    serde_json::from_str(&output).context("could not read selected pull request from gh")
+}
+
+/// Ships the item's worktree as its repo's delivery setting says.
+pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Result<Shipped> {
+    let dir = item.worktree.as_deref().context("the item has no worktree")?;
+    let dir = Path::new(dir);
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let start = item.start_sha.as_deref().context("the item has no start commit")?;
+    let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+    let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
+    let uncommitted = status.lines().count();
+    if head == start {
+        ensure!(
+            uncommitted == 0,
+            "the worker finished without committing ({uncommitted} changed files left)"
+        );
+        return Ok(Shipped::default());
+    }
+    let on_branch = shell.git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    ensure!(on_branch == branch, "the worktree is on `{on_branch}`, not on `{branch}`");
+    ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
+    let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
+    ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
+    if repo.delivery == Delivery::Local {
+        check_identity(shell, repo, dir, start, &head, None).await?;
+        return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
+    }
+    let remote = origin_push_url(shell, dir).await?;
+    let selected_url = if let Some(target) = &item.onto_pr {
+        Some(check_selected_pr_for_push(shell, dir, item, target, branch, &remote).await?)
+    } else {
+        None
+    };
+    check_identity(shell, repo, dir, start, &head, Some(&remote)).await?;
+    ensure!(
+        origin_push_url(shell, dir).await? == remote,
+        "identity refusal: origin's push URL changed before delivery"
+    );
+    // The commit that was checked, even if the branch moved on meanwhile.
+    shell
+        .git(dir, &["push", "--no-follow-tags", "origin", &format!("{head}:refs/heads/{branch}")])
+        .await?;
+    let pr_url = match (selected_url, repo.delivery) {
+        (None, Delivery::Pr) => {
+            Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?)
+        }
+        (url, _) => url,
+    };
+    Ok(Shipped { commit: Some(head), pr_url, uncommitted })
+}
+
+async fn check_selected_pr_for_push(
+    shell: &Shell,
+    dir: &Path,
+    item: &Item,
+    target: &PullRequestTarget,
+    branch: &str,
+    remote: &str,
+) -> Result<String> {
+    ensure!(
+        item.onto.as_deref() == Some(branch)
+            && item.base_ref.as_deref() == Some(target.base.as_str()),
+        "the worktree does not match selected pull request #{}",
+        target.number
+    );
+    let pr = open_pull_request_by_number(shell, dir, target.number, remote).await?;
+    pr.check_target(target, branch)?;
+    Ok(pr.url)
+}
+
+async fn origin_push_url(shell: &Shell, dir: &Path) -> Result<String> {
+    let remote = shell.git(dir, &["remote", "get-url", "--push", "--all", "origin"]).await?;
+    ensure!(remote.lines().count() == 1, "identity refusal: delivery requires one origin push URL");
+    Ok(remote)
+}
+
+async fn advertised_exclusions(
+    shell: &Shell,
+    dir: &Path,
+    remote: &str,
+    hash_len: usize,
+) -> Result<String> {
+    let read_url = shell.git(dir, &["ls-remote", "--get-url", "--", remote]).await?;
+    ensure!(read_url == remote, "identity refusal: the push URL resolves elsewhere for ls-remote");
+    let refs = shell
+        .git(dir, &["ls-remote", "--refs", "--", remote])
+        .await
+        .context("identity refusal: could not verify the origin push destination")?;
+    let mut tips = Vec::new();
+    for line in refs.lines() {
+        let (sha, name) = line.split_once('\t').context("invalid ref advertised by origin")?;
+        ensure!(
+            sha.len() == hash_len
+                && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && name.starts_with("refs/"),
+            "invalid ref advertised by origin"
+        );
+        tips.push(sha);
+    }
+    tips.sort_unstable();
+    tips.dedup();
+    fetch_missing_tips(shell, dir, remote, &tips).await?;
+
+    let mut exclusions = String::new();
+    for tip in tips {
+        writeln!(exclusions, "^{tip}^{{commit}}").expect("writing to a String cannot fail");
+    }
+    Ok(exclusions)
+}
+
+async fn fetch_missing_tips(shell: &Shell, dir: &Path, remote: &str, tips: &[&str]) -> Result<()> {
+    if tips.is_empty() {
+        return Ok(());
+    }
+    let revisions = format!("{}\n", tips.join("\n"));
+    let args = ["cat-file", "--batch-check=%(objectname)"];
+    let objects = shell.git_with_input(dir, &args, &revisions).await?;
+    let lines = objects.lines();
+    ensure!(lines.clone().count() == tips.len(), "Git did not report every advertised tip");
+    let mut missing = String::new();
+    for (tip, object) in tips.iter().zip(lines) {
+        if let Some(sha) = object.strip_suffix(" missing") {
+            ensure!(sha == *tip, "Git reported an unexpected missing tip");
+            writeln!(missing, "{sha}").expect("writing to a String cannot fail");
+        } else {
+            ensure!(object == *tip, "Git reported an unexpected advertised tip");
+        }
+    }
+    if !missing.is_empty() {
+        // Fetch these exact objects without updating any local or remote-tracking refs.
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            "--stdin",
+            "--",
+            remote,
+        ];
+        shell.git_with_input(dir, &args, &missing).await.context(
+            "identity refusal: could not fetch advertised tips from the origin push destination",
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuses unless every commit this ship would publish was authored and committed by
+/// the identity in the repository's own config: not a global one, not a worktree's.
+async fn check_identity(
+    shell: &Shell,
+    repo: &Repo,
+    dir: &Path,
+    start: &str,
+    head: &str,
+    remote: Option<&str>,
+) -> Result<()> {
+    let own = Path::new(&repo.path);
+    let name = shell.ask("git", own, &["config", "--local", "user.name"]).await?;
+    let email = shell.ask("git", own, &["config", "--local", "user.email"]).await?;
+    let (name, email) = (name.unwrap_or_default(), email.unwrap_or_default());
+    ensure!(
+        !name.is_empty() && !email.is_empty(),
+        "identity refusal: the repository has no user.name and user.email of its own (set \
+         them with `git config user.name ...` and `git config user.email ...` in {})",
+        repo.path
+    );
+    let format = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce";
+    let log = if let Some(remote) = remote {
+        let exclusions = advertised_exclusions(shell, dir, remote, head.len()).await?;
+        // Advertised refs may also point at non-commit objects, such as a tag on a blob.
+        shell
+            .git_with_input(dir, &["log", format, "--ignore-missing", head, "--stdin"], &exclusions)
+            .await?
+    } else {
+        let range = format!("{start}..{head}");
+        shell.git(dir, &["log", format, &range, "--not", "--remotes=origin"]).await?
+    };
+    for line in log.lines() {
+        let fields: Vec<&str> = line.split('\u{1f}').collect();
+        ensure!(fields.len() == 5, "unexpected git log line: {line}");
+        let (author, committer) = ((fields[1], fields[2]), (fields[3], fields[4]));
+        for (role, who) in [("authored", author), ("committed", committer)] {
+            if who != (name.as_str(), email.as_str()) {
+                bail!(
+                    "identity refusal: commit {} was {role} by {} <{}>, not by the \
+                     repository's identity {name} <{email}>; nothing was pushed",
+                    &fields[0][..12.min(fields[0].len())],
+                    who.0,
+                    who.1
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The URL of the branch's pull request: the open one if it has one, else a new one.
+async fn pull_request(
+    shell: &Shell,
+    dir: &Path,
+    repo: &Repo,
+    item: &Item,
+    branch: &str,
+    report: &str,
+    remote: &str,
+) -> Result<String> {
+    let base = item.base_ref.as_deref().unwrap_or(&repo.base);
+    let origin = gh_repository(shell, dir, remote).await?;
+    ensure!(!origin.is_empty(), "origin has no repository URL");
+    if let Some(url) = open_pull_request(shell, dir, &origin, base, branch).await? {
+        return Ok(url);
+    }
+    let body = if report.trim().is_empty() { item.title.clone() } else { redact(report) };
+    let body = clip(&body, PR_BODY_CHARS);
+    let args = [
+        "pr",
+        "create",
+        "--head",
+        branch,
+        "--base",
+        base,
+        "--title",
+        &item.title,
+        "--body",
+        &body,
+        "--repo",
+        &origin,
+    ];
+    let created = shell.run("gh", dir, &args).await?;
+    let url = created
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("https://") || line.starts_with("http://"));
+    Ok(url.with_context(|| format!("gh printed no pull request URL: {created}"))?.to_string())
+}
+
+async fn open_pull_request(
+    shell: &Shell,
+    dir: &Path,
+    origin: &str,
+    base: &str,
+    branch: &str,
+) -> Result<Option<String>> {
+    let list = [
+        "pr",
+        "list",
+        "--repo",
+        origin,
+        "--state",
+        "open",
+        "--base",
+        base,
+        "--head",
+        branch,
+        "--json",
+        "url,state,baseRefName,headRefName,isCrossRepository",
+    ];
+    let output = shell.run("gh", dir, &list).await?;
+    let existing: Vec<ListedPullRequest> =
+        serde_json::from_str(&output).context("could not read pull requests from gh")?;
+    let found = existing.into_iter().find(|pr| {
+        pr.state == "OPEN"
+            && pr.base_ref_name == base
+            && pr.head_ref_name == branch
+            && !pr.is_cross_repository
+    });
+    let Some(pr) = found else { return Ok(None) };
+    ensure!(
+        pr.url.starts_with("https://") || pr.url.starts_with("http://"),
+        "gh returned an invalid pull request URL"
+    );
+    Ok(Some(pr.url))
+}
+
+async fn gh_repository(shell: &Shell, dir: &Path, remote: &str) -> Result<String> {
+    let ssh = match remote.split_once("://") {
+        Some(("ssh" | "git+ssh" | "ssh+git", address)) => {
+            address.split_once('/').map(|(authority, path)| (format!("ssh://{authority}"), path))
+        }
+        None => remote
+            .split_once(':')
+            .filter(|(destination, _)| !destination.contains('/'))
+            .map(|(destination, path)| (destination.to_string(), path)),
+        _ => None,
+    };
+    let Some((destination, path)) = ssh else { return Ok(without_url_user_info(remote)) };
+    let path = path.trim_matches('/');
+    let repo = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = repo.split_once('/').context("origin has no owner and repository")?;
+    ensure!(
+        !owner.is_empty() && !name.is_empty() && !name.contains('/'),
+        "origin must name a GitHub repository as owner/repo"
+    );
+    let config = shell.run("ssh", dir, &["-G", "--", &destination]).await?;
+    let host = config
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))
+        .filter(|host| !host.is_empty())
+        .context("ssh did not report the origin's hostname")?;
+    let host = if host == "ssh.github.com" { "github.com" } else { host };
+    Ok(format!("{host}/{repo}"))
+}
+
+fn without_url_user_info(remote: &str) -> String {
+    if let Some((scheme, address)) = remote.split_once("://")
+        && let Some((authority, path)) = address.split_once('/')
+        && let Some((_, host)) = authority.rsplit_once('@')
+    {
+        return format!("{scheme}://{host}/{path}");
+    }
+    remote.to_string()
+}
+
+fn normalized(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The item numbers a message names, written `#4` or `item 4`.
+fn named_items(text: &str) -> Vec<i64> {
+    let number = |word: &str| -> Option<i64> {
+        let end = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
+        word[..end].parse().ok()
+    };
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let after_item =
+        |index: usize| index > 0 && matches!(words[index - 1].as_str(), "item" | "items");
+    let named = |(index, word): (usize, &String)| {
+        let word = word.trim_start_matches(|c: char| {
+            (c.is_ascii_punctuation() && !matches!(c, '#' | '/')) || matches!(c, '“' | '‘')
+        });
+        let digits = word.strip_prefix('#').or_else(|| after_item(index).then_some(word))?;
+        number(digits)
+    };
+    words.iter().enumerate().filter_map(named).collect()
+}
+
+/// True when `asked` quotes the operator about item `id`: one of their messages, or a few
+/// words out of one, that names no item or names this one.
+pub fn operator_said(asked: &str, id: i64, operator_texts: &[String]) -> bool {
+    let quote = normalized(asked);
+    if quote.is_empty() {
+        return false;
+    }
+    let long_enough = quote.chars().count() >= MIN_QUOTE_CHARS;
+    operator_texts.iter().any(|text| {
+        let said = normalized(text);
+        let named = named_items(text);
+        let quoted = said == quote || (long_enough && said.contains(&quote));
+        quoted && (named.is_empty() || named.contains(&id))
+    })
+}
+
+/// Merges a shipped item, only when `asked` is something the operator said.
+pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result<String> {
+    let item = store.item(id)?;
+    ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
+    ensure!(item.merged_at.is_none(), "item #{id} is already merged");
+    // Words older than the item's own request, or already answered by a merge before it
+    // existed, are not about this item. A directive counts only with words said in chat.
+    let recent = store.operator_words_about(id)?;
+    let standing: Vec<String> = store.directives()?.into_iter().map(|d| d.text).collect();
+    let standing_ok = || -> Result<bool> {
+        let ever = store.operator_words()?;
+        Ok(operator_said(asked, id, &standing) && operator_said(asked, id, &ever))
+    };
+    ensure!(
+        operator_said(asked, id, &recent) || standing_ok()?,
+        "merge refused: --asked must quote the operator asking for this merge, word for \
+         word, from a chat message no older than the request item #{id} came from, or from \
+         words of theirs that stand as a directive; words that name other items do not count"
+    );
+    let repo = store.repo(&item.repo)?;
+    let merged = match &item.pr_url {
+        Some(url) => merge_pr(store, shell, &repo, &item, url).await?,
+        None if item.onto_pr.is_some() => {
+            bail!("item #{id} did not ship to its selected pull request")
+        }
+        None => merge_local(shell, &repo, &item).await?,
+    };
+    store.set_merged(id, asked)?;
+    Ok(merged)
+}
+
+async fn merge_pr(
+    store: &Store,
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    url: &str,
+) -> Result<String> {
+    let dir = Path::new(&repo.path);
+    let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
+    let base = item.base_ref.as_deref().context("the item has no recorded pull request base")?;
+    let state = checked_pr_state(shell, dir, item, url, shipped, base).await?;
+    if state == "MERGED" {
+        return Ok(format!("merged {url}"));
+    }
+    ensure!(state == "OPEN", "merge refused: pull request {url} is {state}");
+    let method = format!("--{}", store.setting("merge_method")?);
+    let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
+    shell.run("gh", dir, &args).await?;
+    let state = checked_pr_state(shell, dir, item, url, shipped, base).await?;
+    ensure!(state == "MERGED", "pull request {url} is still {state} after gh merge");
+    Ok(format!("merged {url}"))
+}
+
+async fn checked_pr_state(
+    shell: &Shell,
+    dir: &Path,
+    item: &Item,
+    url: &str,
+    shipped: &str,
+    base: &str,
+) -> Result<String> {
+    let pr: PullRequestStatus = if let Some(target) = &item.onto_pr {
+        ensure!(url == target.url, "item #{} shipped to an unexpected pull request", item.id);
+        let branch = item.branch.as_deref().context("the item has no branch")?;
+        let pr = view_selected_pull_request(shell, dir, url, None).await?;
+        pr.check_target(target, branch)?;
+        pr.status
+    } else {
+        let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
+        let output = shell.run("gh", dir, &view).await?;
+        serde_json::from_str(&output).context("could not read pull request status from gh")?
+    };
+    ensure!(!pr.head_ref_oid.is_empty(), "pull request {url} has no reported head commit");
+    ensure!(pr.head_ref_oid == shipped, "pull request {url} moved since the item shipped");
+    ensure!(
+        pr.base_ref_name == base,
+        "merge refused: pull request {url} targets `{}`, expected `{base}`",
+        pr.base_ref_name
+    );
+    Ok(pr.state)
+}
+
+/// Fast-forwards the repo's base branch to the item's branch in the local repository.
+/// A stacked item brings its parent's commits along.
+async fn merge_local(shell: &Shell, repo: &Repo, item: &Item) -> Result<String> {
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
+    let base = repo.base.as_str();
+    let dir = Path::new(&repo.path);
+    let tip = shell.git(dir, &["rev-parse", branch]).await?;
+    ensure!(tip == shipped, "{branch} moved since item #{} shipped", item.id);
+    let base_ref = format!("refs/heads/{base}");
+    let head_args = ["symbolic-ref", "--short", "-q", "HEAD"];
+    let checked_out = shell.ask("git", dir, &head_args).await?;
+    if checked_out.as_deref() == Some(base) {
+        shell.git(dir, &["merge", "--ff-only", shipped]).await?;
+    } else if shell
+        .ask("git", dir, &["merge-base", "--is-ancestor", shipped, &base_ref])
+        .await?
+        .is_none()
+    {
+        // Without `+` the fetch refuses anything but a fast-forward.
+        shell.git(dir, &["fetch", ".", &format!("{shipped}:{base_ref}")]).await?;
+    }
+    if repo.delivery == Delivery::Push {
+        shell
+            .git(dir, &["push", "--no-follow-tags", "origin", &format!("{shipped}:{base_ref}")])
+            .await?;
+    }
+    Ok(format!("fast-forwarded {base} to {branch}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{named_items, operator_said, without_url_user_info};
+
+    #[test]
+    fn gh_receives_clone_urls_without_user_info() {
+        let url = "https://fixture-user:fixture-token@example.test/owner/repo.git";
+        assert_eq!(without_url_user_info(url), "https://example.test/owner/repo.git");
+        assert_eq!(without_url_user_info("https://example.test/r"), "https://example.test/r");
+    }
+
+    #[test]
+    fn a_merge_needs_the_operators_own_words() {
+        let said = vec!["Looks good.  Please MERGE item 4 now".to_string(), "ok".to_string()];
+        assert!(operator_said("please merge item 4", 4, &said));
+        assert!(operator_said("ok", 4, &said));
+        assert!(operator_said("Looks good. Please merge item 4 now", 4, &said));
+        assert!(!operator_said("merge", 4, &said), "too short to be a quote");
+        assert!(!operator_said("please merge item 5", 4, &said));
+        assert!(!operator_said("", 4, &said));
+        assert!(!operator_said("please merge item 4", 4, &[]));
+    }
+
+    #[test]
+    fn words_that_name_an_item_speak_for_that_item_only() {
+        let said = vec!["Please merge only item #1 (Documentation).".to_string()];
+        assert!(operator_said("Please merge only item #1", 1, &said));
+        assert!(!operator_said("Please merge only item #1", 2, &said));
+        assert!(!operator_said("Please merge", 2, &said), "a shorter quote changes nothing");
+        assert_eq!(named_items("merge #3, item 4 and Items 12."), [3, 4, 12]);
+        assert!(named_items("merge it, C# is fine, 2 of them").is_empty());
+    }
+
+    #[test]
+    fn a_url_fragment_does_not_name_a_merge_item() {
+        let message = "Please merge only item #1. Notes: https://example.test/v2#changes";
+        let said = [message.to_string()];
+        assert!(operator_said(message, 1, &said));
+        assert!(!operator_said(message, 2, &said), "the link must not authorize item #2");
+        assert_eq!(
+            named_items("merge (#1), with notes in v2#3 and item https://example.test/#4"),
+            [1]
+        );
+    }
+}

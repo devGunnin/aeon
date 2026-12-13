@@ -1,0 +1,78 @@
+#!/bin/sh
+# Fake Pneuma for Agora's tests: it speaks Pneuma's command line and JSON lines, and
+# instead of calling a model it obeys directive lines in the prompt:
+#   RUN: <command>     run it in the working directory (also after "[operator] ")
+#   SAY: <text>        the final text (default: done)
+#   SLEEP: <seconds>   keep running; SIGTERM or the time limit ends the run early
+#   FAIL: <message>    end as failed
+#   FAIL_RESUMED: <m>  end as failed, but only when the session is a resumed one
+#   COST: <usd>        report this cost
+#   FINAL_COST: <usd>  report this cost with the result only
+#   EXIT               die without a result
+# The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
+[ "$1" = run ] || { echo "usage: pneuma run ..." >&2; exit 2; }
+shift
+cwd=. resume= prompt= limit= system=no
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cwd) cwd=$2; shift 2 ;;
+    --engine|--model) shift 2 ;;
+    --resume=*) resume=${1#--resume=}; shift ;;
+    --time-limit=*) limit=${1#--time-limit=}; shift ;;
+    --extra-system=*) system=yes; shift ;;
+    --effort=*) shift ;;
+    -) prompt=$(cat); shift ;;
+    *) prompt=$1; shift ;;
+  esac
+done
+cd "$cwd" || exit 2
+session=${resume:-fake-$$}
+log=$PWD.prompts.log
+[ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
+printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"
+
+directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
+cost=$(directive COST | head -n 1)
+final_cost=$(directive FINAL_COST | head -n 1)
+finish() {
+  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"seconds":0.1,"session":"%s"%s}\n' \
+    "$1" "$2" "${final_cost:-${cost:-null}}" "$session" "${3:+,\"error\":\"$3\"}"
+}
+
+# Like the real Pneuma, a stop at any moment still ends with a result.
+napping=
+trap '[ -n "$napping" ] && kill "$napping"; finish cancelled stopped; exit 130' TERM INT
+printf '{"type":"session","id":"%s"}\n' "$session"
+printf '{"type":"usage","input":10,"output":20,"cache_read":30,"cache_write":40,"cost_usd":%s}\n' "${cost:-null}"
+printf '%s\n' "$prompt" | grep -q '^EXIT$' && exit 3
+
+directive RUN > "$log.$$.run"
+number=0
+while IFS= read -r run; do
+  number=$((number + 1))
+  printf '{"type":"tool","name":"Bash","summary":"command %s"}\n' "$number"
+  sh -c "$run" >> "$log" 2>&1 || echo "command $number failed" >> "$log"
+done < "$log.$$.run"
+rm -f "$log.$$.run"
+
+nap=$(directive SLEEP | head -n 1)
+if [ -n "$nap" ]; then
+  if [ -n "$limit" ] && [ "$limit" -lt "$nap" ]; then
+    sleep "$limit" & napping=$!
+    wait $napping
+    finish timed_out stopped
+    exit 124
+  fi
+  sleep "$nap" & napping=$!
+  wait $napping
+fi
+
+failure=$(directive FAIL | head -n 1 | tr -d '"\\')
+[ -n "$resume" ] && failure=${failure:-$(directive FAIL_RESUMED | head -n 1 | tr -d '"\\')}
+if [ -n "$failure" ]; then
+  finish failed "" "$failure"
+  exit 1
+fi
+said=$(directive SAY | head -n 1 | tr -d '"\\')
+printf '{"type":"text","text":"%s"}\n' "${said:-done}"
+finish ok "${said:-done}"

@@ -1,0 +1,212 @@
+//! The plain data Agora stores and serves.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    Queued,
+    Running,
+    Shipping,
+    Succeeded,
+    Failed,
+    Blocked,
+    Cancelled,
+}
+
+impl ItemState {
+    pub const ALL: [ItemState; 7] = [
+        ItemState::Queued,
+        ItemState::Running,
+        ItemState::Shipping,
+        ItemState::Succeeded,
+        ItemState::Failed,
+        ItemState::Blocked,
+        ItemState::Cancelled,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemState::Queued => "queued",
+            ItemState::Running => "running",
+            ItemState::Shipping => "shipping",
+            ItemState::Succeeded => "succeeded",
+            ItemState::Failed => "failed",
+            ItemState::Blocked => "blocked",
+            ItemState::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ItemState> {
+        ItemState::ALL.into_iter().find(|state| state.as_str() == text)
+    }
+
+    /// Open items still need the queue or a decision; the rest are settled.
+    pub fn is_open(self) -> bool {
+        !matches!(self, ItemState::Succeeded | ItemState::Failed | ItemState::Cancelled)
+    }
+
+    /// An agent or the shipper is at work on the item.
+    pub fn is_active(self) -> bool {
+        matches!(self, ItemState::Running | ItemState::Shipping)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Item {
+    pub id: i64,
+    pub key: Option<String>,
+    pub repo: String,
+    pub title: String,
+    pub brief: String,
+    pub priority: i64,
+    pub state: ItemState,
+    /// Why a queued or blocked item is not running.
+    pub waiting: Option<String>,
+    pub depends_on: Vec<i64>,
+    pub stack_on: Option<i64>,
+    pub onto: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub onto_pr: Option<PullRequestTarget>,
+    pub engine: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub heavy: bool,
+    pub time_limit_secs: Option<i64>,
+    pub spend_limit_usd: Option<f64>,
+    pub branch: Option<String>,
+    pub base_ref: Option<String>,
+    pub start_sha: Option<String>,
+    pub worktree: Option<String>,
+    pub session: Option<String>,
+    pub pid: Option<i64>,
+    pub attempt: i64,
+    pub commit_sha: Option<String>,
+    pub pr_url: Option<String>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub activity: Option<String>,
+    pub tokens: i64,
+    pub cost_usd: Option<f64>,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub cancel_requested: bool,
+    pub merged_at: Option<i64>,
+}
+
+/// What the orchestrator gives to queue an item.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NewItem {
+    pub key: Option<String>,
+    pub repo: String,
+    pub title: String,
+    pub brief: String,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default)]
+    pub depends_on: Vec<i64>,
+    pub stack_on: Option<i64>,
+    pub onto: Option<String>,
+    #[serde(skip)]
+    pub onto_pr: Option<PullRequestTarget>,
+    pub engine: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub heavy: bool,
+    pub time_limit_secs: Option<i64>,
+    pub spend_limit_usd: Option<f64>,
+}
+
+/// The selected pull request, with its head branch in `onto`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PullRequestTarget {
+    pub number: i64,
+    pub base: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    /// Push the branch and open a pull request with `gh`.
+    Pr,
+    /// Push the branch only.
+    Push,
+    /// Leave the branch in the local repository.
+    Local,
+}
+
+impl Delivery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Delivery::Pr => "pr",
+            Delivery::Push => "push",
+            Delivery::Local => "local",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Delivery> {
+        [Delivery::Pr, Delivery::Push, Delivery::Local].into_iter().find(|d| d.as_str() == text)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Repo {
+    pub name: String,
+    pub path: String,
+    pub base: String,
+    pub delivery: Delivery,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Memory {
+    pub id: i64,
+    pub text: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Directive {
+    pub id: i64,
+    pub text: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatMessage {
+    pub id: i64,
+    /// `operator`, `orchestrator`, `event` (queue news for the orchestrator) or `system`.
+    pub role: String,
+    pub text: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Event {
+    pub id: i64,
+    pub at: i64,
+    pub kind: String,
+    pub item_id: Option<i64>,
+    pub data: serde_json::Value,
+}
+
+/// One agent as the live overview shows it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AgentView {
+    /// `orchestrator` or `item-<id>`.
+    pub id: String,
+    pub kind: String,
+    pub item_id: Option<i64>,
+    pub title: String,
+    pub engine: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub state: String,
+    pub started_at: Option<i64>,
+    pub elapsed_secs: i64,
+    pub tokens: i64,
+    pub cost_usd: Option<f64>,
+    pub activity: Option<String>,
+}

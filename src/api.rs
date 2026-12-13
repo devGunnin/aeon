@@ -1,0 +1,327 @@
+//! The HTTP and WebSocket API on 127.0.0.1; `docs/api.md` is its reference. The web app
+//! uses nothing else.
+
+use std::sync::Arc;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
+
+use crate::chat;
+use crate::daemon::Ctx;
+use crate::model::ItemState;
+
+const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Agora</title>\
+<h1>Agora</h1><p>The daemon is running. The web app is not installed yet; the API is \
+under <code>/api</code> (see <code>docs/api.md</code>).</p>";
+
+const ERROR_BYTES: usize = 4096;
+const REPLAY_PAGE: i64 = 1000;
+
+type Shared = State<Arc<Ctx>>;
+
+/// A request that could not be served: 404 for an unknown thing, else 400.
+struct ApiError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(err: E) -> Self {
+        ApiError(err.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let message = format!("{:#}", self.0);
+        let missing = message.starts_with("no item #")
+            || message.starts_with("no memory")
+            || message.starts_with("no directive");
+        let status = if missing { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+type Reply = Result<Json<Value>, ApiError>;
+
+pub async fn serve(listener: TcpListener, ctx: Arc<Ctx>, mut stopped: watch::Receiver<bool>) {
+    let app = router(ctx);
+    let shutdown = async move {
+        // An error means the daemon handle is gone, which also ends the server.
+        let _ = stopped.wait_for(|stop| *stop).await;
+    };
+    if let Err(err) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
+        eprintln!("agora: the API server stopped: {err}");
+    }
+}
+
+pub fn router(ctx: Arc<Ctx>) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(PLACEHOLDER) }))
+        .route("/api/status", get(status))
+        .route("/api/chat", get(chat_list).post(chat_post))
+        .route("/api/items", get(items))
+        .route("/api/items/{id}", get(item))
+        .route("/api/items/{id}/cancel", post(item_cancel))
+        .route("/api/items/{id}/retry", post(item_retry))
+        .route("/api/agents", get(agents))
+        .route("/api/memory", get(memory))
+        .route("/api/memory/{id}", delete(memory_forget))
+        .route("/api/directives", get(directives).post(directive_set))
+        .route("/api/directives/{id}", delete(directive_clear))
+        .route("/api/events", get(events))
+        .route("/api/repos", get(repos))
+        .route("/api/ws", get(ws))
+        .layer(middleware::from_fn(json_errors))
+        .layer(middleware::from_fn(local_only))
+        .with_state(ctx)
+}
+
+fn is_loopback_host(authority: &str) -> bool {
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// Refuses requests a web page on another site could make a browser send: the `Host`
+/// must be this machine (DNS rebinding) and so must the `Origin`, when there is one.
+async fn local_only(headers: HeaderMap, request: Request, next: Next) -> Response {
+    let text = |name| headers.get(name).and_then(|value: &header::HeaderValue| value.to_str().ok());
+    let host_ok = text(header::HOST).is_some_and(is_loopback_host);
+    let origin_ok = match text(header::ORIGIN) {
+        None => true,
+        Some(origin) => origin.split("://").nth(1).is_some_and(is_loopback_host),
+    };
+    if !(host_ok && origin_ok) {
+        let body = Json(json!({ "error": "only requests from this machine are served" }));
+        return (StatusCode::FORBIDDEN, body).into_response();
+    }
+    next.run(request).await
+}
+
+/// Gives every refusal the documented shape: a body or query the server could not read
+/// becomes `400 {"error": ...}` like any other bad request.
+async fn json_errors(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    let is_json =
+        response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/json");
+    if !response.status().is_client_error() || is_json {
+        return response;
+    }
+    let unreadable = [StatusCode::UNPROCESSABLE_ENTITY, StatusCode::UNSUPPORTED_MEDIA_TYPE];
+    let status = if unreadable.contains(&response.status()) {
+        StatusCode::BAD_REQUEST
+    } else {
+        response.status()
+    };
+    let fallback = status.canonical_reason().unwrap_or("bad request").to_string();
+    let text = match axum::body::to_bytes(response.into_body(), ERROR_BYTES).await {
+        Ok(bytes) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => fallback,
+    };
+    (status, Json(json!({ "error": text }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct Page {
+    after: Option<i64>,
+    limit: Option<i64>,
+}
+
+impl Page {
+    fn limit(&self) -> i64 {
+        self.limit.unwrap_or(200).clamp(1, 1000)
+    }
+}
+
+async fn status(State(ctx): Shared) -> Reply {
+    let items = ctx.store.items(true)?;
+    let mut counts = serde_json::Map::new();
+    for state in ItemState::ALL {
+        let count = items.iter().filter(|item| item.state == state).count();
+        counts.insert(state.as_str().into(), json!(count));
+    }
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "calm": ctx.store.calm()?,
+        "items": counts,
+        "max_agents": ctx.store.setting_number("max_agents")? as u64,
+        "last_event_id": ctx.store.last_event_id()?,
+        "text": chat::status_text(&ctx.store)?,
+    })))
+}
+
+async fn chat_list(State(ctx): Shared, Query(page): Query<Page>) -> Reply {
+    Ok(Json(json!({ "messages": ctx.store.chat(page.after, page.limit())? })))
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+async fn chat_post(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
+    Ok(Json(json!({ "messages": chat::operator_says(&ctx.store, &body.text)? })))
+}
+
+#[derive(Deserialize)]
+struct ItemsQuery {
+    #[serde(default)]
+    all: bool,
+}
+
+async fn items(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
+    Ok(Json(json!({ "items": ctx.store.items(query.all)? })))
+}
+
+async fn item(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!({ "item": ctx.store.item(id)? })))
+}
+
+async fn item_cancel(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!({ "item": ctx.store.cancel_item(id)? })))
+}
+
+async fn item_retry(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!({ "item": ctx.store.retry_item(id, false)? })))
+}
+
+async fn agents(State(ctx): Shared) -> Reply {
+    Ok(Json(json!({ "agents": ctx.agents()? })))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    #[serde(default)]
+    q: String,
+}
+
+async fn memory(State(ctx): Shared, Query(search): Query<Search>) -> Reply {
+    Ok(Json(json!({ "memories": ctx.store.recall(&search.q)? })))
+}
+
+async fn memory_forget(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    ctx.store.forget(id)?;
+    Ok(Json(json!({ "forgotten": id })))
+}
+
+async fn directives(State(ctx): Shared) -> Reply {
+    Ok(Json(json!({ "directives": ctx.store.directives()? })))
+}
+
+async fn directive_set(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
+    Ok(Json(json!({ "directive": ctx.store.set_directive(&body.text, None)? })))
+}
+
+async fn directive_clear(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    ctx.store.clear_directive(id)?;
+    Ok(Json(json!({ "cleared": id })))
+}
+
+async fn events(State(ctx): Shared, Query(page): Query<Page>) -> Reply {
+    Ok(Json(json!({ "events": ctx.store.events(page.after.unwrap_or(0), page.limit())? })))
+}
+
+async fn repos(State(ctx): Shared) -> Reply {
+    Ok(Json(json!({ "repos": ctx.store.repos()? })))
+}
+
+#[derive(Deserialize)]
+struct Since {
+    after: Option<i64>,
+}
+
+async fn ws(State(ctx): Shared, Query(since): Query<Since>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| async move {
+        if let Err(err) = stream(socket, ctx, since.after).await {
+            eprintln!("agora: a WebSocket client was dropped: {err:#}");
+        }
+    })
+}
+
+/// Sends every stored event after `after`, page by page; returns the last id sent.
+async fn replay(socket: &mut WebSocket, ctx: &Ctx, after: i64) -> anyhow::Result<i64> {
+    assert!(after >= 0, "event ids start at 1");
+    let mut sent = after;
+    loop {
+        let page = ctx.store.events(sent, REPLAY_PAGE)?;
+        let Some(last) = page.last().map(|event| event.id) else { return Ok(sent) };
+        assert!(last > sent, "events come back in id order");
+        for event in page {
+            let message = json!({ "type": "event", "event": event });
+            socket.send(Message::Text(message.to_string().into())).await?;
+        }
+        sent = last;
+    }
+}
+
+/// One client: a hello, the agents, the stored events after `after` when it is given
+/// (0 = all), then every event as it happens. The client may send a `chat` message.
+async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
+    let mut live = ctx.live.subscribe();
+    let last_event_id = ctx.store.last_event_id()?;
+    let hello = json!({ "type": "hello", "last_event_id": last_event_id });
+    socket.send(Message::Text(hello.to_string().into())).await?;
+    let agents = json!({ "type": "agents", "agents": ctx.agents()? });
+    socket.send(Message::Text(agents.to_string().into())).await?;
+    let mut sent = match after {
+        Some(after) => replay(&mut socket, &ctx, after.max(0)).await?,
+        None => last_event_id,
+    };
+    loop {
+        tokio::select! {
+            message = live.recv() => match message {
+                Ok(text) => {
+                    let id = event_id(&text);
+                    // An event the replay above already sent arrives once more here.
+                    if id.is_none_or(|id| id > sent) {
+                        sent = id.unwrap_or(sent);
+                        socket.send(Message::Text(text.into())).await?;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let notice = json!({ "type": "resync", "after": sent });
+                    socket.send(Message::Text(notice.to_string().into())).await?;
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => receive(&mut socket, &ctx, &text).await?,
+                Some(Ok(Message::Close(_))) | None => return Ok(()),
+                Some(Ok(_)) => {}
+                Some(Err(_)) => return Ok(()),
+            },
+        }
+    }
+}
+
+fn event_id(message: &str) -> Option<i64> {
+    let value: Value = serde_json::from_str(message).ok()?;
+    value["event"]["id"].as_i64()
+}
+
+async fn receive(socket: &mut WebSocket, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+    let parsed: Result<Value, _> = serde_json::from_str(text);
+    let said = match &parsed {
+        Ok(value) if value["type"] == "chat" => value["text"].as_str(),
+        _ => None,
+    };
+    let outcome = match said {
+        Some(said) => chat::operator_says(&ctx.store, said).map(|_| ()),
+        None => Err(anyhow::anyhow!("expected {{\"type\":\"chat\",\"text\":...}}")),
+    };
+    if let Err(err) = outcome {
+        let error = json!({ "type": "error", "error": format!("{err:#}") });
+        socket.send(Message::Text(error.to_string().into())).await?;
+    }
+    Ok(())
+}

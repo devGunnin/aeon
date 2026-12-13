@@ -1,0 +1,189 @@
+//! The orchestrator: one agent in one conversation with the operator. The harness owns
+//! its sessions, and starts each from saved state so nothing depends on its context.
+
+use std::ffi::OsString;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+
+use crate::context::{ContextParts, ORCHESTRATOR_PROMPT, session_start, turn_prompt, turn_start};
+use crate::daemon::Ctx;
+use crate::items::clip;
+use crate::model::{AgentView, ChatMessage};
+use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
+use crate::redact::redact;
+use crate::store::now;
+use crate::worker::Stop;
+
+const ACTIVITY_CHARS: usize = 200;
+/// Set for every agent Agora starts: the `agora` command reads it to know who calls.
+pub const AGENT_ENV: &str = "AGORA_AGENT";
+/// Holds the pid of the orchestrator's run, so a restarted daemon can stop a stale one.
+pub const PID_FILE: &str = "orchestrator.pid";
+
+/// The conversation as the harness tracks it. It lives in memory only: after a restart
+/// the next turn starts a new session from saved state.
+#[derive(Debug, Default)]
+pub struct Session {
+    pub id: Option<String>,
+    pub turns: u32,
+    pub tokens: i64,
+    pub cost_usd: Option<f64>,
+    pub turn_started_at: Option<i64>,
+    pub activity: Option<String>,
+}
+
+impl Session {
+    pub fn view(&self, engine: String, model: String, effort: Option<String>) -> AgentView {
+        let busy = self.turn_started_at.is_some();
+        AgentView {
+            id: "orchestrator".into(),
+            kind: "orchestrator".into(),
+            title: "Orchestrator".into(),
+            engine,
+            model,
+            effort,
+            state: if busy { "working" } else { "idle" }.into(),
+            started_at: self.turn_started_at,
+            elapsed_secs: self.turn_started_at.map_or(0, |at| now() - at),
+            tokens: self.tokens,
+            cost_usd: self.cost_usd,
+            activity: self.activity.clone(),
+            item_id: None,
+        }
+    }
+}
+
+/// Answers everything waiting in the orchestrator's inbox with one turn.
+pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
+    let result = answer_inbox(&ctx, &cancel).await;
+    {
+        let mut session = ctx.session.lock().expect("session lock");
+        session.turn_started_at = None;
+        session.activity = None;
+    }
+    if let Err(err) = result {
+        eprintln!("agora: orchestrator turn failed: {err:#}");
+    }
+}
+
+async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    let inbox = ctx.store.undelivered_chat()?;
+    let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
+    ctx.session.lock().expect("session lock").turn_started_at = Some(now());
+    let mut turn = run_turn(ctx, &inbox, cancel).await?;
+    if turn.done.status == "failed" && turn.resumed && !turn.acted {
+        // The session may be gone on the engine's side: start a new one from saved state.
+        // Not after a tool call: a second run would do the same thing twice.
+        ctx.session.lock().expect("session lock").id = None;
+        turn = run_turn(ctx, &inbox, cancel).await?;
+    }
+    let done = turn.done;
+    if done.status == "cancelled" && cancel.reason() == Some(Stop::Shutdown) {
+        return Ok(());
+    }
+    if done.status != "ok" {
+        let why = done.error.unwrap_or_else(|| done.status.clone());
+        ctx.session.lock().expect("session lock").id = None;
+        let text = format!(
+            "The orchestrator could not answer ({}). Your last message was not handled: \
+             send it again once this is fixed.",
+            clip(&why, 400)
+        );
+        return ctx.store.answer_chat(last, "system", Some(&text));
+    }
+    {
+        let mut session = ctx.session.lock().expect("session lock");
+        session.id = done.session.clone();
+        session.turns += 1;
+    }
+    ctx.store.answer_chat(last, "orchestrator", Some(&done.final_text))
+}
+
+/// One turn's outcome: whether it resumed an earlier session and whether it used a tool.
+struct Turn {
+    done: Done,
+    resumed: bool,
+    acted: bool,
+}
+
+async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Result<Turn> {
+    let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
+    let (resume, tokens_before, cost_before) = {
+        let mut session = ctx.session.lock().expect("session lock");
+        if session.turns >= max_turns.max(1) {
+            session.id = None;
+            session.turns = 0;
+        }
+        (session.id.clone(), session.tokens, session.cost_usd)
+    };
+    let resumed = resume.is_some();
+    let spec = turn_spec(ctx, inbox, resume)?;
+    let total_cost = |run: Option<f64>| match (cost_before, run) {
+        (Some(before), Some(run)) => Some(before + run),
+        (before, run) => run.or(before),
+    };
+    let mut acted = false;
+    let done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
+        acted |= matches!(event, Event::Tool { .. });
+        let mut session = ctx.session.lock().expect("session lock");
+        match event {
+            Event::Spawned { pid } => {
+                if let Err(err) = std::fs::write(ctx.home.join(PID_FILE), pid.to_string()) {
+                    eprintln!("agora: could not record the orchestrator's pid: {err}");
+                }
+            }
+            Event::Text { text } => {
+                session.activity = Some(clip(&redact(text.trim()), ACTIVITY_CHARS))
+            }
+            Event::Tool { name, summary } => {
+                session.activity =
+                    Some(clip(&redact(&format!("{name}: {summary}")), ACTIVITY_CHARS))
+            }
+            Event::Usage { tokens, cost_usd } => {
+                session.tokens = tokens_before + tokens.total();
+                session.cost_usd = total_cost(*cost_usd);
+            }
+            _ => {}
+        }
+    })
+    .await;
+    let mut session = ctx.session.lock().expect("session lock");
+    session.tokens = tokens_before + done.tokens.total();
+    session.cost_usd = total_cost(done.cost_usd);
+    Ok(Turn { done, resumed, acted })
+}
+
+/// What Pneuma is asked to run for this turn; every turn starts from the saved state.
+fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result<RunSpec> {
+    let parts = ContextParts::load(&ctx.store)?;
+    let saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
+    let engine = ctx.store.setting("orchestrator_engine")?;
+    let cwd = ctx.home.join("orchestrator");
+    std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
+    // Codex has no system prompt: Pneuma puts this text in front of a session's first prompt.
+    let needs_system = resume.is_none() || engine == "claude-code";
+    Ok(RunSpec {
+        engine,
+        model: ctx.store.setting("orchestrator_model")?,
+        effort: Some(ctx.store.setting("orchestrator_effort")?).filter(|effort| !effort.is_empty()),
+        cwd,
+        resume,
+        extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),
+        prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
+        env: vec![
+            ("AGORA_HOME".into(), ctx.home.clone().into_os_string()),
+            (AGENT_ENV.into(), "orchestrator".into()),
+            ("PATH".into(), orchestrator_path(ctx)?),
+        ],
+        ..RunSpec::default()
+    })
+}
+
+/// The orchestrator's `PATH`: this very `agora` first, so its tool is always found.
+fn orchestrator_path(ctx: &Ctx) -> Result<OsString> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let base = ctx.shell.path.clone().unwrap_or(inherited);
+    let dirs = std::iter::once(ctx.agora_dir.clone()).chain(std::env::split_paths(&base));
+    std::env::join_paths(dirs).context("a PATH entry contains a separator")
+}

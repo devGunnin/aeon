@@ -1,2 +1,161 @@
 # agora
-Lean agent orchestrator: one orchestrator, a work queue, long-term memory, web app
+
+One orchestrator you talk to, a work queue, and a memory that outlives every session.
+
+You chat with a single orchestrator agent. It turns what you ask into work items; each
+item gets one worker agent in its own git worktree; the daemon ships what the worker
+committed as a pull request. Agents run through [Pneuma](https://github.com/devGunnin/pneuma)
+(Claude Code or Codex, on their subscription logins) and are left to work as they see fit:
+Agora gives them a brief, not a process.
+
+```
+you ── chat ──▶ orchestrator ── agora queue ──▶ queue ──▶ worker (own worktree) ──▶ commit
+                     ▲                            │                                   │
+                     └──── outcome, one line ─────┴──── daemon: identity check, push, PR
+```
+
+## Start
+
+Needs Linux, Rust 1.89+, `git`, `gh` (for pull requests) and `pneuma` on `PATH`.
+
+```sh
+cargo install --path .
+agora repo add web ~/code/web --base main --delivery pr   # pr | push | local
+agora serve                                                # http://127.0.0.1:7420
+agora chat "Add a dark mode toggle to web"                 # or POST /api/chat, or the web app
+```
+
+State lives in one directory, `$AGORA_HOME` (default `~/.local/share/agora`): the SQLite
+file `agora.db`, the items' worktrees, and the orchestrator's working directory.
+`agora serve --pneuma PATH` or `$AGORA_PNEUMA` names a Pneuma that is not on `PATH`.
+
+## The orchestrator and its tools
+
+The orchestrator is one agent in one conversation. Its whole prompt is about 410 tokens
+(`ORCHESTRATOR_PROMPT` in `src/context.rs`); its tools are the `agora` command in its own
+shell:
+
+| Command | What it does |
+| --- | --- |
+| `agora queue --repo R --title T --brief TEXT` | Queue an item. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--engine`, `--model`, `--effort`, `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
+| `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
+| `agora notify TEXT` | Message the operator now. |
+| `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
+| `agora remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
+| `agora directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
+| `agora context` | Print the session start again. |
+
+The operator has the same command, plus `agora chat TEXT`, `agora repo add|remove` and
+`agora config [KEY [VALUE]]` (agent cap, load limit, models, default time limit, ...).
+
+## Memory: why it never forgets
+
+The harness, not the model's context, owns what must last. Every orchestrator turn
+starts with a block built from the database as it is now:
+
+- all standing directives, word for word;
+- one line per memory, newest first (`agora recall` gives the full text);
+- the open items with their state and waiting reason;
+- at the start of a session, the last few chat lines.
+
+The block is bounded to 1500 tokens (estimated at four characters a token). Directives
+together may take 700 and are refused beyond that; memories and items that do not fit are
+counted (`+212 more: agora recall`). A new session starts after a daemon restart, after
+`max_session_turns` turns (default 40, the harness's own compaction) and when the engine
+lost the session (unless the lost turn had already used a tool: then the failure is
+reported instead of doing things twice). Because the block is in front of every turn, an
+engine that compacts a long session by itself takes nothing away.
+
+## The queue
+
+`src/planner.rs` is a pure function: the queue's state in, decisions out. Every tick it
+decides for each waiting item whether it starts, and otherwise records why not:
+
+- highest priority first, then oldest; an item that must wait holds nobody back;
+- `--after` and `--stack` items wait for their dependencies, and are `blocked` when one
+  failed or was cancelled (retrying the dependency unblocks them);
+- at most `max_agents` workers (default 2), one `--heavy` item at a time, one item per
+  `--onto` branch, and no further start while the 1-minute load is above `max_load`
+  (default: the CPU count) and an agent is already running.
+
+A worker's prompt is the brief plus about 130 tokens: where it is, that it may use any
+tool and start helper agents (a reviewer too, if it judges that useful), and that it
+finishes by committing. There is no review contract and no parsing of what it says.
+
+When the worker is done the daemon ships: it refuses when any commit the push would
+publish (all that `origin` lacks, also ones from before the run) has an author or
+committer other than the identity in the repository's own config (`git config --local`;
+a global identity does not count), pushes the commit it checked, and opens the pull request with
+`gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
+commit it records is `git rev-parse HEAD` of what it shipped. A worker that changed
+nothing succeeds with its report; one that committed nothing but left changes fails; files
+left beside a commit stay in the kept worktree, and the result says so.
+
+An `--onto` item starts from the branch as you and `origin` have it; when the two have
+diverged it fails instead of dropping either side, and it also fails when the branch is
+checked out in another worktree (git's own rule). With `--onto #N`, Agora selects an
+open, same-repository pull request on `origin` and records its base. A push updates that
+pull request, which is also the target of any later `agora merge`.
+
+Limits per run: `--time-limit` (default 4 h, a runaway guard; 0 for none) covers the
+agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
+against the cost the engine reports, during the run and at its end. A trip fails the item
+and is recorded as a `limit` event, as is a spend limit the engine gave no cost for.
+
+Stopping the daemon stops its agents and puts their items back in the queue; the next
+start resumes them in the same worktree and session. After a crash the next daemon first
+stops the agents the dead one left behind.
+
+## Safety
+
+Only these, and nothing else is policed:
+
+- **No credentials.** Agora never reads, stores or passes one: `git`, `gh` and the CLIs
+  use their own logins. Text from agents and commands is stripped of anything shaped like
+  an access token before it is stored.
+- **Identity.** Nothing is pushed unless every new commit is by the repository's own git
+  identity.
+- **Merge only on the operator's word.** `agora merge` needs their quoted words from the
+  chat, recent enough to be about that item; the API has no merge.
+- **Isolation.** Each item works in its own worktree and branch; your checkout is only
+  fetched into.
+- **Limits.** The agent cap, the load guard, and per-item time and spend limits.
+- **Local only.** The API listens on 127.0.0.1 and refuses requests from other sites.
+
+Agents run as your user with their permission prompts off (that is how Pneuma runs the
+CLIs), so these rules guard against mistakes, not against an agent set on breaking them.
+
+## API
+
+HTTP and WebSocket on 127.0.0.1: chat, items, live agents, memory, directives, events.
+See [docs/api.md](docs/api.md). `/calm` and `/status` are chat commands the harness
+answers itself.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The tests call no model. `tests/fake/pneuma` stands in for Pneuma and obeys directive
+lines in the prompt, so an end-to-end test is: the operator's chat message makes the
+orchestrator run `agora queue`, the worker commits, the daemon pushes to a local bare
+remote and opens the pull request with a fake `gh`. One ignored test runs the same flow
+through the real Pneuma with a fake `claude`:
+
+```sh
+AGORA_TEST_PNEUMA=/path/to/pneuma cargo test --test e2e -- --ignored
+```
+
+| File | Holds |
+| --- | --- |
+| `src/planner.rs` | The queue's rules. |
+| `src/daemon.rs` | The loop: recover, plan, start agents, feed the live stream. |
+| `src/worker.rs`, `src/ship.rs` | An item's run; identity check, push, pull request, merge. |
+| `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Agora writes. |
+| `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
+| `src/pneuma.rs` | Running an agent through the `pneuma` CLI. |
+| `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `agora` command. |

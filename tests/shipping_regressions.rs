@@ -1,0 +1,407 @@
+mod common;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use agora::items::Outcome;
+use agora::model::{Delivery, Item, ItemState};
+use agora::shell::Shell;
+use agora::ship;
+use serde_json::{Value, json};
+
+use common::{PR_URL, World, git};
+
+const BRANCH: &str = "delivery/feature";
+const BASE: &str = "release";
+const SAME_REPO_URL: &str = "https://example.test/owner/demo/pull/8";
+const FOREIGN_PR_URL: &str = "https://example.test/owner/demo/pull/9";
+const ASKED: &str = "Please merge item #1";
+
+fn work(world: &World, base: &str) -> Item {
+    let start = git(&world.repo, &["rev-parse", "HEAD"]);
+    git(&world.repo, &["checkout", "-q", "-b", BRANCH]);
+    let item = world.queue("Deliver a change", "Make a change and ship it", |_| {});
+    let store = world.store();
+    store.set_workspace(item.id, BRANCH, base, &start, world.repo.to_str().unwrap()).unwrap();
+    let item = store.item(item.id).unwrap();
+    assert_eq!(item.start_sha.as_deref(), Some(start.as_str()));
+    assert_eq!(item.branch.as_deref(), Some(BRANCH));
+    item
+}
+
+fn commit(world: &World) -> String {
+    git(&world.repo, &["commit", "--allow-empty", "-q", "-m", "make a change"]);
+    git(&world.repo, &["rev-parse", "HEAD"])
+}
+
+async fn deliver(world: &World, item: &Item) -> anyhow::Result<ship::Shipped> {
+    let repo = world.store().repo("demo").unwrap();
+    let shell = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
+    ship::ship(&shell, &repo, item, "").await
+}
+
+#[tokio::test]
+async fn push_merge_leaves_ahead_local_base_commits_unpublished() {
+    let world = World::new("push-merge-ahead", Delivery::Push);
+    let item = work(&world, "main");
+    let shipped = commit(&world);
+    git(&world.repo, &["push", "origin", BRANCH]);
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let outcome = Outcome { commit_sha: Some(shipped.clone()), ..Outcome::default() };
+    let item = store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
+
+    git(&world.repo, &["checkout", "main"]);
+    git(&world.repo, &["merge", "--ff-only", &shipped]);
+    let extra = commit(&world);
+    assert_ne!(extra, shipped);
+    store.post_chat("operator", ASKED, true).unwrap();
+
+    merge(&world, &item).await.unwrap();
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/heads/main"]), extra);
+    assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/main"]), shipped);
+    assert!(store.item(item.id).unwrap().merged_at.is_some());
+}
+
+#[tokio::test]
+async fn identity_walk_uses_push_destination_and_fresh_refs() {
+    let world = World::new("identity-push-url", Delivery::Push);
+    let push_repo = world.root.join("push.git");
+    let push_url = push_repo.to_str().unwrap();
+    git(&world.root, &["clone", "-q", "--bare", "remote.git", push_url]);
+    let item = work(&world, "main");
+    git(
+        &world.repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "foreign work",
+            "--author=Foreign <foreign@example.test>",
+        ],
+    );
+    let foreign = git(&world.repo, &["rev-parse", "HEAD"]);
+    git(&world.repo, &["push", "origin", "HEAD:refs/heads/upstream-work"]);
+    assert_eq!(git(&world.repo, &["rev-parse", "origin/upstream-work"]), foreign);
+    let head = commit(&world);
+    git(&world.repo, &["remote", "set-url", "--push", "origin", push_url]);
+
+    let error = deliver(&world, &item).await.expect_err("only the fetch remote has foreign work");
+    assert!(error.to_string().contains("identity refusal"), "{error:#}");
+    assert!(git(&push_repo, &["branch", "--list", BRANCH]).is_empty());
+
+    git(&world.repo, &["push", push_url, &format!("{foreign}:refs/heads/shared")]);
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(git(&push_repo, &["rev-parse", BRANCH]), head);
+
+    git(&push_repo, &["branch", "-D", BRANCH, "shared"]);
+    let error = deliver(&world, &item).await.expect_err("the push remote no longer has it");
+    assert!(error.to_string().contains("identity refusal"), "{error:#}");
+
+    let missing_repo = world.root.join("missing.git");
+    git(&world.repo, &["remote", "set-url", "--push", "origin", missing_repo.to_str().unwrap()]);
+    let error = deliver(&world, &item).await.expect_err("the push destination cannot be verified");
+    assert!(
+        error.to_string().contains("could not verify the origin push destination"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn identity_walk_accepts_published_history_when_the_remote_tip_advances() {
+    let world = World::new("identity-advanced-remote", Delivery::Push);
+    let upstream = world.root.join("upstream");
+    git(&world.root, &["clone", "-q", "remote.git", "upstream"]);
+    git(&upstream, &["config", "user.name", "Upstream Contributor"]);
+    git(&upstream, &["config", "user.email", "upstream@example.test"]);
+    git(&upstream, &["commit", "--allow-empty", "-qm", "published upstream history"]);
+    let start = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["push", "origin", "main"]);
+    git(&world.repo, &["pull", "--ff-only", "origin", "main"]);
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/remotes/origin/main"]), start);
+
+    let item = work(&world, "main");
+    let head = commit(&world);
+    git(&upstream, &["commit", "--allow-empty", "-qm", "advance main during the item"]);
+    let advanced = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["push", "origin", "main"]);
+    let local_tip =
+        Shell::default().ask("git", &world.repo, &["cat-file", "-e", &advanced]).await.unwrap();
+    assert!(local_tip.is_none(), "the worktree should not have the new main tip");
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(git(&world.remote, &["rev-parse", BRANCH]), head);
+    assert_eq!(git(&world.repo, &["rev-parse", "refs/remotes/origin/main"]), start);
+}
+
+#[tokio::test]
+async fn untracked_file_prevents_success_without_a_commit() {
+    let world = World::new("shipping-untracked-only", Delivery::Local);
+    let item = work(&world, "main");
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(world.repo.join("untracked.txt"), "keep me").unwrap();
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "");
+
+    let result = deliver(&world, &item).await;
+    let err = result.expect_err("untracked-only work must not successfully ship as a no-op");
+    assert!(err.to_string().contains("without committing (1 changed files left)"), "{err:#}");
+}
+
+#[tokio::test]
+async fn untracked_file_is_reported_alongside_a_shipped_commit() {
+    let world = World::new("shipping-untracked-and-commit", Delivery::Local);
+    let item = work(&world, "main");
+    let head = commit(&world);
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(world.repo.join("untracked.txt"), "keep me").unwrap();
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(shipped.uncommitted, 1, "the worker uses this count to keep the worktree");
+}
+
+async fn pr_delivery(test: &str, legacy_url: &str, list: Value, expected_url: &str) {
+    let world = World::new(test, Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    git(&world.repo, &["remote", "add", "upstream", "git@example.test:parent/demo.git"]);
+    fs::write(world.root.join("gh-legacy-url"), legacy_url).unwrap();
+    fs::write(world.root.join("gh-list.json"), list.to_string()).unwrap();
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(shipped.pr_url.as_deref(), Some(expected_url));
+    let gh = world.gh_log();
+    let list = gh.lines().find(|line| line.starts_with("pr list ")).expect("scoped PR lookup");
+    let origin = world.remote.display();
+    for flag in [
+        "--state open",
+        &format!("--base {BASE}"),
+        &format!("--head {BRANCH}"),
+        &format!("--repo {origin}"),
+    ] {
+        assert!(list.contains(flag), "{list} is missing {flag}");
+    }
+    let create = gh.lines().find(|line| line.starts_with("pr create "));
+    assert_eq!(create.is_some(), expected_url == PR_URL, "{gh}");
+    if let Some(create) = create {
+        assert!(create.contains(&format!("--repo {origin}")), "{create}");
+        assert!(create.contains(&format!("--base {BASE}")), "{create}");
+    }
+}
+
+fn candidate(url: &str, state: &str, base: &str, head: &str, fork: bool) -> Value {
+    json!({
+        "url": url, "state": state, "baseRefName": base, "headRefName": head,
+        "isCrossRepository": fork,
+    })
+}
+
+#[tokio::test]
+async fn a_closed_pr_is_not_reused() {
+    let closed = candidate(FOREIGN_PR_URL, "CLOSED", BASE, BRANCH, false);
+    pr_delivery("shipping-closed-pr", FOREIGN_PR_URL, json!([closed]), PR_URL).await;
+}
+
+#[tokio::test]
+async fn a_merged_pr_is_not_reused() {
+    let merged = candidate(FOREIGN_PR_URL, "MERGED", BASE, BRANCH, false);
+    pr_delivery("shipping-merged-pr", FOREIGN_PR_URL, json!([merged]), PR_URL).await;
+}
+
+#[tokio::test]
+async fn an_open_pr_for_another_base_is_not_reused() {
+    let wrong_base = candidate(FOREIGN_PR_URL, "OPEN", "main", BRANCH, false);
+    pr_delivery("shipping-wrong-base", FOREIGN_PR_URL, json!([wrong_base]), PR_URL).await;
+}
+
+#[tokio::test]
+async fn an_open_pr_from_a_fork_is_not_reused() {
+    let fork = candidate(FOREIGN_PR_URL, "OPEN", BASE, BRANCH, true);
+    pr_delivery("shipping-fork-pr", FOREIGN_PR_URL, json!([fork]), PR_URL).await;
+}
+
+#[tokio::test]
+async fn the_open_pr_from_origin_is_reused() {
+    let candidates = json!([
+        candidate(FOREIGN_PR_URL, "OPEN", BASE, "unrelated-feature", false),
+        candidate(FOREIGN_PR_URL, "OPEN", BASE, BRANCH, true),
+        candidate(SAME_REPO_URL, "OPEN", BASE, BRANCH, false),
+    ]);
+    pr_delivery("shipping-reuse-pr", FOREIGN_PR_URL, candidates, SAME_REPO_URL).await;
+}
+
+#[tokio::test]
+async fn an_ssh_alias_is_resolved_for_pr_lookup_and_creation() {
+    let world = World::new("shipping-ssh-alias", Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    let remote = "git@github-work:owner/demo.git";
+    let ssh = world.bin.join("ssh");
+    fs::write(
+        &ssh,
+        format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    -G)
+        [ "$*" = '-G -- git@github-work' ]
+        echo 'hostname github.com' ;;
+    *git-upload-pack*)
+        exec git-upload-pack '{}'
+        ;;
+    *)
+        exec git-receive-pack '{}'
+        ;;
+esac
+"#,
+            world.remote.display(),
+            world.remote.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&world.repo, &["config", "ssh.variant", "simple"]);
+    git(&world.repo, &["remote", "set-url", "--push", "origin", remote]);
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(git(&world.remote, &["rev-parse", BRANCH]), head);
+    assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
+    let gh = world.gh_log();
+    for command in ["pr list ", "pr create "] {
+        let line = gh.lines().find(|line| line.starts_with(command)).unwrap();
+        let repo = line.split_once("--repo ").and_then(|(_, args)| args.split_whitespace().next());
+        assert_eq!(repo, Some("github.com/owner/demo"), "{line}");
+    }
+}
+
+fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {
+    let item = work(world, BASE);
+    let head = commit(world);
+    let store = world.store();
+    assert!(store.start_item(item.id).unwrap());
+    let outcome = Outcome {
+        commit_sha: Some(head.clone()),
+        pr_url: Some(PR_URL.into()),
+        ..Outcome::default()
+    };
+    let item = store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
+    assert_eq!(item.commit_sha.as_deref(), Some(head.as_str()));
+    store.post_chat("operator", ASKED, true).unwrap();
+    let pr_head = if wrong_head { item.start_sha.as_deref().unwrap() } else { &head };
+    let status = json!({"state": state, "headRefOid": pr_head, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    (item, head)
+}
+
+async fn merge(world: &World, item: &Item) -> anyhow::Result<String> {
+    let shell = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
+    ship::merge(&world.store(), &shell, item.id, ASKED).await
+}
+
+async fn merge_refused(test: &str, state: &str, wrong_head: bool, reason: &str) {
+    let world = World::new(test, Delivery::Pr);
+    let (item, _) = merge_setup(&world, state, wrong_head);
+
+    let err = merge(&world, &item).await.expect_err("merge should be refused");
+    assert!(err.to_string().contains(reason), "{err:#}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn a_closed_pr_is_refused_even_with_the_shipped_head() {
+    merge_refused("merge-closed-unchanged", "CLOSED", false, "CLOSED").await;
+}
+
+#[tokio::test]
+async fn an_open_pr_with_a_different_head_is_refused_before_merge() {
+    merge_refused("merge-open-stale", "OPEN", true, "moved since").await;
+}
+
+#[tokio::test]
+async fn an_already_merged_pr_with_a_different_head_is_refused() {
+    merge_refused("merge-merged-stale", "MERGED", true, "moved since").await;
+}
+
+async fn retargeted_merge_is_refused(state: &str) {
+    let world = World::new(&format!("merge-retargeted-{state}"), Delivery::Pr);
+    let (item, head) = merge_setup(&world, state, false);
+    let status = json!({"state": state, "headRefOid": head, "baseRefName": "maintenance"});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+
+    let err = merge(&world, &item).await.expect_err("merge into maintenance must be refused");
+    let message = err.to_string();
+    assert!(message.contains("maintenance") && message.contains(BASE), "{message}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn an_open_pr_with_a_different_base_is_refused_before_merge() {
+    retargeted_merge_is_refused("OPEN").await;
+}
+
+#[tokio::test]
+async fn an_already_merged_pr_with_a_different_base_is_refused() {
+    retargeted_merge_is_refused("MERGED").await;
+}
+
+#[tokio::test]
+async fn a_changed_base_after_gh_merge_is_not_recorded() {
+    let world = World::new("merge-retargeted-during-merge", Delivery::Pr);
+    let (item, head) = merge_setup(&world, "OPEN", false);
+    let status = json!({"state": "MERGED", "headRefOid": head, "baseRefName": "maintenance"});
+    fs::write(world.root.join("gh-after-merge.json"), status.to_string()).unwrap();
+
+    let err = merge(&world, &item).await.expect_err("the merge landed on maintenance");
+    let message = err.to_string();
+    assert!(message.contains("maintenance") && message.contains(BASE), "{message}");
+    assert!(world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn an_already_merged_pr_at_the_shipped_head_is_recorded_without_gh_merge() {
+    let world = World::new("merge-merged-unchanged", Delivery::Pr);
+    let (item, _) = merge_setup(&world, "MERGED", false);
+
+    assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}"));
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(item.id).unwrap().merged_at.is_some());
+}
+
+#[tokio::test]
+async fn changing_delivery_cannot_bypass_a_shipped_pull_requests_merge_guard() {
+    let world = World::new("merge-delivery-changed", Delivery::Pr);
+    let (item, _) = merge_setup(&world, "CLOSED", false);
+    let store = world.store();
+    let mut repo = store.repo("demo").unwrap();
+    repo.delivery = Delivery::Local;
+    store.add_repo(&repo).unwrap();
+
+    let err = merge(&world, &item).await.expect_err("the shipped PR is closed");
+    assert!(err.to_string().contains("CLOSED"), "{err:#}");
+    assert!(store.item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn a_queued_merge_is_not_recorded_until_confirmed() {
+    let world = World::new("merge-queued-pr", Delivery::Pr);
+    let (item, head) = merge_setup(&world, "OPEN", false);
+    let status = json!({"state": "OPEN", "headRefOid": head, "baseRefName": BASE});
+    fs::write(world.root.join("gh-after-merge.json"), status.to_string()).unwrap();
+
+    let err = merge(&world, &item).await.expect_err("a queued merge is still open");
+    assert!(err.to_string().contains("still OPEN"), "{err:#}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {head}")));
+    assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+
+    let status = json!({"state": "MERGED", "headRefOid": head, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}"));
+    assert_eq!(world.gh_log().matches("pr merge ").count(), 1);
+    assert!(world.store().item(item.id).unwrap().merged_at.is_some());
+}

@@ -1,0 +1,382 @@
+//! The daemon: a loop that plans the queue, starts workers and orchestrator turns,
+//! and feeds the API's live stream. All lasting state is in the store.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
+
+use crate::items::Outcome;
+use crate::model::{AgentView, Item, ItemState};
+use crate::orchestrator::{self, Session};
+use crate::planner::{self, Decision, PlanInput, PlanItem};
+use crate::pneuma::{self, Cancel};
+use crate::shell::Shell;
+use crate::store::{Store, now};
+use crate::worker::{self, Stop};
+
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
+const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Holds `agora.db`, the worktrees and the orchestrator's working directory.
+    pub home: PathBuf,
+    /// 0 picks a free port; `Daemon::addr` tells which.
+    pub port: u16,
+    pub pneuma: PathBuf,
+    pub tick: Duration,
+    /// Directories put in front of `PATH` for everything the daemon starts.
+    pub path_prefix: Vec<PathBuf>,
+    /// Directory of the `agora` binary the orchestrator calls.
+    pub agora_dir: PathBuf,
+}
+
+/// What the daemon's tasks share.
+pub struct Ctx {
+    pub store: Arc<Store>,
+    pub home: PathBuf,
+    pub pneuma: PathBuf,
+    pub shell: Shell,
+    pub agora_dir: PathBuf,
+    pub session: Mutex<Session>,
+    /// Held while a worktree is added to or removed from a repository: git's own locks
+    /// make two such commands at once fail.
+    pub worktrees: tokio::sync::Mutex<()>,
+    /// JSON messages for every WebSocket client.
+    pub live: broadcast::Sender<String>,
+}
+
+impl Ctx {
+    /// The live overview: the orchestrator, then one agent per active item.
+    pub fn agents(&self) -> Result<Vec<AgentView>> {
+        let effort = Some(self.store.setting("orchestrator_effort")?).filter(|e| !e.is_empty());
+        let engine = self.store.setting("orchestrator_engine")?;
+        let model = self.store.setting("orchestrator_model")?;
+        let mut agents =
+            vec![self.session.lock().expect("session lock").view(engine, model, effort)];
+        let active = self.store.items(false)?.into_iter().filter(|item| item.state.is_active());
+        agents.extend(active.map(|item| worker_view(&item)));
+        Ok(agents)
+    }
+}
+
+/// Takes the home's lock, so a second daemon cannot "recover" this one's running items.
+fn lock_home(home: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let path = home.join("daemon.lock");
+    let file = std::fs::File::create(&path)
+        .with_context(|| format!("could not create {}", path.display()))?;
+    // SAFETY: flock only takes the descriptor of the file we own.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    ensure!(locked, "another agora daemon already serves {}", home.display());
+    Ok(file)
+}
+
+fn worker_view(item: &Item) -> AgentView {
+    AgentView {
+        id: format!("item-{}", item.id),
+        kind: "worker".into(),
+        item_id: Some(item.id),
+        title: item.title.clone(),
+        engine: item.engine.clone(),
+        model: item.model.clone(),
+        effort: item.effort.clone(),
+        state: item.state.as_str().into(),
+        started_at: item.started_at,
+        elapsed_secs: item.started_at.map_or(0, |at| now() - at),
+        tokens: item.tokens,
+        cost_usd: item.cost_usd,
+        activity: item.activity.clone(),
+    }
+}
+
+pub struct Daemon {
+    pub addr: SocketAddr,
+    pub ctx: Arc<Ctx>,
+    stop: watch::Sender<bool>,
+    queue: JoinHandle<()>,
+    server: JoinHandle<()>,
+    /// Held while the daemon lives: one daemon per home.
+    _lock: std::fs::File,
+}
+
+impl Daemon {
+    pub async fn start(config: Config) -> Result<Daemon> {
+        ensure!(config.home.is_absolute(), "the home directory must be absolute");
+        std::fs::create_dir_all(&config.home).context("could not create the home directory")?;
+        let lock = lock_home(&config.home)?;
+        let store = Arc::new(Store::open(&config.home.join("agora.db"))?);
+        let ctx = Arc::new(Ctx {
+            store,
+            home: config.home.clone(),
+            pneuma: config.pneuma.clone(),
+            shell: Shell::with_path_prefix(&config.path_prefix)?,
+            agora_dir: config.agora_dir.clone(),
+            session: Mutex::new(Session::default()),
+            worktrees: tokio::sync::Mutex::new(()),
+            live: broadcast::channel(1024).0,
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await;
+        let listener =
+            listener.with_context(|| format!("could not bind 127.0.0.1:{}", config.port))?;
+        let addr = listener.local_addr()?;
+        assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
+        let (stop, stopped) = watch::channel(false);
+        let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
+        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped));
+        Ok(Daemon { addr, ctx, stop, queue, server, _lock: lock })
+    }
+
+    /// Stops the agents, puts their items back in the queue and ends the tasks.
+    pub async fn stop(self) -> Result<()> {
+        self.stop.send_replace(true);
+        self.queue.await.context("the queue task panicked")?;
+        self.server.await.context("the API task panicked")?;
+        Ok(())
+    }
+}
+
+/// The loop's own state: which agents this process runs.
+struct Queue {
+    ctx: Arc<Ctx>,
+    workers: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
+    orchestrator: Option<(Cancel<Stop>, JoinHandle<()>)>,
+    event_cursor: i64,
+    agents_sent: String,
+}
+
+impl Queue {
+    fn new(ctx: Arc<Ctx>) -> Queue {
+        Queue {
+            ctx,
+            workers: HashMap::new(),
+            orchestrator: None,
+            event_cursor: 0,
+            agents_sent: String::new(),
+        }
+    }
+
+    async fn run(mut self, tick: Duration, mut stopped: watch::Receiver<bool>) {
+        if let Err(err) = self.recover().await {
+            eprintln!("agora: recovery after restart failed: {err:#}");
+        }
+        loop {
+            tokio::select! {
+                _ = stopped.wait_for(|stop| *stop) => break,
+                _ = tokio::time::sleep(tick) => {}
+            }
+            if let Err(err) = self.tick().await {
+                eprintln!("agora: queue tick failed: {err:#}");
+            }
+        }
+        self.shut_down().await;
+    }
+
+    /// Recover unfinished cleanup and work after a daemon restart.
+    async fn recover(&mut self) -> Result<()> {
+        self.event_cursor = self.ctx.store.last_event_id()?;
+        let orchestrator_dir = self.ctx.home.join("orchestrator");
+        let pid = std::fs::read_to_string(self.ctx.home.join(orchestrator::PID_FILE)).ok();
+        let pid = pid.and_then(|text| text.trim().parse().ok());
+        stop_stale_agent(pid, &orchestrator_dir.to_string_lossy()).await;
+        for (id, repo_path, dir) in self.ctx.store.pending_worktree_cleanup()? {
+            if let Err(err) = worker::clean_worktree(&self.ctx, id, &repo_path, &dir).await {
+                eprintln!("agora: item #{id} could not finish worktree cleanup: {err:#}");
+            }
+        }
+        for item in self.ctx.store.items(false)? {
+            match item.state {
+                ItemState::Running => {
+                    let dir = item.worktree.as_deref().unwrap_or_default();
+                    stop_stale_agent(item.pid, dir).await;
+                    self.ctx.store.requeue_item(item.id, "recovered after a restart")?;
+                }
+                ItemState::Shipping => self.spawn(item.id, true),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn tick(&mut self) -> Result<()> {
+        self.reap().await;
+        let items = plan_items(&self.ctx.store)?;
+        for item in items.iter().filter(|item| item.cancel_requested) {
+            if let Some((cancel, _)) = self.workers.get(&item.id) {
+                cancel.cancel(Stop::Operator);
+            }
+        }
+        let input = PlanInput {
+            items: items.iter().map(PlanItem::of).collect(),
+            max_agents: self.ctx.store.setting_number("max_agents")? as usize,
+            load: host_load()?,
+            max_load: max_load(&self.ctx.store)?,
+        };
+        for decision in planner::plan(&input) {
+            self.apply(decision, &items)?;
+        }
+        if self.orchestrator.is_none() && !self.ctx.store.undelivered_chat()?.is_empty() {
+            let cancel = Cancel::default();
+            let task = tokio::spawn(orchestrator::turn(self.ctx.clone(), cancel.clone()));
+            self.orchestrator = Some((cancel, task));
+        }
+        self.broadcast()
+    }
+
+    fn apply(&mut self, decision: Decision, items: &[Item]) -> Result<()> {
+        match decision {
+            Decision::Start { id } => {
+                if self.ctx.store.start_item(id)? {
+                    self.spawn(id, false);
+                }
+            }
+            Decision::Wait { id, reason } => {
+                let known =
+                    items.iter().find(|item| item.id == id).and_then(|i| i.waiting.as_ref());
+                if known != Some(&reason) {
+                    self.ctx.store.set_waiting(id, &reason)?;
+                }
+            }
+            Decision::Block { id, reason } => self.ctx.store.block_item(id, &reason)?,
+            Decision::Unblock { id } => self.ctx.store.unblock_item(id)?,
+        }
+        Ok(())
+    }
+
+    fn spawn(&mut self, id: i64, ship_only: bool) {
+        assert!(!self.workers.contains_key(&id), "item #{id} already has a worker");
+        let cancel = Cancel::default();
+        let (ctx, stop) = (self.ctx.clone(), cancel.clone());
+        let task = tokio::spawn(async move {
+            // The inner task turns a panic into a failed item instead of a stuck one.
+            let inner = tokio::spawn(run_or_ship(ctx.clone(), id, stop, ship_only));
+            if let Err(panic) = inner.await {
+                let error = Some(format!("internal error: {panic}"));
+                let outcome = Outcome { error, ..Outcome::default() };
+                if let Err(err) = ctx.store.finish_item(id, ItemState::Failed, &outcome) {
+                    eprintln!("agora: item #{id} could not be failed: {err:#}");
+                }
+            }
+        });
+        self.workers.insert(id, (cancel, task));
+    }
+
+    async fn reap(&mut self) {
+        let finished: Vec<i64> = self
+            .workers
+            .iter()
+            .filter(|(_, (_, task))| task.is_finished())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in finished {
+            self.workers.remove(&id);
+        }
+        if self.orchestrator.as_ref().is_some_and(|(_, task)| task.is_finished()) {
+            self.orchestrator = None;
+        }
+    }
+
+    /// Sends new events and, when it changed, the agents overview to the live stream.
+    fn broadcast(&mut self) -> Result<()> {
+        for event in self.ctx.store.events(self.event_cursor, 500)? {
+            self.event_cursor = event.id;
+            // No receiver just means no WebSocket client is connected.
+            let _ = self.ctx.live.send(json!({ "type": "event", "event": event }).to_string());
+        }
+        let agents = json!({ "type": "agents", "agents": self.ctx.agents()? }).to_string();
+        if agents != self.agents_sent {
+            let _ = self.ctx.live.send(agents.clone());
+            self.agents_sent = agents;
+        }
+        Ok(())
+    }
+
+    async fn shut_down(&mut self) {
+        let tasks = self.workers.drain().map(|(_, pair)| pair).chain(self.orchestrator.take());
+        let tasks: Vec<_> = tasks.collect();
+        for (cancel, _) in &tasks {
+            cancel.cancel(Stop::Shutdown);
+        }
+        let all = async {
+            for (_, task) in tasks {
+                // A panicked task was already reported by its wrapper.
+                let _ = task.await;
+            }
+        };
+        if tokio::time::timeout(SHUTDOWN_GRACE, all).await.is_err() {
+            eprintln!("agora: agents did not stop in time; they are recovered at the next start");
+        }
+    }
+}
+
+async fn run_or_ship(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>, ship_only: bool) {
+    if !ship_only {
+        return worker::run_item(ctx, id, cancel).await;
+    }
+    let shipped = async {
+        let repo = ctx.store.repo(&ctx.store.item(id)?.repo)?;
+        worker::ship_item(&ctx, id, &repo).await
+    };
+    if let Err(err) = shipped.await {
+        eprintln!("agora: item #{id} could not be shipped after the restart: {err:#}");
+    }
+}
+
+/// Open items plus the items they depend on: all the planner needs.
+fn plan_items(store: &Store) -> Result<Vec<Item>> {
+    let mut items = store.items(false)?;
+    let mut wanted: Vec<i64> = items.iter().flat_map(|item| item.depends_on.clone()).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    wanted.retain(|id| !items.iter().any(|item| item.id == *id));
+    for id in wanted {
+        items.push(store.item(id)?);
+    }
+    Ok(items)
+}
+
+fn host_load() -> Result<f64> {
+    let text = std::fs::read_to_string("/proc/loadavg").context("could not read /proc/loadavg")?;
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let load: f64 = first.parse().with_context(|| format!("unexpected /proc/loadavg: {text}"))?;
+    ensure!(load >= 0.0, "negative load average {load}");
+    Ok(load)
+}
+
+fn max_load(store: &Store) -> Result<f64> {
+    let configured = store.setting_number("max_load")?;
+    if configured > 0.0 {
+        return Ok(configured);
+    }
+    let cpus = std::thread::available_parallelism().context("could not count the CPUs")?;
+    Ok(cpus.get() as f64)
+}
+
+/// Stops an agent a previous daemon left running, if `pid` still is that process: a
+/// `pneuma` working in `dir`.
+async fn stop_stale_agent(pid: Option<i64>, dir: &str) {
+    let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 1) else {
+        return;
+    };
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+    // Its `--cwd DIR` names a directory only Agora's own agents work in.
+    if dir.is_empty() || !cmdline.contains(&format!("--cwd {dir} ")) {
+        return;
+    }
+    pneuma::signal(pid, libc::SIGTERM);
+    let deadline = tokio::time::Instant::now() + STALE_STOP_GRACE;
+    while pneuma::is_alive(pid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if pneuma::is_alive(pid) {
+        pneuma::signal(-pid, libc::SIGKILL);
+    }
+}
