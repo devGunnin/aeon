@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::daemon::Ctx;
 use crate::model::Item;
+use crate::new_file::new_file;
 use crate::redact::redact;
 use crate::shell::Shell;
 
@@ -28,8 +29,8 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     let Some(from) = item.start_sha.clone() else { return Ok(Diff::default()) };
     let worktree = item.worktree.as_deref().map(Path::new).filter(|dir| dir.is_dir());
     if let Some(dir) = worktree {
-        let mut patch = git_diff(&ctx.shell, dir, &[&from]).await?;
-        append_new_files(&ctx.shell, dir, &mut patch).await?;
+        let patch = git_diff(&ctx.shell, dir, &[&from]).await?;
+        let patch = with_new_files(&ctx.shell, dir, patch).await?;
         return Ok(finished(patch, from, "worktree".into()));
     }
     let repo = ctx.store.repo(&item.repo)?;
@@ -86,40 +87,38 @@ async fn new_files(shell: &Shell, dir: &Path) -> Result<(Vec<Vec<u8>>, bool)> {
     Ok((names.into_iter().map(<[u8]>::to_vec).collect(), more))
 }
 
-/// Adds the new files to `patch` while there is room. One that cannot be shown marks the
-/// patch incomplete: a link, a nested repository, a name that is not UTF-8, an unreadable file.
-async fn append_new_files(shell: &Shell, dir: &Path, patch: &mut Patch) -> Result<()> {
+/// `patch` with the new files after it. They are read off the async threads: files block.
+async fn with_new_files(shell: &Shell, dir: &Path, mut patch: Patch) -> Result<Patch> {
     let (names, more) = new_files(shell, dir).await?;
     patch.incomplete |= more;
+    let dir = dir.to_path_buf();
+    let read = move || {
+        append_new_files(&dir, &names, &mut patch);
+        patch
+    };
+    tokio::task::spawn_blocking(read).await.context("reading the new files stopped")
+}
+
+/// Adds the new files to `patch` while there is room. One that cannot be shown marks the
+/// patch incomplete: a link, a nested repository, a name that is not UTF-8, an unreadable file.
+fn append_new_files(dir: &Path, names: &[Vec<u8>], patch: &mut Patch) {
+    assert!(names.len() <= MAX_NEW_FILES, "{} names passed the limit", names.len());
     for name in names {
         assert!(patch.text.len() <= MAX_BYTES, "every read was given only the room left");
         let room = MAX_BYTES - patch.text.len();
         if room == 0 {
             patch.incomplete = true;
-            return Ok(());
+            return;
         }
-        // Not following a link: `git diff --no-index` would read what it points at.
-        let shown = match std::str::from_utf8(&name) {
-            Ok(name) if is_regular_file(&dir.join(name)).await => name,
-            _ => {
-                patch.incomplete = true;
-                continue;
-            }
+        let read = std::str::from_utf8(name).ok().map(|name| new_file(dir, name, room));
+        // Expected while an agent works in the tree: the diff then says it is not whole.
+        let Some(Ok(file)) = read else {
+            patch.incomplete = true;
+            continue;
         };
-        // A bare `-` would make git read its standard input.
-        let path = if shown == "-" { "./-" } else { shown };
-        let args = [&DIFF_FLAGS[..], &["--no-index", "--", "/dev/null", path]].concat();
-        let read = shell.git_capped(dir, &args, room).await?;
-        // Exit status 1 says the two sides differ, and it then prints how.
-        let answered = read.cut || (matches!(read.code, Some(0 | 1)) && !read.stdout.is_empty());
-        patch.incomplete |= read.cut || !answered;
-        patch.text.extend_from_slice(&read.stdout);
+        patch.incomplete |= file.cut;
+        patch.text.extend_from_slice(&file.patch);
     }
-    Ok(())
-}
-
-async fn is_regular_file(path: &Path) -> bool {
-    tokio::fs::symlink_metadata(path).await.is_ok_and(|found| found.is_file())
 }
 
 fn finished(patch: Patch, from: String, to: String) -> Diff {

@@ -218,9 +218,17 @@ async fn item_retry(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     Ok(Json(json!({ "item": ctx.store.retry_item(id, false)? })))
 }
 
-async fn item_log(State(ctx): Shared, Path(id): Path<i64>, Query(page): Query<Page>) -> Reply {
+/// Unlike `Page`, `after=0` and no `after` differ here: from the first row, or the latest.
+#[derive(Deserialize)]
+struct LogPage {
+    after: Option<i64>,
+    limit: Option<i64>,
+}
+
+async fn item_log(State(ctx): Shared, Path(id): Path<i64>, Query(page): Query<LogPage>) -> Reply {
     ctx.store.item(id)?;
-    Ok(Json(json!({ "log": ctx.store.item_log(id, page.after, page.limit())? })))
+    let limit = page.limit.unwrap_or(200).clamp(1, 1000);
+    Ok(Json(json!({ "log": ctx.store.item_log(id, page.after.map(|after| after.max(0)), limit)? })))
 }
 
 async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {

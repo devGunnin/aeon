@@ -6,11 +6,11 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
+use tokio::process::{ChildStderr, Command};
 
 use crate::redact::redact;
 
-const STDERR_BYTES: u64 = 16 * 1024;
+const STDERR_BYTES: usize = 16 * 1024;
 
 /// The variables that make the Claude Code and Codex CLIs bill an API account. No child
 /// gets them: agents work on the operator's subscription login only.
@@ -90,16 +90,12 @@ impl Shell {
             }
             std::io::Result::Ok(cut)
         };
-        let read_stderr = async move {
-            let mut text = Vec::new();
-            stderr.take(STDERR_BYTES).read_to_end(&mut text).await.map(|_| text)
-        };
-        let (cut, errors) = tokio::join!(read_stdout, read_stderr);
-        let (cut, errors) = (cut.context("could not read from `git`")?, errors.unwrap_or_default());
+        let (cut, stderr) = tokio::join!(read_stdout, read_stderr(stderr));
+        let cut = cut.context("could not read from `git`")?;
+        let stderr = stderr.context("could not read the errors of `git`")?;
         let status = child.wait().await.context("could not wait for `git`")?;
         printed.truncate(max_bytes);
         assert!(printed.len() <= max_bytes, "the limit holds whatever `git` printed");
-        let stderr = redact(String::from_utf8_lossy(&errors).trim());
         Ok(Capped { stdout: printed, cut, code: status.code(), stderr })
     }
 
@@ -129,12 +125,36 @@ impl Shell {
     }
 }
 
+/// What a child wrote to its standard error, redacted: at most `STDERR_BYTES` of it, and
+/// the rest read and dropped, so the child is never stopped by a closed pipe.
+async fn read_stderr(mut stderr: ChildStderr) -> std::io::Result<String> {
+    let mut text = Vec::new();
+    (&mut stderr).take(STDERR_BYTES as u64 + 1).read_to_end(&mut text).await?;
+    if text.len() > STDERR_BYTES {
+        tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+    }
+    let kept = whole_lines(&text, STDERR_BYTES);
+    assert!(kept.len() <= STDERR_BYTES, "the limit holds whatever the child wrote");
+    Ok(redact(String::from_utf8_lossy(kept).trim()))
+}
+
+/// `text` when it fits in `max` bytes, else its lines that fit whole: the rest of a line
+/// cut in two could be the half of a secret that redaction no longer knows.
+fn whole_lines(text: &[u8], max: usize) -> &[u8] {
+    if text.len() <= max {
+        return text;
+    }
+    let end = text[..max].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    assert!(end <= max, "a cut never keeps more than the limit");
+    &text[..end]
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
     use std::path::Path;
 
-    use super::{PROVIDER_KEYS, Shell};
+    use super::{PROVIDER_KEYS, STDERR_BYTES, Shell, whole_lines};
 
     #[test]
     fn no_child_is_given_a_provider_key() {
@@ -155,5 +175,21 @@ mod tests {
         assert!(!whole.cut && whole.code == Some(0) && whole.stdout.starts_with(b"git version"));
         let cut = shell.git_capped(Path::new("."), &["help", "-a"], 64).await.unwrap();
         assert!(cut.cut && cut.stdout.len() == 64);
+    }
+
+    #[test]
+    fn errors_past_the_limit_keep_only_whole_lines() {
+        assert_eq!(whole_lines(b"fatal: no\npart", 64), b"fatal: no\npart");
+        assert_eq!(whole_lines(b"fatal: no\ntoken ghp_abc", 16), b"fatal: no\n");
+        assert_eq!(whole_lines(b"one long line without an end", 8), b"");
+    }
+
+    #[tokio::test]
+    async fn many_errors_neither_stop_git_nor_pass_the_limit() {
+        let noisy = "alias.noisy=!yes warning | head -c 100000 >&2 && echo done";
+        let args = ["-c", noisy, "noisy"];
+        let read = Shell::default().git_capped(Path::new("."), &args, 4096).await.unwrap();
+        assert_eq!((read.code, read.stdout.as_slice(), read.cut), (Some(0), &b"done\n"[..], false));
+        assert!(read.stderr.starts_with("warning\n") && read.stderr.len() <= STDERR_BYTES);
     }
 }

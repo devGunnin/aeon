@@ -47,16 +47,17 @@ impl Store {
         })
     }
 
-    /// An item's rows after `after`, oldest first; with `after` 0 the latest `limit`.
-    pub fn item_log(&self, item_id: i64, after: i64, limit: i64) -> Result<Vec<LogEntry>> {
+    /// An item's rows after `after`, oldest first; without `after` its latest `limit`.
+    pub fn item_log(&self, item_id: i64, after: Option<i64>, limit: i64) -> Result<Vec<LogEntry>> {
         ensure!(limit > 0, "limit must be positive");
+        ensure!(after.is_none_or(|after| after >= 0), "after must not be negative");
         let latest = "SELECT id, item_id, at, kind, text FROM (
                         SELECT * FROM item_log WHERE item_id = ?1 AND id > ?2
                         ORDER BY id DESC LIMIT ?3) ORDER BY id";
         let forward = "SELECT id, item_id, at, kind, text FROM item_log
                        WHERE item_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
-        let sql = if after == 0 { latest } else { forward };
-        self.read(|conn| log_rows(conn, sql, &[item_id, after, limit]))
+        let sql = if after.is_some() { forward } else { latest };
+        self.read(|conn| log_rows(conn, sql, &[item_id, after.unwrap_or(0), limit]))
     }
 
     /// Every item's rows after `after`, oldest first: what the live stream sends.

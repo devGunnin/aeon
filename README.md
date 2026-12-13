@@ -152,7 +152,7 @@ Light and dark follow the system until you choose one. On a phone the sections m
 the bottom of the screen and the agents become a strip above the chat.
 
 The app is plain HTML, CSS and JavaScript modules in `web/`: no framework, no build step,
-no fonts or scripts from elsewhere. That keeps it small (about 90 kB before compression)
+no fonts or scripts from elsewhere. That keeps it small (about 95 kB before compression)
 and lets it ship inside the one binary. `agora serve --web web` serves the files from
 disk instead, so an edit shows on the next reload.
 

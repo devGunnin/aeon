@@ -12,8 +12,10 @@ demo=${AGORA_DEMO_DIR:-$(mktemp -d)}
 home=$demo/home
 plays=$demo/plays
 mkdir -p "$demo"
-[ -z "$(ls -A "$demo")" ] || { echo "demo: $demo is not empty; give AGORA_DEMO_DIR a new or empty directory" >&2; exit 1; }
-mkdir "$home" "$plays"
+entries=$(ls -A "$demo") || { echo "demo: $demo cannot be listed; give AGORA_DEMO_DIR a new or empty directory" >&2; exit 1; }
+[ -z "$entries" ] || { echo "demo: $demo is not empty; give AGORA_DEMO_DIR a new or empty directory" >&2; exit 1; }
+# Made here and new: no `git init` ever runs in a directory that was already there.
+mkdir "$home" "$plays" "$demo/web" "$demo/api"
 agora() { "$agora" --home "$home" "$@"; }
 
 for repo in web api; do

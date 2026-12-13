@@ -10,6 +10,7 @@ pub mod items;
 pub mod log;
 pub mod memory;
 pub mod model;
+pub mod new_file;
 pub mod orchestrator;
 pub mod planner;
 pub mod pneuma;

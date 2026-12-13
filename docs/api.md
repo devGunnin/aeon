@@ -69,7 +69,8 @@ files stay out). After that `to` is the item's `commit_sha`, else its `branch`. 
 left, `diff` is empty and `to` is `null`. `diff` is redacted and cut at 512 KiB after a
 whole line. `truncated` is `true` when anything is missing: the text past the cut, new files
 past the hundredth, and new files that are not shown at all (a link, a nested repository,
-a name that is not UTF-8, a file that cannot be read).
+a name that is not UTF-8 or holds a control character, a file that cannot be read). The
+daemon reads a new file itself and follows no link on the way to it.
 
 **Stream part**: `{"kind": "tool", "text": "Bash: cargo test"}`; `kind` is `text` or `tool`.
 What the orchestrator wrote and did in the turn it is in: redacted, each at most 4000
@@ -100,7 +101,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
 | `POST /api/items/{id}/retry` | Queues a failed, cancelled or blocked item again, continuing in its worktree and session. `{"item": ...}` |
-| `GET /api/items/{id}/log?after=ID&limit=N` | `{"log": [Log entry, ...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
+| `GET /api/items/{id}/log?after=ID&limit=N` | `{"log": [Log entry, ...]}` after `ID`, oldest first (`after=0`: from the first entry); without `after`, the latest `N` (default 200, at most 1000). |
 | `GET /api/items/{id}/diff` | A Diff. |
 | `GET /api/agents` | `{"agents": [...]}` |
 | `GET /api/memory?q=QUERY` | `{"memories": [{"id", "text", "created_at"}]}`, newest first; `q` is words that must all occur, or an id. |

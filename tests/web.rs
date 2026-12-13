@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agora::model::{Delivery, ItemState};
+use agora::new_file::new_file;
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -147,6 +148,9 @@ async fn a_run_is_logged_streamed_and_its_commit_shown_as_a_diff() {
     assert_eq!(page["log"].as_array().unwrap()[..], rows[1..3]);
     let (_, latest) = http(daemon.addr, "GET", "/api/items/1/log?limit=1", None).await;
     assert_eq!(latest["log"].as_array().unwrap()[..], rows[3..]);
+    // `after=0` is the start of the log, not its end: a reader that had nothing catches up.
+    let (_, first) = http(daemon.addr, "GET", "/api/items/1/log?after=0&limit=1", None).await;
+    assert_eq!(first["log"].as_array().unwrap()[..], rows[..1]);
     assert_eq!(http(daemon.addr, "GET", "/api/items/9/log", None).await.0, 404);
     assert_eq!(http(daemon.addr, "GET", "/api/items/9/diff", None).await.0, 404);
 
@@ -179,7 +183,7 @@ async fn a_running_item_shows_its_phase_and_uncommitted_change() {
     assert!(quiet["quiet_secs"].as_i64().unwrap() >= 0);
     // The opening note follows the worktree: only then is there a start to diff from.
     let store = world.store();
-    wait_for("the run's opening note", || store.item_log(1, 0, 1).unwrap().pop()).await;
+    wait_for("the run's opening note", || store.item_log(1, None, 1).unwrap().pop()).await;
     let (_, unchanged) = http(daemon.addr, "GET", "/api/items/1/diff", None).await;
     assert_eq!((&unchanged["diff"], &unchanged["to"]), (&json!(""), &json!("worktree")));
 
@@ -213,7 +217,7 @@ async fn a_running_item_shows_its_phase_and_uncommitted_change() {
     let (_, odd) = http(daemon.addr, "GET", "/api/items/2/diff", None).await;
     let text = odd["diff"].as_str().unwrap();
     assert_eq!(odd["truncated"], true, "{odd}");
-    assert!(text.contains("+++ b/./-\n@@ -0,0 +1 @@\n+dash\n"), "{odd}");
+    assert!(text.contains("+++ b/-\n@@ -0,0 +1 @@\n+dash\n"), "{odd}");
     assert!(text.contains("+fresh\n") && !text.contains("TOPSECRET"), "{odd}");
     daemon.stop().await.unwrap();
 }
@@ -240,4 +244,30 @@ async fn an_orchestrator_turn_is_streamed_while_it_runs() {
     read_until(&mut socket, |m| m["type"] == "stream" && m["parts"] == json!([])).await;
     agent_in(daemon.addr, "orchestrator", "idle").await;
     daemon.stop().await.unwrap();
+}
+
+#[test]
+fn no_link_leads_the_read_of_a_new_file_out_of_its_root() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("new_file_links");
+    if scratch.exists() {
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+    let (root, outside) = (scratch.join("root"), scratch.join("outside"));
+    std::fs::create_dir_all(root.join("dir")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret"), "TOPSECRET\n").unwrap();
+    std::fs::write(root.join("dir/inside"), "inside\n").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("way-out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret"), root.join("dir/link")).unwrap();
+
+    let inside = new_file(&root, "dir/inside", 4096).unwrap();
+    assert!(!inside.cut && inside.patch.ends_with(b"@@ -0,0 +1 @@\n+inside\n"));
+    let refused =
+        ["way-out/secret", "dir/link", "../outside/secret", "dir", "gone", "/etc/hostname", ""];
+    for name in refused {
+        assert!(new_file(&root, name, 4096).is_err(), "{name} must not be read");
+    }
+    assert!(new_file(&root, "dir/in\nside", 4096).is_err());
+    let small = new_file(&root, "dir/inside", 16).unwrap();
+    assert!(small.cut && small.patch == b"diff --git a/dir");
 }

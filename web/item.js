@@ -7,6 +7,7 @@ import { inline, markdown } from "./markdown.js";
 import { putItem, state, subscribe } from "./state.js";
 
 const LOG_PAGE = 500;
+const LOG_RETRY_MS = 3000;
 const NEAR_BOTTOM_PX = 60;
 
 function fact(label, value) {
@@ -101,17 +102,35 @@ function logLine(entry) {
 /** Shows an item's log rows in id order; `add` skips the ones already shown. */
 function logRows(host) {
   let last = 0;
-  const add = (entries) => {
+  const add = (entries, { cut = false } = {}) => {
     assert(Array.isArray(entries), "log rows come as a list");
     const fresh = entries.filter((entry) => entry.id > last);
     if (fresh.length === 0) return;
     const follow = host.scrollHeight - host.scrollTop - host.clientHeight < NEAR_BOTTOM_PX;
-    if (last === 0) host.replaceChildren();
+    if (last === 0) host.replaceChildren(...present([cut && h("p.empty", {}, "Earlier rows are not shown.")]));
     last = fresh[fresh.length - 1].id;
     host.append(...fresh.map(logLine));
     if (follow) host.scrollTop = host.scrollHeight;
   };
   return { add, last: () => last };
+}
+
+/** Reads the log's tail when `tail` is set, else every row after the last one shown. */
+async function readLog(id, rows, tail) {
+  if (tail) {
+    // One row more than a page tells whether the tail leaves earlier rows out.
+    const { log } = await get(`/api/items/${id}/log?limit=${LOG_PAGE + 1}`);
+    assert(Array.isArray(log), "the log comes as a list");
+    rows.add(log.slice(-LOG_PAGE), { cut: log.length > LOG_PAGE });
+    return;
+  }
+  for (;;) {
+    // `after=0` reads from the first row: a log that was empty has all of it to catch up.
+    const { log } = await get(`/api/items/${id}/log?after=${rows.last()}&limit=${LOG_PAGE}`);
+    assert(Array.isArray(log), "the log comes as a list");
+    rows.add(log);
+    if (log.length < LOG_PAGE) return;
+  }
 }
 
 /** Loads the item's log and keeps appending what the live stream brings. */
@@ -120,33 +139,31 @@ function mountLog(host, id) {
   // Live rows wait in `held` while a load reads the older ones: shown first, they would
   // move the cursor past rows the load has yet to bring.
   let held = [];
-  let loading = false;
-  let current = false;
-  let again = false;
-  const readToEnd = async () => {
-    for (;;) {
-      const after = rows.last();
-      const query = after === 0 ? `limit=${LOG_PAGE}` : `after=${after}&limit=${LOG_PAGE}`;
-      const { log } = await get(`/api/items/${id}/log?${query}`);
-      rows.add(log);
-      if (log.length < LOG_PAGE) return;
-    }
-  };
+  let [loading, current, again, failing, mounted] = [false, false, false, false, true];
+  let retry = 0;
+  // Only the first load takes the tail: later ones must not skip a row.
+  let tail = true;
   const load = async () => {
     // A load asked for while one runs (the link came back) makes that one read once more.
     again = loading;
     if (loading) return;
     loading = true;
     current = false;
+    window.clearTimeout(retry);
     try {
       do {
         again = false;
-        await readToEnd();
+        await readLog(id, rows, tail);
+        tail = false;
       } while (again);
       rows.add(held);
       current = true;
+      failing = false;
     } catch (err) {
-      toast(`Could not load the log: ${err.message}`, "error");
+      // Tried again shortly: live rows are not shown until a load has closed the gap.
+      if (!failing) toast(`Could not load the log: ${err.message}`, "error");
+      failing = true;
+      if (mounted) retry = window.setTimeout(load, LOG_RETRY_MS);
     } finally {
       held = [];
       loading = false;
@@ -161,7 +178,11 @@ function mountLog(host, id) {
   load();
   // After a dropped connection the stream has skipped rows: read them.
   const stops = [subscribe("log", onRow), subscribe("online", (online) => online && load())];
-  return () => stops.forEach((stop) => stop());
+  return () => {
+    mounted = false;
+    window.clearTimeout(retry);
+    stops.forEach((stop) => stop());
+  };
 }
 
 function diffLine(line) {
@@ -180,7 +201,9 @@ async function loadDiff(host, id) {
     const result = await get(`/api/items/${id}/diff`);
     assert(typeof result.diff === "string", "the diff is text");
     if (result.diff === "") {
-      const why = result.from ? "Nothing has changed since the item started." : "The item has not started yet.";
+      let why = "The item has not started yet.";
+      if (result.from) why = "Nothing has changed since the item started.";
+      if (result.truncated) why = "There are changes, but none that can be shown here.";
       host.replaceChildren(h("p.empty", {}, why));
       return;
     }
