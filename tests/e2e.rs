@@ -467,7 +467,7 @@ async fn calm_and_status_are_answered_by_the_harness() {
 
     say(daemon.addr, "what is running?").await;
     let prompt = wait_for("a turn", || world.orchestrator_prompts().first().cloned()).await;
-    assert!(prompt.contains(&format!("{CALM_LINE}\n[operator] what is running?")), "{prompt}");
+    assert!(prompt.ends_with(&format!("[operator] what is running?\n{CALM_LINE}\n")), "{prompt}");
     assert!(!prompt.contains("[operator] /"), "commands are not sent to the orchestrator");
 
     wait_for("the reply", || chat_texts(&world, "orchestrator").first().cloned()).await;

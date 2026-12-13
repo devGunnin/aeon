@@ -42,7 +42,10 @@ Every turn starts with your directives, memory index and open items as saved now
 
 Your last message of a turn is your reply to the operator. Keep it short.";
 
-pub const CALM_LINE: &str = "[calm mode: one line per outcome, blocker or decision; omit all else, including empty queues and what did not happen]";
+pub const CALM_LINE: &str = "\
+[calm mode: reply with only one line per outcome, blocker or decision. \
+For queue updates, start with the first item outcome (e.g. #1 succeeded: ...) and list each separately. \
+Skip queue summaries and absent activity.]";
 
 /// Budget of the session start, and the share all directives together may take.
 pub const CONTEXT_BUDGET_TOKENS: usize = 1500;
@@ -246,18 +249,18 @@ fn chat_line(message: &ChatMessage) -> String {
     format!("{}: {}\n", message.role, clip(first_line(&message.text), 160))
 }
 
-/// The prompt of one orchestrator turn: the session start when the session is new, the
-/// calm reminder while calm mode is on, then the messages waiting for it.
+/// The prompt of one orchestrator turn: saved state, incoming messages, then the calm
+/// reminder while calm mode is on.
 pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> String {
     assert!(!inbox.is_empty(), "a turn needs at least one message");
     assert!(saved_state.starts_with("# "), "every turn starts from the saved state");
     let mut prompt = format!("{saved_state}\n");
+    for message in inbox {
+        prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
+    }
     if calm {
         prompt.push_str(CALM_LINE);
         prompt.push('\n');
-    }
-    for message in inbox {
-        prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
     }
     prompt
 }
@@ -480,7 +483,10 @@ mod tests {
         let fresh = turn_prompt("# Session start\n", true, &inbox[..1]);
         assert_eq!(
             fresh,
-            "# Session start\n\n[calm mode: one line per outcome, blocker or decision; omit all else, including empty queues and what did not happen]\n[operator] ship it\n"
+            "# Session start\n\n[operator] ship it\n\
+             [calm mode: reply with only one line per outcome, blocker or decision. \
+             For queue updates, start with the first item outcome (e.g. #1 succeeded: ...) and list each separately. \
+             Skip queue summaries and absent activity.]\n"
         );
         assert_eq!(ItemState::parse("queued"), Some(ItemState::Queued));
     }
