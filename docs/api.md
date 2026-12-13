@@ -11,7 +11,8 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
   Anyone who can reach Agora through the loopback port or an allowed proxy has
   operator access.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive,
-  web file or path and `400` for everything else, a body or query that cannot be read included.
+  pending profile suggestion, web file or path and `400` for everything else, a body or
+  query that cannot be read included.
 - There is deliberately no endpoint that merges: a merge happens only when the operator
   asks the orchestrator for it in chat.
 
@@ -91,6 +92,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried` or `waiting` (the reason a queued item waits changed). |
 | `memory` | `{"what": "remembered" or "forgotten", "id": ..}` |
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
+| `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh the document and pending suggestions. |
 | `merge` | `{"asked": "the operator's words"}` for `item_id`. |
 | `worktree` | `{"kept": "/path", "files": 2}` or `{"kept": "/path", "why": "..."}`: a shipped item's worktree was kept, for its uncommitted files or because it could not be removed. |
 | `limit` | `{"limit": "time limit of 60 s reached", "tokens": ..}` for `item_id`. |
@@ -115,6 +117,11 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/directives` | `{"directives": [{"id", "text", "created_at"}]}` |
 | `POST /api/directives` `{"text": "..."}` | Adds a standing directive in the operator's words. `{"directive": ...}`; `400` when all directives together would no longer fit the session start. |
 | `DELETE /api/directives/{id}` | `{"cleared": id}` |
+| `GET /api/profile` | `{"mode": "ask" or "auto", "repos": [registered names], "suggestions": [{"id", "repo", "diff"}]}`. A suggestion's `repo` is `null` for the global profile. |
+| `GET /api/profile/document?repo=NAME` | `{"text": "Markdown"}`. Omit `repo` for the global document. |
+| `PUT /api/profile/document?repo=NAME` `{"text", "base"}` | Saves the Markdown and returns `{}`. Omit `repo` for global. An optional `base` rejects the edit if the saved text has changed. |
+| `PUT /api/profile/mode` `{"mode": "ask" or "auto"}` | Sets how future suggestions are applied and returns `{}`. |
+| `POST /api/profile/suggestions/{id}` `{"approve": true or false}` | Approves or rejects a pending suggestion and returns `{}`. Approval fails if the profile has changed since the diff was made. |
 | `GET /api/events?after=ID&limit=N` | `{"events": [...]}` after `ID`, oldest first. |
 | `GET /api/repos` | `{"repos": [{"name", "path", "base", "delivery"}]}` |
 | `GET /` | The web app's `index.html`, with a `Content-Security-Policy` that keeps it to this daemon. |
@@ -132,6 +139,7 @@ never sees them.
 - `/calm`, `/calm on`, `/calm off`: toggles or sets calm mode. While it is on, the
   orchestrator reports only outcomes, blockers and decisions, one line each.
 - `/status`: the queue at a glance.
+- `yes`: approves a sole pending profile suggestion when it follows the announcement directly.
 
 ## WebSocket
 

@@ -175,6 +175,7 @@ impl Daemon {
         }
         let lock = lock_home(&config.home).await?;
         let store = Arc::new(Store::open(&config.home.join("agora.db"))?);
+        store.write(|tx| store.announce_profile_suggestions(tx))?;
         let allow_origins = match config.allow_origins {
             Some(origins) => origins,
             None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)

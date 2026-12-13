@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ use crate::daemon::Ctx;
 use crate::model::ItemState;
 use crate::orchestrator::stream_message;
 use crate::origin::is_loopback_host;
+use crate::profile::MODE;
 use crate::{chat, diff, web};
 
 const ERROR_BYTES: usize = 4096;
@@ -42,6 +43,7 @@ impl IntoResponse for ApiError {
         let missing = message.starts_with("no item #")
             || message.starts_with("no memory")
             || message.starts_with("no directive")
+            || message.starts_with("no pending profile suggestion")
             || message.starts_with("no web file");
         let status = if missing { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
         (status, Json(json!({ "error": message }))).into_response()
@@ -78,6 +80,10 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/memory/{id}", delete(memory_forget))
         .route("/api/directives", get(directives).post(directive_set))
         .route("/api/directives/{id}", delete(directive_clear))
+        .route("/api/profile", get(profile_index))
+        .route("/api/profile/document", get(profile_document).put(profile_set))
+        .route("/api/profile/mode", put(profile_mode))
+        .route("/api/profile/suggestions/{id}", post(profile_resolve))
         .route("/api/events", get(events))
         .route("/api/repos", get(repos))
         .route("/api/ws", get(ws))
@@ -268,6 +274,63 @@ async fn directive_set(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
 async fn directive_clear(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     ctx.store.clear_directive(id)?;
     Ok(Json(json!({ "cleared": id })))
+}
+
+async fn profile_index(State(ctx): Shared) -> Reply {
+    let repos: Vec<_> = ctx.store.repos()?.into_iter().map(|repo| repo.name).collect();
+    Ok(Json(json!({
+        "mode": ctx.store.setting(MODE)?,
+        "repos": repos,
+        "suggestions": ctx.store.profile_suggestions()?,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ProfileScope {
+    repo: Option<String>,
+}
+
+async fn profile_document(State(ctx): Shared, Query(scope): Query<ProfileScope>) -> Reply {
+    Ok(Json(json!({ "text": ctx.store.profile(scope.repo.as_deref())? })))
+}
+
+#[derive(Deserialize)]
+struct ProfileEdit {
+    text: String,
+    base: Option<String>,
+}
+
+async fn profile_set(
+    State(ctx): Shared,
+    Query(scope): Query<ProfileScope>,
+    Json(edit): Json<ProfileEdit>,
+) -> Reply {
+    ctx.store.set_profile(scope.repo.as_deref(), &edit.text, edit.base.as_deref())?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct ProfileMode {
+    mode: String,
+}
+
+async fn profile_mode(State(ctx): Shared, Json(body): Json<ProfileMode>) -> Reply {
+    ctx.store.set_setting(MODE, &body.mode)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct ProfileDecision {
+    approve: bool,
+}
+
+async fn profile_resolve(
+    State(ctx): Shared,
+    Path(id): Path<i64>,
+    Json(body): Json<ProfileDecision>,
+) -> Reply {
+    ctx.store.resolve_profile(id, body.approve)?;
+    Ok(Json(json!({})))
 }
 
 async fn events(State(ctx): Shared, Query(page): Query<Page>) -> Reply {

@@ -16,6 +16,9 @@ pub const CALM_OFF: &str = "Calm mode off.";
 pub fn operator_says(store: &Store, text: &str) -> Result<Vec<ChatMessage>> {
     let text = text.trim();
     ensure!(!text.is_empty(), "a chat message needs text");
+    if let Some(messages) = store.profile_chat(text)? {
+        return Ok(messages);
+    }
     let words: Vec<&str> = text.split_whitespace().collect();
     let reply = match words.as_slice() {
         ["/status"] => Some(status_text(store)?),

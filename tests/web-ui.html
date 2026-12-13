@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="../web/agents.css">
 <link rel="stylesheet" href="../web/board.css">
 <link rel="stylesheet" href="../web/chat.css">
+<link rel="stylesheet" href="../web/profile.css">
 <main id="view"></main>
 <div id="toasts"></div>
 <pre id="results"></pre>
@@ -14,6 +15,7 @@
   import { runLocal } from "../web/commands.js";
   import { assert } from "../web/dom.js";
   import { mountItem } from "../web/item.js";
+  import { mountProfile } from "../web/profile.js";
   import { mountQueue } from "../web/queue.js";
   import { putItem, start, subscribe } from "../web/state.js";
 
@@ -61,7 +63,47 @@
     "/api/chat?limit=300": { messages: [] },
     "/api/agents": { agents: [] },
   };
+  const repoName = "org/demo & docs";
+  const repoDocument = `/api/profile/document?repo=${encodeURIComponent(repoName)}`;
+  const literalDiff = "--- global\n+++ global\n@@ -1 +1 @@\n+  <img src=x>" + "long".repeat(90);
+  const profile = {
+    mode: "ask", repos: [repoName], suggestions: [
+      { id: 31, repo: null, diff: literalDiff },
+      { id: 32, repo: repoName, diff: "+  Work in drafts." },
+    ],
+  };
+  const documents = new Map([
+    ["/api/profile/document", "# Global\r\n"],
+    [repoDocument, "# Repo\n"],
+  ]);
+  const mutations = [];
+
+  function profileRequest(path, { method, body }) {
+    if (method === "GET") {
+      if (path === "/api/profile") return Response.json(profile);
+      assert(documents.has(path), `unexpected document path ${path}`);
+      return Response.json({ text: documents.get(path) });
+    }
+    const data = JSON.parse(body);
+    mutations.push({ method, path, data });
+    if (path === "/api/profile/mode") {
+      assert(method === "PUT", "mode updates use PUT");
+      profile.mode = data.mode;
+    } else if (documents.has(path)) {
+      assert(method === "PUT", "document updates use PUT");
+      if (data.base !== documents.get(path)) return Response.json({ error: "The document changed" }, { status: 409 });
+      documents.set(path, data.text);
+    } else {
+      assert(method === "POST" && path.startsWith("/api/profile/suggestions/"), "suggestions use POST");
+      const id = Number(path.split("/").at(-1));
+      assert(profile.suggestions.some((entry) => entry.id === id), "the suggestion is pending");
+      profile.suggestions = profile.suggestions.filter((entry) => entry.id !== id);
+    }
+    return Response.json({});
+  }
+
   window.fetch = async (path, options) => {
+    if (path.startsWith("/api/profile")) return profileRequest(path, options);
     if (path === "/api/directives" && options.method === "POST") {
       directive = JSON.parse(options.body).text;
       return Response.json({ directive: { id: 1, text: directive } });
@@ -69,6 +111,14 @@
     assert(Object.hasOwn(replies, path), `unexpected request ${path}`);
     return Response.json(replies[path]);
   };
+
+  async function until(predicate, message) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert(predicate(), message);
+  }
 
   const cases = {
     async item_brief_and_focus_survive_agents_update() {
@@ -236,6 +286,91 @@
         const actual = view.querySelector(".dialogue").lastElementChild.dataset.tone;
         assert(actual === tone, `${outcome} rendered as ${actual}, expected ${tone}`);
       }
+    },
+    async profile_edits_survive_live_updates_and_scope_changes() {
+      unmount = mountProfile(view);
+      const field = view.querySelector("#profile-text");
+      const scope = view.querySelector("#profile-scope");
+      const save = view.querySelector("button[type=submit]");
+      await until(() => field.value === "# Global\n", "the global document loaded");
+      field.value = "# Global\n\n  Keep this Markdown.\n";
+      field.focus();
+      field.dispatchEvent(new Event("input"));
+      profile.suggestions.push({ id: 33, repo: null, diff: "+ Another preference" });
+      frame({ type: "event", event: { id: 30, kind: "profile", data: {} } });
+      await until(() => view.querySelector('[data-suggestion="33"]'), "the live suggestion appeared");
+      assert(document.activeElement === field && field.value.includes("  Keep"), "live refresh keeps focus and draft");
+      scope.value = repoName;
+      scope.dispatchEvent(new Event("change"));
+      await until(() => field.value === "# Repo\n", "the selected repository document loaded");
+      scope.value = "";
+      scope.dispatchEvent(new Event("change"));
+      await until(() => !save.disabled, "the global draft returned");
+      const text = field.value;
+      unmount();
+      unmount = mountProfile(view);
+      const returnedField = view.querySelector("#profile-text");
+      const returnedSave = view.querySelector("button[type=submit]");
+      await until(() => !returnedSave.disabled, "the editor reloaded after navigating away");
+      assert(returnedField.value === text, "the draft survives returning to Profile");
+      returnedSave.click();
+      await until(() => documents.get("/api/profile/document") === text && !returnedField.disabled, "the global draft was saved");
+      const written = mutations.find(({ path }) => path === "/api/profile/document");
+      assert(written.data.text === text && written.data.base === "# Global\r\n", "PUT preserves Markdown and sends the original base");
+    },
+    async profile_flags_conflicts_and_reviews_suggestions_in_calm() {
+      document.documentElement.dataset.calm = "on";
+      const phone = document.createElement("section");
+      phone.style.width = "280px";
+      view.replaceChildren(phone);
+      const stop = mountProfile(phone);
+      unmount = () => { stop(); delete document.documentElement.dataset.calm; };
+      const field = phone.querySelector("#profile-text");
+      const mode = phone.querySelector("#profile-mode");
+      const scope = phone.querySelector("#profile-scope");
+      await until(() => !field.disabled, "the editor loaded in calm mode");
+      scope.value = repoName;
+      scope.dispatchEvent(new Event("change"));
+      await until(() => field.value === "# Repo\n", "the repository document loaded");
+      field.value = "# Draft";
+      field.dispatchEvent(new Event("input"));
+      documents.set(repoDocument, "# Changed");
+      profile.mode = "auto";
+      frame({ type: "event", event: { id: 31, kind: "setting", data: { key: "profile_updates" } } });
+      const status = phone.querySelector("#profile-document-status");
+      await until(() => mode.value === "auto" && status.textContent.includes("changed"), "the CLI setting and conflict arrived");
+      assert(field.value === "# Draft" && phone.querySelector("button[type=submit]").disabled, "the conflicted draft remains readable");
+      phone.querySelector(".profile-actions .button-quiet").click();
+      await until(() => field.value === "# Changed", "the operator reloaded the saved text");
+      field.value = "# Repo revised\n";
+      field.dispatchEvent(new Event("input"));
+      phone.querySelector("button[type=submit]").click();
+      await until(() => documents.get(repoDocument) === "# Repo revised\n", "the repository document was saved");
+      mode.value = "ask";
+      mode.dispatchEvent(new Event("change"));
+      await until(() => profile.mode === "ask" && !mode.disabled, "the mode changes from the web");
+      const diff = phone.querySelector('[data-suggestion="31"] pre');
+      assert(diff.textContent === literalDiff && !diff.querySelector("img"), "the card shows a literal diff");
+      assert(diff.clientWidth > 0 && diff.scrollWidth <= diff.clientWidth && phone.scrollWidth <= phone.clientWidth,
+        "the long diff is visible and wraps within the narrow calm view");
+      phone.querySelector('[data-suggestion="31"] button').click();
+      phone.querySelector('[data-suggestion="32"] button:last-child').click();
+      await until(() => !phone.querySelector('[data-suggestion="31"], [data-suggestion="32"]'), "resolved cards disappear");
+      const actions = mutations.filter(({ path }) => path.includes("/suggestions/"));
+      assert(actions.length === 2 && actions[0].data.approve === true && actions[1].data.approve === false,
+        "the approval and rejection send distinct decisions");
+      profile.repos.push("new repo");
+      frame({ type: "event", event: { id: 32, kind: "repo", data: {} } });
+      await until(() => [...scope.options].some((option) => option.value === "new repo"), "repo events refresh the scope options");
+      assert(scope.value === repoName, "registering a repo preserves the current scope");
+    },
+    profile_suggestion_is_literal_in_chat() {
+      unmount = mountChat(view);
+      const text = `Profile suggestion #31\n\n${literalDiff}\n\nReply yes to approve.`;
+      frame({ type: "event", event: { id: 33, kind: "chat", data: { id: 31, role: "system", at: now, text } } });
+      const said = view.querySelector(".dialogue article:last-child .said");
+      assert(said?.textContent === text && !said.querySelector("img"), "system chat shows the entire diff literally");
+      assert(getComputedStyle(said).whiteSpace === "pre-wrap", "system chat preserves diff whitespace");
     },
   };
 

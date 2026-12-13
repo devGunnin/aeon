@@ -1,10 +1,13 @@
 //! Every word Agora itself says to an agent: the orchestrator's prompt, the start of
 //! its sessions (built from memory, so nothing is forgotten) and the worker's prompt.
 
+use std::collections::BTreeSet;
+
 use anyhow::Result;
 
-use crate::items::clip;
+use crate::items::{clip, named_items};
 use crate::model::{ChatMessage, Directive, Item, Memory};
+use crate::profile::budget_note;
 use crate::store::Store;
 
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
@@ -23,6 +26,8 @@ Your tools are the `agora` command in your shell (`agora help` shows every optio
 QUOTE is their words.
 - agora remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - agora directive set TEXT [--replaces ID] | directive clear ID
+- Suggest lasting operator rules (including repo rules like never merge) with `agora profile suggest [--repo R] TEXT`. Give the full revised Markdown and keep it concise.
+- Before queueing, read repo rules with `agora profile show --repo R` and put the relevant rules in the brief.
 - agora context: your directives, memory index and open items again.
 
 Each item gets one worker agent in its own git worktree. The brief is all the worker \
@@ -30,8 +35,8 @@ knows: say what is wanted and why, and leave the how to it. Choose the repo, eng
 and effort for every item. Use `pneuma send item-ID TEXT` for updates. The harness pushes a \
 finished item and opens its pull request.
 
-You forget whatever you do not save. Remember facts, decisions and preferences that will \
-matter again. Save a standing instruction of the operator as a directive, in their words. \
+You forget whatever you do not save. Remember facts and decisions that will matter again. \
+Use directives for temporary instructions in the operator's words. \
 Every turn starts with your directives, memory index and open items as saved now; \
 `agora context` prints them again.
 
@@ -52,6 +57,81 @@ const NAME_CHARS: usize = 70;
 /// A token estimate that needs no tokenizer: four characters a token, rounded up.
 pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
+}
+
+pub(crate) fn system_prompt(global_profile: &str) -> String {
+    let mut prompt = ORCHESTRATOR_PROMPT.to_string();
+    if !global_profile.trim().is_empty() {
+        prompt.push_str("\n\n# Global operator profile\n");
+        prompt.push_str(global_profile);
+    }
+    prompt
+}
+
+pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
+    let mut text = match store.profile(repo) {
+        Ok(text) => text,
+        Err(err) => {
+            return format!("[Agora could not load this profile: {err:#}. Tell the operator.]");
+        }
+    };
+    if let Some(note) = budget_note(repo, &text) {
+        text.push_str(&format!("\n\n[{note}]"));
+    }
+    text
+}
+
+pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result<String> {
+    assert!(!inbox.is_empty(), "a turn needs at least one message");
+    let index = store.profiled_repos()?;
+    if index.is_empty() {
+        return Ok(String::new());
+    }
+    let repos = touched_repos(store, inbox)?;
+    let mentioned: BTreeSet<_> = inbox
+        .iter()
+        .filter(|message| message.role == "operator")
+        .flat_map(|message| repo_words(&message.text))
+        .collect();
+    let mut out = format!("\nRepos with profile rules: {}.\n", index.join(", "));
+    for repo in index {
+        if repos.contains(&repo) || mentioned.contains(repo.as_str()) {
+            let profile = profile_for_prompt(store, Some(&repo));
+            if !profile.trim().is_empty() {
+                out.push_str(&format!("\n## Operator profile for {repo}\n{profile}\n"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn touched_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for message in inbox {
+        match message.role.as_str() {
+            "operator" => ids.extend(named_items(&message.text)),
+            "event" => {
+                let first = message.text.split_whitespace().next().unwrap_or_default();
+                let item = first.strip_prefix('#').or_else(|| first.strip_prefix("item-"));
+                if let Some(id) = item.and_then(|s| s.trim_end_matches(':').parse::<i64>().ok()) {
+                    ids.insert(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut repos = BTreeSet::new();
+    for id in ids {
+        repos.extend(store.item_repo(id)?);
+    }
+    Ok(repos)
+}
+
+fn repo_words(text: &str) -> impl Iterator<Item = &str> {
+    let separator = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    text.split(separator)
+        .filter(|word| !word.is_empty())
+        .flat_map(|word| [word, word.trim_end_matches('.')])
 }
 
 /// What a session start is built from.
@@ -264,6 +344,8 @@ mod tests {
             "recall",
             "directive set",
             "directive clear",
+            "profile suggest",
+            "profile show",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
         }
