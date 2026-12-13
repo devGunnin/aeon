@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS items (
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
 CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFERENCES items(id));
+CREATE TABLE IF NOT EXISTS onto_pull_requests (
+  id INTEGER PRIMARY KEY REFERENCES items(id),
+  target_number INTEGER NOT NULL, target_base TEXT NOT NULL, target_url TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL,
   superseded_by INTEGER);

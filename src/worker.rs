@@ -304,7 +304,8 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
         (own_branch, on.clone(), on, "-b")
     } else if let Some(onto) = &item.onto {
         let start = onto_start(shell, repo_dir, onto, &remote(onto)).await?;
-        (onto.clone(), repo.base.clone(), start, "-B")
+        let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
+        (onto.clone(), base.clone(), start, "-B")
     } else {
         (own_branch, repo.base.clone(), remote(&repo.base), "-b")
     };
@@ -342,8 +343,9 @@ async fn prepare_onto_retry(
     } else {
         return Ok(None);
     }
-    ctx.store.set_workspace(item.id, branch, &repo.base, start, dir_text)?;
-    Ok(Some(Workspace { dir: dir.into(), branch: branch.into(), base: repo.base.clone() }))
+    let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
+    ctx.store.set_workspace(item.id, branch, base, start, dir_text)?;
+    Ok(Some(Workspace { dir: dir.into(), branch: branch.into(), base: base.clone() }))
 }
 
 fn on_base(branch: &str) -> String {
@@ -455,7 +457,6 @@ async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) 
     Ok(remote.to_string())
 }
 
-/// `--onto` names a branch, or a pull request by number, whose branch `gh` knows.
 #[cfg(test)]
 mod tests {
     use super::slug;

@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const OPERATOR_NAME: &str = "Test Operator";
 pub const OPERATOR_EMAIL: &str = "operator@example.test";
 pub const PR_URL: &str = "https://example.test/demo/pull/7";
+pub const SELECTED_PR_URL: &str = "https://example.test/demo/pull/12";
 const WAIT: Duration = Duration::from_secs(20);
 
 pub fn fake_dir() -> PathBuf {
@@ -93,6 +94,10 @@ echo "$*" >> "$root/gh.log"
 case "$*" in
     'pr list '*)
         if [ -f "$root/gh-list.json" ]; then cat "$root/gh-list.json"; else echo '[]'; fi ;;
+    'pr view 12 '*--jq*) echo feature ;;
+    'pr view 12 '*|'pr view {SELECTED_PR_URL} '*)
+        head=$(git --git-dir="$root/remote.git" rev-parse refs/heads/feature)
+        sed "s/@PR_HEAD@/$head/" "$root/gh-selected.json" ;;
     'pr view '*headRefOid*) cat "$root/gh-status.json" ;;
     'pr view '*headRefName*) echo feature ;;
     'pr view '*)
@@ -106,6 +111,9 @@ case "$*" in
         printf '{{"state":"OPEN","headRefOid":"%s","baseRefName":"%s"}}\n' "$head" "$6" > "$root/gh-status.json"
         echo 'Creating pull request'
         echo '{PR_URL}' ;;
+    'pr merge {SELECTED_PR_URL} '*)
+        sed 's/"state":"OPEN"/"state":"MERGED"/' "$root/gh-selected.json" > "$root/gh-merged.json"
+        mv "$root/gh-merged.json" "$root/gh-selected.json" ;;
     'pr merge '*)
         if [ -f "$root/gh-after-merge.json" ]; then
             cp "$root/gh-after-merge.json" "$root/gh-status.json"
@@ -125,6 +133,31 @@ esac
 
     pub fn gh_log(&self) -> String {
         fs::read_to_string(self.root.join("gh.log")).unwrap_or_default()
+    }
+
+    pub fn selected_pr(&self, base: &str, fork: bool) {
+        assert_ne!(base, "feature", "the fixture needs distinct head and base branches");
+        let pr = serde_json::json!({
+            "number": 12, "state": "OPEN", "url": SELECTED_PR_URL,
+            "headRefName": "feature", "baseRefName": base, "isCrossRepository": fork,
+            "headRefOid": "@PR_HEAD@",
+        });
+        fs::write(self.root.join("gh-selected.json"), pr.to_string()).unwrap();
+    }
+
+    pub fn delay_worktree_removal(&self) {
+        let path = self.bin.join("git");
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+set -eu
+PATH=${PATH#*:}
+if [ "${3:-} ${4:-}" = 'worktree remove' ]; then sleep 1; fi
+exec git "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// What the fake Pneuma was sent as the orchestrator, one entry per run.

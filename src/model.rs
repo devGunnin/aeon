@@ -66,6 +66,8 @@ pub struct Item {
     pub depends_on: Vec<i64>,
     pub stack_on: Option<i64>,
     pub onto: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub onto_pr: Option<PullRequestTarget>,
     pub engine: String,
     pub model: String,
     pub effort: Option<String>,
@@ -106,6 +108,8 @@ pub struct NewItem {
     pub depends_on: Vec<i64>,
     pub stack_on: Option<i64>,
     pub onto: Option<String>,
+    #[serde(skip)]
+    pub onto_pr: Option<PullRequestTarget>,
     pub engine: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -113,6 +117,14 @@ pub struct NewItem {
     pub heavy: bool,
     pub time_limit_secs: Option<i64>,
     pub spend_limit_usd: Option<f64>,
+}
+
+/// The selected pull request, with its head branch in `onto`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PullRequestTarget {
+    pub number: i64,
+    pub base: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

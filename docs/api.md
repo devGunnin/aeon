@@ -27,7 +27,8 @@ failed turns) or `event` (queue news written for the orchestrator, such as
 | `priority` | Higher runs first. |
 | `state` | `queued`, `running`, `shipping`, `succeeded`, `failed`, `blocked` or `cancelled`. |
 | `waiting` | Why a `queued` or `blocked` item is not running, e.g. `waiting for #3`, `agent cap reached (2 of 2)`, `heavy job #5 is running; one at a time`, `host load 9.5 is above 8.0`, `dependency #3 failed`. |
-| `depends_on`, `stack_on`, `onto` | Ids that must succeed first; the item whose branch this one builds on; an existing branch (or pull request number) it works on. |
+| `depends_on`, `stack_on`, `onto` | Ids that must succeed first, the item whose branch this one builds on, and the existing branch it works on. |
+| `onto_pr` | The selected pull request's `number`, `base` and `url`. Present for items queued with `--onto #N`, with the head branch in `onto`. |
 | `engine`, `model`, `effort`, `heavy` | How the worker runs. |
 | `time_limit_secs`, `spend_limit_usd` | Limits of one run, `null` for none. |
 | `branch`, `base_ref`, `start_sha`, `worktree` | Where it works, once started. |

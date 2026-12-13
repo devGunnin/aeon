@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::json;
 
-use crate::model::{Item, ItemState, NewItem};
+use crate::model::{Item, ItemState, NewItem, PullRequestTarget};
 use crate::redact::redact;
 use crate::store::{Store, append_event, insert_chat, now};
 
@@ -83,6 +83,9 @@ impl Store {
                 ],
             )?;
             let id = tx.last_insert_rowid();
+            if let Some(pr) = &new.onto_pr {
+                insert_pr_target(tx, id, new.onto.as_deref(), pr)?;
+            }
             Ok((item_event(tx, id, "queued")?, true))
         })
     }
@@ -101,7 +104,10 @@ impl Store {
     /// Open items only, or every item; in queue order.
     pub fn items(&self, include_settled: bool) -> Result<Vec<Item>> {
         self.read(|conn| {
-            let mut query = conn.prepare("SELECT * FROM items ORDER BY priority DESC, id")?;
+            let mut query = conn.prepare(
+                "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
+                 ORDER BY priority DESC, id",
+            )?;
             let rows = query.query_map([], |row| Ok(from_row(row)))?;
             let mut items = Vec::new();
             for row in rows {
@@ -319,6 +325,25 @@ impl Store {
     }
 }
 
+fn insert_pr_target(
+    tx: &Transaction,
+    id: i64,
+    head: Option<&str>,
+    pr: &PullRequestTarget,
+) -> Result<()> {
+    ensure!(pr.number > 0, "a pull request needs a positive number");
+    ensure!(
+        !pr.base.is_empty() && head.is_some_and(|head| !head.is_empty() && head != pr.base),
+        "a pull request needs distinct head and base branches"
+    );
+    tx.execute(
+        "INSERT INTO onto_pull_requests (id, target_number, target_base, target_url)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![id, pr.number, pr.base, pr.url],
+    )?;
+    Ok(())
+}
+
 /// Settles a running item as cancelled when a cancel is waiting for it.
 fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
     let sql = "UPDATE items SET state = 'cancelled', activity = NULL, pid = NULL, waiting = NULL,
@@ -334,13 +359,14 @@ fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
 fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
     let Some(key) = key else { return Ok(None) };
     ensure!(!key.is_empty(), "an idempotency key must not be empty");
-    let found =
-        conn.query_row("SELECT * FROM items WHERE key = ?1", [key], |row| Ok(from_row(row)));
+    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id) WHERE key = ?1";
+    let found = conn.query_row(sql, [key], |row| Ok(from_row(row)));
     found.optional()?.transpose()
 }
 
 fn load(conn: &Connection, id: i64) -> Result<Option<Item>> {
-    let found = conn.query_row("SELECT * FROM items WHERE id = ?1", [id], |row| Ok(from_row(row)));
+    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id) WHERE id = ?1";
+    let found = conn.query_row(sql, [id], |row| Ok(from_row(row)));
     found.optional()?.transpose()
 }
 
@@ -386,6 +412,14 @@ fn from_row(row: &Row) -> Result<Item> {
     let state: String = row.get("state")?;
     let depends_on: String = row.get("depends_on")?;
     let get_text = |name: &str| -> rusqlite::Result<Option<String>> { row.get(name) };
+    let onto_pr = match row.get::<_, Option<i64>>("target_number")? {
+        Some(number) => Some(PullRequestTarget {
+            number,
+            base: row.get("target_base")?,
+            url: row.get("target_url")?,
+        }),
+        None => None,
+    };
     Ok(Item {
         id: row.get("id")?,
         key: get_text("key")?,
@@ -398,6 +432,7 @@ fn from_row(row: &Row) -> Result<Item> {
         depends_on: serde_json::from_str(&depends_on).context("depends_on is not a JSON list")?,
         stack_on: row.get("stack_on")?,
         onto: get_text("onto")?,
+        onto_pr,
         engine: row.get("engine")?,
         model: row.get("model")?,
         effort: get_text("effort")?,
