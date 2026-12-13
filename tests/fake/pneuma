@@ -9,6 +9,11 @@
 #   COST: <usd>        report this cost
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
+#   USED_OUTPUT: <n>   the output tokens its usage event reports (default 20)
+# The orchestrator's follow-up runs on an item obey no directives: each takes the next line of
+# $AGORA_HOME/follow-ups as its reply (DELIVERED when none is left; `\n` breaks lines there).
+# The reply HANG keeps that run alive; DIE ends it, at a cost, without a result.
+# A `PRICE: <usd>` line in a reply prices the orchestrator run that gives it.
 # The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
 [ "$1" = serve ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
 [ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
@@ -38,6 +43,29 @@ done
 printf '%s %s\n' "$PNEUMA_NAME" "$PNEUMA_BUS" >> "$AGORA_HOME/runs.log"
 cd "$cwd" || exit 2
 session=${resume:-fake-$$}
+case $PNEUMA_NAME in
+  review-*)
+    printf '=== name=%s session=%s resumed=%s\n%s\n' "$PNEUMA_NAME" "$session" "${resume:+yes}" "$prompt" >> "$AGORA_HOME/follow-ups.log"
+    reply=DELIVERED
+    if [ -s "$AGORA_HOME/follow-ups" ]; then
+      reply=$(head -n 1 "$AGORA_HOME/follow-ups")
+      sed -i 1d "$AGORA_HOME/follow-ups"
+    fi
+    if [ "$reply" = DIE ]; then
+      printf '{"type":"usage","input":1,"output":2,"cache_read":3,"cache_write":4,"cost_usd":3}\n'
+      exit 3
+    fi
+    if [ "$reply" = HANG ]; then
+      trap 'kill "$napping"; exit 130' TERM INT
+      sleep 60 & napping=$!
+      wait $napping
+    fi
+    price=$(printf '%s\n' "$reply" | sed 's/\\n/\n/g' | sed -n 's/^PRICE: //p')
+    printf '{"type":"session","id":"%s"}\n' "$session"
+    printf '{"type":"usage","input":1,"output":2,"cache_read":3,"cache_write":4,"cost_usd":null}\n'
+    printf '{"type":"done","status":"ok","final_text":"%s","tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":%s,"seconds":0.1,"session":"%s"}\n' "$reply" "${price:-null}" "$session"
+    exit 0 ;;
+esac
 log=$PWD.prompts.log
 [ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"
@@ -47,6 +75,7 @@ cost=$(directive COST | head -n 1)
 total_tokens=$(directive TOTAL_TOKENS | head -n 1)
 total_cost=$(directive TOTAL_COST | head -n 1)
 final_cost=$(directive FINAL_COST | head -n 1)
+used_output=$(directive USED_OUTPUT | head -n 1)
 # The result goes to the stream itself: a stop may arrive while stdout points at a file.
 exec 3>&1
 finish() {
@@ -58,7 +87,8 @@ finish() {
 napping=
 trap '[ -n "$napping" ] && kill "$napping"; finish cancelled stopped; exit 130' TERM INT
 printf '{"type":"session","id":"%s"}\n' "$session"
-printf '{"type":"usage","input":10,"output":20,"cache_read":30,"cache_write":40,"cost_usd":%s}\n' "${cost:-null}"
+printf '{"type":"usage","input":10,"output":%s,"cache_read":30,"cache_write":40,"cost_usd":%s}\n' \
+  "${used_output:-20}" "${cost:-null}"
 printf '%s\n' "$prompt" | grep -q '^EXIT$' && exit 3
 
 directive RUN > "$log.$$.run"

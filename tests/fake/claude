@@ -15,6 +15,12 @@ for arg in "$@"; do
   esac
 done
 prompt=$(cat)
+# The orchestrator's follow-up on an item: nothing more is needed.
+case $PNEUMA_RUN in
+  review-*)
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"DELIVERED","session_id":"%s","usage":{"input_tokens":1,"output_tokens":2}}\n' "$session"
+    exit 0 ;;
+esac
 log=$PWD.prompts.log
 [ "$PNEUMA_RUN" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
 printf '=== session=%s system=%s\n%s\n' "$session" "$system" "$prompt" >> "$log"

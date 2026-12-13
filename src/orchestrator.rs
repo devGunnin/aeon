@@ -28,6 +28,17 @@ pub const AGENT_ENV: &str = "AGORA_AGENT";
 /// Holds the pid of the orchestrator's run, so a restarted daemon can stop a stale one.
 pub const PID_FILE: &str = "orchestrator.pid";
 
+/// The bus name of the orchestrator's follow-up run on an item.
+pub(crate) fn review_name(item: i64) -> String {
+    assert!(item > 0, "item ids start at 1");
+    format!("review-{item}")
+}
+
+/// Whether the run of this name is the orchestrator: in chat, or following up on an item.
+pub(crate) fn is_orchestrator(name: &str) -> bool {
+    name == "orchestrator" || name.starts_with("review-")
+}
+
 /// The conversation as the harness tracks it. It lives in memory only: after a restart
 /// the next turn starts a new session from saved state.
 #[derive(Debug, Default)]

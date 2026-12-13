@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 
 use crate::items::{clip, named_items};
-use crate::model::{ChatMessage, Directive, Item, Memory};
+use crate::model::{ChatMessage, Directive, Item, Memory, Repo};
 use crate::profile::budget_note;
 use crate::store::Store;
 
@@ -41,6 +41,18 @@ Every turn starts with your directives, memory index and open items as saved now
 
 Your last message of a turn is your reply to the operator. Keep it short.";
 
+/// The orchestrator's role when it follows up with a worker whose run finished.
+pub const FOLLOW_UP_PROMPT: &str = "\
+You are Agora's orchestrator, following up with a worker you briefed. Its turn has ended and \
+you decide whether the item is done. Your final message is sent to the worker verbatim, in its \
+own session, and its answer comes back to you: write to it as to a colleague, briefly. Ask for \
+what this item still needs, judged from the brief, the rules and what it said, such as a \
+commit, evidence, work it left unfinished, a review, or answer its question. Do not reopen \
+finished work or ask it to re-check what it already checked. After you are done Agora itself \
+pushes and opens the pull request, taking the worker's last message as the report; edits \
+nobody committed get a generic commit, so the worker's own is better. When nothing more is \
+needed, reply with exactly DELIVERED and nothing else.";
+
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
 For queue updates, start with the first item outcome (e.g. #1 succeeded: ...) and list each separately. \
@@ -60,7 +72,15 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 
 pub(crate) fn system_prompt(global_profile: &str) -> String {
-    let mut prompt = ORCHESTRATOR_PROMPT.to_string();
+    with_global_profile(ORCHESTRATOR_PROMPT, global_profile)
+}
+
+pub(crate) fn follow_up_system(global_profile: &str) -> String {
+    with_global_profile(FOLLOW_UP_PROMPT, global_profile)
+}
+
+fn with_global_profile(role: &str, global_profile: &str) -> String {
+    let mut prompt = role.to_string();
     if !global_profile.trim().is_empty() {
         prompt.push_str("\n\n# Global operator profile\n");
         prompt.push_str(global_profile);
@@ -263,6 +283,41 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
     prompt
 }
 
+/// The first follow-up prompt of a run: the saved state, the item and the worker's reply.
+pub(crate) fn follow_up_opening(
+    store: &Store,
+    item: &Item,
+    repo: &Repo,
+    reply: &str,
+    git_state: &str,
+) -> Result<String> {
+    assert!(!item.brief.is_empty(), "an item has a brief");
+    let mut prompt = session_start(&ContextParts::load(store)?);
+    let profile = profile_for_prompt(store, Some(&repo.name));
+    if !profile.trim().is_empty() {
+        prompt.push_str(&format!("\n## Operator profile for {}\n{profile}\n", repo.name));
+    }
+    prompt.push_str(&format!(
+        "\n## Item #{} \"{}\"\nRepo {} (base {}, delivery {}), worktree {}\n\n## Brief\n{}\n\n",
+        item.id,
+        item.title,
+        repo.name,
+        repo.base,
+        repo.delivery.as_str(),
+        item.worktree.as_deref().unwrap_or("unknown"),
+        item.brief,
+    ));
+    prompt.push_str(&follow_up_reply(reply, git_state));
+    Ok(prompt)
+}
+
+/// What the orchestrator reads for each reply of the worker.
+pub(crate) fn follow_up_reply(reply: &str, git_state: &str) -> String {
+    assert!(!git_state.is_empty(), "the worktree's state is described");
+    let reply = if reply.trim().is_empty() { "(no reply)" } else { reply };
+    format!("## The worker's reply\n{reply}\n\n## Its worktree now\n{git_state}\n")
+}
+
 /// The prompt that continues an earlier run of the item in the same session.
 pub fn worker_resume_prompt(item: &Item) -> String {
     let why = item.error.as_deref().unwrap_or("it was interrupted");
@@ -275,7 +330,7 @@ pub fn worker_resume_prompt(item: &Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ItemState, NewItem, Repo};
+    use crate::model::{ItemState, NewItem};
     use crate::store::Store;
 
     fn store() -> Store {

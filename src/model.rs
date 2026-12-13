@@ -93,6 +93,24 @@ pub struct Item {
     pub finished_at: Option<i64>,
     pub cancel_requested: bool,
     pub merged_at: Option<i64>,
+    /// The follow-up conversation of the current run.
+    pub follow_up: Option<FollowUp>,
+}
+
+/// What one run's follow-up conversation did and cost, beside the worker's first turn.
+/// The item's `tokens` and `cost_usd` are the sum of all three.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FollowUp {
+    /// Messages the orchestrator may send; 0 is off.
+    pub limit: i64,
+    /// Messages it did send.
+    pub exchanges: i64,
+    pub first_tokens: i64,
+    pub first_cost_usd: Option<f64>,
+    pub worker_tokens: i64,
+    pub worker_cost_usd: Option<f64>,
+    pub orchestrator_tokens: i64,
+    pub orchestrator_cost_usd: Option<f64>,
 }
 
 /// What the orchestrator gives to queue an item.

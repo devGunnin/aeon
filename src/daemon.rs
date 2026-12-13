@@ -71,7 +71,7 @@ impl Ctx {
         name: String,
         url: String,
     ) -> Result<Vec<(String, std::ffi::OsString)>> {
-        let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
+        let role = if orchestrator::is_orchestrator(&name) { "orchestrator" } else { "worker" };
         Ok(vec![
             ("PNEUMA_BUS".into(), url.into()),
             ("PNEUMA_NAME".into(), name.into()),
@@ -278,6 +278,8 @@ impl Queue {
                 ItemState::Running => {
                     let dir = item.worktree.as_deref().unwrap_or_default();
                     stop_stale_agent(item.pid, dir).await;
+                    // Or the orchestrator, when the restart fell between two follow-ups.
+                    stop_stale_agent(item.pid, &orchestrator_dir.to_string_lossy()).await;
                     self.ctx.store.requeue_item(item.id, "recovered after a restart")?;
                 }
                 ItemState::Shipping => self.spawn(item.id, true),

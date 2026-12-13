@@ -9,9 +9,10 @@ use serde_json::json;
 
 use crate::context::worker_resume_prompt;
 use crate::daemon::Ctx;
+use crate::follow_up::{self, Spend};
 use crate::items::{Live, Outcome, clip};
 use crate::log::{output_line, run_started};
-use crate::model::{Delivery, Item, ItemState, Repo};
+use crate::model::{Delivery, FollowUp, Item, ItemState, Repo};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::shell::Shell;
@@ -44,6 +45,9 @@ fn fail(ctx: &Ctx, id: i64, error: String) -> Result<()> {
 }
 
 async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
+    // Recorded first, so every run says which mode it ran in, however it ends.
+    let limit = ctx.store.setting_number("follow_up_limit")? as i64;
+    ctx.store.set_follow_up(id, &FollowUp { limit, ..FollowUp::default() })?;
     let item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let repo = ctx.store.repo(&item.repo)?;
@@ -78,11 +82,28 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
-    let done = run_agent(ctx, &item, &spec, cancel).await?;
-    settle(ctx, &item, &repo, done, cancel.reason()).await
+    let done = run_agent(ctx, &item, &spec, cancel, None).await?;
+    follow_up::record_first_turn(ctx, id)?;
+    let stop = cancel.reason();
+    if done.status != "ok" {
+        return settle_failure(ctx, &item, done, stop);
+    }
+    if fail_over_spend(ctx, &item, &done, stop)? {
+        return Ok(());
+    }
+    let report = follow_up::converse(ctx, id, &repo, &spec, &done, cancel).await?;
+    let Some(report) = report else { return Ok(()) };
+    if !ctx.store.set_shipping(id, &report)? {
+        return Ok(());
+    }
+    ship_item(ctx, id, &repo).await
 }
 
-async fn wait_for_bus(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<Option<String>> {
+pub(crate) async fn wait_for_bus(
+    ctx: &Ctx,
+    id: i64,
+    cancel: &Cancel<Stop>,
+) -> Result<Option<String>> {
     loop {
         if stop_preparing(ctx, id, cancel)? {
             return Ok(None);
@@ -95,7 +116,7 @@ async fn wait_for_bus(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<Optio
     }
 }
 
-fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
+pub(crate) fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
     if cancel.reason() == Some(Stop::Shutdown) {
         ctx.store.requeue_item(id, "the daemon stopped; resumes when it is back")?;
         return Ok(true);
@@ -116,37 +137,78 @@ fn activity_line(redactor: &Redactor, text: &str) -> String {
     clip(&redactor.redact(text), ACTIVITY_CHARS)
 }
 
-/// Runs the agent, mirroring what it does into the item's row and log as it happens.
-async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
-    let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
-    let mut write_error = None;
-    let mut received_result = false;
-    ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
-    let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
+/// What a run has shown so far, and the first failure to record it.
+#[derive(Default)]
+struct Mirror {
+    live: Live,
+    write_error: Option<anyhow::Error>,
+    received_result: bool,
+}
+
+impl Mirror {
+    fn see(
+        &mut self,
+        ctx: &Ctx,
+        item: &Item,
+        base: Option<Spend>,
+        cancel: &Cancel<Stop>,
+        event: &Event,
+    ) {
+        assert!(item.id > 0, "item ids start at 1");
         let line = output_line(event);
         if let Some((_, text)) = &line {
-            live.activity = Some(activity_line(&ctx.store.redactor, text));
+            self.live.activity = Some(activity_line(&ctx.store.redactor, text));
         }
         match event {
-            Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
-            Event::Session { id } => live.session = Some(id.clone()),
+            Event::Spawned { pid } => self.live.pid = Some(i64::from(*pid)),
+            Event::Session { id } => self.live.session = Some(id.clone()),
             Event::Usage { tokens, cost_usd } => {
-                live.tokens = tokens.total();
-                live.cost_usd = *cost_usd;
-                check_spend(item, *cost_usd, cancel);
+                self.live.tokens = base.unwrap_or_default().tokens + tokens.total();
+                // A resumed session's cost arrives at the end, and counts its earlier runs.
+                if base.is_none() {
+                    self.live.cost_usd = *cost_usd;
+                    check_spend(item, *cost_usd, cancel);
+                }
             }
             Event::Done(_) => {
-                received_result = true;
+                self.received_result = true;
                 return;
             }
             Event::Unknown => return,
             Event::Text { .. } | Event::Tool { .. } => {}
         }
         let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
-        let stored = ctx.store.set_live(item.id, &live);
-        write_error = write_error.take().or(logged.err()).or(stored.err());
-    })
-    .await;
+        let stored = ctx.store.set_live(item.id, &self.live);
+        self.write_error = self.write_error.take().or(logged.err()).or(stored.err());
+    }
+}
+
+/// Runs the agent, mirroring what it does into the item's row and log as it happens.
+/// `base` is what a follow-up run adds to; its caller then records its exact totals.
+pub(crate) async fn run_agent(
+    ctx: &Ctx,
+    item: &Item,
+    spec: &RunSpec,
+    cancel: &Cancel<Stop>,
+    base: Option<Spend>,
+) -> Result<Done> {
+    let so_far = base.unwrap_or_default();
+    let mut mirror = Mirror {
+        live: Live {
+            activity: Some("starting the agent".into()),
+            tokens: so_far.tokens,
+            cost_usd: so_far.cost_usd,
+            ..Live::default()
+        },
+        ..Mirror::default()
+    };
+    if base.is_none() {
+        ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
+    }
+    let mut done =
+        pneuma::run(&ctx.pneuma, spec, cancel, |event| mirror.see(ctx, item, base, cancel, event))
+            .await;
+    let Mirror { live, write_error, received_result } = mirror;
     // Corrected before the closing note, so the log names a stopped run as cancelled too.
     let stopped = if received_result { Ok(false) } else { stop_requested(ctx, item.id, cancel) };
     if matches!(stopped, Ok(true)) {
@@ -157,11 +219,18 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
+    if base.is_none() {
+        record_final_usage(ctx, item.id, live, &done)?;
+    }
+    Ok(done)
+}
+
+fn record_final_usage(ctx: &Ctx, id: i64, mut live: Live, done: &Done) -> Result<()> {
+    assert!(id > 0, "item ids start at 1");
     live.tokens = done.total_tokens.unwrap_or_else(|| live.tokens.max(done.tokens.total()));
     live.cost_usd = done.cost().or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
-    ctx.store.set_live(item.id, &live)?;
-    Ok(done)
+    ctx.store.set_live(id, &live)
 }
 
 /// Whether the harness or the operator asked this run to stop.
@@ -184,7 +253,7 @@ fn ending(done: &Done) -> String {
 }
 
 /// Why a run that cost this much is over the item's spend limit, if it is.
-fn over_spend(item: &Item, cost_usd: Option<f64>) -> Option<String> {
+pub(crate) fn over_spend(item: &Item, cost_usd: Option<f64>) -> Option<String> {
     let (limit, cost) = (item.spend_limit_usd?, cost_usd?);
     (cost >= limit).then(|| format!("spend limit ${limit:.2} reached at ${cost:.2}"))
 }
@@ -195,53 +264,61 @@ fn check_spend(item: &Item, cost_usd: Option<f64>, cancel: &Cancel<Stop>) {
     }
 }
 
-async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<Stop>) -> Result<()> {
+/// Settles a run that did not succeed. No follow-up turn comes after it.
+fn settle_failure(ctx: &Ctx, item: &Item, done: Done, stop: Option<Stop>) -> Result<()> {
+    assert!(done.status != "ok", "a successful run is shipped, not settled here");
     let id = item.id;
-    let failed = |error: String| Outcome { error: Some(error), ..Outcome::default() };
     let limit = |what: &str| json!({ "limit": what, "tokens": done.usage() });
-    if done.status != "ok" {
-        let (state, outcome) = match (done.status.as_str(), stop) {
-            ("cancelled", Some(Stop::Shutdown)) => {
-                return ctx.store.requeue_item(id, "the daemon stopped; resumes when it is back");
-            }
-            ("cancelled", Some(Stop::SpendLimit(why))) => {
+    let (state, outcome) = match (done.status.as_str(), stop) {
+        ("cancelled", Some(Stop::Shutdown)) => {
+            return ctx.store.requeue_item(id, "the daemon stopped; resumes when it is back");
+        }
+        ("cancelled", Some(Stop::SpendLimit(why))) => {
+            ctx.store.log_event("limit", Some(id), limit(&why))?;
+            (ItemState::Failed, failed(why))
+        }
+        ("cancelled", _) => (ItemState::Cancelled, Outcome::default()),
+        ("timed_out", _) => {
+            let secs = item.time_limit_secs.unwrap_or_default();
+            let why = format!("time limit of {secs} s reached");
+            ctx.store.log_event("limit", Some(id), limit(&why))?;
+            (ItemState::Failed, failed(why))
+        }
+        _ => {
+            // A failed run that also went over its limit is still a trip on record.
+            if let Some(why) = over_spend(item, done.cost()) {
                 ctx.store.log_event("limit", Some(id), limit(&why))?;
-                (ItemState::Failed, failed(why))
             }
-            ("cancelled", _) => (ItemState::Cancelled, Outcome::default()),
-            ("timed_out", _) => {
-                let secs = item.time_limit_secs.unwrap_or_default();
-                let why = format!("time limit of {secs} s reached");
-                ctx.store.log_event("limit", Some(id), limit(&why))?;
-                (ItemState::Failed, failed(why))
-            }
-            _ => {
-                // A failed run that also went over its limit is still a trip on record.
-                if let Some(why) = over_spend(item, done.cost()) {
-                    ctx.store.log_event("limit", Some(id), limit(&why))?;
-                }
-                (ItemState::Failed, failed(done.error.unwrap_or_else(|| "the agent failed".into())))
-            }
-        };
-        return ctx.store.finish_item(id, state, &outcome).map(|_| ());
-    }
-    // A run can end well in the moment it trips the limit, or report its cost only at the end.
+            (ItemState::Failed, failed(done.error.unwrap_or_else(|| "the agent failed".into())))
+        }
+    };
+    ctx.store.finish_item(id, state, &outcome).map(|_| ())
+}
+
+fn failed(error: String) -> Outcome {
+    Outcome { error: Some(error), ..Outcome::default() }
+}
+
+/// Fails a successful run that is over its spend limit; `true` when it did.
+/// A run can end well in the moment it trips the limit, or report its cost only at the end.
+fn fail_over_spend(ctx: &Ctx, item: &Item, done: &Done, stop: Option<Stop>) -> Result<bool> {
+    assert!(done.status == "ok", "failed runs are settled by their status");
+    let id = item.id;
+    let limit = |what: &str| json!({ "limit": what, "tokens": done.usage() });
     let over = match stop {
         Some(Stop::SpendLimit(why)) => Some(why),
         _ => over_spend(item, done.cost()),
     };
     if let Some(why) = over {
         ctx.store.log_event("limit", Some(id), limit(&why))?;
-        return ctx.store.finish_item(id, ItemState::Failed, &failed(why)).map(|_| ());
+        ctx.store.finish_item(id, ItemState::Failed, &failed(why))?;
+        return Ok(true);
     }
     if item.spend_limit_usd.is_some() && done.cost().is_none() {
         let unchecked = "spend limit not checked: the engine reported no cost";
         ctx.store.log_event("limit", Some(id), limit(unchecked))?;
     }
-    if !ctx.store.set_shipping(id, &done.final_text)? {
-        return Ok(());
-    }
-    ship_item(ctx, id, repo).await
+    Ok(false)
 }
 
 /// Ships a `shipping` item and settles it. Also the restart path for an interrupted ship.

@@ -106,7 +106,8 @@ async fn worker_cannot_queue_and_usage_includes_helpers() {
                  COST: 0.15\nTOTAL_TOKENS: 452\nTOTAL_COST: 0.72";
     world.queue("Parent", brief, |_| {});
     let item = world.wait_item(1, ItemState::Succeeded).await;
-    assert_eq!((item.tokens, item.cost_usd), (452, Some(0.72)));
+    // The orchestrator's one read of the reply adds its 10 tokens.
+    assert_eq!((item.tokens, item.cost_usd), (462, Some(0.72)));
     let refusal = std::fs::read_to_string(world.home.join("refusal")).unwrap();
     assert!(refusal.contains("pneuma send orchestrator"), "{refusal}");
     assert_eq!(world.store().items(true).unwrap().len(), 1);
@@ -201,7 +202,8 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
     let bus = runs.lines().next().unwrap().split_once(' ').unwrap().1;
     assert!(bus.starts_with("http://127.0.0.1:"));
-    assert_eq!(runs, format!("orchestrator {bus}\nitem-1 {bus}\norchestrator {bus}\n"));
+    let expected = ["orchestrator", "item-1", "review-1", "orchestrator"];
+    assert_eq!(runs, expected.map(|name| format!("{name} {bus}\n")).concat());
 
     let mut seen = vec![serde_json::from_str::<Value>(&hello).unwrap()];
     seen.extend(stream_until_success(&mut socket).await);
