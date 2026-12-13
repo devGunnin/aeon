@@ -81,10 +81,7 @@ fn bus_token_at(rest: &str) -> Option<(usize, usize)> {
     if !token.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
         return None;
     }
-    let next = tail.trim_start_matches(['.', ',', ';', ':', '!', '?']).chars().next();
-    if next.is_some_and(|c| {
-        !c.is_whitespace() && !matches!(c, '"' | '\'' | '`' | '<' | '>' | ')' | ']' | '}')
-    }) {
+    if tail.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
         return None;
     }
     let start = rest.len() - fragment.len();
@@ -114,6 +111,25 @@ mod tests {
     }
 
     #[test]
+    fn masks_bus_tokens_in_truncated_and_formatted_output() {
+        let url = "http://127.0.0.1:4242/#";
+        let token = "0123456789abcdef0123456789abcdef";
+        for (before, after) in [
+            ("", "…"),
+            (r#"{"text":""#, r#"\n"}"#),
+            ("**", "**"),
+            ("| ", "|"),
+            ("", "—"),
+            ("", "&x"),
+        ] {
+            assert_eq!(
+                redact(&format!("{before}{url}{token}{after}")),
+                format!("{before}{url}[redacted]{after}")
+            );
+        }
+    }
+
+    #[test]
     fn leaves_ordinary_text_alone() {
         for text in [
             "fix the task-runner; ask-me later",
@@ -125,6 +141,7 @@ mod tests {
             "/#installation-instructions",
             "http://127.0.0.1:4242/#installation-instructions",
             "http://127.0.0.1:4242/#0123456789abcdef0123456789abcdef-details",
+            "http://127.0.0.1:4242/#0123456789abcdef0123456789abcdef0",
             "https://example.com/#0123456789abcdef0123456789abcdef",
         ] {
             assert_eq!(redact(text), text);
