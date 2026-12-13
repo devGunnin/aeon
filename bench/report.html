@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Release benchmark</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --background: #f5f5f7;
+    --surface: #fff;
+    --subtle: #f5f5f7;
+    --ink: #1d1d1f;
+    --muted: #5f5f66;
+    --line: #e3e3e8;
+    --link: #005ba8;
+    --selected: #eaf3fc;
+    --good: #17623b;
+    --good-bg: #e4f5e9;
+    --bad: #a32229;
+    --bad-bg: #fff0f0;
+    --warn: #7b4800;
+    --warn-bg: #fff0d8;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: #101012;
+      --surface: #1c1c20;
+      --subtle: #25252a;
+      --ink: #f5f5f7;
+      --muted: #adadb7;
+      --line: #393940;
+      --link: #8fc5ff;
+      --selected: #1c3349;
+      --good: #98e5b6;
+      --good-bg: #19382a;
+      --bad: #ffadb1;
+      --bad-bg: #412427;
+      --warn: #ffd28c;
+      --warn-bg: #3d2d1c;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--background); color: var(--ink); }
+  main { width: min(100% - 64px, 1320px); margin: 0 auto; padding: 36px 0 44px; }
+  h1, h2, h3, p, dl, dd { margin: 0; }
+  h1 { font-size: clamp(2.4rem, 6vw, 3.5rem); line-height: 1.02; letter-spacing: -.06em; }
+  h2 { font-size: clamp(1.3rem, 3vw, 1.65rem); line-height: 1.15; letter-spacing: -.04em; }
+  h3 { font-size: 1rem; }
+  section, .context { margin-top: 24px; }
+  .context { display: grid; gap: 12px; }
+  .overview { margin-top: 24px; overflow: hidden; }
+  .overview .scores { gap: 0; }
+  .overview .score { padding: 16px 22px; }
+  .overview .score + .score { border-left: 1px solid var(--line); }
+  .overview .score strong { font-size: clamp(1.5rem, 5vw, 2.9rem); line-height: 1.13; letter-spacing: -.045em; }
+  .overview .score small, .overview .score .score-label { font-size: .84rem; }
+  .overview .incomplete { padding: 0 clamp(12px, 3vw, 24px) 12px; }
+  .run-usage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+  .run-usage > div { min-width: 0; padding: 12px clamp(12px, 3vw, 24px); }
+  .run-usage > div + div { border-left: 1px solid var(--line); }
+  .run-usage dt, .run-usage small { color: var(--muted); font-size: .78rem; }
+  .run-usage dd { font-weight: 650; overflow-wrap: anywhere; }
+  .run-usage small { display: block; font-weight: 400; }
+  .context { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+  .context > * { min-width: 0; }
+  .card, .section, .overview { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; }
+  .card { padding: 14px 20px; }
+  .section { padding: clamp(16px, 3vw, 22px); }
+  #summary-section { margin-top: 24px; }
+  .summary { margin-top: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .context summary { font-weight: 650; }
+  .context dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin-top: 12px; }
+  .context dt { overflow-wrap: anywhere; }
+  .context dd { font: .85rem/1.5 ui-monospace, monospace; letter-spacing: normal; overflow-wrap: anywhere; }
+  .table-scroll { overflow: auto; margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; }
+  table { --task-width: clamp(120px, 16vw, 216px); width: 100%; table-layout: fixed; border-spacing: 0; text-align: left; font-size: .875rem; }
+  th, td { padding: 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { overflow-wrap: anywhere; }
+  thead th, .total { background: var(--subtle); }
+  tr > :first-child { position: sticky; left: 0; z-index: 1; width: var(--task-width); padding: 12px; }
+  tbody th { background: var(--surface); font-weight: 600; }
+  .empty { display: block; padding: 12px; color: var(--muted); }
+  tbody tr:last-child > * { border-bottom: 0; }
+  .cell { display: grid; gap: 5px; width: 100%; padding: 9px 12px; text-align: left; }
+  .cell:hover { background: var(--subtle); }
+  .cell[aria-pressed="true"], thead .cell:hover, .total .cell:hover { background: var(--selected); }
+  .cell:focus-visible { outline-offset: -3px; }
+  .cell-title { margin-bottom: 3px; font-size: 1rem; }
+  .scores { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .score { display: grid; align-content: start; gap: 1px; font-variant-numeric: tabular-nums; }
+  .score strong { font-size: .94rem; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+  .score-label, .score small { color: var(--muted); font-size: .72rem; font-weight: 500; }
+  .score-label { white-space: nowrap; }
+  tbody .score-label { display: none; }
+  tbody .score strong { font-weight: 500; }
+  tbody .score:last-child { color: var(--muted); }
+  tbody .solved .score:last-child strong { color: var(--good); font-weight: 700; }
+  tbody th, tbody .cell { padding-block: 8px; }
+  thead .metrics { display: grid; gap: 1px; font-size: .73rem; color: var(--muted); font-weight: 400; }
+  thead .metrics span { white-space: normal; }
+  .notice { font-size: .76rem; color: var(--warn); font-weight: 500; }
+  #decision { margin-top: 10px; font-weight: 600; }
+  .incomplete, .baseline-only { color: var(--warn); font-size: .76rem; font-weight: 600; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+  .metrics span { white-space: nowrap; }
+  .statuses { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .pill { border-radius: 8px; padding: 2px 7px; font-size: .75rem; font-weight: 650; background: var(--subtle); }
+  .pass { color: var(--good); background: var(--good-bg); }
+  .fail, .error { color: var(--bad); background: var(--bad-bg); }
+  .timeout, .spend, .infra { color: var(--warn); background: var(--warn-bg); }
+  .regression { color: var(--bad); font-size: .8rem; font-weight: 650; }
+  .note { color: var(--muted); font-size: .85rem; margin-top: 10px; }
+  .section-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; }
+  .selection { margin: 12px 0; overflow-wrap: anywhere; }
+  #trial-usage { margin: 0 0 12px; color: var(--muted); font-size: .85rem; }
+  .baseline { margin: 12px 0; padding: 10px 12px; border-radius: 10px; background: var(--subtle); }
+  .baseline .scores { max-width: 280px; }
+  .baseline .metrics, .baseline .statuses, .baseline .scores { margin-top: 8px; }
+  .trial { border-top: 1px solid var(--line); }
+  summary { cursor: pointer; overflow-wrap: anywhere; }
+  .trial > summary { padding: 12px 3px; }
+  .trial > summary span { margin-right: 8px; }
+  .trial-body { display: grid; gap: 9px; padding: 0 3px 14px; overflow-wrap: anywhere; }
+  .artifact { background: var(--subtle); border-radius: 10px; }
+  .artifact > summary { padding: 9px 12px; }
+  pre { margin: 0; padding: 10px 12px; font: .82rem/1.55 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .artifact pre { max-height: 65vh; overflow: auto; border-top: 1px solid var(--line); }
+  .diagnostic { margin: 0; padding: 14px; white-space: pre-wrap; font-size: .84rem; border-left: 2px solid var(--bad); }
+  .trial-error { color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+  button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  .reset { border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; color: var(--link); }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 620px) {
+    main { width: calc(100% - 24px); padding: 32px 0; }
+    .overview .score, .run-usage > div { padding: 10px; }
+    .metrics span { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Release benchmark</h1>
+    <p class="note" id="subtitle"></p>
+    <p id="decision" hidden></p>
+    <div class="overview" id="overview"></div>
+    <details id="attempts" class="note" hidden></details>
+  </header>
+
+  <section class="section" aria-labelledby="results-heading">
+    <h2 id="results-heading">Results by task and arm</h2>
+    <p class="note" id="matrix-help">Each pair shows checks passed and trials passed. Timeouts and spend stops earn zero. Select a result for the trial logs.</p>
+    <div class="table-scroll" id="matrix" role="region" aria-labelledby="results-heading" tabindex="0" hidden></div>
+    <p class="note" id="matrix-note"></p>
+  </section>
+  <section class="section" aria-labelledby="trials-heading">
+    <div class="section-head">
+      <h2 id="trials-heading" tabindex="-1">Trials</h2>
+      <button class="reset" id="reset" type="button" hidden>Show all trials</button>
+    </div>
+    <p class="selection" id="selection" aria-live="polite"></p>
+    <div id="trial-usage" hidden></div>
+    <div id="baseline"></div>
+    <div id="trial-list"></div>
+  </section>
+  <details class="section" id="summary-section" hidden>
+    <summary>Text summary</summary>
+    <p class="summary" id="summary-text"></p>
+  </details>
+  <aside class="context" id="context" aria-label="Run settings"></aside>
+  <noscript><p class="note">Enable JavaScript to view the benchmark measurements and artifacts.</p></noscript>
+</main>
+<!-- REPORT_ARTIFACTS -->
+<script type="application/json" id="report-data"><!-- REPORT_DATA --></script>
+<script>
+"use strict";
+
+const statLabels = new Map([
+  ["pass", "Pass"], ["fail", "Fail"], ["timeout", "Timeout"],
+  ["spend", "Spend"], ["error", "Error"], ["infra", "Infra"],
+]);
+const count = new Intl.NumberFormat();
+const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+const dollars = new Intl.NumberFormat(undefined, {
+  style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 6,
+});
+const percentage = new Intl.NumberFormat(undefined, {
+  style: "percent", maximumFractionDigits: 2,
+});
+const usageFields = ["cost", "tokens"];
+const gradedStatuses = new Set(["pass", "fail", "timeout", "spend"]);
+const duration = (seconds) => `${decimal.format(seconds)} s`;
+const elapsed = (seconds) => Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
+const fraction = (passed, total) => `${count.format(passed)}/${count.format(total)}`;
+const trialKey = ({task, arm, rep}) => JSON.stringify([task, arm, rep]);
+
+function get(id) {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing report element ${id}`);
+  return node;
+}
+
+function node(tag, className, value) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (value !== undefined) element.textContent = value;
+  return element;
+}
+
+function bucket() {
+  return { current: [], baseline: [] };
+}
+
+function matrixGroups(current, baseline) {
+  if (!Array.isArray(current) || !Array.isArray(baseline)) {
+    throw new Error("The report expects arrays of current and baseline trials.");
+  }
+  const rows = new Map(), columns = new Map(), all = bucket();
+  for (const [source, trials] of [["current", current], ["baseline", baseline]]) {
+    for (const trial of trials) {
+      if (typeof trial.task !== "string" || !trial.task || typeof trial.arm !== "string" || !trial.arm) {
+        throw new Error("Each trial must name a task and an arm.");
+      }
+      if (!statLabels.has(trial.status)) throw new Error(`Unknown trial status: ${trial.status}`);
+      if (!rows.has(trial.task)) rows.set(trial.task, { total: bucket(), cells: new Map() });
+      if (!columns.has(trial.arm)) columns.set(trial.arm, bucket());
+      const row = rows.get(trial.task);
+      if (!row.cells.has(trial.arm)) row.cells.set(trial.arm, bucket());
+      for (const group of [all, row.total, columns.get(trial.arm), row.cells.get(trial.arm)]) {
+        group[source].push(trial);
+      }
+    }
+  }
+  return { rows, columns, all };
+}
+
+function measuredValue(value, field) {
+  if (value == null) return null;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`Trial ${field} must be a finite, nonnegative number or null.`);
+  }
+  return value;
+}
+
+function verifierCounts(trial) {
+  const { checks_passed: passed, checks_total: total } = trial;
+  if (!Number.isSafeInteger(total) || total <= 0) return null;
+  if (!Number.isSafeInteger(passed) || passed < 0 || passed > total) return null;
+  return { passed, total };
+}
+
+function totals(trials, reference = []) {
+  const summary = {
+    size: trials.length, completed: 0, incomplete: 0, statuses: new Map(),
+    seconds: 0, missingTime: 0, checks: 0, possible: 0,
+    cost: { sum: 0, known: 0 }, tokens: { sum: 0, known: 0 },
+  };
+  if (reference.length) {
+    const recorded = new Set(trials.map(trialKey));
+    summary.incomplete = new Set(reference.map(trialKey).filter(key => !recorded.has(key))).size;
+  }
+  for (const trial of trials) {
+    summary.statuses.set(trial.status, (summary.statuses.get(trial.status) ?? 0) + 1);
+    const completed = gradedStatuses.has(trial.status);
+    const verifier = completed ? verifierCounts(trial) : null;
+    if (completed) summary.completed += 1;
+    if (verifier) {
+      summary.possible += verifier.total;
+      if (trial.status === "pass" || trial.status === "fail") summary.checks += verifier.passed;
+    } else {
+      summary.incomplete += 1;
+    }
+
+    const seconds = measuredValue(trial.seconds, "duration");
+    if (seconds === null) summary.missingTime += 1;
+    else summary.seconds += seconds;
+    for (const field of usageFields) {
+      const value = measuredValue(trial[field], field);
+      if (value === null) continue;
+      summary[field].sum += value;
+      summary[field].known += 1;
+    }
+  }
+  if (summary.checks > summary.possible || summary.completed > summary.size) {
+    throw new Error("Invalid score totals.");
+  }
+  return summary;
+}
+
+function scoreLine(summary, showRates = false, headline = false) {
+  const line = node("span", "scores");
+  for (const [label, passed, total] of [
+    [headline ? "Partial credit" : "Checks", summary.checks, summary.possible],
+    [headline ? "Binary passes" : "Passes", summary.statuses.get("pass") ?? 0, summary.completed],
+  ]) {
+    const score = node("span", "score");
+    score.append(node("span", "score-label", label), node("strong", "", total ? fraction(passed, total) : "—"));
+    if (showRates && total) score.append(node("small", "", percentage.format(passed / total)));
+    line.append(score);
+  }
+  return line;
+}
+
+function usageText(field, measurement, size) {
+  const unknown = size - measurement.known;
+  if (!measurement.known) return ["Unknown", unknown ? `${count.format(unknown)} of ${count.format(size)} trials` : ""];
+  const value = field === "cost"
+    ? dollars.format(measurement.sum)
+    : `${count.format(measurement.sum)} tokens`;
+  return [value, unknown ? `${count.format(unknown)} unknown` : ""];
+}
+
+function metricLine(summary) {
+  const line = node("div", "metrics");
+  const missing = summary.missingTime ? ` (${count.format(summary.missingTime)} unknown)` : "";
+  const time = summary.missingTime === summary.size ? "Time unknown" : duration(summary.seconds) + missing;
+  line.append(node("span", "", time));
+  for (const field of usageFields) {
+    const [value, unknown] = usageText(field, summary[field], summary.size);
+    const label = field === "cost" ? "Cost" : "Tokens";
+    const text = value === "Unknown" ? `${label} unknown` : value;
+    line.append(node("span", "", unknown ? `${text} (${unknown})` : text));
+  }
+  return line;
+}
+
+function statusPill(status, prefix = "") {
+  const label = statLabels.get(status) ?? status;
+  return node("span", statLabels.has(status) ? `pill ${status}` : "pill", prefix + label);
+}
+
+function statusLine(summary) {
+  const line = node("div", "statuses");
+  const ordered = new Set([...statLabels.keys(), ...summary.statuses.keys()]);
+  for (const status of ordered) {
+    const total = summary.statuses.get(status);
+    if (total) line.append(statusPill(status, `${count.format(total)} `));
+  }
+  return line;
+}
+
+function comparisons(group, current, baseline) {
+  if (!current.size || current.size !== baseline.size || current.incomplete || baseline.incomplete) return [];
+  const previousKeys = new Set(group.baseline.map(trialKey));
+  const currentKeys = new Set(group.current.map(trialKey));
+  if (currentKeys.size !== current.size || previousKeys.size !== baseline.size ||
+      [...currentKeys].some(key => !previousKeys.has(key))) return [];
+  const results = [];
+  const passes = current.statuses.get("pass") ?? 0;
+  const previousPasses = baseline.statuses.get("pass") ?? 0;
+  if (passes * baseline.size < previousPasses * current.size) {
+    const rate = percentage.format(passes / current.size);
+    const previousRate = percentage.format(previousPasses / baseline.size);
+    results.push(["Lower pass rate", `${rate} vs ${previousRate}`]);
+  }
+  if (current.possible && current.possible === baseline.possible && current.checks < baseline.checks) {
+    results.push(["Fewer checks", `${fraction(current.checks, current.possible)} vs ${fraction(baseline.checks, baseline.possible)}`]);
+  }
+  const sameCount = current.size === baseline.size && passes === previousPasses;
+  const timed = !current.missingTime && !baseline.missingTime;
+  const capped = current.statuses.has("spend") || baseline.statuses.has("spend");
+  if (sameCount && timed && !capped && current.seconds > 1.25 * baseline.seconds) {
+    results.push(["Slower", duration(current.seconds) + " vs " + duration(baseline.seconds)]);
+  }
+  if (!passes || !previousPasses) return results;
+  const completed = totals(group.current.filter((trial) => trial.status === "pass"));
+  const previous = totals(group.baseline.filter((trial) => trial.status === "pass"));
+  const fields = [
+    ["cost", "Higher cost", (value) => dollars.format(value)],
+    ["tokens", "More tokens", (value) => decimal.format(value)],
+  ];
+  for (const [field, label, format] of fields) {
+    if (completed[field].known !== passes || previous[field].known !== previousPasses) continue;
+    const average = completed[field].sum / passes;
+    const previousAverage = previous[field].sum / previousPasses;
+    const rounding = Number.EPSILON * Math.max(average, previousAverage) * Math.max(passes, previousPasses);
+    if (average - previousAverage > rounding) {
+      results.push([label, `${format(average)} vs ${format(previousAverage)}`]);
+    }
+  }
+  return results;
+}
+
+function incompleteLabel(summary) {
+  return `Incomplete · ${count.format(summary.incomplete)} ${summary.incomplete === 1 ? "trial" : "trials"}`;
+}
+
+function displayOverview(run, summary, hasBaseline) {
+  const overview = get("overview");
+  const config = run.config ?? {};
+  const models = Object.values(config.models ?? {}).join(" + ");
+  get("subtitle").textContent = [config.dataset, models, config.engine && config.engine + " wrappers", config.effort,
+    Number.isFinite(config.limit) && `${config.limit} s limit`, hasBaseline ? "Compared with baseline" : "Reference run"]
+    .filter(Boolean).join("  ·  ");
+  overview.append(scoreLine(summary, true, true));
+  if (summary.incomplete) overview.append(node("p", "incomplete", incompleteLabel(summary)));
+  const prior = run.prior_attempts ?? [];
+  const usage = totals([...run.trials, ...prior]);
+  const [cost, missingCost] = usageText("cost", usage.cost, usage.size);
+  const [tokens, missingTokens] = usageText("tokens", usage.tokens, usage.size);
+  const usageList = node("dl", "run-usage");
+  const wallTime = measuredValue(run.seconds, "wall time");
+  for (const [label, value, note] of [
+    ["Run elapsed", wallTime === null ? "Unknown" : elapsed(Math.round(wallTime)), ""],
+    ["Reported cost", cost, missingCost],
+    ["Reported tokens", tokens.replace(/ tokens$/, ""), missingTokens],
+  ]) {
+    const item = node("div");
+    const detail = node("dd", "", value);
+    if (note) detail.append(node("small", "", note));
+    item.append(node("dt", "", label), detail);
+    usageList.append(item);
+  }
+  if (prior.length) {
+    const panel = get("attempts");
+    panel.hidden = false;
+    panel.append(node("summary", "", `Earlier attempts (${count.format(prior.length)}) · Included in reported usage`));
+    for (const trial of prior) panel.append(trialView(trial));
+  }
+  overview.append(usageList);
+}
+
+function displayContext(run) {
+  if (run.summary) {
+    const decision = get("decision");
+    if (run.baseline?.length || run.summary.includes("Regressions: comparison unavailable")) {
+      decision.textContent = run.summary.trim().split("\n").at(-1);
+      decision.hidden = false;
+    }
+    get("summary-text").textContent = run.summary;
+    get("summary-section").hidden = false;
+  }
+  for (const [heading, values] of [["Versions", run.versions], ["Configuration", run.config]]) {
+    const entries = Object.entries(values ?? {});
+    if (!entries.length) continue;
+    const panel = node("details", "card");
+    const list = node("dl");
+    for (const [key, value] of entries) {
+      list.append(node("dt", "", key), node("dd", "", typeof value === "string" ? value : JSON.stringify(value)));
+    }
+    panel.append(node("summary", "", heading), list);
+    get("context").append(panel);
+  }
+}
+
+function matrixCell(group, label, select, { header = false, total = false } = {}) {
+  const cell = node(header ? "th" : "td", total ? "total" : "");
+  if (header) cell.scope = "col";
+  if (!group) {
+    cell.append(node("span", "empty", "—"));
+    return cell;
+  }
+  const current = totals(group.current, group.baseline);
+  const onlyBaseline = !current.size && group.baseline.length > 0;
+  const baseline = group.baseline.length ? totals(group.baseline) : null;
+  const regressions = baseline && !total && !header ? comparisons(group, current, baseline) : [];
+  const button = node("button", current.statuses.has("pass") ? "cell solved" : "cell");
+  button.type = "button";
+  button.setAttribute("aria-pressed", "false");
+  if (header) button.append(node("strong", "cell-title", total ? "All arms" : label));
+  const scores = scoreLine(onlyBaseline ? baseline : current, header);
+  if (onlyBaseline) button.append(node("span", "baseline-only", "Baseline only"));
+  button.append(scores);
+  if (header && current.size) button.append(metricLine(current));
+  const stops = [];
+  for (const key of ["timeout", "spend", "error", "infra"]) {
+    const number = current.statuses.get(key);
+    if (number) stops.push(statLabels.get(key) + " × " + number);
+  }
+  if (stops.length) button.append(node("span", "notice", stops.join(" · ")));
+  if (current.incomplete) button.append(node("span", "incomplete", incompleteLabel(current)));
+  if (regressions.length) {
+    button.append(node("span", "regression", regressions.map(([name]) => name).join(" · ")));
+  }
+  const accessibleScores = Array.from(scores.children,
+    score => Array.from(score.children, item => item.textContent).join(" "));
+  const accessibleLabel = [label, onlyBaseline && "Baseline only", ...accessibleScores, ...stops,
+    current.incomplete && incompleteLabel(current), ...regressions.map(([name]) => name)];
+  button.setAttribute("aria-label", accessibleLabel.filter(Boolean).join(". "));
+  button.addEventListener("click", () => select(group, label, regressions, button));
+  cell.append(button);
+  return cell;
+}
+
+function headingCell(label, direction) {
+  const cell = node("th", "", label);
+  cell.scope = direction;
+  return cell;
+}
+
+function displayMatrix(groups, select) {
+  const { rows, columns, all } = groups;
+  const note = get("matrix-note");
+  if (!rows.size) {
+    note.textContent = "No trials recorded.";
+    get("matrix-help").hidden = true;
+    return;
+  }
+  const table = node("table");
+  const showTotal = columns.size > 1;
+  table.style.minWidth = `calc(var(--task-width) + ${(columns.size + Number(showTotal)) * 176}px)`;
+  const head = table.createTHead().insertRow();
+  head.append(headingCell("Task", "col"));
+  for (const [arm, column] of columns) head.append(matrixCell(column, arm, select, { header: true }));
+  if (showTotal) head.append(matrixCell(all, "All trials", select, { header: true, total: true }));
+
+  const body = table.createTBody();
+  for (const [task, row] of rows) {
+    const line = body.insertRow();
+    line.append(headingCell(task, "row"));
+    for (const arm of columns.keys()) {
+      line.append(matrixCell(row.cells.get(arm), `${task} · ${arm}`, select));
+    }
+    if (showTotal) line.append(matrixCell(row.total, task, select, { total: true }));
+  }
+
+  const region = get("matrix");
+  region.append(table);
+  region.hidden = false;
+  if (all.baseline.length) {
+    note.textContent = "Baseline change labels flag fewer passes or checks, over 25% more agent time at equal pass counts, or higher average usage on passes. See the text summary for the release decision.";
+  }
+}
+
+function decodeBase64(encoded) {
+  if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(encoded);
+  const raw = atob(encoded);
+  const bytes = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
+  return bytes;
+}
+
+async function artifactText(index) {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error("Invalid artifact index.");
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("This browser cannot decompress embedded gzip artifacts.");
+  }
+  const encoded = get(`artifact-${index}`).textContent;
+  if (!encoded) throw new Error("The embedded artifact is empty.");
+  const bytes = decodeBase64(encoded);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const content = await new Response(stream).arrayBuffer();
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(content);
+}
+
+function artifactView(artifact) {
+  const panel = node("details", "artifact");
+  panel.append(node("summary", "", artifact.name));
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || panel.childElementCount > 1) return;
+    const preview = node("pre", "", "Opening artifact…");
+    preview.tabIndex = 0;
+    panel.append(preview);
+    try {
+      const content = await artifactText(artifact.index);
+      preview.textContent = content.length ? content : "(Empty file)";
+    } catch (error) {
+      preview.textContent = `Unable to open artifact. ${error.message}`;
+    }
+  });
+  return panel;
+}
+
+function trialView(trial) {
+  const panel = node("details", "trial");
+  const heading = node("summary");
+  heading.append(
+    node("span", "", `${trial.task} · ${trial.arm}`),
+    node("span", "", `Rep ${trial.rep}`),
+    statusPill(trial.status),
+  );
+  panel.append(heading);
+  panel.addEventListener("toggle", () => {
+    if (!panel.open || panel.childElementCount > 1) return;
+    const body = node("div", "trial-body");
+    body.append(metricLine(totals([trial])));
+    if (trial.id && (trial.id.includes("-retry-") || trial.status === "infra")) {
+      body.append(node("p", "note", trial.id));
+    }
+    if (trial.error) body.append(node("p", "trial-error", trial.error));
+    if (trial.traceback) body.append(node("pre", "diagnostic", trial.traceback));
+    const wallTime = measuredValue(trial.wall_seconds, "trial wall time");
+    const metadata = [trial.engine, trial.model, wallTime === null ? "" : duration(wallTime) + " total wall time"];
+    if (metadata.some(Boolean)) body.append(node("p", "note", metadata.filter(Boolean).join(" · ")));
+    if (trial.observed_tokens != null) body.append(node("p", "note", count.format(trial.observed_tokens) + " tokens observed. Total unknown."));
+    const verifier = verifierCounts(trial);
+    if (verifier) {
+      body.append(node("p", "", `${fraction(verifier.passed, verifier.total)} verifier checks passed`));
+    }
+    if (!verifier || !gradedStatuses.has(trial.status)) {
+      body.append(node("p", "incomplete", "Incomplete · Check credit unavailable"));
+    } else if (trial.status === "spend" || trial.status === "timeout") {
+      body.append(node("p", "note", `Check credit ${fraction(0, verifier.total)}`));
+    }
+    if (trial.diagnostic) body.append(node("pre", "diagnostic", trial.diagnostic));
+    const artifacts = trial.artifacts ?? [];
+    const isPrompt = (artifact) => /(^|[._ -])prompt([._ -]|$)/i.test(artifact.name);
+    for (const artifact of artifacts.filter(isPrompt)) body.append(artifactView(artifact));
+    for (const artifact of artifacts.filter((file) => !isPrompt(file))) body.append(artifactView(artifact));
+    panel.append(body);
+  });
+  return panel;
+}
+
+function baselineView(group, regressions) {
+  const panel = node("details", "baseline");
+  panel.append(node("summary", "", `Baseline · ${count.format(group.baseline.length)} trials`));
+  const summary = totals(group.baseline);
+  panel.append(scoreLine(summary, true), statusLine(summary), metricLine(summary));
+  if (summary.incomplete) panel.append(node("p", "incomplete", incompleteLabel(summary)));
+  for (const [label, values] of regressions) {
+    panel.append(node("p", "regression", `${label} · ${values}`));
+  }
+  panel.addEventListener("toggle", () => {
+    if (!panel.open || panel.querySelector(".trial")) return;
+    for (const trial of group.baseline) panel.append(trialView(trial));
+  });
+  return panel;
+}
+
+function trialSelector(all) {
+  const reset = get("reset");
+  const list = get("trial-list");
+  const baseline = get("baseline");
+  const usage = get("trial-usage");
+  let selected = null;
+  return function select(group, label, regressions = [], button = null, focus = true) {
+    selected?.setAttribute("aria-pressed", "false");
+    selected = button;
+    selected?.setAttribute("aria-pressed", "true");
+    reset.hidden = group === all;
+    reset.onclick = () => select(all, "All trials");
+    get("selection").textContent = `${label} · ${count.format(group.current.length)} current trials`;
+    usage.hidden = !group.current.length;
+    const summary = totals(group.current);
+    usage.replaceChildren(metricLine(summary), statusLine(summary));
+    baseline.replaceChildren();
+    if (group.baseline.length) {
+      const panel = baselineView(group, regressions);
+      panel.open = regressions.length > 0 || group.current.length === 0;
+      baseline.append(panel);
+    }
+    list.replaceChildren();
+    if (!group.current.length) list.append(node("p", "note", "No current trials in this selection."));
+    for (const trial of group.current) list.append(trialView(trial));
+    if (focus) {
+      const heading = get("trials-heading");
+      if (group.current.length && group.current.length <= 2) list.firstChild.open = true;
+      heading.focus({preventScroll: true});
+      heading.closest("section").scrollIntoView();
+    }
+  };
+}
+
+const run = JSON.parse(get("report-data").textContent);
+const groups = matrixGroups(run.trials, run.baseline ?? []);
+const select = trialSelector(groups.all);
+displayOverview(run, totals(groups.all.current, groups.all.baseline), Boolean(groups.all.baseline.length));
+displayContext(run);
+displayMatrix(groups, select);
+select(groups.all, "All trials", [], null, false);
+</script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+from collections import Counter, defaultdict
+from fractions import Fraction
+from math import comb, fsum, isfinite
+
+STATUSES = ("pass", "fail", "timeout", "spend", "error", "infra")
+ALPHA = Fraction(1, 20)
+
+
+def _trial_index(trials):
+    return {(trial["arm"], trial["task"], trial["rep"]): trial for trial in trials}
+
+
+def _trial_issues(label, trials, index):
+    assert bool(index) == bool(trials)
+    assert len(index) <= len(trials)
+    counts = Counter(trial["status"] for trial in trials)
+    unexpected = counts.keys() - set(STATUSES)
+    if unexpected:
+        raise ValueError(f"{label} has unknown trial statuses: {sorted(unexpected)}")
+
+    issues = []
+    duplicates = len(trials) - len(index)
+    if duplicates:
+        issues.append(f"{label} has {duplicates} duplicate trial keys")
+    if counts["error"] or counts["infra"]:
+        issues.append(f"{label} has {counts['error']} error, {counts['infra']} infra")
+    return issues
+
+
+def _arm_summary(arm, trials):
+    assert trials
+    assert all(trial["arm"] == arm for trial in trials)
+    counts = Counter(trial["status"] for trial in trials)
+    total = len(trials)
+    graded = [r for r in trials if r["status"] not in ("infra", "error")]
+    passed = counts["pass"]
+    binary = f"{passed}/{len(graded)} ({passed / len(graded):.1%})" if graded else "unknown"
+    checks = "unknown"
+    if graded and not _check_issues(graded):
+        possible = sum(row["checks_total"] for row in graded)
+        earned = sum(_check_score(row) for row in graded)
+        checks = f"{earned}/{possible} ({earned / possible:.1%})"
+    if len(graded) < total:
+        checks += " (incomplete)"
+    outcomes = ", ".join(f"{status} {counts[status]}" for status in STATUSES[1:])
+    costs = [trial["cost"] for trial in trials if trial["cost"] is not None]
+    tokens = [trial["tokens"] for trial in trials if trial["tokens"] is not None]
+    cost = f"${fsum(costs):.6f} known, {total - len(costs)} unknown" if costs else "unknown"
+    usage = f"{sum(tokens):,} known, {total - len(tokens)} unknown" if tokens else "unknown"
+    return f"{arm}: pass {binary}, {outcomes} | checks {checks} | cost {cost} | tokens {usage}"
+
+
+def _adjusted_p(worse, better, comparisons):
+    assert worse >= 0 and better >= 0
+    assert comparisons >= 1
+    if worse == 0:
+        return Fraction(1)
+
+    total = worse + better
+    tail = sum(comb(total, k) for k in range(better + 1))
+    return min(Fraction(1), Fraction(tail * comparisons, 2**total))
+
+
+def _check_score(row):
+    if row["status"] in ("spend", "timeout"):
+        return 0
+    return row["checks_passed"]
+
+
+def require_signal(trials, arms):
+    """Even a complete loss of partial credit must be detectable."""
+    assert trials and arms
+    for arm in arms:
+        positive = {r["task"] for r in trials if r["arm"] == arm and _check_score(r) > 0}
+        if _adjusted_p(len(positive), 0, 3 * len(arms)) > ALPHA:
+            raise ValueError(
+                f"{arm} baseline has too few tasks with credit ({len(positive)}) "
+                "to detect even a total loss. Use --reference for exploratory runs."
+            )
+
+
+def _task_votes(current, baseline):
+    assert current and current.keys() == baseline.keys()
+    pairs = defaultdict(list)
+    for key, row in current.items():
+        arm, task, _ = key
+        pairs[arm, task].append((row, baseline[key]))
+
+    quality = defaultdict(Counter)
+    checks = defaultdict(Counter)
+    latency = defaultdict(Counter)
+    for (arm, _), trials in pairs.items():
+        change = sum((now["status"] == "pass") - (old["status"] == "pass") for now, old in trials)
+        quality[arm][(change > 0) - (change < 0)] += 1
+        # Equal denominators are checked before voting. Each task still has one vote.
+        delta = sum(_check_score(now) - _check_score(old) for now, old in trials)
+        checks[arm][(delta > 0) - (delta < 0)] += 1
+        if change or any(row["status"] == "spend" for pair in trials for row in pair):
+            continue
+        seconds = fsum(now["seconds"] for now, _ in trials)
+        previous = fsum(old["seconds"] for _, old in trials)
+        assert seconds >= 0 and previous >= 0
+        latency[arm][seconds > 1.25 * previous] += 1
+    return quality, checks, latency
+
+
+def _compare(current, baseline, arms):
+    assert current.keys() == baseline.keys()
+    assert set(arms) == {arm for arm, _, _ in current}
+    votes, checks, latency = _task_votes(current, baseline)
+    regressions = []
+    comparisons = []
+    tests = 3 * len(arms)
+    for arm in arms:
+        worse, better, tied = (votes[arm][sign] for sign in (-1, 1, 0))
+        p_value = _adjusted_p(worse, better, tests)
+        if p_value <= ALPHA:
+            regressions.append(f"{arm} pass rate")
+        fewer, more = checks[arm][-1], checks[arm][1]
+        checks_p = _adjusted_p(fewer, more, tests)
+        if checks_p <= ALPHA:
+            regressions.append(f"{arm} verifier checks")
+        slower, other = latency[arm][True], latency[arm][False]
+        time_p = _adjusted_p(slower, other, tests)
+        if time_p <= ALPHA:
+            regressions.append(f"{arm} time")
+        comparisons.append(
+            f"{arm} vs baseline: {worse} worse, {better} better, {tied} tied tasks"
+            f" (adjusted p={float(p_value):.6g})"
+            f" | {fewer} tasks with fewer checks passed, {more} with more"
+            f" (adjusted p={float(checks_p):.6g})"
+            f" | >25% slower on {slower}/{slower + other} comparable tasks"
+            f" (adjusted p={float(time_p):.6g})"
+        )
+    return regressions, comparisons
+
+
+def _check_issues(trials):
+    sizes = {}
+    for row in trials:
+        if row["status"] in ("infra", "error"):
+            continue
+        seconds = row.get("seconds")
+        if type(seconds) not in (int, float) or not isfinite(seconds) or seconds <= 0:
+            return [f"invalid agent duration for {row['id']}"]
+        passed, total = row.get("checks_passed"), row.get("checks_total")
+        if (
+            type(passed) is not int
+            or type(total) is not int
+            or not 0 <= passed <= total
+            or not total
+        ):
+            return [f"invalid verifier counts for {row['id']}"]
+        if row["status"] in ("pass", "fail") and (
+            row.get("reward") != int(row["status"] == "pass") or (row["reward"] and passed != total)
+        ):
+            return [f"inconsistent reward for {row['id']}"]
+        if sizes.setdefault(row["task"], total) != total:
+            return [f"verifier checks changed for {row['task']}"]
+    return []
+
+
+def summarize(run) -> tuple[str, int]:
+    """Report trial outcomes and gate on one-sided, paired task regressions."""
+    seconds = run["seconds"]
+    if not isfinite(seconds) or seconds < 0:
+        raise ValueError("benchmark wall time must be finite and nonnegative")
+    trials = run["trials"]
+    baseline = run["baseline"]
+    current_index = _trial_index(trials)
+    baseline_index = _trial_index(baseline)
+    issues = _trial_issues("run", trials, current_index)
+    issues.extend(_trial_issues("baseline", baseline, baseline_index))
+    issues.extend(_check_issues([*trials, *baseline]))
+    if not trials:
+        issues.append("no trials")
+    if baseline:
+        missing = len(baseline_index.keys() - current_index.keys())
+        extra = len(current_index.keys() - baseline_index.keys())
+        if missing or extra:
+            issues.append(f"unpaired trials ({missing} baseline only, {extra} run only)")
+
+    by_arm = defaultdict(list)
+    for trial in trials:
+        by_arm[trial["arm"]].append(trial)
+    assert sum(len(arm_trials) for arm_trials in by_arm.values()) == len(trials)
+    assert by_arm.keys() == {arm for arm, _, _ in current_index}
+    arms = sorted(by_arm)
+    lines = [f"Benchmark wall time: {seconds:.2f}s"]
+    lines.extend(_arm_summary(arm, by_arm[arm]) for arm in arms)
+    for row in run.get("prior_attempts", []):
+        cost = "unknown" if row["cost"] is None else f"${row['cost']:.6f}"
+        tokens = "unknown" if row["tokens"] is None else f"{row['tokens']:,}"
+        lines.append(
+            f"Earlier attempt {row['id']}: {row['status']}, rerun"
+            f" | additional cost {cost} | tokens {tokens}"
+        )
+
+    if issues:
+        lines.append("Incomplete: " + " | ".join(issues))
+        lines.append("Regressions: comparison unavailable")
+        return "\n".join(lines), 2
+    if not baseline:
+        lines.append("Regressions: no stored baseline")
+        return "\n".join(lines), 0
+
+    regressions, comparisons = _compare(current_index, baseline_index, arms)
+    lines.extend(comparisons)
+    lines.append("Regressions at 5%: " + (", ".join(regressions) or "none"))
+    return "\n".join(lines), int(bool(regressions))

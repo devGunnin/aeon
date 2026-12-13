@@ -1,0 +1,175 @@
+"""Offline accounting fixtures for the two subscription CLIs."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from usage import Meter
+
+
+def append(path, *events):
+    with path.open("a") as stream:
+        for event in events:
+            stream.write(json.dumps(event) + "\n")
+
+
+def assistant(session, identifier, **usage):
+    return {
+        "type": "assistant",
+        "session_id": session,
+        "message": {"id": identifier, "usage": usage},
+    }
+
+
+def result(session, tokens, cost):
+    return {
+        "type": "result",
+        "session_id": session,
+        "modelUsage": {"main": {"inputTokens": tokens, "outputTokens": 0}},
+        "total_cost_usd": cost,
+    }
+
+
+class UsageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.logs = self.home / "logs"
+        self.logs.mkdir()
+        self.meter = Meter([1, 4, 0.1, 2])
+
+    def sample(self, final=False):
+        return self.meter.sample(self.home, final=final)
+
+    def test_claude_resumed_totals_are_order_independent(self):
+        append(self.logs / "claude.new.jsonl", result("parent", 330683, 0.0106476))
+        append(self.logs / "claude.old.jsonl", result("parent", 128776, 0.00553901))
+        append(self.logs / "claude.child.jsonl", result("child", 25, 0.001))
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 330708)
+        self.assertAlmostEqual(totals["cost"], 0.0116476)
+        self.assertEqual(totals["estimated_usd"], totals["cost"])
+
+    def test_interrupted_resume_then_final_result_with_missing_cost(self):
+        append(self.logs / "claude.old.jsonl", result("s", 100, 0.005))
+        self.assertEqual(self.sample()["tokens"], 100)
+        path = self.logs / "claude.new.jsonl"
+        block = assistant("s", "cached", cache_read_input_tokens=50)
+        append(path, block, block)
+        partial = self.sample(final=True)
+        self.assertEqual(partial["observed_tokens"], 150)
+        self.assertIsNone(partial["tokens"])
+        self.assertIsNone(partial["cost"])
+        self.assertAlmostEqual(partial["estimated_usd"], 0.005005)
+        append(path, result("s", 170, None))
+        total = self.sample(final=True)
+        self.assertEqual(total["tokens"], 170)
+        self.assertAlmostEqual(total["estimated_usd"], 0.005070)
+        self.assertIsNone(total["cost"])
+
+    def test_claude_cost_without_counts_and_turn_without_cost(self):
+        append(self.logs / "claude.one.jsonl", {"type": "result", "total_cost_usd": 0.05})
+        missing = self.sample(final=True)
+        self.assertIsNone(missing["tokens"])
+        self.assertEqual(missing["cost"], 0.05)
+        append(
+            self.logs / "claude.two.jsonl",
+            {"type": "result", "usage": {"output_tokens": 25}},
+        )
+        combined = self.sample(final=True)
+        self.assertEqual(combined["observed_tokens"], 25)
+        self.assertIsNone(combined["cost"])
+        self.assertAlmostEqual(combined["estimated_usd"], 0.0501)
+
+    def test_codex_wrappers_and_rollout_share_cumulative_thread_counters(self):
+        sessions = self.home / ".codex/sessions/retained"
+        sessions.mkdir(parents=True)
+        path = sessions / "rollout-parent.jsonl"
+        append(path, {"type": "session_meta", "payload": {"id": "parent"}})
+        raw = {"input_tokens": 100, "cached_input_tokens": 75, "output_tokens": 5}
+        append(
+            path,
+            {"payload": {"type": "token_count", "info": {"total_token_usage": raw}}},
+        )
+        for name, thread, inputs in (
+            ("resume", "parent", 150),
+            ("first", "parent", 100),
+            ("helper", "child", 80),
+        ):
+            append(
+                self.logs / f"codex.{name}.jsonl",
+                {"type": "thread.started", "thread_id": thread},
+                {"type": "turn.completed", "usage": dict(raw, input_tokens=inputs)},
+            )
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 240)
+        self.assertAlmostEqual(totals["estimated_usd"], (80 + 15 + 40) / 1e6)
+        self.assertIsNone(totals["cost"])
+        self.assertEqual(self.sample(final=True), totals)
+
+    def test_unmetered_child_makes_final_total_unknown(self):
+        append(self.logs / "claude.parent.jsonl", result("parent", 20, 0.002))
+        append(
+            self.logs / "codex.child.jsonl",
+            {"type": "thread.started", "thread_id": "child"},
+        )
+        partial = self.sample(final=True)
+        self.assertEqual(partial["observed_tokens"], 20)
+        self.assertIsNone(partial["tokens"])
+        self.assertIsNone(partial["cost"])
+        self.assertEqual(partial["estimated_usd"], 0.002)
+
+    def test_invalid_cost_remains_an_error_on_retry(self):
+        append(self.logs / "claude.invalid.jsonl", result("s", 100, -0.001))
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "total_cost_usd"):
+                self.sample()
+
+    def test_interrupted_native_claude_helper_seen_in_two_logs(self):
+        wrapper = self.logs / "claude.root.jsonl"
+        root = assistant("parent", "root", input_tokens=40)
+        child = assistant("child", "nested", output_tokens=7)
+        child["parent_tool_use_id"] = "tool"
+        append(wrapper, root, child)
+        directory = self.home / ".claude/projects/project/parent/subagents"
+        directory.mkdir(parents=True)
+        append(
+            directory / "agent-a.jsonl",
+            child,
+            assistant("child", "more", output_tokens=3),
+        )
+        partial = self.sample(final=True)
+        self.assertEqual(partial["observed_tokens"], 50)
+        self.assertAlmostEqual(partial["estimated_usd"], 80 / 1e6)
+        append(wrapper, result("parent", 55, 0.0001))
+        self.assertEqual(self.sample(final=True)["tokens"], 55)
+        self.assertEqual(self.sample()["cost"], 0.0001)
+
+    def test_streaming_thinking_affects_spend_only_until_result(self):
+        path = self.logs / "claude.live.jsonl"
+        event = {"type": "system", "subtype": "thinking_tokens", "estimated_tokens_delta": 250}
+        append(path, event, event, assistant("s", "a", output_tokens=5))
+        pending = self.sample()
+        self.assertEqual(pending["tokens"], 5)
+        self.assertAlmostEqual(pending["estimated_usd"], 0.002)
+        append(path, result("s", 600, 0.0024))
+        self.assertEqual(self.sample(final=True)["tokens"], 600)
+        self.assertAlmostEqual(self.sample()["estimated_usd"], 0.0024)
+
+    def test_partial_counters_never_become_measured_totals(self):
+        partial = result("parent", 20, 0.002)
+        del partial["modelUsage"]["main"]["outputTokens"]
+        append(self.logs / "claude.parent.jsonl", partial)
+        measured = self.sample(final=True)
+        self.assertIsNone(measured["tokens"])
+        self.assertEqual(measured["cost"], 0.002)
+        self.assertEqual(measured["observed_tokens"], 20)
+        append(
+            self.logs / "codex.child.jsonl",
+            {"type": "thread.started", "thread_id": "t"},
+            {"type": "turn.completed", "usage": {"input_tokens": 10}},
+        )
+        self.assertEqual(self.sample(final=True)["observed_tokens"], 30)
+        self.assertIsNone(self.sample(final=True)["tokens"])

@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Manual release benchmark. Run from the repository root on a Linux Docker host."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import tomllib
+from bundle import HERE, executable, fingerprint, output, stage
+from egress import provider_proxy
+from gate import require_signal, summarize
+from report import render
+from trial import trial
+
+TASKS = HERE / "tasks.json"
+BASELINE = HERE / "release.json"
+DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
+ARMS = ("Agora", "Pneuma", "Claude", "Codex")
+# Keep the historical tasks selectable. See tasks.md for the untouched controls.
+EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dataset", type=Path, required=True, help="Harbor's terminal-bench folder"
+    )
+    parser.add_argument("--out", type=Path, default=HERE / "runs" / time.strftime("%Y%m%d-%H%M%S"))
+    parser.add_argument("--pneuma", default="pneuma")
+    parser.add_argument("--agora", default="target/release/agora")
+    parser.add_argument("--agora-revision", help="Source revision of the supplied Agora binary")
+    parser.add_argument("--pneuma-revision", help="Source revision of the supplied Pneuma binary")
+    parser.add_argument(
+        "--engine",
+        choices=DEFAULT_MODELS,
+        default="claude-code",
+        help="Engine for both Agora and Pneuma",
+    )
+    for engine, option in (("claude-code", "claude"), ("codex", "codex")):
+        parser.add_argument(f"--{option}-model", default=DEFAULT_MODELS[engine])
+        parser.add_argument(
+            f"--{option}-rates",
+            type=float,
+            nargs=4,
+            metavar=("INPUT", "OUTPUT", "READ", "WRITE"),
+            help="USD per million tokens for this model",
+        )
+    parser.add_argument("--effort", choices=["low", "medium", "high"], default="low")
+    parser.add_argument(
+        "--spend", type=float, default=0.05, help="USD stop per trial, estimated live"
+    )
+    parser.add_argument("--jobs", type=int, default=10)
+    parser.add_argument("--reps", type=int, default=2)
+    names = list(json.loads(TASKS.read_text()))
+    parser.add_argument("--task", action="append", choices=names)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--reference", action="store_true", help="Explicitly start a new series")
+    parser.add_argument(
+        "--plan", action="store_true", help="Check tasks and forecast without running"
+    )
+    args = parser.parse_args()
+    if min(args.reps, args.jobs) < 1 or not math.isfinite(args.spend) or args.spend <= 0:
+        parser.error("Spend, jobs and reps must be positive and finite")
+    for rates in (args.claude_rates, args.codex_rates):
+        if rates and not all(math.isfinite(n) and n > 0 for n in rates):
+            parser.error("Token prices must be positive and finite")
+    if args.baseline and args.reference:
+        parser.error("Choose either --baseline or --reference")
+    if args.task and len(set(args.task)) != len(args.task):
+        parser.error("Task selection contains duplicates")
+    if not args.task:
+        args.task = [name for name in names if name not in EXPLORATORY]
+    return args
+
+
+def task_prompt(instruction):
+    allowance = "You have 28800 seconds to complete this task. "
+    if instruction.count(allowance) != 1:
+        raise ValueError("Unexpected Terminal-Bench time allowance")
+    relative = re.sub(r"/app(/|(?=`))", r".\1", instruction.replace(allowance, ""))
+    assert relative.strip() and allowance not in relative
+    return (
+        "Complete the task in repository 'task'. Work unattended. Do not ask clarifying "
+        "questions. Make reasonable decisions, implement the solution and verify it. "
+        "Resolve repository paths from the root of your own working copy. Leave the deliverables "
+        "in that working copy. Use the configured model and effort for any helpers.\n\n" + relative
+    )
+
+
+def tasks(args):
+    lock = json.loads(TASKS.read_text())
+    selected = {}
+    for name in args.task:
+        path = args.dataset / name
+        for file, expected in lock[name].items():
+            if fingerprint(path / file) != expected:
+                raise ValueError(f"{name}/{file} does not match Terminal-Bench 4.1.0")
+        spec = tomllib.loads((path / "task.toml").read_text())
+        assert spec["task"]["name"] == f"terminal-bench/{name}"
+        assert spec["verifier"]["environment_mode"] == "separate"
+        selected[name] = spec, task_prompt((path / "instruction.md").read_text())
+    return selected
+
+
+def settings(args, selected):
+    models = {"claude-code": args.claude_model, "codex": args.codex_model}
+    prices = {}
+    for engine, model in models.items():
+        rates = args.claude_rates if engine == "claude-code" else args.codex_rates
+        if rates:
+            prices[engine] = rates
+        elif model == DEFAULT_MODELS[engine]:
+            prices[engine] = [0.1, 0.5, 0.01, 0.2 if engine == "claude-code" else 0.125]
+        else:
+            raise ValueError(f"Supply --{engine.removesuffix('-code')}-rates for {model}")
+    assert selected and all(models.values())
+    assert args.engine in models
+    return {
+        "dataset": "Terminal-Bench 4.1.0",
+        "tasks": list(selected),
+        "engine": args.engine,
+        "models": models,
+        "prices": prices,
+        "effort": args.effort,
+        "prompt SHA256": {
+            name: hashlib.sha256(prompt.encode()).hexdigest()
+            for name, (_, prompt) in selected.items()
+        },
+        "spend": args.spend,
+        "reps": args.reps,
+        "jobs": args.jobs,
+    }
+
+
+def matrix(config):
+    assert config["reps"] >= 1 and config["tasks"]
+    rows = []
+    for rep in range(1, config["reps"] + 1):
+        for index, task in enumerate(config["tasks"]):
+            shift = (index + rep - 1) % len(ARMS)
+            for arm in ARMS[shift:] + ARMS[:shift]:
+                engine = {"Claude": "claude-code", "Codex": "codex"}.get(arm, config["engine"])
+                rows.append(
+                    {
+                        "id": f"{task}-{arm.lower()}-{rep}",
+                        "task": task,
+                        "arm": arm,
+                        "rep": rep,
+                        "engine": engine,
+                        "model": config["models"][engine],
+                        "status": "infra",
+                        "tokens": None,
+                        "cost": None,
+                        "seconds": None,
+                        "error": "Trial did not complete",
+                    }
+                )
+    assert len({r["id"] for r in rows}) == len(rows)
+    return rows
+
+
+def previous(args, config):
+    if args.reference:
+        return []
+    if not args.baseline and not BASELINE.is_file():
+        raise ValueError(
+            "No release reference yet. Select --baseline PATH or start with --reference"
+        )
+    stored = json.loads((args.baseline or BASELINE).read_text())
+    if stored.get("versions", {}).get("task manifest SHA256") != fingerprint(TASKS):
+        raise ValueError("Task manifest changed. Select a matching --baseline or --reference")
+    if stored["config"] != config:
+        raise ValueError("Baseline conditions differ. Select a matching --baseline or --reference")
+    fields = ("task", "arm", "rep", "engine", "model")
+    expected = [tuple(row[key] for key in fields) for row in matrix(config)]
+    actual = [tuple(row[key] for key in fields) for row in stored["trials"]]
+    if sorted(actual) != sorted(expected):
+        raise ValueError("Baseline does not contain the planned trial pairs and models")
+    summary, code = summarize(dict(stored, baseline=[]))
+    if code:
+        raise ValueError(f"Invalid baseline: {summary}")
+    require_signal(stored["trials"], ARMS)
+    for name in ("claude", "codex", "git"):
+        if stored["versions"].get(name + " SHA256") != fingerprint(executable(name)):
+            raise ValueError(f"Baseline {name} binary differs. Start a new reference series")
+    return stored["trials"]
+
+
+def schedule(rows, selected, config, tools, root):
+    common = {
+        "spend": config["spend"],
+        "effort": config["effort"],
+        "name": output("git", "config", "user.name"),
+        "email": output("git", "config", "user.email"),
+    }
+    assert common["name"] and common["email"]
+    assert len(rows) == len(selected) * config["reps"] * len(ARMS)
+    with ThreadPoolExecutor(config["jobs"]) as pool:
+        pending = {}
+        for index, row in enumerate(rows):
+            spec, prompt = selected[row["task"]]
+            params = dict(
+                common,
+                arm=row["arm"],
+                engine=row["engine"],
+                model=row["model"],
+                prompt=prompt,
+                rates=config["prices"][row["engine"]],
+            )
+            future = pool.submit(trial, row.copy(), spec, params, tools, root)
+            pending[future] = index
+        for number, future in enumerate(as_completed(pending), 1):
+            row = rows[pending[future]] = future.result()
+            print(
+                f"{number}/{len(rows)} {row['id']} {row['status']} {row['seconds']}s "
+                f"{row['error']}",
+                flush=True,
+            )
+
+
+def forecast(rows, config):
+    # Planning workload per trial, separate from reported CLI usage.
+    counts = (40000, 12000, 500000, 35000)
+    expected = (
+        sum(sum(n * p for n, p in zip(counts, config["prices"][r["engine"]])) for r in rows) / 1e6
+    )
+    ceiling = len(rows) * config["spend"]
+    print(
+        f"{len(rows)} trials, {config['jobs']} concurrent, no agent deadline. "
+        f"Expected ~${min(expected, ceiling):.2f} list equivalent. "
+        f"Estimated stops total ${ceiling:.2f}, in-flight calls can overshoot.",
+        flush=True,
+    )
+
+
+def main():
+    args = arguments()
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    if not args.plan and (event.startswith("pull_request") or event in ("merge_group", "push")):
+        raise ValueError("Release benchmark disabled on pull requests, merge queues and pushes")
+    selected = tasks(args)
+    config = settings(args, selected)
+    rows = matrix(config)
+    forecast(rows, config)
+    if args.plan:
+        if args.baseline:
+            previous(args, config)
+        return 0
+    baseline = previous(args, config)
+    for path in (".claude/.credentials.json", ".codex/auth.json"):
+        if not (Path.home() / path).is_file():
+            raise FileNotFoundError(f"Missing subscription login ~/{path}")
+    subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
+    os.umask(0o077)
+    args.out.mkdir(parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tools = Path(tmp) / "tools"
+        tools.mkdir()
+        versions = stage(tools, args.agora, args.pneuma)
+        for name, revision in (("agora", args.agora_revision), ("pneuma", args.pneuma_revision)):
+            if revision:
+                versions[name + " revision"] = revision
+        versions["task manifest SHA256"] = fingerprint(TASKS)
+        versions["started UTC"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        run = {"config": config, "versions": versions, "trials": rows, "baseline": baseline}
+        (args.out / "plan.json").write_text(json.dumps(run, indent=2))
+        start = time.monotonic()
+        with provider_proxy(tools):
+            schedule(rows, selected, config, tools, args.out)
+        run["seconds"] = round(time.monotonic() - start, 2)
+    run["summary"], code = summarize(run)
+    (args.out / "results.json").write_text(
+        json.dumps({k: v for k, v in run.items() if k != "baseline"}, indent=2) + "\n"
+    )
+    print(run["summary"], flush=True)
+    render(run, args.out)
+    print(args.out / "report.html")
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as exc:
+        print(f"Release benchmark failed: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
