@@ -35,7 +35,7 @@ agora remember "web: the test suite needs Node 22; the WebAuthn mocks fail on an
 agora remember "api: rate limits are per API key, not per IP. The operator decided this on 2 December." > /dev/null
 agora remember "The icon font is still imported by the legacy admin pages; a sprite migration has to cover them too." > /dev/null
 
-queue() { printf 'agora queue --repo %s --title "%s" --brief "$(printf '"'"'%s\\n\\nPLAY: %s'"'"')" %s' "$1" "$2" "$3" "$4" "${5:-}"; }
+queue() { printf 'agora queue --engine claude-code --model sonnet --effort high --repo %s --title "%s" --brief "$(printf '"'"'%s\\n\\nPLAY: %s'"'"')" %s' "$1" "$2" "$3" "$4" "${5:-}"; }
 cat > "$plays/when-passkeys" <<EOF
 TEXT 1 That is three pieces of work in web and two in api. I will queue them so the independent ones run side by side.
 TOOL 1 Bash: agora queue --repo api --title "Audit log export"

@@ -156,8 +156,8 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
-    live.tokens = live.tokens.max(done.tokens.total());
-    live.cost_usd = done.cost_usd.or(live.cost_usd);
+    live.tokens = live.tokens.max(done.usage());
+    live.cost_usd = done.cost().or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
     ctx.store.set_live(item.id, &live)?;
     Ok(done)
@@ -197,7 +197,7 @@ fn check_spend(item: &Item, cost_usd: Option<f64>, cancel: &Cancel<Stop>) {
 async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<Stop>) -> Result<()> {
     let id = item.id;
     let failed = |error: String| Outcome { error: Some(error), ..Outcome::default() };
-    let limit = |what: &str| json!({ "limit": what, "tokens": done.tokens.total() });
+    let limit = |what: &str| json!({ "limit": what, "tokens": done.usage() });
     if done.status != "ok" {
         let (state, outcome) = match (done.status.as_str(), stop) {
             ("cancelled", Some(Stop::Shutdown)) => {
@@ -216,7 +216,7 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
             }
             _ => {
                 // A failed run that also went over its limit is still a trip on record.
-                if let Some(why) = over_spend(item, done.cost_usd) {
+                if let Some(why) = over_spend(item, done.cost()) {
                     ctx.store.log_event("limit", Some(id), limit(&why))?;
                 }
                 (ItemState::Failed, failed(done.error.unwrap_or_else(|| "the agent failed".into())))
@@ -227,13 +227,13 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
     // A run can end well in the moment it trips the limit, or report its cost only at the end.
     let over = match stop {
         Some(Stop::SpendLimit(why)) => Some(why),
-        _ => over_spend(item, done.cost_usd),
+        _ => over_spend(item, done.cost()),
     };
     if let Some(why) = over {
         ctx.store.log_event("limit", Some(id), limit(&why))?;
         return ctx.store.finish_item(id, ItemState::Failed, &failed(why)).map(|_| ());
     }
-    if item.spend_limit_usd.is_some() && done.cost_usd.is_none() {
+    if item.spend_limit_usd.is_some() && done.cost().is_none() {
         let unchecked = "spend limit not checked: the engine reported no cost";
         ctx.store.log_event("limit", Some(id), limit(unchecked))?;
     }

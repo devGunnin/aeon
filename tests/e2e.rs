@@ -12,10 +12,30 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+const QUEUE: &[&str] =
+    &["queue", "--engine=claude-code", "--model=opus", "--effort=high", "--repo", "demo"];
+
+fn queue_on_pr(world: &World, title: &str, brief: &str) -> (bool, String) {
+    let args = ["--title", title, "--brief", brief, "--onto", "#12"];
+    world.agora(&[QUEUE, &args].concat())
+}
+
+#[test]
+fn queue_requires_every_worker_choice() {
+    let world = World::new("worker-choices", Delivery::Local);
+    for missing in ["--engine", "--model", "--effort"] {
+        let mut args = [QUEUE, &["--title", "item", "--brief", "work"]].concat();
+        args.retain(|flag| !flag.starts_with(missing));
+        let (ok, error) = world.agora(&args);
+        assert!(!ok && error.contains(missing), "{error}");
+    }
+    assert!(world.store().items(true).unwrap().is_empty());
+}
+
 /// The operator's message that makes the fake orchestrator queue an item whose worker
 /// commits `greeting.txt`.
 const QUEUE_BY_CHAT: &str = "RUN: printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
-&& git commit -q -m greeting\\nSAY: added the greeting\\n' | agora queue --repo demo \
+&& git commit -q -m greeting\\nSAY: added the greeting\\n' | agora queue --engine claude-code --model opus --effort high --repo demo \
 --title 'Add a greeting' --key greet-1 --brief -";
 
 async fn say(addr: std::net::SocketAddr, text: &str) -> Value {
@@ -113,7 +133,7 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
 async fn queueing_the_same_key_twice_makes_one_item() {
     let world = World::new("idempotent", Delivery::Local);
     world.store().set_setting("max_agents", "0").unwrap();
-    let args = ["queue", "--repo", "demo", "--title", "Once", "--brief", "SAY: hi", "--key", "k1"];
+    let args = [QUEUE, &["--title", "Once", "--brief", "SAY: hi", "--key", "k1"]].concat();
     let (ok, first) = world.agora(&args);
     assert!(ok && first.starts_with("queued: #1 "), "{first}");
     let (ok, second) = world.agora(&args);
@@ -127,18 +147,10 @@ fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
     git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", false);
     let args = [
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend PR",
-        "--brief",
-        "Add tests",
-        "--onto",
-        "#12",
-        "--key",
-        "extend-pr-12",
-    ];
+        QUEUE,
+        &["--title", "Extend PR", "--brief", "Add tests", "--onto", "#12", "--key", "extend-pr-12"],
+    ]
+    .concat();
     let (ok, text) = world.agora(&args);
     assert!(ok, "{text}");
     let calls = world.gh_log();
@@ -521,6 +533,9 @@ fn cross_repo_ordering_is_allowed_but_cross_repo_stacking_is_refused() {
         brief: "Write another note".into(),
         stack_on: Some(parent.id),
         depends_on: vec![parent.id],
+        engine: "claude-code".into(),
+        model: "opus".into(),
+        effort: "high".into(),
         ..NewItem::default()
     };
     let error = store.queue_item(&new).expect_err("cannot stack across repositories");
@@ -569,17 +584,7 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
     git(&world.repo, &["commit", "--allow-empty", "-qm", "parent work"]);
     git(&world.repo, &["push", "-q", "origin", "parent", "parent:refs/heads/feature"]);
     world.selected_pr("parent", false);
-    let (ok, text) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend pull request 12",
-        "--brief",
-        &commit_brief("more.txt"),
-        "--onto",
-        "#12",
-    ]);
+    let (ok, text) = queue_on_pr(&world, "Extend pull request 12", &commit_brief("more.txt"));
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let done = world.wait_item(1, ItemState::Succeeded).await;
@@ -620,17 +625,8 @@ async fn onto_pr_fetches_the_selected_head_in_a_single_branch_checkout() {
         &["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"],
     );
     world.selected_pr("main", false);
-    let (ok, queued) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Continue a PR in a narrow clone",
-        "--brief",
-        &commit_brief("single.txt"),
-        "--onto",
-        "#12",
-    ]);
+    let (ok, queued) =
+        queue_on_pr(&world, "Continue a PR in a narrow clone", &commit_brief("single.txt"));
     assert!(ok, "{queued}");
 
     let daemon = world.start().await;
@@ -652,17 +648,7 @@ async fn onto_pr_refuses_delivery_if_the_base_changes_after_queueing() {
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
     let start = git(&world.remote, &["rev-parse", "feature"]);
     world.selected_pr("parent", false);
-    let (ok, text) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend pull request 12",
-        "--brief",
-        &commit_brief("more.txt"),
-        "--onto",
-        "#12",
-    ]);
+    let (ok, text) = queue_on_pr(&world, "Extend pull request 12", &commit_brief("more.txt"));
     assert!(ok, "{text}");
     world.selected_pr("main", false);
     let daemon = world.start().await;
@@ -684,17 +670,7 @@ fn onto_pr_rejects_a_fork_even_when_origin_has_the_same_branch() {
     let world = World::new("onto-fork", Delivery::Pr);
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", true);
-    let (ok, text) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend a fork",
-        "--brief",
-        "Make a change",
-        "--onto",
-        "#12",
-    ]);
+    let (ok, text) = queue_on_pr(&world, "Extend a fork", "Make a change");
     assert!(!ok && text.contains("fork"), "{text}");
     assert!(world.store().items(true).unwrap().is_empty());
 }
@@ -1084,8 +1060,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
     assert!(!ok && text.contains("no current memory m1"), "{text}");
     assert!(store.recall("").unwrap().is_empty(), "nothing was saved");
     let token_key = ["--brief", "b", "--key", "ghp_0123456789abcdefghijABCDEFGHIJ012345"];
-    let (ok, text) =
-        world.agora(&[&["queue", "--repo", "demo", "--title", "t"], &token_key[..]].concat());
+    let (ok, text) = world.agora(&[QUEUE, &["--title", "t"], &token_key].concat());
     assert!(!ok && text.contains("must not look like a credential"), "{text}");
     let escaping = agora::model::Repo { name: "../outside".into(), ..store.repo("demo").unwrap() };
     assert!(store.add_repo(&escaping).is_err(), "a repo name is no path");

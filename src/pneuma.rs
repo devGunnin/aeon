@@ -23,7 +23,7 @@ const STDERR_WAIT: Duration = Duration::from_secs(1);
 pub struct RunSpec {
     pub engine: String,
     pub model: String,
-    pub effort: Option<String>,
+    pub effort: String,
     pub cwd: PathBuf,
     pub resume: Option<String>,
     pub time_limit_secs: Option<i64>,
@@ -59,10 +59,22 @@ pub struct Done {
     #[serde(default)]
     pub tokens: Tokens,
     pub cost_usd: Option<f64>,
+    pub total_tokens: Option<i64>,
+    pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub seconds: f64,
     pub session: Option<String>,
     pub error: Option<String>,
+}
+
+impl Done {
+    pub fn usage(&self) -> i64 {
+        self.total_tokens.unwrap_or_else(|| self.tokens.total())
+    }
+
+    pub fn cost(&self) -> Option<f64> {
+        self.total_cost_usd.or(self.cost_usd)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -139,8 +151,8 @@ fn command(bin: &Path, spec: &RunSpec) -> Command {
     without_provider_keys(&mut command);
     command.arg("run").args(["--engine", &spec.engine, "--model", &spec.model]);
     command.arg("--cwd").arg(&spec.cwd);
+    command.arg(format!("--effort={}", spec.effort));
     let optional = [
-        ("--effort", spec.effort.clone()),
         ("--resume", spec.resume.clone()),
         ("--time-limit", spec.time_limit_secs.map(|secs| secs.to_string())),
         ("--extra-system", spec.extra_system.clone()),

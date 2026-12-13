@@ -194,6 +194,9 @@ exec git "$@"
             repo: "demo".into(),
             title: title.into(),
             brief: brief.into(),
+            engine: "claude-code".into(),
+            model: "opus".into(),
+            effort: "high".into(),
             ..NewItem::default()
         };
         change(&mut new);

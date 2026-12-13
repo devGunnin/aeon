@@ -37,10 +37,10 @@ impl Store {
         ensure!(!new.brief.trim().is_empty(), "an item needs a brief");
         ensure!(new.stack_on.is_none() || new.onto.is_none(), "use --stack or --onto, not both");
         let repo = self.repo(&new.repo)?;
-        let engine = self.default_or(new.engine.as_deref(), "worker_engine")?;
+        let engine = &new.engine;
         ensure!(matches!(engine.as_str(), "claude-code" | "codex"), "unknown engine `{engine}`");
-        let model = self.default_or(new.model.as_deref(), "worker_model")?;
-        let effort = self.default_or(new.effort.as_deref(), "worker_effort")?;
+        ensure!(!new.model.trim().is_empty(), "--model is required");
+        ensure!(!new.effort.trim().is_empty(), "--effort is required");
         let default_limit = self.setting_number("time_limit_secs")? as i64;
         let time_limit = new.time_limit_secs.or(Some(default_limit)).filter(|secs| *secs > 0);
         let key = new.key.as_deref();
@@ -78,8 +78,8 @@ impl Store {
                     new.stack_on,
                     new.onto,
                     engine,
-                    model,
-                    Some(effort).filter(|effort| !effort.is_empty()),
+                    new.model,
+                    new.effort,
                     new.heavy,
                     time_limit,
                     new.spend_limit_usd,
@@ -92,13 +92,6 @@ impl Store {
             }
             Ok((item_event(tx, id, "queued")?, true))
         })
-    }
-
-    fn default_or(&self, given: Option<&str>, setting: &str) -> Result<String> {
-        match given {
-            Some(value) => Ok(value.to_string()),
-            None => self.setting(setting),
-        }
     }
 
     pub fn item(&self, id: i64) -> Result<Item> {
@@ -483,7 +476,7 @@ fn from_row(row: &Row) -> Result<Item> {
         onto_pr,
         engine: row.get("engine")?,
         model: row.get("model")?,
-        effort: get_text("effort")?,
+        effort: get_text("effort")?.unwrap_or_else(|| "high".into()),
         heavy: row.get("heavy")?,
         time_limit_secs: row.get("time_limit_secs")?,
         spend_limit_usd: row.get("spend_limit_usd")?,

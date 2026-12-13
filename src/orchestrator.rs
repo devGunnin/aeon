@@ -43,7 +43,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn view(&self, engine: String, model: String, effort: Option<String>) -> AgentView {
+    pub fn view(&self, engine: String, model: String, effort: String) -> AgentView {
         let busy = self.turn_started_at.is_some();
         let phase = match self.parts.last() {
             _ if !busy => "idle",
@@ -188,8 +188,8 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     })
     .await;
     let mut session = ctx.session.lock().expect("session lock");
-    session.tokens = tokens_before + done.tokens.total();
-    session.cost_usd = total_cost(done.cost_usd);
+    session.tokens = tokens_before + done.usage();
+    session.cost_usd = total_cost(done.cost());
     Ok(Turn { done, resumed, acted })
 }
 
@@ -205,7 +205,7 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
     Ok(RunSpec {
         engine,
         model: ctx.store.setting("orchestrator_model")?,
-        effort: Some(ctx.store.setting("orchestrator_effort")?).filter(|effort| !effort.is_empty()),
+        effort: ctx.store.setting("orchestrator_effort")?,
         cwd,
         resume,
         extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),

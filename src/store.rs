@@ -53,16 +53,13 @@ CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.
-pub const SETTINGS: [(&str, &str, &str); 13] = [
+pub const SETTINGS: [(&str, &str, &str); 10] = [
     ("max_agents", "2", "worker agents that may run at once"),
     ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
     ("orchestrator_engine", "claude-code", "claude-code or codex"),
     ("orchestrator_model", "opus", "model of the orchestrator"),
-    ("orchestrator_effort", "", "effort of the orchestrator (empty = the CLI's default)"),
-    ("worker_engine", "claude-code", "default engine of an item"),
-    ("worker_model", "opus", "default model of an item"),
-    ("worker_effort", "", "default effort of an item (empty = the CLI's default)"),
-    ("time_limit_secs", "14400", "default runaway guard per item run (0 = none)"),
+    ("orchestrator_effort", "high", "effort of the orchestrator"),
+    ("time_limit_secs", "0", "default runaway guard per item run (0 = none)"),
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
@@ -111,6 +108,8 @@ impl Store {
             let sql = "SELECT value FROM settings WHERE key = ?1";
             Ok(conn.query_row(sql, [key], |row| row.get(0)).optional()?)
         })?;
+        // Older homes used an empty effort to request the engine default.
+        let stored = stored.filter(|v| key != "orchestrator_effort" || !v.trim().is_empty());
         Ok(stored.unwrap_or_else(|| default.to_string()))
     }
 
@@ -125,6 +124,9 @@ impl Store {
             AllowedOrigin::parse_list(value).context("invalid allow_origin setting")?;
         }
         let range = match key {
+            "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
+                Some("nonempty")
+            }
             "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
             "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
                 Some("a finite nonnegative number")

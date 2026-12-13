@@ -66,7 +66,7 @@ pub struct Ctx {
 impl Ctx {
     /// The live overview: the orchestrator, then one agent per active item.
     pub fn agents(&self) -> Result<Vec<AgentView>> {
-        let effort = Some(self.store.setting("orchestrator_effort")?).filter(|e| !e.is_empty());
+        let effort = self.store.setting("orchestrator_effort")?;
         let engine = self.store.setting("orchestrator_engine")?;
         let model = self.store.setting("orchestrator_model")?;
         let mut agents =
