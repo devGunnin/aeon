@@ -183,6 +183,7 @@ exec git "$@"
             path_prefix: vec![self.bin.clone(), fake_dir()],
             agora_dir: agora_bin().parent().unwrap().to_path_buf(),
             web_dir,
+            allow_origins: None,
         };
         Daemon::start(config).await.unwrap()
     }

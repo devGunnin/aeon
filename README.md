@@ -123,7 +123,8 @@ Only these, and nothing else is policed:
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.
-- **Local only.** The API listens on 127.0.0.1 and refuses requests from other sites.
+- **Loopback by default.** The API listens on 127.0.0.1. A reverse proxy's origin
+  must be explicitly allowed.
 
 Agents run as your user with their permission prompts off (that is how Pneuma runs the
 CLIs), so these rules guard against mistakes, not against an agent set on breaking them.
@@ -165,6 +166,28 @@ and prints the address to open; the port defaults to 7421, and `scripts/demo.sh 
 `target/debug/agora`, built if missing) and `AGORA_DEMO_DIR` the directory to use, which must
 be new or empty (default a new temporary one). Ctrl-C stops it. More pictures are in
 [docs/screenshots](docs/screenshots).
+
+### Open it from another device (tailnet)
+
+On the Agora machine, replace `agora.example.ts.net` with its full Tailscale DNS
+name. Run Agora in one terminal and Tailscale Serve in another. [Tailscale Serve docs](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+```sh
+agora serve --allow-origin https://agora.example.ts.net
+tailscale serve 7420
+```
+
+Open that HTTPS address from your phone while it is on the tailnet. Agora still
+listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Agora to the
+public internet, and Agora has no login. Restrict Serve access to trusted devices.
+[Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
+
+Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
+list in `AGORA_ALLOW_ORIGIN` or save it with
+`agora config allow_origin 'https://agora.example.ts.net'` and restart Agora. The
+flags override the environment variable, which overrides saved config. Use exact
+`http(s)://host[:port]` values with any non-default port and no trailing slash or
+wildcard. Host names are case-insensitive.
 
 ## API
 

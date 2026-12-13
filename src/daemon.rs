@@ -16,6 +16,7 @@ use crate::items::Outcome;
 use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
 use crate::orchestrator::{self, Session, stream_message};
+use crate::origin::{self, AllowedOrigin};
 use crate::planner::{self, Decision, PlanInput, PlanItem};
 use crate::pneuma::{self, Cancel};
 use crate::shell::Shell;
@@ -41,6 +42,8 @@ pub struct Config {
     pub agora_dir: PathBuf,
     /// Serve the web app from this directory instead of the built-in copy.
     pub web_dir: Option<PathBuf>,
+    /// When omitted, use the allow_origin setting in this home's database.
+    pub allow_origins: Option<Vec<AllowedOrigin>>,
 }
 
 /// What the daemon's tasks share.
@@ -51,6 +54,7 @@ pub struct Ctx {
     pub shell: Shell,
     pub agora_dir: PathBuf,
     pub web_dir: Option<PathBuf>,
+    pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub session: Mutex<Session>,
     /// Held while a worktree is added to or removed from a repository: git's own locks
     /// make two such commands at once fail.
@@ -148,6 +152,11 @@ impl Daemon {
         }
         let lock = lock_home(&config.home).await?;
         let store = Arc::new(Store::open(&config.home.join("agora.db"))?);
+        let allow_origins = match config.allow_origins {
+            Some(origins) => origins,
+            None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
+                .context("invalid allow_origin setting")?,
+        };
         let ctx = Arc::new(Ctx {
             store,
             home: config.home.clone(),
@@ -155,6 +164,7 @@ impl Daemon {
             shell: Shell::with_path_prefix(&config.path_prefix)?,
             agora_dir: config.agora_dir.clone(),
             web_dir: config.web_dir.clone(),
+            allow_origins,
             session: Mutex::new(Session::default()),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,

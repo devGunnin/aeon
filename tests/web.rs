@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use agora::model::{Delivery, ItemState};
@@ -15,7 +16,14 @@ use agora::new_file::{DiffKind, new_file, open_worktree};
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
+
+const PROXY_HOST: &str = "agora.example.ts.net";
+const PROXY_ORIGIN: &str = "https://agora.example.ts.net";
+const EDGE_WAIT: Duration = Duration::from_secs(5);
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -43,6 +51,131 @@ async fn read_until(socket: &mut Socket, last: impl Fn(&Value) -> bool) -> Vec<V
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, String, String) {
     exchange(addr, "GET", path, &format!("Host: {addr}\r\n"), None).await
+}
+
+async fn ws_status(addr: SocketAddr, host: &str, origin: &str) -> u16 {
+    let url = format!("ws://{addr}/api/ws");
+    let mut request = url.into_client_request().unwrap();
+    request.headers_mut().insert("Host", host.parse().unwrap());
+    request.headers_mut().insert("Origin", origin.parse().unwrap());
+    let handshake = timeout(EDGE_WAIT, tokio_tungstenite::connect_async(request)).await.unwrap();
+    match handshake {
+        Ok((mut socket, response)) => {
+            let greeting = read_until(&mut socket, |frame| frame["type"] == "stream").await;
+            assert_eq!(greeting[0]["type"], "hello");
+            assert_eq!(greeting[1]["type"], "agents");
+            timeout(EDGE_WAIT, socket.close(None)).await.unwrap().unwrap();
+            response.status().as_u16()
+        }
+        Err(Error::Http(response)) => response.status().as_u16(),
+        Err(err) => panic!("WebSocket handshake with {host} and {origin}: {err}"),
+    }
+}
+
+async fn assert_edge_status(addr: SocketAddr, host: &str, origin: &str, http_status: u16) {
+    let headers = format!("Host: {host}\r\nOrigin: {origin}\r\n");
+    for path in ["/", "/api/status"] {
+        let response =
+            timeout(EDGE_WAIT, exchange(addr, "GET", path, &headers, None)).await.unwrap();
+        assert_eq!(response.0, http_status, "{path} with {host} and {origin}: {}", response.2);
+    }
+    let expected_ws = if http_status == 200 { 101 } else { http_status };
+    assert_eq!(
+        ws_status(addr, host, origin).await,
+        expected_ws,
+        "/api/ws with {host} and {origin}"
+    );
+}
+
+#[tokio::test]
+async fn proxy_access_is_opt_in_and_exact_across_routes() {
+    let world = World::new("web-proxy", Delivery::Local);
+    let daemon = world.start().await;
+    assert_edge_status(daemon.addr, PROXY_HOST, PROXY_ORIGIN, 403).await;
+    assert_edge_status(daemon.addr, "localhost", PROXY_ORIGIN, 403).await;
+    assert_edge_status(daemon.addr, "localhost", "http://localhost:5173", 200).await;
+    daemon.stop().await.unwrap();
+
+    let store = world.store();
+    for invalid in [
+        "https://*.example.ts.net",
+        "https://agora.example.ts.net/",
+        "https://user@agora.example.ts.net",
+        "https://agora.example.ts.net:65536",
+    ] {
+        assert!(store.set_setting("allow_origin", invalid).is_err(), "{invalid}");
+        assert!(store.setting("allow_origin").unwrap().is_empty());
+    }
+    store.set_setting("allow_origin", PROXY_ORIGIN).unwrap();
+    let daemon = world.start().await;
+    assert!(daemon.addr.ip().is_loopback());
+    assert_edge_status(daemon.addr, "AGORA.example.ts.net", "https://AGORA.example.ts.net", 200)
+        .await;
+    assert_edge_status(daemon.addr, "localhost", "http://localhost:5173", 200).await;
+    for origin in [
+        "https://foreign.example",
+        "https://agora.example.ts.net.foreign.example",
+        "http://agora.example.ts.net",
+        "https://agora.example.ts.net:8443",
+    ] {
+        assert_edge_status(daemon.addr, PROXY_HOST, origin, 403).await;
+    }
+    for host in ["agora.example.ts.net.foreign.example", "agora.example.ts.net:8443"] {
+        assert_edge_status(daemon.addr, host, PROXY_ORIGIN, 403).await;
+    }
+
+    let headers = "Host: agora.example.ts.net\r\n";
+    let (status, head, body) =
+        timeout(EDGE_WAIT, exchange(daemon.addr, "GET", "/", headers, None)).await.unwrap();
+    assert_eq!(status, 200, "navigation without an Origin: {body}");
+    assert!(head.contains(" wss://agora.example.ts.net;"), "{head}");
+    let duplicate =
+        format!("{headers}Origin: {PROXY_ORIGIN}\r\nOrigin: https://foreign.example\r\n");
+    let request = http_with(daemon.addr, "GET", "/api/status", &duplicate, None);
+    assert_eq!(timeout(EDGE_WAIT, request).await.unwrap().0, 403);
+    daemon.stop().await.unwrap();
+}
+
+async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAddr) {
+    let mut child = Command::new(agora_bin())
+        .arg("--home")
+        .arg(&world.home)
+        .args(["serve", "--port", "0"])
+        .args(flags)
+        .env("AGORA_ALLOW_ORIGIN", env)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut startup = String::new();
+    timeout(EDGE_WAIT, stdout.read_line(&mut startup)).await.unwrap().unwrap();
+    assert!(startup.starts_with("agora: serving http://"), "{startup:?}");
+    let addr: SocketAddr = startup.split_whitespace().nth(2).unwrap()[7..].parse().unwrap();
+    assert!(addr.ip().is_loopback(), "{addr}");
+    (child, addr)
+}
+
+#[tokio::test]
+async fn serve_flags_and_environment_override_saved_origins() {
+    let world = World::new("web-proxy-cli", Delivery::Local);
+    let (ok, output) = world.agora(&["config", "allow_origin", PROXY_ORIGIN]);
+    assert!(ok, "{output}");
+    let first = "https://first.example.ts.net";
+    let second = "https://second.example.ts.net:8443";
+    let env = format!("{first}, {second}");
+    let (mut daemon, addr) = serve_cli(&world, &[], &env).await;
+    assert_edge_status(addr, "first.example.ts.net", first, 200).await;
+    assert_edge_status(addr, "second.example.ts.net:8443", second, 200).await;
+    assert_edge_status(addr, PROXY_HOST, PROXY_ORIGIN, 403).await;
+    daemon.kill().await.unwrap();
+
+    let flags = ["--allow-origin", PROXY_ORIGIN, "--allow-origin", second];
+    let (mut daemon, addr) = serve_cli(&world, &flags, &env).await;
+    assert_edge_status(addr, PROXY_HOST, PROXY_ORIGIN, 200).await;
+    assert_edge_status(addr, "second.example.ts.net:8443", second, 200).await;
+    assert_edge_status(addr, "first.example.ts.net", first, 403).await;
+    daemon.kill().await.unwrap();
 }
 
 /// Waits until the agent `id` of `GET /api/agents` is in `phase`, and returns it.

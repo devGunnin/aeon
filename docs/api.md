@@ -3,9 +3,13 @@
 The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default port
 7420). The web app uses nothing else. Bodies are JSON; times are Unix seconds.
 
-- A request is served only when its `Host` is this machine (`127.0.0.1`, `localhost` or
-  `[::1]`) and so is its `Origin`, if it has one. Anything else gets `403`. There is no
-  login: whoever can reach the loopback port is the operator.
+- By default, a request's `Host` and its `Origin`, if present, must name a loopback
+  host (`127.0.0.1`, `localhost` or `[::1]`). Each configured
+  [reverse proxy origin](../README.md#open-it-from-another-device-tailnet) also allows
+  its exact scheme, host and port for `Origin` and its exact host and port for `Host`.
+  The same checks apply to the page, API and WebSocket. Refusals return `403`.
+  Anyone who can reach Agora through the loopback port or an allowed proxy has
+  operator access.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive,
   web file or path and `400` for everything else, a body or query that cannot be read included.
 - There is deliberately no endpoint that merges: a merge happens only when the operator
