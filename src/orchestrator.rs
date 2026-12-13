@@ -11,6 +11,7 @@ use crate::daemon::Ctx;
 use crate::items::clip;
 use crate::model::{AgentView, ChatMessage};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
+use crate::redact::redact;
 use crate::store::now;
 use crate::worker::Stop;
 
@@ -132,9 +133,12 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
                     eprintln!("agora: could not record the orchestrator's pid: {err}");
                 }
             }
-            Event::Text { text } => session.activity = Some(clip(text.trim(), ACTIVITY_CHARS)),
+            Event::Text { text } => {
+                session.activity = Some(clip(&redact(text.trim()), ACTIVITY_CHARS))
+            }
             Event::Tool { name, summary } => {
-                session.activity = Some(clip(&format!("{name}: {summary}"), ACTIVITY_CHARS))
+                session.activity =
+                    Some(clip(&redact(&format!("{name}: {summary}")), ACTIVITY_CHARS))
             }
             Event::Usage { tokens, cost_usd } => {
                 session.tokens = tokens_before + tokens.total();

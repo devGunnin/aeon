@@ -126,7 +126,7 @@ impl Store {
     /// Claims a queued item for a run. False when it is no longer queued.
     pub fn start_item(&self, id: i64) -> Result<bool> {
         self.write(|tx| {
-            let sql = "UPDATE items SET state = 'running', waiting = NULL, error = NULL,
+            let sql = "UPDATE items SET state = 'running', waiting = NULL,
                          activity = 'preparing the worktree', attempt = attempt + 1,
                          started_at = ?2, finished_at = NULL, cancel_requested = 0, pid = NULL
                        WHERE id = ?1 AND state = 'queued'";
@@ -272,7 +272,7 @@ impl Store {
     }
 
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
-    /// and session; `fresh` forgets both and keeps the branch name for the reset.
+    /// and session; `fresh` forgets both and keeps the branch name and start commit.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
         self.write(|tx| {
             let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
@@ -285,7 +285,7 @@ impl Store {
             tx.execute(sql, [id])?;
             if fresh {
                 let sql = "UPDATE items SET session = NULL, base_ref = NULL,
-                             start_sha = NULL, worktree = NULL WHERE id = ?1";
+                             worktree = NULL, error = NULL WHERE id = ?1";
                 tx.execute(sql, [id])?;
             }
             item_event(tx, id, "retried")
@@ -304,6 +304,7 @@ impl Store {
 /// Settles a running item as cancelled when a cancel is waiting for it.
 fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
     let sql = "UPDATE items SET state = 'cancelled', activity = NULL, pid = NULL, waiting = NULL,
+                 error = NULL,
                  finished_at = ?2, cancel_requested = 0
                WHERE id = ?1 AND state = 'running' AND cancel_requested = 1";
     if tx.execute(sql, params![id, now()])? == 0 {
