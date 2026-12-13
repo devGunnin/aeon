@@ -198,6 +198,17 @@ checked out in another worktree (git's own rule). With `--onto #N`, Agora select
 open, same-repository pull request on `origin` and records its base. A push updates that
 pull request, which is also the target of any later `agora merge`.
 
+A worker can rebase a selected PR or a follow-up on its updated base. Agora checks
+that the rewritten branch contains the current base on `origin` and a commit whose
+files match a clean merge of the original PR into that base (`git merge-tree --write-tree`,
+Git 2.38+). Review fixes can follow that commit. If Git reports a conflict or Agora
+cannot verify the replay, delivery stops and keeps the worktree.
+
+The worker can push the rebase itself. If the PR still points to the starting commit,
+Agora can push with a lease on that exact commit. Any other PR head stops delivery.
+Use the item that shipped the rebased head for `agora merge`. The original item
+still refers to the old commit.
+
 For “get PR #42 merge-ready”, the orchestrator queues one item with `--onto '#42'`.
 The worker reviews the PR, fixes issues, runs tests and reports whether it’s ready and
 why. The orchestrator reads the verdict with `agora show ID` and reports back.

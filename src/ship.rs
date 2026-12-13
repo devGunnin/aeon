@@ -142,10 +142,10 @@ pub async fn ship(
     report: &str,
     follow_up: bool,
 ) -> Result<Shipped> {
-    let dir = item.worktree.as_deref().context("the item has no worktree")?;
-    let dir = Path::new(dir);
+    let dir = Path::new(item.worktree.as_deref().context("the item has no worktree")?);
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.delivery_start().context("the item has no start commit")?;
+    let known_pr = item.onto_pr.is_some() || item.pr_url.is_some();
     let checkout = Path::new(&repo.path);
     let (locked, git_dir, common) = lock_worktree(shell, dir, checkout).await?;
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
@@ -153,40 +153,44 @@ pub async fn ship(
     let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
     let mut uncommitted = uncommitted_files(&locked, dir).await?;
     if head == start && uncommitted == 0 {
-        if follow_up && (item.pr_url.is_some() || item.onto_pr.is_some()) {
+        if follow_up && known_pr {
             check_follow_up_pr(shell, repo, item, branch).await?;
         }
         return Ok(Shipped::default());
     }
     let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
     let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
+    let identities = [author.as_str(), committer.as_str()];
     if head == start {
-        head =
-            commit::worktree(&locked, dir, &git_dir, &common, item, [&author, &committer]).await?;
+        head = commit::worktree(&locked, dir, &git_dir, &common, item, identities).await?;
         uncommitted = uncommitted_files(&locked, dir).await?;
     }
     drop(locked);
-    let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
-    ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
+    let rewritten = shell.git(dir, &["merge-base", start, &head]).await? != start;
+    ensure!(
+        !rewritten || (known_pr && repo.delivery != Delivery::Local),
+        "the branch no longer contains its start commit {start}"
+    );
     if repo.delivery == Delivery::Local {
         ensure!(
             item.pr_url.is_none() && (!follow_up || item.onto_pr.is_none()),
             "local delivery cannot update the item's pull request"
         );
-        check_identity(shell, dir, start, &head, None, [&author, &committer]).await?;
+        check_identity(shell, dir, start, &head, None, identities).await?;
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
     let remote = origin_push_url(shell, dir).await?;
-    check_identity(shell, dir, start, &head, Some(&remote), [&author, &committer]).await?;
-    let expected = if follow_up { Some(start) } else { item.commit_sha.as_deref() };
-    let url = check_pr_for_push(shell, dir, item, branch, &remote, expected, &head).await?;
-    push(shell, dir, branch, &remote, &head).await?;
-    let pr_url = match (url, repo.delivery) {
-        (None, Delivery::Pr) => {
-            Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?)
-        }
-        (url, _) => url,
-    };
+    let base = item.base_ref.as_deref().filter(|_| rewritten);
+    let published = advertised_history(shell, dir, &remote, head.len(), base).await?;
+    check_identity(shell, dir, start, &head, Some(&published.exclusions), identities).await?;
+    if rewritten {
+        check_rebase(shell, dir, start, &head, published.base.as_deref()).await?;
+    }
+    let expected = if follow_up || rewritten { Some(start) } else { item.commit_sha.as_deref() };
+    let mut pr_url = push(shell, dir, item, &remote, &head, expected, rewritten).await?;
+    if pr_url.is_none() && repo.delivery == Delivery::Pr {
+        pr_url = Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?);
+    }
     Ok(Shipped { commit: Some(head), pr_url, uncommitted })
 }
 
@@ -203,16 +207,68 @@ async fn lock_worktree(
     Ok((locked, git_dir.into(), common))
 }
 
-async fn push(shell: &Shell, dir: &Path, branch: &str, remote: &str, head: &str) -> Result<()> {
+async fn check_rebase(
+    shell: &Shell,
+    dir: &Path,
+    start: &str,
+    head: &str,
+    base: Option<&str>,
+) -> Result<()> {
+    let base = base.context("the current pull request base is missing on origin")?;
+    let fork = shell.git(dir, &["merge-base", start, base]).await?;
+    ensure!(fork != base, "the pull request base has not advanced since the start commit");
+    ensure!(
+        head != base && shell.git(dir, &["merge-base", head, base]).await? == base,
+        "the rewritten branch must build on the current pull request base {base}"
+    );
+
+    // A clean replay has the same tree as merging the original PR into the new base.
+    // Review fixes may follow it, so look along the rebased branch up to the captured head.
+    let replay = shell
+        .git(dir, &["merge-tree", "--write-tree", base, start])
+        .await
+        .context("cannot verify the rebase with a clean merge of the original pull request")?;
+    let upstream = shell.git(dir, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
+    ensure!(replay != upstream, "the base already contains the pull request changes");
+    let range = format!("{base}..{head}");
+    let trees = shell
+        .git(dir, &["log", "--first-parent", "--ancestry-path", "--format=%T", &range])
+        .await?;
+    ensure!(
+        trees.lines().any(|tree| tree == replay),
+        "cannot verify that the rewritten branch retained the pull request changes from {start}"
+    );
+    Ok(())
+}
+
+async fn push(
+    shell: &Shell,
+    dir: &Path,
+    item: &Item,
+    remote: &str,
+    head: &str,
+    expected: Option<&str>,
+    rewritten: bool,
+) -> Result<Option<String>> {
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let pr = check_pr_for_push(shell, dir, item, branch, remote, expected, head).await?;
     ensure!(
         origin_push_url(shell, dir).await? == remote,
         "identity refusal: origin's push URL changed before delivery"
     );
     // The commit that was checked, even if the branch moved on meanwhile.
-    shell
-        .git(dir, &["push", "--no-follow-tags", "origin", &format!("{head}:refs/heads/{branch}")])
-        .await?;
-    Ok(())
+    let refspec = format!("{head}:refs/heads/{branch}");
+    let mut args = vec!["push", "--no-follow-tags"];
+    let lease;
+    if rewritten {
+        let pr = pr.as_ref().context("a rebase requires a pull request")?;
+        let tip = &pr.status.head_ref_oid;
+        lease = format!("--force-with-lease=refs/heads/{branch}:{tip}");
+        args.push(&lease);
+    }
+    args.extend(["origin", &refspec]);
+    shell.git(dir, &args).await?;
+    Ok(pr.map(|pr| pr.url))
 }
 
 pub(crate) async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
@@ -313,7 +369,7 @@ async fn check_pr_for_push(
     remote: &str,
     expected: Option<&str>,
     head: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<SelectedPullRequest>> {
     let target = if let Some(url) = &item.pr_url {
         let (_, number) = url.rsplit_once("/pull/").context("invalid shipped pull request URL")?;
         PullRequestTarget {
@@ -340,7 +396,7 @@ async fn check_pr_for_push(
         // A restarted delivery may already have pushed this exact commit.
         ensure!(tip == start || tip == head, "pull request {} moved since delivery", pr.url);
     }
-    Ok(Some(pr.url))
+    Ok(Some(pr))
 }
 
 async fn origin_push_url(shell: &Shell, dir: &Path) -> Result<String> {
@@ -349,18 +405,26 @@ async fn origin_push_url(shell: &Shell, dir: &Path) -> Result<String> {
     Ok(remote)
 }
 
-async fn advertised_exclusions(
+struct PublishedHistory {
+    exclusions: String,
+    base: Option<String>,
+}
+
+async fn advertised_history(
     shell: &Shell,
     dir: &Path,
     remote: &str,
     hash_len: usize,
-) -> Result<String> {
+    base: Option<&str>,
+) -> Result<PublishedHistory> {
     let read_url = shell.git(dir, &["ls-remote", "--get-url", "--", remote]).await?;
     ensure!(read_url == remote, "identity refusal: the push URL resolves elsewhere for ls-remote");
     let refs = shell
         .git(dir, &["ls-remote", "--refs", "--", remote])
         .await
         .context("identity refusal: could not verify the origin push destination")?;
+    let base_ref = base.map(|name| format!("refs/heads/{name}"));
+    let mut base = None;
     let mut tips = Vec::new();
     for line in refs.lines() {
         let (sha, name) = line.split_once('\t').context("invalid ref advertised by origin")?;
@@ -370,6 +434,9 @@ async fn advertised_exclusions(
                 && name.starts_with("refs/"),
             "invalid ref advertised by origin"
         );
+        if Some(name) == base_ref.as_deref() {
+            base = Some(sha.to_owned());
+        }
         tips.push(sha);
     }
     tips.sort_unstable();
@@ -380,7 +447,7 @@ async fn advertised_exclusions(
     for tip in tips {
         writeln!(exclusions, "^{tip}^{{commit}}").expect("writing to a String cannot fail");
     }
-    Ok(exclusions)
+    Ok(PublishedHistory { exclusions, base })
 }
 
 async fn fetch_missing_tips(shell: &Shell, dir: &Path, remote: &str, tips: &[&str]) -> Result<()> {
@@ -442,15 +509,14 @@ async fn check_identity(
     dir: &Path,
     start: &str,
     head: &str,
-    remote: Option<&str>,
+    exclusions: Option<&str>,
     [expected_author, expected_committer]: [&str; 2],
 ) -> Result<()> {
     let format = "--format=%H%x1f%an <%ae>%x1f%cn <%ce>";
-    let log = if let Some(remote) = remote {
-        let exclusions = advertised_exclusions(shell, dir, remote, head.len()).await?;
+    let log = if let Some(exclusions) = exclusions {
         // Advertised refs may also point at non-commit objects, such as a tag on a blob.
         shell
-            .git_with_input(dir, &["log", format, "--ignore-missing", head, "--stdin"], &exclusions)
+            .git_with_input(dir, &["log", format, "--ignore-missing", head, "--stdin"], exclusions)
             .await?
     } else {
         let range = format!("{start}..{head}");
