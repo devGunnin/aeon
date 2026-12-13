@@ -117,10 +117,13 @@ pneuma wait "$id"
 pneuma inbox
 ```
 
-A turn starts when the operator sends a message, an item succeeds, fails or becomes
-blocked, or a message arrives for `orchestrator`. That includes a final report
-from a helper the orchestrator started. Agora waits 100 ms before reading the inbox to group nearby
-messages. Anything arriving during the run stays queued for the next turn.
+A turn starts for an operator message, an item outcome (succeeded, failed,
+blocked or cancelled), a shipping problem or a message to `orchestrator`.
+This includes final reports from its helpers. Agora waits 100 ms to group nearby
+messages, then reads them in inbox order. A turn takes up to 128 messages or
+64 KiB of text. A larger single message goes through intact on its own.
+The rest, including arrivals during a turn, wait in SQLite for the next turn.
+If shutdown interrupts a turn, the next daemon reads its unanswered batch again.
 
 Worker helper registrations appear in the web item log and in `agora show ID`
 under `run_notes`. Registrations and progress updates stay out of the inbox.

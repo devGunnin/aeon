@@ -232,7 +232,7 @@ impl Store {
     pub fn set_shipping(&self, id: i64, report: &str) -> Result<bool> {
         let report = clip(&self.redactor.redact(report), RESULT_CHARS);
         self.write(|tx| {
-            if cancel_if_requested(tx, id)? {
+            if self.cancel_if_requested(tx, id)? {
                 return Ok(false);
             }
             let sql = "UPDATE items SET state = 'shipping', activity = 'shipping', pid = NULL,
@@ -243,9 +243,9 @@ impl Store {
         })
     }
 
-    /// Settles an active item and tells the orchestrator, unless it was cancelled.
+    /// Settles an active item and tells the orchestrator.
     pub fn finish_item(&self, id: i64, state: ItemState, outcome: &Outcome) -> Result<Item> {
-        self.finish_item_with_cleanup(id, state, outcome, None)
+        self.finish_item_with_cleanup(id, state, outcome, None, 0)
     }
 
     pub(crate) fn finish_item_with_cleanup(
@@ -254,9 +254,11 @@ impl Store {
         state: ItemState,
         outcome: &Outcome,
         cleanup_repo_path: Option<&str>,
+        uncommitted: usize,
     ) -> Result<Item> {
         ensure!(!state.is_open(), "finish needs a settled state, got {}", state.as_str());
         assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
+        assert!(uncommitted == 0 || cleanup_repo_path.is_none());
         self.write(|tx| {
             let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
                          pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
@@ -278,17 +280,45 @@ impl Store {
                 now()
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
-            let item = settlement_event(tx, id, state)?;
+            let item = self.settle_and_notify(tx, id, state, uncommitted)?;
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
                 let sql = "INSERT INTO worktree_cleanup (item_id, repo_path) VALUES (?1, ?2)";
                 tx.execute(sql, params![id, path])?;
             }
-            if item.state != ItemState::Cancelled {
-                self.insert_chat(tx, "event", &outcome_line(&item), false)?;
-            }
             Ok(item)
         })
+    }
+
+    fn settle_and_notify(
+        &self,
+        tx: &Transaction,
+        id: i64,
+        state: ItemState,
+        uncommitted: usize,
+    ) -> Result<Item> {
+        assert!(!state.is_open());
+        assert!(uncommitted == 0 || state == ItemState::Succeeded);
+        let item = settlement_event(tx, id, state)?;
+        let mut line = outcome_line(&item);
+        if uncommitted > 0 {
+            line.push_str(&format!(" ({uncommitted} uncommitted file(s) left in the worktree)"));
+        }
+        self.insert_chat(tx, "event", &line, false)?;
+        Ok(item)
+    }
+
+    /// Settles a running item as cancelled when a cancel is waiting for it.
+    fn cancel_if_requested(&self, tx: &Transaction, id: i64) -> Result<bool> {
+        let sql =
+            "UPDATE items SET state = 'cancelled', activity = NULL, pid = NULL, waiting = NULL,
+                 error = NULL,
+                 finished_at = ?2, cancel_requested = 0
+               WHERE id = ?1 AND state = 'running' AND cancel_requested = 1";
+        if tx.execute(sql, params![id, now()])? == 0 {
+            return Ok(false);
+        }
+        self.settle_and_notify(tx, id, ItemState::Cancelled, 0).map(|_| true)
     }
 
     pub(crate) fn pending_worktree_cleanup(&self) -> Result<Vec<(i64, String, String)>> {
@@ -311,6 +341,8 @@ impl Store {
             assert_eq!(removed, 1, "cleanup must be pending for item #{id}");
             if let Some((dir, why)) = kept {
                 append_event(tx, "worktree", Some(id), json!({ "kept": dir, "why": why }))?;
+                let text = format!("#{id} kept worktree {dir} after shipping: {}", clip(why, 300));
+                self.insert_chat(tx, "event", &text, false)?;
             }
             Ok(())
         })
@@ -320,7 +352,7 @@ impl Store {
     /// Puts an interrupted item back in the queue, unless a cancel was asked for.
     pub fn requeue_item(&self, id: i64, reason: &str) -> Result<()> {
         self.write(|tx| {
-            if cancel_if_requested(tx, id)? {
+            if self.cancel_if_requested(tx, id)? {
                 return Ok(());
             }
             let sql = "UPDATE items SET state = 'queued', waiting = ?2, activity = NULL, pid = NULL
@@ -362,7 +394,7 @@ impl Store {
                     let sql = "UPDATE items SET state = 'cancelled', waiting = NULL,
                                  finished_at = ?2 WHERE id = ?1";
                     tx.execute(sql, params![id, now()])?;
-                    settlement_event(tx, id, ItemState::Cancelled)
+                    self.settle_and_notify(tx, id, ItemState::Cancelled, 0)
                 }
                 ItemState::Running => {
                     tx.execute("UPDATE items SET cancel_requested = 1 WHERE id = ?1", [id])?;
@@ -508,18 +540,6 @@ fn settlement_event(tx: &Transaction, id: i64, state: ItemState) -> Result<Item>
     Ok(item)
 }
 
-/// Settles a running item as cancelled when a cancel is waiting for it.
-fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
-    let sql = "UPDATE items SET state = 'cancelled', activity = NULL, pid = NULL, waiting = NULL,
-                 error = NULL,
-                 finished_at = ?2, cancel_requested = 0
-               WHERE id = ?1 AND state = 'running' AND cancel_requested = 1";
-    if tx.execute(sql, params![id, now()])? == 0 {
-        return Ok(false);
-    }
-    settlement_event(tx, id, ItemState::Cancelled).map(|_| true)
-}
-
 fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
     let Some(key) = key else { return Ok(None) };
     ensure!(!key.is_empty(), "an idempotency key must not be empty");
@@ -545,7 +565,13 @@ fn item_event(tx: &Transaction, id: i64, what: &str) -> Result<Item> {
 
 /// The line the orchestrator reads when an item settles or is blocked.
 pub fn outcome_line(item: &Item) -> String {
-    let mut line = format!("#{} \"{}\" {}", item.id, item.title, item.state.as_str());
+    let status = match (item.state, &item.error) {
+        (ItemState::Succeeded, Some(error)) => {
+            format!("{} (previous delivery kept)", clip(error, 300))
+        }
+        _ => item.state.as_str().to_owned(),
+    };
+    let mut line = format!("#{} \"{}\" {status}", item.id, item.title);
     let detail = match item.state {
         ItemState::Succeeded => item.pr_url.clone().or_else(|| item.branch.clone()),
         ItemState::Blocked => item.waiting.clone(),
@@ -553,11 +579,6 @@ pub fn outcome_line(item: &Item) -> String {
     };
     if let Some(detail) = detail {
         line.push_str(&format!(": {}", clip(&detail, 300)));
-    }
-    if item.state == ItemState::Succeeded
-        && let Some(error) = &item.error
-    {
-        line.push_str(&format!(" ({})", clip(error, 300)));
     }
     if item.state == ItemState::Succeeded && item.commit_sha.is_none() {
         line.push_str(" (no commits, nothing shipped)");

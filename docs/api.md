@@ -20,8 +20,8 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
 
 **Message**: `{"id": 12, "role": "operator", "text": "...", "at": 1797112030}`.
 `role` is `operator`, `orchestrator`, `system` (the harness: answers to chat commands,
-failed turns) or `event` (item success, failure or blocking, and messages addressed
-to `orchestrator`, including its own helpers’ final reports).
+failed turns) or `event` (item success, failure, blocking or cancellation, shipping
+problems and messages addressed to `orchestrator`, including its helpers’ final reports).
 
 **Item**:
 

@@ -117,6 +117,9 @@ async fn a_lost_session_fails_without_pushing_or_starting_a_fresh_worker() {
     let failed = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(failed.error.as_deref(), Some("follow-up failed: session not found"));
     assert_eq!(failed.result, first.result);
+    let chat = world.store().chat(None, 20).unwrap();
+    let event = chat.iter().rev().find(|m| m.role == "event").unwrap();
+    assert!(event.text.starts_with("#1 \"Handle input\" follow-up failed"), "{}", event.text);
     assert_eq!(failed.session, first.session);
     assert_eq!(failed.attempt, 2);
     assert!(!world.agora(&["retry", "1", "--fresh"]).0);
@@ -252,6 +255,7 @@ async fn cancelled_follow_ups_can_be_replaced_or_retried() {
     daemon.stop().await.unwrap();
     let store = world.store();
     for running in [false, true] {
+        let before = store.undelivered_chat().unwrap().len();
         let (ok, text) = world.agora(&["retry", "1", "--message", "never sent"]);
         assert!(ok, "{text}");
         assert_eq!(store.item(1).unwrap().result, first.result);
@@ -265,6 +269,10 @@ async fn cancelled_follow_ups_can_be_replaced_or_retried() {
         let item = store.item(1).unwrap();
         assert_eq!(item.state, ItemState::Succeeded);
         assert_eq!(item.error.as_deref(), Some("follow-up cancelled"));
+        let pending = store.undelivered_chat().unwrap();
+        assert_eq!(pending.len(), before + 1, "missing follow-up cancellation");
+        let line = &pending.last().unwrap().text;
+        assert!(line.starts_with("#1 \"Handle input\" follow-up cancelled"), "{line}");
         assert_eq!(item.result, first.result);
     }
     let (ok, text) = world.agora(&["retry", "1", "--message", &commit_brief("replacement")]);

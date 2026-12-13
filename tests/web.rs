@@ -791,11 +791,18 @@ async fn helper_during_turn() {
     read_until(&mut socket, |frame| frame["event"]["data"]["role"] == "event").await;
     assert!(!world.home.join("bus.consumed").exists(), "the running engine owns its inbox");
     assert_eq!(world.orchestrator_prompts().len(), 1);
+    let store = &daemon.ctx.store;
+    store.post_chat("operator", "stop here", false).unwrap();
+    let item = world.queue("Pending", "work", |_| {});
+    assert_eq!(store.cancel_item(item.id).unwrap().state, ItemState::Cancelled);
 
     let mut release = std::fs::OpenOptions::new().read(true).write(true).open(gate).unwrap();
     std::io::Write::write_all(&mut release, b"continue\n").unwrap();
     let prompt = wait_for("next turn", || world.orchestrator_prompts().get(1).cloned()).await;
-    assert!(prompt.contains("helper finished (ok): reviewed"), "{prompt}");
+    let expected = "[event] helper: helper finished (ok): reviewed\n[operator] stop here\n[event] #1 \"Pending\" cancelled";
+    assert!(prompt.contains(expected), "{prompt}");
     assert!(world.home.join("bus.consumed").exists());
+    wait_for("second reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    assert_eq!(world.orchestrator_prompts().len(), 2);
     daemon.stop().await.unwrap();
 }

@@ -405,6 +405,9 @@ async fn a_worker_gets_only_the_brief_and_agora_commits_its_edits() {
     let worktree = Path::new(half.worktree.as_deref().unwrap());
     assert_eq!(std::fs::read_to_string(worktree.join("rest.txt")).unwrap(), "rest\n");
     assert!(half.result.unwrap().contains("1 uncommitted file(s) are kept in"));
+    let events = chat_texts(&world, "event");
+    let partial = events.iter().find(|line| line.starts_with("#3 ")).unwrap();
+    assert!(partial.contains("1 uncommitted file"), "{partial}");
     let branch = format!("{}:kept.txt", half.branch.unwrap());
     assert_eq!(git(&world.remote, &["show", &branch]), "content", "the commit is shipped");
     daemon.stop().await.unwrap();

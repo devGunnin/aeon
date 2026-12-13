@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS directives (
 CREATE TABLE IF NOT EXISTS chat (
   id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL,
   at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS pending_chat ON chat (id) WHERE delivered = 0;
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
   item_id INTEGER, data TEXT NOT NULL);
@@ -257,11 +258,34 @@ impl Store {
         Ok(message)
     }
 
-    /// Operator and event messages the orchestrator has not read yet, oldest first.
+    pub(crate) fn has_undelivered_chat(&self) -> Result<bool> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM chat
+                   WHERE delivered = 0 AND role IN ('operator', 'event'))";
+        self.read(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
+    }
+
+    /// Read a bounded prefix. A single oversized message goes alone, intact.
     pub fn undelivered_chat(&self) -> Result<Vec<ChatMessage>> {
+        const BATCH_BYTES: usize = 64 * 1024;
+        const BATCH_MESSAGES: usize = 128;
         let sql = "SELECT id, role, text, at FROM chat
-                   WHERE delivered = 0 AND role IN ('operator', 'event') ORDER BY id";
-        self.read(|conn| chat_rows(conn, sql, &[]))
+                   WHERE delivered = 0 AND role IN ('operator', 'event') ORDER BY id LIMIT ?1";
+        self.read(|conn| {
+            let mut query = conn.prepare(sql)?;
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            for row in query.query_map([BATCH_MESSAGES as i64], chat_row)? {
+                let message = row?;
+                bytes += message.text.len();
+                if bytes > BATCH_BYTES && !batch.is_empty() {
+                    break;
+                }
+                batch.push(message);
+            }
+            assert!(batch.len() <= BATCH_MESSAGES);
+            assert!(batch.windows(2).all(|pair| pair[0].id < pair[1].id));
+            Ok(batch)
+        })
     }
 
     /// Marks the inbox up to `up_to_id` as read and saves the answer to it, as one step:
@@ -269,7 +293,10 @@ impl Store {
     pub fn answer_chat(&self, up_to_id: i64, role: &str, answer: Option<&str>) -> Result<()> {
         assert!(matches!(role, "orchestrator" | "system"), "bad answering role {role}");
         self.write(|tx| {
-            tx.execute("UPDATE chat SET delivered = 1 WHERE id <= ?1", [up_to_id])?;
+            tx.execute(
+                "UPDATE chat SET delivered = 1 WHERE delivered = 0 AND id <= ?1",
+                [up_to_id],
+            )?;
             if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
                 self.insert_chat(tx, role, text.trim(), true)?;
             }
@@ -402,8 +429,10 @@ pub(crate) fn append_event(
 
 fn chat_rows(conn: &Connection, sql: &str, args: &[i64]) -> Result<Vec<ChatMessage>> {
     let mut query = conn.prepare(sql)?;
-    let rows = query.query_map(rusqlite::params_from_iter(args), |row| {
-        Ok(ChatMessage { id: row.get(0)?, role: row.get(1)?, text: row.get(2)?, at: row.get(3)? })
-    })?;
+    let rows = query.query_map(rusqlite::params_from_iter(args), chat_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn chat_row(row: &rusqlite::Row) -> rusqlite::Result<ChatMessage> {
+    Ok(ChatMessage { id: row.get(0)?, role: row.get(1)?, text: row.get(2)?, at: row.get(3)? })
 }

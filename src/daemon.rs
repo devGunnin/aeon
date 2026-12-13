@@ -280,7 +280,7 @@ impl Queue {
                     stop_stale_agent(item.pid, dir).await;
                     self.ctx.store.requeue_item(item.id, "recovered after a restart")?;
                 }
-                ItemState::Shipping => self.spawn(item.id, true),
+                ItemState::Shipping => self.spawn(item.id),
                 _ => {}
             }
         }
@@ -307,7 +307,7 @@ impl Queue {
         for decision in planner::plan(&input) {
             self.apply(decision, &items)?;
         }
-        if self.orchestrator.is_none() && !self.ctx.store.undelivered_chat()?.is_empty() {
+        if self.orchestrator.is_none() && self.ctx.store.has_undelivered_chat()? {
             let cancel = Cancel::default();
             let task = tokio::spawn(orchestrator::turn(self.ctx.clone(), cancel.clone()));
             self.orchestrator = Some((cancel, task));
@@ -320,7 +320,7 @@ impl Queue {
             Decision::Start { id } => {
                 // A retry can arrive while the previous worker is still cleaning up.
                 if !self.workers.contains_key(&id) && self.ctx.store.start_item(id)? {
-                    self.spawn(id, false);
+                    self.spawn(id);
                 }
             }
             Decision::Wait { id, reason } => {
@@ -336,13 +336,13 @@ impl Queue {
         Ok(())
     }
 
-    fn spawn(&mut self, id: i64, ship_only: bool) {
+    fn spawn(&mut self, id: i64) {
         assert!(!self.workers.contains_key(&id), "item #{id} already has a worker");
         let cancel = Cancel::default();
         let (ctx, stop) = (self.ctx.clone(), cancel.clone());
         let task = tokio::spawn(async move {
             // The inner task turns a panic into a failed item instead of a stuck one.
-            let inner = tokio::spawn(run_or_ship(ctx.clone(), id, stop, ship_only));
+            let inner = tokio::spawn(worker::run_item(ctx.clone(), id, stop));
             if let Err(panic) = inner.await {
                 let error = Some(format!("internal error: {panic}"));
                 let outcome = Outcome { error, ..Outcome::default() };
@@ -412,19 +412,6 @@ impl Queue {
         if tokio::time::timeout(SHUTDOWN_GRACE, all).await.is_err() {
             eprintln!("agora: agents did not stop in time; they are recovered at the next start");
         }
-    }
-}
-
-async fn run_or_ship(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>, ship_only: bool) {
-    if !ship_only {
-        return worker::run_item(ctx, id, cancel).await;
-    }
-    let shipped = async {
-        let repo = ctx.store.repo(&ctx.store.item(id)?.repo)?;
-        worker::ship_item(&ctx, id, &repo).await
-    };
-    if let Err(err) = shipped.await {
-        eprintln!("agora: item #{id} could not be shipped after the restart: {err:#}");
     }
 }
 
