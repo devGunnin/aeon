@@ -98,6 +98,11 @@ case "$*" in
     'pr view 12 '*|'pr view {SELECTED_PR_URL} '*)
         head=$(git --git-dir="$root/remote.git" rev-parse refs/heads/feature)
         sed "s/@PR_HEAD@/$head/" "$root/gh-selected.json" ;;
+    'pr view 7 '*|'pr view {PR_URL} '*)
+        if [ ! -f "$root/gh-branch" ]; then cat "$root/gh-status.json"; exit 0; fi
+        branch=$(cat "$root/gh-branch")
+        head=$(git --git-dir="$root/remote.git" rev-parse "refs/heads/$branch")
+        sed "s/@PR_HEAD@/$head/" "$root/gh-status.json" ;;
     'pr view '*headRefOid*) cat "$root/gh-status.json" ;;
     'pr view '*headRefName*) echo feature ;;
     'pr view '*)
@@ -107,8 +112,8 @@ case "$*" in
             grep -q '^pr create ' "$root/gh.log" && echo '{PR_URL}'
         fi ;;
     'pr create '*)
-        head=$(git rev-parse "refs/heads/$4")
-        printf '{{"state":"OPEN","headRefOid":"%s","baseRefName":"%s"}}\n' "$head" "$6" > "$root/gh-status.json"
+        echo "$4" > "$root/gh-branch"
+        printf '{{"number":7,"url":"{PR_URL}","isCrossRepository":false,"state":"OPEN","headRefName":"%s","headRefOid":"@PR_HEAD@","baseRefName":"%s"}}\n' "$4" "$6" > "$root/gh-status.json"
         echo 'Creating pull request'
         echo '{PR_URL}' ;;
     'pr merge {SELECTED_PR_URL} '*)

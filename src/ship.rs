@@ -135,20 +135,25 @@ async fn view_selected_pull_request(
 }
 
 /// Ships the item's worktree as its repo's delivery setting says.
-pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Result<Shipped> {
+pub async fn ship(
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    report: &str,
+    follow_up: bool,
+) -> Result<Shipped> {
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
     let dir = Path::new(dir);
     let branch = item.branch.as_deref().context("the item has no branch")?;
-    let start = item.start_sha.as_deref().context("the item has no start commit")?;
+    let start = item.delivery_start().context("the item has no start commit")?;
     let checkout = Path::new(&repo.path);
-    let common = check_worktree(shell, dir, checkout).await?;
-    let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
-    let locked = shell.with_git_lock(Path::new(&git_dir).join("agora-delivery.lock")).await?;
-    let current_git_dir = locked.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
-    ensure!(current_git_dir == git_dir, "the worktree's Git directory changed");
+    let (locked, git_dir, common) = lock_worktree(shell, dir, checkout).await?;
     let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
     let mut uncommitted = uncommitted_files(&locked, dir).await?;
     if head == start && uncommitted == 0 {
+        if follow_up && (item.pr_url.is_some() || item.onto_pr.is_some()) {
+            check_follow_up_pr(shell, repo, item, branch).await?;
+        }
         return Ok(Shipped::default());
     }
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
@@ -156,40 +161,27 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
     let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
     if head == start {
-        head = commit::worktree(
-            &locked,
-            dir,
-            Path::new(&git_dir),
-            &common,
-            item,
-            [&author, &committer],
-        )
-        .await?;
+        head =
+            commit::worktree(&locked, dir, &git_dir, &common, item, [&author, &committer]).await?;
         uncommitted = uncommitted_files(&locked, dir).await?;
     }
     drop(locked);
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
     if repo.delivery == Delivery::Local {
+        ensure!(
+            item.pr_url.is_none() && (!follow_up || item.onto_pr.is_none()),
+            "local delivery cannot update the item's pull request"
+        );
         check_identity(shell, dir, start, &head, None, [&author, &committer]).await?;
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
     let remote = origin_push_url(shell, dir).await?;
-    let selected_url = if let Some(target) = &item.onto_pr {
-        Some(check_selected_pr_for_push(shell, dir, item, target, branch, &remote).await?)
-    } else {
-        None
-    };
     check_identity(shell, dir, start, &head, Some(&remote), [&author, &committer]).await?;
-    ensure!(
-        origin_push_url(shell, dir).await? == remote,
-        "identity refusal: origin's push URL changed before delivery"
-    );
-    // The commit that was checked, even if the branch moved on meanwhile.
-    shell
-        .git(dir, &["push", "--no-follow-tags", "origin", &format!("{head}:refs/heads/{branch}")])
-        .await?;
-    let pr_url = match (selected_url, repo.delivery) {
+    let expected = if follow_up { Some(start) } else { item.commit_sha.as_deref() };
+    let url = check_pr_for_push(shell, dir, item, branch, &remote, expected, &head).await?;
+    push(shell, dir, branch, &remote, &head).await?;
+    let pr_url = match (url, repo.delivery) {
         (None, Delivery::Pr) => {
             Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?)
         }
@@ -198,12 +190,37 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     Ok(Shipped { commit: Some(head), pr_url, uncommitted })
 }
 
-async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
+async fn lock_worktree(
+    shell: &Shell,
+    dir: &Path,
+    checkout: &Path,
+) -> Result<(Shell, PathBuf, PathBuf)> {
+    let common = check_worktree(shell, dir, checkout).await?;
+    let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    let locked = shell.with_git_lock(Path::new(&git_dir).join("agora-delivery.lock")).await?;
+    let current_git_dir = locked.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    ensure!(current_git_dir == git_dir, "the worktree's Git directory changed");
+    Ok((locked, git_dir.into(), common))
+}
+
+async fn push(shell: &Shell, dir: &Path, branch: &str, remote: &str, head: &str) -> Result<()> {
+    ensure!(
+        origin_push_url(shell, dir).await? == remote,
+        "identity refusal: origin's push URL changed before delivery"
+    );
+    // The commit that was checked, even if the branch moved on meanwhile.
+    shell
+        .git(dir, &["push", "--no-follow-tags", "origin", &format!("{head}:refs/heads/{branch}")])
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
     let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
     Ok(status.lines().count())
 }
 
-async fn check_worktree(shell: &Shell, dir: &Path, checkout: &Path) -> Result<PathBuf> {
+pub(crate) async fn check_worktree(shell: &Shell, dir: &Path, checkout: &Path) -> Result<PathBuf> {
     let root = shell.git(dir, &["rev-parse", "--show-toplevel"]).await?;
     ensure!(Path::new(&root) == dir.canonicalize()?, "the saved path is not the Git worktree root");
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
@@ -226,23 +243,104 @@ async fn check_branch(shell: &Shell, dir: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-async fn check_selected_pr_for_push(
+pub(crate) async fn check_follow_up(
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    new_request: bool,
+) -> Result<()> {
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let start = item.delivery_start().context("the item has no start commit")?;
+    ensure!(branch != repo.base, "cannot follow up on the base branch `{branch}`");
+    let checkout = Path::new(&repo.path);
+    if item.pr_url.is_some() || item.onto_pr.is_some() {
+        check_follow_up_pr(shell, repo, item, branch).await?;
+    }
+    if new_request {
+        let tip = shell
+            .git(checkout, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])
+            .await?;
+        ensure!(tip == start, "branch `{branch}` moved, use `agora queue --onto`");
+    }
+    let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
+    let dir = Path::new(path);
+    if dir.try_exists()? {
+        // The previous delivery may finish removing the worktree during these checks.
+        let checked = check_follow_up_tree(shell, dir, checkout, branch, new_request).await;
+        if dir.try_exists()? {
+            checked?;
+        }
+    }
+    Ok(())
+}
+
+async fn check_follow_up_pr(shell: &Shell, repo: &Repo, item: &Item, branch: &str) -> Result<()> {
+    ensure!(repo.delivery != Delivery::Local, "local delivery cannot update a pull request");
+    let checkout = Path::new(&repo.path);
+    let remote = origin_push_url(shell, checkout).await?;
+    let start = item.delivery_start().context("missing delivery start")?;
+    check_pr_for_push(shell, checkout, item, branch, &remote, Some(start), start)
+        .await
+        .context("cannot resume this pull request, use `agora queue --onto` for a new target")?
+        .context("the item has no pull request")?;
+    Ok(())
+}
+
+pub(crate) async fn check_follow_up_tree(
+    shell: &Shell,
+    dir: &Path,
+    checkout: &Path,
+    branch: &str,
+    new_request: bool,
+) -> Result<()> {
+    ensure!(dir.join(".git").is_file(), "the saved path is not a Git worktree");
+    check_worktree(shell, dir, checkout).await?;
+    check_branch(shell, dir, branch).await?;
+    // Continuing an interrupted request may require its own partial edits.
+    ensure!(
+        !new_request || uncommitted_files(shell, dir).await? == 0,
+        "resolve leftover changes in {} first",
+        dir.display()
+    );
+    Ok(())
+}
+
+async fn check_pr_for_push(
     shell: &Shell,
     dir: &Path,
     item: &Item,
-    target: &PullRequestTarget,
     branch: &str,
     remote: &str,
-) -> Result<String> {
-    ensure!(
-        item.onto.as_deref() == Some(branch)
-            && item.base_ref.as_deref() == Some(target.base.as_str()),
-        "the worktree does not match selected pull request #{}",
-        target.number
-    );
+    expected: Option<&str>,
+    head: &str,
+) -> Result<Option<String>> {
+    let target = if let Some(url) = &item.pr_url {
+        let (_, number) = url.rsplit_once("/pull/").context("invalid shipped pull request URL")?;
+        PullRequestTarget {
+            number: number.parse().context("invalid shipped pull request number")?,
+            base: item.base_ref.clone().context("the item has no pull request base")?,
+            url: url.clone(),
+        }
+    } else if let Some(target) = &item.onto_pr {
+        ensure!(
+            item.onto.as_deref() == Some(branch)
+                && item.base_ref.as_deref() == Some(target.base.as_str()),
+            "the worktree does not match selected pull request #{}",
+            target.number
+        );
+        target.clone()
+    } else {
+        return Ok(None);
+    };
     let pr = open_pull_request_by_number(shell, dir, target.number, remote).await?;
-    pr.check_target(target, branch)?;
-    Ok(pr.url)
+    pr.check_target(&target, branch)?;
+    // A report-only item on a selected PR has a start commit but no shipped commit.
+    if let Some(start) = expected {
+        let tip = pr.status.head_ref_oid.as_str();
+        // A restarted delivery may already have pushed this exact commit.
+        ensure!(tip == start || tip == head, "pull request {} moved since delivery", pr.url);
+    }
+    Ok(Some(pr.url))
 }
 
 async fn origin_push_url(shell: &Shell, dir: &Path) -> Result<String> {
@@ -538,7 +636,7 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
         None if item.onto_pr.is_some() => {
             bail!("item #{id} did not ship to its selected pull request")
         }
-        None => merge_local(shell, &repo, &item).await?,
+        None => merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?,
     };
     store.set_merged(id, asked)?;
     Ok(merged)
@@ -598,13 +696,26 @@ async fn checked_pr_state(
 
 /// Fast-forwards the repo's base branch to the item's branch in the local repository.
 /// A stacked item brings its parent's commits along.
-async fn merge_local(shell: &Shell, repo: &Repo, item: &Item) -> Result<String> {
+async fn merge_local(
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    failed_follow_up: bool,
+) -> Result<String> {
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
     let base = repo.base.as_str();
     let dir = Path::new(&repo.path);
     let tip = shell.git(dir, &["rev-parse", branch]).await?;
-    ensure!(tip == shipped, "{branch} moved since item #{} shipped", item.id);
+    if tip != shipped {
+        // A failed follow-up can leave unpublished commits. Merge only the recorded SHA.
+        let contains = ["merge-base", "--is-ancestor", shipped, &tip];
+        ensure!(
+            failed_follow_up && shell.ask("git", dir, &contains).await?.is_some(),
+            "{branch} moved since item #{} shipped",
+            item.id
+        );
+    }
     let base_ref = format!("refs/heads/{base}");
     let head_args = ["symbolic-ref", "--short", "-q", "HEAD"];
     let checked_out = shell.ask("git", dir, &head_args).await?;

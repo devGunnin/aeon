@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS items (
   activity TEXT, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
+CREATE TABLE IF NOT EXISTS worker_follow_ups (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT);
+CREATE TABLE IF NOT EXISTS codex_session_usage (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL, tokens INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFERENCES items(id));
 CREATE TABLE IF NOT EXISTS worktree_cleanup (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), repo_path TEXT NOT NULL);
@@ -304,12 +308,13 @@ impl Store {
     }
 
     /// What the operator said that can be about `item`, oldest first: the last message
-    /// before it was queued, unless a merge answered that one since, and all later ones.
+    /// before queueing or the latest follow-up, unless a merge answered that one since, and all later ones.
     pub fn operator_words_about(&self, item: i64) -> Result<Vec<String>> {
         assert!(item > 0, "item ids start at 1");
         // The events table orders chat, queueing and merges exactly; timestamps do not.
-        let sql = "WITH born(id) AS (SELECT COALESCE(MIN(id), 0) FROM events
-                                     WHERE kind = 'item' AND item_id = ?1),
+        let sql = "WITH born(id) AS (SELECT COALESCE(MAX(id), 0) FROM events
+                                     WHERE kind = 'item' AND item_id = ?1
+                                       AND json_extract(data, '$.what') IN ('queued', 'follow_up')),
                      said AS (SELECT id, json_extract(data, '$.text') AS text FROM events
                               WHERE kind = 'chat' AND json_extract(data, '$.role') = 'operator'
                                 AND json_extract(data, '$.command') IS NOT TRUE

@@ -48,6 +48,7 @@ shell:
 | `agora queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
+| `agora retry ID --message TEXT` | Resume a succeeded worker in its own session on the same branch and update its open PR. |
 | `agora notify TEXT` | Message the operator now. |
 | `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
 | `agora remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
@@ -103,7 +104,10 @@ engine that compacts a long session by itself takes nothing away.
 
 The orchestrator and workers share Pneuma's bus. Address them as `orchestrator`
 and `item-4` (for item #4). Workers ask the orchestrator to queue more work by
-message. They can choose and start their own helpers directly.
+message. The orchestrator answers simple questions directly. It queues reviews,
+tests, investigations and coding, then returns to chat. Agora delivers outcomes on a later turn.
+
+Only workers start helpers and wait for them. For example, a worker can run
 
 ```sh
 pneuma send orchestrator "Please queue a follow-up for the mobile layout"
@@ -139,6 +143,24 @@ decides for each waiting item whether it starts, and otherwise records why not:
 A worker starts with its item brief as the user message in Pneuma. Agora uses the
 worker's final reply as the item report and the description of a new pull request.
 
+For a small follow-up, the orchestrator can run
+`agora retry 4 --message "Also handle the empty case"`. The worker gets the new
+request in its saved session on the same branch. Resolve leftover worktree changes
+before sending a new message. Agora checks the original PR before queueing and
+again before pushing. Merged, closed or changed PRs are refused.
+
+If the follow-up fails or is cancelled, the item stays succeeded with its last
+delivery and report. `agora show 4` gives the reason. You can still merge the PR,
+continue that request with `agora retry 4`, or send a replacement with `--message`.
+Usage totals include every attempt. Time and spend limits apply to each run.
+When Pneuma warns that Codex reported a session total, Agora subtracts the worker's
+previous tokens and counts helpers separately. For items predating that tracking,
+the old total can include helpers, so this fallback can undercount new tokens.
+If the session is gone, use `agora queue --onto '#7'` with a new brief for an open PR,
+or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
+If a failed request left local commits or edits, resolve them before reusing the
+branch with another worker. Stacked items start from the last successful delivery.
+
 When a worker finishes successfully with changes and no new commit, Agora uses Git's
 configured identity, hooks and ignore rules to commit the worktree. If the worker
 staged changes, Agora commits the staged version and keeps the unstaged edits in the
@@ -164,6 +186,15 @@ diverged it fails instead of dropping either side, and it also fails when the br
 checked out in another worktree (git's own rule). With `--onto #N`, Agora selects an
 open, same-repository pull request on `origin` and records its base. A push updates that
 pull request, which is also the target of any later `agora merge`.
+
+For “get PR #42 merge-ready”, the orchestrator queues one item with `--onto '#42'`.
+The worker reviews the PR, fixes issues, runs tests and reports whether it’s ready and
+why. The orchestrator reads the verdict with `agora show ID` and reports back.
+A request for readiness alone never authorizes a merge. If the operator asks in chat
+and repo rules allow it, merge only the item that shipped the reviewed head.
+A review with no changes ships no commit of its own. For example, if item 7 shipped
+that head, ask for “merge item 7” in chat. The merge command treats `#42` as an
+item number, even in “merge PR #42”.
 
 Limits per run: `--time-limit` (off by default, 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked

@@ -1,5 +1,5 @@
 //! The `agora` command: the daemon (`serve`) and the orchestrator's tools. The tools
-//! work on the store directly, so they need no running daemon and no network.
+//! work on the store directly, so they need no running daemon.
 
 use std::env::VarError;
 use std::io::Read;
@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
-use crate::model::{Delivery, Item, NewItem, Repo};
+use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::origin::AllowedOrigin;
 use crate::profile::{MODE, budget_note};
@@ -46,7 +46,7 @@ enum Command {
         #[arg(long, value_name = "ORIGIN", value_parser = AllowedOrigin::parse)]
         allow_origin: Vec<AllowedOrigin>,
     },
-    /// Queue a work item for a worker agent
+    /// Delegate a review, tests, investigation or coding without waiting for the worker
     Queue(QueueArgs),
     /// List open items, one line each
     List {
@@ -58,12 +58,15 @@ enum Command {
     Show { id: i64 },
     /// Cancel an item; a running agent is stopped
     Cancel { id: i64 },
-    /// Queue a failed, cancelled or blocked item again, continuing its work
+    /// Retry failed, cancelled or blocked work, or resume a succeeded worker with --message
     Retry {
         id: i64,
         /// Start over from the base: drop the worktree, the branch and the session
         #[arg(long)]
         fresh: bool,
+        /// Give a succeeded worker a follow-up in the same session, branch and open PR
+        #[arg(long, value_name = "TEXT", conflicts_with = "fresh")]
+        message: Option<String>,
     },
     /// Merge a shipped item. Only when the operator asked for it in chat
     Merge {
@@ -131,7 +134,7 @@ struct QueueArgs {
     /// Build on the branch of this item, once it succeeded
     #[arg(long)]
     stack: Option<i64>,
-    /// Work on an existing branch, or with `#N` on the branch of that pull request
+    /// Work on an existing branch or PR. Use --onto '#N' to review and fix PR #N in place
     #[arg(long)]
     onto: Option<String>,
     /// claude-code or codex
@@ -248,8 +251,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     if let Ok(url) = std::env::var("PNEUMA_BUS") {
         store.redactor.set_bus(&url);
     }
+    run_tool(cli.command, &home, store).await
+}
+
+async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
     let caller = agent_role();
-    match cli.command {
+    match command {
         Command::Serve { .. } => unreachable!("handled above"),
         Command::Queue(args) => queue(&store, args, caller.as_deref()).await?,
         Command::List { all } => {
@@ -257,9 +264,14 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Show { id } => show(&store, id)?,
         Command::Cancel { id } => println!("{}", line(&store.cancel_item(id)?)),
-        Command::Retry { id, fresh } => println!("{}", line(&store.retry_item(id, fresh)?)),
+        Command::Retry { id, message, fresh } => {
+            let _lock = delivery_lock(home, id)?;
+            let item = retry(&store, id, fresh, message.as_deref(), caller.as_deref()).await?;
+            println!("{}", line(&item));
+        }
         Command::Merge { id, asked } => {
             ensure!(caller.as_deref() != Some("worker"), "only the orchestrator merges");
+            let _lock = delivery_lock(home, id)?;
             println!("{}", ship::merge(&store, &Shell::default(), id, &asked).await?)
         }
         Command::Notify { text } => {
@@ -278,15 +290,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Directive { action } => directive(&store, action)?,
         Command::Profile { action } => profile(&store, action, caller.as_deref())?,
         Command::Context => print!("{}", session_start(&ContextParts::load(&store)?)),
-        Command::Repos => store.repos()?.iter().for_each(|repo| {
-            println!(
-                "{} {} (base {}, delivery {})",
-                repo.name,
-                repo.path,
-                repo.base,
-                repo.delivery.as_str()
-            )
-        }),
+        Command::Repos => print_repos(&store)?,
         Command::Repo { action } => repo(&store, action)?,
         Command::Config { key, value } => {
             ensure!(
@@ -303,6 +307,69 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_repos(store: &Store) -> Result<()> {
+    for repo in store.repos()? {
+        println!(
+            "{} {} (base {}, delivery {})",
+            repo.name,
+            repo.path,
+            repo.base,
+            repo.delivery.as_str()
+        );
+    }
+    Ok(())
+}
+
+// A merge and a follow-up both start from a succeeded item and consult Git outside SQLite.
+fn delivery_lock(home: &Path, id: i64) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(format!("delivery-{id}.lock")))?;
+    lock.try_lock().with_context(|| format!("cannot lock item #{id} for merge or follow-up"))?;
+    Ok(lock)
+}
+
+async fn retry(
+    store: &Store,
+    id: i64,
+    fresh: bool,
+    message: Option<&str>,
+    caller: Option<&str>,
+) -> Result<Item> {
+    let item = store.item(id)?;
+    if message.is_none() && (fresh || item.state != ItemState::Succeeded) {
+        return store.retry_item(id, fresh);
+    }
+    ensure!(caller != Some("worker"), "ask the orchestrator to follow up");
+    ensure!(
+        message.is_none_or(|text| !text.trim().is_empty()),
+        "--message needs a nonempty follow-up"
+    );
+    ensure!(
+        item.state == ItemState::Succeeded,
+        "item #{id} is {}, --message requires a succeeded item",
+        item.state.as_str()
+    );
+    ensure!(item.merged_at.is_none(), "item #{id} is already merged, use `agora queue`");
+    ensure!(
+        item.session.as_deref().is_some_and(|id| !id.trim().is_empty()),
+        "item #{id} has no saved session to resume, use `agora queue --onto`"
+    );
+    let new_request = match message {
+        Some(_) => true,
+        None => store
+            .follow_up(id)?
+            .with_context(|| format!("item #{id} succeeded, use --message TEXT to follow up"))?
+            .message
+            .is_some(),
+    };
+    let repo = store.repo(&item.repo)?;
+    ship::check_follow_up(&Shell::default(), &repo, &item, new_request).await?;
+    store.queue_follow_up(&item, message)
 }
 
 async fn serve(
