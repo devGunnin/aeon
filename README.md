@@ -134,10 +134,15 @@ A worker starts with its item brief as the user message in Pneuma. Agora uses th
 worker's final reply as the item report and the description of a new pull request.
 
 For a small follow-up, the orchestrator can run
-`agora retry 4 --message "Also handle the empty case"`. Only an explicit message
-reopens a succeeded item. The worker gets the new request in its saved session.
-Agora restores the worktree on the same branch and checks the original PR before
-queueing and again before pushing. Merged, closed or changed PRs are refused.
+`agora retry 4 --message "Also handle the empty case"`. The worker gets the new
+request in its saved session on the same branch. Resolve leftover worktree changes
+before sending a new message. Agora checks the original PR before queueing and
+again before pushing. Merged, closed or changed PRs are refused.
+
+If the follow-up fails or is cancelled, the item stays succeeded with its last
+delivery and report. `agora show 4` gives the reason. You can still merge the PR,
+continue that request with `agora retry 4`, or send a replacement with `--message`.
+Usage totals include every attempt. Time and spend limits apply to each run.
 If the session is gone, use `agora queue --onto '#7'` with a new brief for an open PR,
 or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
 

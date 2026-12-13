@@ -39,8 +39,8 @@ failed turns) or `event` (queue news written for the orchestrator, such as
 | `time_limit_secs`, `spend_limit_usd` | Limits of one run, `null` for none. |
 | `branch`, `base_ref`, `start_sha`, `worktree` | Where it works, once started. |
 | `session`, `pid`, `attempt` | The agent's session to resume, its process, and the run count. |
-| `activity`, `tokens`, `cost_usd` | What the agent is doing now, and its usage in this run. Final usage includes descendants and sums reported costs only (`null` if none). |
-| `commit_sha`, `pr_url`, `result`, `error` | The latest shipped commit and pull request, the worker's report and any error. An explicit follow-up retains the last delivery until a new commit ships. |
+| `activity`, `tokens`, `cost_usd` | Current activity and total usage across all attempts, including follow-ups. Final usage includes descendants and sums reported costs only (`null` if none). |
+| `commit_sha`, `pr_url`, `result`, `error` | The latest shipped commit and pull request, the worker's report and any error. A failed or cancelled follow-up leaves the item `succeeded` with its delivered report and the reason in `error`. |
 | `created_at`, `started_at`, `finished_at`, `merged_at`, `cancel_requested` | Lifecycle. |
 
 **Agent** (the live overview; the orchestrator is always first):
@@ -89,7 +89,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `kind` | `data` |
 | --- | --- |
 | `chat` | A Message. |
-| `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried`, `follow_up` (a CLI message requeued a succeeded item) or `waiting` (the reason a queued item waits changed). |
+| `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried`, `follow_up` (a CLI request requeued a succeeded item), `follow_up_failed`, `follow_up_cancelled` or `waiting` (the reason a queued item waits changed). |
 | `memory` | `{"what": "remembered" or "forgotten", "id": ..}` |
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
 | `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh the document and pending suggestions. |

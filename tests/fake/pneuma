@@ -38,6 +38,7 @@ done
 printf '%s %s\n' "$PNEUMA_NAME" "$PNEUMA_BUS" >> "$AGORA_HOME/runs.log"
 cd "$cwd" || exit 2
 session=${resume:-fake-$$}
+if [ -n "$resume" ] && [ -f "$AGORA_HOME/rotate-session" ]; then session=rotated-$$; fi
 log=$PWD.prompts.log
 [ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"

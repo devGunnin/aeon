@@ -264,12 +264,11 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         }
         Command::Show { id } => println!("{}", serde_json::to_string_pretty(&store.item(id)?)?),
         Command::Cancel { id } => println!("{}", line(&store.cancel_item(id)?)),
-        Command::Retry { id, message: Some(text), .. } => {
-            ensure!(caller.as_deref() != Some("worker"), "ask the orchestrator to follow up");
+        Command::Retry { id, message, fresh } => {
             let _lock = delivery_lock(home, id)?;
-            println!("{}", line(&follow_up(&store, id, &text).await?));
+            let item = retry(&store, id, fresh, message.as_deref(), caller.as_deref()).await?;
+            println!("{}", line(&item));
         }
-        Command::Retry { id, fresh, .. } => println!("{}", line(&store.retry_item(id, fresh)?)),
         Command::Merge { id, asked } => {
             ensure!(caller.as_deref() != Some("worker"), "only the orchestrator merges");
             let _lock = delivery_lock(home, id)?;
@@ -334,9 +333,22 @@ fn delivery_lock(home: &Path, id: i64) -> Result<std::fs::File> {
     Ok(lock)
 }
 
-async fn follow_up(store: &Store, id: i64, message: &str) -> Result<Item> {
-    ensure!(!message.trim().is_empty(), "--message needs a nonempty follow-up");
+async fn retry(
+    store: &Store,
+    id: i64,
+    fresh: bool,
+    message: Option<&str>,
+    caller: Option<&str>,
+) -> Result<Item> {
     let item = store.item(id)?;
+    if message.is_none() && (fresh || item.state != ItemState::Succeeded) {
+        return store.retry_item(id, fresh);
+    }
+    ensure!(caller != Some("worker"), "ask the orchestrator to follow up");
+    ensure!(
+        message.is_none_or(|text| !text.trim().is_empty()),
+        "--message needs a nonempty follow-up"
+    );
     ensure!(
         item.state == ItemState::Succeeded,
         "item #{id} is {}, --message requires a succeeded item",
@@ -347,8 +359,16 @@ async fn follow_up(store: &Store, id: i64, message: &str) -> Result<Item> {
         item.session.as_deref().is_some_and(|id| !id.trim().is_empty()),
         "item #{id} has no saved session to resume, use `agora queue --onto`"
     );
+    let new_request = match message {
+        Some(_) => true,
+        None => store
+            .follow_up(id)?
+            .with_context(|| format!("item #{id} succeeded, use --message TEXT to follow up"))?
+            .message
+            .is_some(),
+    };
     let repo = store.repo(&item.repo)?;
-    ship::check_follow_up(&Shell::default(), &repo, &item).await?;
+    ship::check_follow_up(&Shell::default(), &repo, &item, new_request).await?;
     store.queue_follow_up(&item, message)
 }
 

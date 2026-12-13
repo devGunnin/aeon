@@ -40,6 +40,8 @@ async fn follow_up(world: World) {
     let second = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
     assert_eq!(second.attempt, 2);
+    assert_eq!(second.tokens, 2 * first.tokens);
+    assert_eq!(second.cost_usd, first.cost_usd.map(|cost| 2.0 * cost));
     assert_eq!(second.session, first.session);
     assert_eq!(second.branch, first.branch);
     assert_eq!(second.pr_url, first.pr_url);
@@ -112,8 +114,9 @@ async fn a_lost_session_fails_without_pushing_or_starting_a_fresh_worker() {
     let message = "RUN: echo partial > partial\nFAIL_RESUMED: session not found";
     let (ok, text) = world.agora(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
-    let failed = world.wait_item(1, ItemState::Failed).await;
-    assert!(failed.error.unwrap().contains("session not found"));
+    let failed = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(failed.error.as_deref(), Some("follow-up failed: session not found"));
+    assert_eq!(failed.result, first.result);
     assert_eq!(failed.session, first.session);
     assert_eq!(failed.attempt, 2);
     assert!(!world.agora(&["retry", "1", "--fresh"]).0);
@@ -155,8 +158,9 @@ async fn a_pr_closed_after_queueing_stops_the_push_and_a_retry_keeps_the_commit(
     fs::write(&status, open.replace("OPEN", "CLOSED")).unwrap();
 
     let daemon = world.start().await;
-    let failed = world.wait_item(1, ItemState::Failed).await;
+    let failed = world.wait_item(1, ItemState::Succeeded).await;
     assert!(failed.error.unwrap().contains("CLOSED"));
+    assert_eq!(failed.result, first.result);
     let branch = first.branch.unwrap();
     assert_eq!(git(&world.remote, &["rev-parse", &branch]), first.commit_sha.unwrap());
     let tip = git(&world.repo, &["rev-parse", &branch]);
@@ -194,5 +198,131 @@ async fn a_previous_merge_request_does_not_authorize_a_later_follow_up() {
     assert!(ok, "{text}");
     let (ok, text) = world.agora(&["retry", "1", "--message", "more"]);
     assert!(!ok && text.contains("already merged"), "{text}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_follow_up_keeps_the_delivered_pr_mergeable() {
+    let world = World::new("follow-up-merge-after-failure", Delivery::Pr);
+    let daemon = world.start().await;
+    let first = delivered(&world).await;
+    let (ok, text) = world.agora(&["retry", "1", "--message", "FAIL_RESUMED: session not found"]);
+    assert!(ok, "{text}");
+    let store = world.store();
+    let item = wait_for("follow-up settlement", || {
+        let item = store.item(1).unwrap();
+        (!item.state.is_open()).then_some(item)
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    let asked = "Please merge item #1 now";
+    store.post_chat("operator", asked, true).unwrap();
+    let (merged, message) = world.agora(&["merge", "1", "--asked", asked]);
+    assert!(merged, "{message}");
+    assert_eq!(item.state, ItemState::Succeeded);
+    assert_eq!(item.error.as_deref(), Some("follow-up failed: session not found"));
+    assert_eq!(item.result, first.result);
+    assert_eq!(item.commit_sha, first.commit_sha);
+    assert!(!world.agora(&["retry", "1"]).0);
+}
+
+#[tokio::test]
+async fn a_dirty_delivery_refuses_a_message_before_queueing() {
+    let world = World::new("follow-up-dirty", Delivery::Pr);
+    let daemon = world.start().await;
+    let brief = format!("{}\nRUN: echo keep > leftover", commit_brief("input"));
+    world.queue("Handle input", &brief, |_| {});
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    let (ok, text) = world.agora(&["retry", "1", "--message", "more"]);
+    assert!(!ok && text.contains("resolve leftover changes"), "{text}");
+    let item = world.store().item(1).unwrap();
+    assert_eq!(item.state, ItemState::Succeeded);
+    assert_eq!(item.attempt, 1);
+    assert_eq!(item.result, first.result);
+    assert_eq!(item.pr_url.as_deref(), Some(PR_URL));
+}
+
+#[tokio::test]
+async fn cancelled_follow_ups_can_be_replaced_or_retried() {
+    let world = World::new("follow-up-cancel", Delivery::Pr);
+    let daemon = world.start().await;
+    let first = delivered(&world).await;
+    daemon.stop().await.unwrap();
+    let store = world.store();
+    for running in [false, true] {
+        let (ok, text) = world.agora(&["retry", "1", "--message", "never sent"]);
+        assert!(ok, "{text}");
+        assert_eq!(store.item(1).unwrap().result, first.result);
+        if running {
+            assert!(store.start_item(1).unwrap());
+        }
+        store.cancel_item(1).unwrap();
+        if running {
+            assert!(!store.set_shipping(1, "discard this").unwrap());
+        }
+        let item = store.item(1).unwrap();
+        assert_eq!(item.state, ItemState::Succeeded);
+        assert_eq!(item.error.as_deref(), Some("follow-up cancelled"));
+        assert_eq!(item.result, first.result);
+    }
+    let (ok, text) = world.agora(&["retry", "1", "--message", &commit_brief("replacement")]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(item.error, None);
+    assert_eq!(item.result.as_deref(), Some("added replacement"));
+    assert_eq!(item.pr_url, first.pr_url);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
+    let world = World::new("follow-up-cost", Delivery::Pr);
+    let daemon = world.start().await;
+    let brief =
+        format!("{}\nCOST: 0.25\nTOTAL_TOKENS: 450\nTOTAL_COST: 0.75", commit_brief("input"));
+    world.queue("Handle input", &brief, |item| item.spend_limit_usd = Some(1.0));
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((first.tokens, first.cost_usd), (450, Some(0.75)));
+    let (ok, text) = world.agora(&["retry", "1", "--message", "COST: 0.5\nEXIT"]);
+    assert!(ok, "{text}");
+    let lost = world.wait_item(1, ItemState::Succeeded).await;
+    assert!(lost.error.unwrap().contains("without a result"));
+    assert_eq!((lost.tokens, lost.cost_usd), (550, Some(1.25)));
+    let message = "COST: 0.25\nTOTAL_TOKENS: 200\nTOTAL_COST: 0.5\nSAY: checked";
+    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    assert!(ok, "{text}");
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((item.tokens, item.cost_usd), (750, Some(1.75)));
+    assert_eq!(item.result.as_deref(), Some("checked"));
+    assert_eq!(item.error, None);
+    let (ok, text) = world.agora(&["retry", "1", "--message", "FINAL_COST: 1.5"]);
+    assert!(ok, "{text}");
+    let limited = world.wait_item(1, ItemState::Succeeded).await;
+    assert!(limited.error.unwrap().contains("spend limit"));
+    assert_eq!(limited.result, item.result);
+    assert_eq!((limited.tokens, limited.cost_usd), (850, Some(3.25)));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_session_is_accepted_only_for_an_ordinary_retry() {
+    let world = World::new("retry-session", Delivery::Pr);
+    let daemon = world.start().await;
+    world.queue("Resume", "RUN: echo file > input\nFAIL: rotate session", |_| {});
+    let first = world.wait_item(1, ItemState::Failed).await;
+    fs::write(world.home.join("rotate-session"), "yes").unwrap();
+    let (ok, text) = world.agora(&["retry", "1"]);
+    assert!(ok, "{text}");
+    let delivered = world.wait_item(1, ItemState::Succeeded).await;
+    assert_ne!(delivered.session, first.session);
+    assert_eq!(delivered.pr_url.as_deref(), Some(PR_URL));
+    let (ok, text) = world.agora(&["retry", "1", "--message", "SAY: wrong session"]);
+    assert!(ok, "{text}");
+    let refused = world.wait_item(1, ItemState::Succeeded).await;
+    assert!(refused.error.unwrap().contains("different session"));
+    assert_eq!(refused.session, delivered.session);
+    assert_eq!(refused.result, delivered.result);
     daemon.stop().await.unwrap();
 }

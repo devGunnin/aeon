@@ -223,7 +223,12 @@ async fn check_branch(shell: &Shell, dir: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn check_follow_up(shell: &Shell, repo: &Repo, item: &Item) -> Result<()> {
+pub(crate) async fn check_follow_up(
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    new_request: bool,
+) -> Result<()> {
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.delivery_start().context("the item has no start commit")?;
     ensure!(branch != repo.base, "cannot follow up on the base branch `{branch}`");
@@ -235,9 +240,40 @@ pub(crate) async fn check_follow_up(shell: &Shell, repo: &Repo, item: &Item) -> 
             "cannot resume this pull request, use `agora queue --onto` for a new target",
         )?;
     }
-    let tip =
-        shell.git(checkout, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).await?;
-    ensure!(tip == start, "branch `{branch}` moved, use `agora queue --onto`");
+    if new_request {
+        let tip = shell
+            .git(checkout, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])
+            .await?;
+        ensure!(tip == start, "branch `{branch}` moved, use `agora queue --onto`");
+    }
+    let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
+    let dir = Path::new(path);
+    if dir.try_exists()? {
+        // The previous delivery may finish removing the worktree during these checks.
+        let checked = check_follow_up_tree(shell, dir, checkout, branch, new_request).await;
+        if dir.try_exists()? {
+            checked?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_follow_up_tree(
+    shell: &Shell,
+    dir: &Path,
+    checkout: &Path,
+    branch: &str,
+    new_request: bool,
+) -> Result<()> {
+    ensure!(dir.join(".git").is_file(), "the saved path is not a Git worktree");
+    check_worktree(shell, dir, checkout).await?;
+    check_branch(shell, dir, branch).await?;
+    // Continuing an interrupted request may require its own partial edits.
+    ensure!(
+        !new_request || uncommitted_files(shell, dir).await? == 0,
+        "resolve leftover changes in {} first",
+        dir.display()
+    );
     Ok(())
 }
 

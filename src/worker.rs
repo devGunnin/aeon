@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::context::worker_resume_prompt;
 use crate::daemon::Ctx;
-use crate::items::{Live, Outcome, clip};
+use crate::items::{FollowUp, Live, Outcome, clip};
 use crate::log::{output_line, run_started};
 use crate::model::{Delivery, Item, ItemState, Repo};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
@@ -48,14 +48,16 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let repo = ctx.store.repo(&item.repo)?;
     let fresh_onto = item.onto.is_some() && ctx.store.fresh_onto_retry(id)?;
-    let follow_up = ctx.store.follow_up_message(id)?;
+    let follow_up = ctx.store.follow_up(id)?;
+    let message = follow_up.as_ref().and_then(|f| f.message.as_deref());
     let prepared = {
         let _one_at_a_time = ctx.worktrees.lock().await;
         if stop_preparing(ctx, id, cancel)? {
             return Ok(());
         }
         if follow_up.is_some() {
-            prepare_follow_up(&ctx.shell, &item, &repo).await
+            ensure!(item.session.is_some() && !fresh_onto, "follow-up needs its original session");
+            prepare_follow_up(&ctx.shell, &item, &repo, message.is_some()).await
         } else {
             prepare(ctx, &item, &repo, fresh_onto).await
         }
@@ -65,7 +67,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     }
     let cwd = prepared?;
     let resume = item.session.as_ref().filter(|_| !fresh_onto);
-    let prompt = match (resume, &follow_up) {
+    let prompt = match (resume, message) {
         (Some(_), Some(message)) => format!("Follow-up on this item:\n{message}"),
         (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `agora queue --onto`"),
         (Some(_), None) => worker_resume_prompt(&item),
@@ -85,7 +87,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
-    let done = run_agent(ctx, &item, &spec, cancel, follow_up.is_some()).await?;
+    let done = run_agent(ctx, &item, &spec, cancel, follow_up).await?;
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
@@ -129,8 +131,10 @@ async fn run_agent(
     item: &Item,
     spec: &RunSpec,
     cancel: &Cancel<Stop>,
-    mut pending_message: bool,
+    follow_up: Option<FollowUp>,
 ) -> Result<Done> {
+    let expected = follow_up.as_ref().and(spec.resume.as_ref());
+    let mut pending_message = follow_up.is_some_and(|f| f.message.is_some());
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
     let mut write_error = None;
     let mut received_result = false;
@@ -144,8 +148,8 @@ async fn run_agent(
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
             Event::Session { id } => {
-                session_changed |= spec.resume.as_ref().is_some_and(|expected| expected != id);
-                live.session = Some(spec.resume.as_ref().unwrap_or(id).clone());
+                session_changed |= expected.is_some_and(|expected| expected != id);
+                live.session = Some(expected.unwrap_or(id).clone());
             }
             Event::Usage { tokens, cost_usd } => {
                 live.tokens = tokens.total();
@@ -158,7 +162,7 @@ async fn run_agent(
             }
             Event::Unknown => return,
             Event::Text { .. } | Event::Tool { .. } => {
-                if pending_message && !session_changed {
+                if pending_message && live.session.is_some() && !session_changed {
                     write_error =
                         write_error.take().or(ctx.store.follow_up_received(item.id).err());
                     pending_message = false;
@@ -166,38 +170,36 @@ async fn run_agent(
             }
         }
         let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
-        let stored = ctx.store.set_live(item.id, &live);
+        let stored = ctx.store.set_live(item, &live);
         write_error = write_error.take().or(logged.err()).or(stored.err());
     })
     .await;
-    // Corrected before the closing note, so the log names a stopped run as cancelled too.
-    let stopped = if received_result { Ok(false) } else { stop_requested(ctx, item.id, cancel) };
-    if matches!(stopped, Ok(true)) {
-        debug_assert_eq!(done.status, "failed", "Pneuma synthesizes a failure without a result");
-        done.status = "cancelled".into();
-    }
-    if let Some(expected) = &spec.resume {
+    let stopped =
+        if received_result { Ok(()) } else { check_stop(ctx, item.id, cancel, &mut done) };
+    if let Some(expected) = expected {
         check_session(&mut done, expected, session_changed);
     }
-    close_run(ctx, item.id, live, &done, write_error.or(stopped.err()))?;
+    close_run(ctx, item, live, &done, write_error.or(stopped.err()))?;
     Ok(done)
 }
 
 fn close_run(
     ctx: &Ctx,
-    id: i64,
+    item: &Item,
     mut live: Live,
     done: &Done,
     write_error: Option<anyhow::Error>,
 ) -> Result<()> {
-    let ended = ctx.store.append_log(id, "note", &ending(done));
+    let ended = ctx.store.append_log(item.id, "note", &ending(done));
     if let Some(err) = write_error.or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
-    live.tokens = done.total_tokens.unwrap_or_else(|| live.tokens.max(done.tokens.total()));
+    if done.total_tokens.is_some() || done.tokens.total() > 0 {
+        live.tokens = done.usage();
+    }
     live.cost_usd = done.cost().or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
-    ctx.store.set_live(id, &live)
+    ctx.store.set_live(item, &live)
 }
 
 fn check_session(done: &mut Done, expected: &str, changed: bool) {
@@ -211,13 +213,13 @@ fn check_session(done: &mut Done, expected: &str, changed: bool) {
     }
 }
 
-/// Whether the harness or the operator asked this run to stop.
-fn stop_requested(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
-    if cancel.reason().is_some() {
-        return Ok(true);
+/// A stop can race a lost result. Check SQLite too, in case the queue has yet to signal it.
+fn check_stop(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, done: &mut Done) -> Result<()> {
+    debug_assert_eq!(done.status, "failed", "Pneuma synthesizes a failure without a result");
+    if cancel.reason().is_some() || ctx.store.item(id)?.cancel_requested {
+        done.status = "cancelled".into();
     }
-    // The request can reach SQLite before the queue signals the worker.
-    Ok(ctx.store.item(id)?.cancel_requested)
+    Ok(())
 }
 
 /// The note that closes a run in the item's log.
@@ -356,7 +358,12 @@ fn slug(title: &str) -> String {
 }
 
 /// Successful cleanup removes the worktree but leaves the item's branch intact.
-async fn prepare_follow_up(shell: &Shell, item: &Item, repo: &Repo) -> Result<PathBuf> {
+async fn prepare_follow_up(
+    shell: &Shell,
+    item: &Item,
+    repo: &Repo,
+    new_request: bool,
+) -> Result<PathBuf> {
     let branch = item.branch.as_deref().context("the item has no branch")?;
     ensure!(branch != repo.base, "{}", on_base(branch));
     let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
@@ -365,14 +372,14 @@ async fn prepare_follow_up(shell: &Shell, item: &Item, repo: &Repo) -> Result<Pa
     if !dir.try_exists()? {
         shell.git(checkout, &["worktree", "add", path, branch]).await?;
     }
-    ship::check_worktree(shell, dir, checkout).await?;
-    let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-    ensure!(Some(head.as_str()) == item.delivery_start(), "branch `{branch}` moved since delivery");
-    ensure!(
-        ship::uncommitted_files(shell, dir).await? == 0,
-        "resolve leftover changes in {path} first"
-    );
-    check_worktree_branch(shell, dir, branch).await?;
+    ship::check_follow_up_tree(shell, dir, checkout, branch, new_request).await?;
+    if new_request {
+        let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+        ensure!(
+            Some(head.as_str()) == item.delivery_start(),
+            "branch `{branch}` moved since delivery"
+        );
+    }
     Ok(dir.into())
 }
 
