@@ -286,16 +286,17 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     let remote = |branch: &str| if has_origin { format!("origin/{branch}") } else { branch.into() };
     let dir = ctx.home.join("worktrees").join(&repo.name).join(item.id.to_string());
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
-    let fresh_start = item.start_sha.as_deref().filter(|_| item.worktree.is_none());
     if let Some(branch) = &item.onto
         && item.worktree.is_none()
-        && (item.branch.is_some() || dir.exists())
+        && item.branch.is_some()
     {
         let refused =
             || format!("fresh retry refused for --onto branch `{branch}` (worktree `{dir_text}`)");
-        let start = fresh_start
+        let start = item
+            .start_sha
+            .as_deref()
             .context("the original start commit was not recorded")
-            .with_context(&refused)?;
+            .with_context(refused)?;
         fresh_onto_worktree(shell, repo, branch, start, dir_text).await.with_context(refused)?;
         ctx.store.set_workspace(item.id, branch, &repo.base, start, dir_text)?;
         return Ok(Workspace { dir, branch: branch.clone(), base: repo.base.clone() });
@@ -310,8 +311,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     } else {
         (own_branch, repo.base.clone(), remote(&repo.base), "-b")
     };
-    let start = fresh_start.unwrap_or(&start);
-    add_worktree(shell, repo_dir, item, dir_text, (&branch, start, flag)).await?;
+    add_worktree(shell, repo_dir, item, dir_text, (&branch, &start, flag)).await?;
     let sha = match &item.start_sha {
         Some(recorded) => recorded.clone(),
         None => shell.git(&dir, &["rev-parse", "HEAD"]).await?,

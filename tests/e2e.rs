@@ -596,7 +596,10 @@ async fn a_fresh_retry_resets_its_branch_when_the_worktree_is_gone() {
     git(Path::new(&dir), &["commit", "-q", "--allow-empty", "-m", "keep on the old branch"]);
     git(&world.repo, &["worktree", "remove", &dir]);
     assert!(!Path::new(&dir).exists());
+    git(&world.repo, &["commit", "-q", "--allow-empty", "-m", "advance main"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
     let base = git(&world.repo, &["rev-parse", "origin/main"]);
+    assert_ne!(failed.start_sha.as_deref(), Some(base.as_str()));
     assert_ne!(git(&world.repo, &["rev-parse", &branch]), base);
 
     let (ok, text) = world.agora(&["retry", "1", "--fresh"]);

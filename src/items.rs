@@ -272,7 +272,7 @@ impl Store {
     }
 
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
-    /// and session; `fresh` forgets both and keeps the branch name and start commit.
+    /// and session; `fresh` forgets both, keeping the branch name and any `--onto` start commit.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
         self.write(|tx| {
             let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
@@ -285,6 +285,7 @@ impl Store {
             tx.execute(sql, [id])?;
             if fresh {
                 let sql = "UPDATE items SET session = NULL, base_ref = NULL,
+                             start_sha = CASE WHEN onto IS NULL THEN NULL ELSE start_sha END,
                              worktree = NULL, error = NULL WHERE id = ?1";
                 tx.execute(sql, [id])?;
             }
