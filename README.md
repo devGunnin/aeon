@@ -139,6 +139,10 @@ worktree. A worker can also make its own commits and leave other changes in the
 worktree. The item result reports how many files it kept and where. A worker that
 changed nothing succeeds with its report.
 
+Automatic commits use a detached Git HEAD before updating the item's branch. If the
+effective Git configuration or hooks directory differs in that context, Agora keeps
+the worktree and reports that the changes need an explicit commit.
+
 When the daemon ships, it refuses when any commit the push would
 publish (all that `origin` lacks, also ones from before the run) has an author or
 committer other than Git's configured identity for the registered checkout. Git can

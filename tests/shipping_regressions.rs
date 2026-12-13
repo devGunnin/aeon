@@ -2,6 +2,7 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use agora::items::Outcome;
 use agora::model::{Delivery, Item, ItemState};
@@ -221,6 +222,64 @@ exec git "$@"
     assert_eq!(item.start_sha.unwrap(), git(&world.repo, &["rev-parse", "main"]));
     assert_eq!(shipped.commit.unwrap(), git(&world.repo, &["rev-parse", BRANCH]));
     assert_eq!(git(&world.repo, &["show", &format!("{BRANCH}:work.txt")]), "keep me");
+}
+
+#[tokio::test]
+async fn recovery_waits_for_commit_publication_before_reading_status() {
+    let world = World::new("shipping-recovery-lock", Delivery::Push);
+    let item = work(&world, "main");
+    fs::write(world.repo.join("work.txt"), "pending delivery").unwrap();
+    git(&world.repo, &["add", "work.txt"]);
+    let tree = git(&world.repo, &["write-tree"]);
+    let start = item.start_sha.as_deref().unwrap();
+    let pending = git(&world.repo, &["commit-tree", &tree, "-p", start, "-m", "pending delivery"]);
+    let lock = fs::File::create(world.repo.join(".git/agora-delivery.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let wrapper = world.bin.join("git");
+    let read_status = world.root.join("status-was-read");
+    let text = format!(
+        "#!/bin/sh\nif [ \"$1\" = status ]; then touch '{}'; fi\nPATH=${{PATH#*:}} exec git \"$@\"\n",
+        read_status.display()
+    );
+    fs::write(&wrapper, text).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut delivery = Box::pin(deliver(&world, &item));
+    assert!(tokio::time::timeout(Duration::from_millis(300), &mut delivery).await.is_err());
+    assert!(!read_status.exists(), "recovery must read status while holding the delivery lock");
+    git(&world.repo, &["update-ref", &format!("refs/heads/{BRANCH}"), &pending, start]);
+    drop(lock);
+
+    let shipped = tokio::time::timeout(Duration::from_secs(3), delivery).await.unwrap().unwrap();
+    assert_eq!(shipped.commit.as_deref(), Some(pending.as_str()));
+    assert_eq!(git(&world.remote, &["rev-parse", BRANCH]), pending);
+}
+
+#[tokio::test]
+async fn agora_leaves_edits_when_detaching_would_skip_branch_hooks() {
+    let world = World::new("shipping-branch-hooks", Delivery::Push);
+    let item = work(&world, "main");
+    let hooks = world.root.join("branch-hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = world.root.join("branch.config");
+    git(
+        &world.repo,
+        &["config", "--file", config.to_str().unwrap(), "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    git(
+        &world.repo,
+        &["config", &format!("includeIf.onbranch:{BRANCH}.path"), config.to_str().unwrap()],
+    );
+    assert_eq!(git(&world.repo, &["rev-parse", "--git-path", "hooks"]), hooks.to_str().unwrap());
+    fs::write(world.repo.join("work.txt"), "keep me").unwrap();
+
+    let error = deliver(&world, &item).await.unwrap_err();
+    assert!(error.to_string().contains("configuration or hooks differ"), "{error:#}");
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "?? work.txt");
+    assert!(git(&world.remote, &["branch", "--list", BRANCH]).is_empty());
 }
 
 #[tokio::test]

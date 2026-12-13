@@ -279,7 +279,7 @@ async fn item_diff(addr: SocketAddr) -> Value {
 async fn a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree() {
     let world = World::new("web-refused-fresh", Delivery::Local);
     git(&world.repo, &["branch", "feature"]);
-    let brief = "RUN: printf 'changed\\n' >> README.md";
+    let brief = "RUN: printf 'changed\\n' >> README.md\nFAIL: deliberate failure";
     let item = world.queue("Leave a change", brief, |new| new.onto = Some("feature".into()));
     let daemon = world.start().await;
     let failed = world.wait_item(item.id, ItemState::Failed).await;

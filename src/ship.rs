@@ -141,20 +141,33 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.start_sha.as_deref().context("the item has no start commit")?;
     let checkout = Path::new(&repo.path);
-    check_worktree(shell, dir, checkout).await?;
-    let mut head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-    let mut uncommitted = uncommitted_files(shell, dir).await?;
+    let common = check_worktree(shell, dir, checkout).await?;
+    let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    let locked = shell.with_git_lock(Path::new(&git_dir).join("agora-delivery.lock")).await?;
+    let current_git_dir = locked.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    ensure!(current_git_dir == git_dir, "the worktree's Git directory changed");
+    let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
+    let mut uncommitted = uncommitted_files(&locked, dir).await?;
     if head == start && uncommitted == 0 {
         return Ok(Shipped::default());
     }
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
-    check_branch(shell, dir, branch).await?;
+    check_branch(&locked, dir, branch).await?;
     let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
     let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
     if head == start {
-        head = commit::worktree(shell, dir, checkout, item, [&author, &committer]).await?;
-        uncommitted = uncommitted_files(shell, dir).await?;
+        head = commit::worktree(
+            &locked,
+            dir,
+            Path::new(&git_dir),
+            &common,
+            item,
+            [&author, &committer],
+        )
+        .await?;
+        uncommitted = uncommitted_files(&locked, dir).await?;
     }
+    drop(locked);
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
     if repo.delivery == Delivery::Local {
