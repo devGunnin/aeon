@@ -121,6 +121,8 @@ async fn a_failed_or_cancelled_run_gets_no_follow_up() {
     let daemon = world.start().await;
     let failed = world.queue("Fails", "FAIL: boom", |_| {});
     let failed = world.wait_item(failed.id, ItemState::Failed).await;
+    let dead = world.queue("Dies", "EXIT", |_| {});
+    let dead = world.wait_item(dead.id, ItemState::Failed).await;
     let slow = world.queue("Cancelled", "SLEEP: 60", |_| {});
     let running = world.wait_item(slow.id, ItemState::Running).await;
     wait_for("the worker to start", || world.store().item(running.id).unwrap().session.map(|_| ()))
@@ -130,7 +132,7 @@ async fn a_failed_or_cancelled_run_gets_no_follow_up() {
     daemon.stop().await.unwrap();
 
     assert_eq!(orchestrator_runs(&world), Vec::<String>::new());
-    for item in [failed, cancelled] {
+    for item in [failed, dead, cancelled] {
         assert_eq!(worker_runs(&item).len(), 1, "{}", item.title);
         let record = item.follow_up.expect("the mode is recorded for every run");
         assert_eq!((record.limit, record.exchanges), (3, 0));

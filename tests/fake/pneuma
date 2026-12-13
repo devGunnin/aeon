@@ -55,6 +55,7 @@ case $PNEUMA_NAME in
       wait $napping
     fi
     printf '{"type":"session","id":"%s"}\n' "$session"
+    printf '{"type":"usage","input":1,"output":2,"cache_read":3,"cache_write":4,"cost_usd":null}\n'
     printf '{"type":"done","status":"ok","final_text":"%s","tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":null,"seconds":0.1,"session":"%s"}\n' "$reply" "$session"
     exit 0 ;;
 esac

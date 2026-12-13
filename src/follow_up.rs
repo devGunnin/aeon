@@ -42,12 +42,7 @@ impl Spend {
 /// `streamed` is what the run's own messages added up to while it ran.
 fn own_spend(engine: &str, done: &Done, session: &mut Spend, streamed: i64) -> Spend {
     assert!(session.tokens >= 0 && streamed >= 0, "token counts are never negative");
-    let total = done.tokens.total();
-    // A session that added nothing repeats its totals; only the cost tells that from a twin run.
-    let repeated = session.cost_usd.is_some() && done.cost_usd == session.cost_usd;
-    let cumulative = engine == "claude-code"
-        && total >= session.tokens + streamed
-        && (total > session.tokens || repeated);
+    let cumulative = engine == "claude-code" && done.tokens.total() >= session.tokens + streamed;
     let reported = Spend { tokens: done.usage(), cost_usd: done.cost() };
     if !cumulative {
         *session = session.plus(Spend { tokens: done.tokens.total(), cost_usd: done.cost_usd });
@@ -93,13 +88,13 @@ struct Talk<'a> {
     orchestrator_resume: Option<String>,
 }
 
-/// Records what the first turn used, however it ended.
-pub(crate) fn record_first_turn(ctx: &Ctx, id: i64, first: &Done) -> Result<()> {
-    let record = ctx.store.item(id)?.follow_up;
-    let mut record = record.context("the run has no follow-up record")?;
+/// Records what the first turn used, however it ended: all the item has counted so far.
+pub(crate) fn record_first_turn(ctx: &Ctx, id: i64) -> Result<()> {
+    let item = ctx.store.item(id)?;
+    let mut record = item.follow_up.context("the run has no follow-up record")?;
     assert!(record.exchanges == 0, "the first turn comes before any follow-up");
-    record.first_tokens = first.usage();
-    record.first_cost_usd = first.cost();
+    record.first_tokens = item.tokens;
+    record.first_cost_usd = item.cost_usd;
     assert!(record.first_tokens >= 0, "token counts are never negative");
     ctx.store.set_follow_up(id, &record)
 }
@@ -373,6 +368,11 @@ mod tests {
         let own = own_spend("claude-code", &done(1000, 0.5), &mut session, 0);
         assert_eq!(own, Spend { tokens: 0, cost_usd: Some(0.0) });
         assert_eq!(session, Spend { tokens: 1000, cost_usd: Some(0.5) });
+
+        let mut session = Spend { tokens: 1000, cost_usd: None };
+        let unpriced = Done { cost_usd: None, ..done(1000, 0.0) };
+        let own = own_spend("claude-code", &unpriced, &mut session, 0);
+        assert_eq!(own, Spend { tokens: 0, cost_usd: None });
     }
 
     #[test]
