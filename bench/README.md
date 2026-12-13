@@ -1,9 +1,16 @@
 # Release benchmark
 
-Run this by hand on a dedicated Linux host before releasing **either** Agora or
-Pneuma. There is no CI trigger. The four arms run the same 15 tasks twice. A full
-run targets 45 minutes on warm images, with ten trials at a time. Cold pulls,
-provider queues, slow disks and verifier runtimes can push it past that target.
+Run this manually before releasing **either** Agora or Pneuma. There is no CI
+trigger. The runner also refuses GitHub pull request, merge queue and push
+events. The default panel runs 12 tasks twice in each of four arms, with ten
+trials in parallel. The 96 trials have a planning estimate of $2.05 and a
+combined estimated stop of $4.80. There is no agent deadline or guaranteed
+wall time. Use a dedicated Linux host.
+
+[Review evidence](evidence/README.md) covers delivery, accounting, regression
+controls and report screenshots. [baseline.json](baseline.json) preserves
+the original 120 trials as recorded, including the old accounting errors.
+The new protocol requires a fresh reference after the pending changes land.
 
 ## Run
 
@@ -26,10 +33,16 @@ uvx --from harbor==0.28.0 harbor datasets download terminal-bench/terminal-bench
 dataset="$HOME/.cache/agora-bench/terminal-bench"
 python3 bench/run.py --dataset "$dataset" --plan
 
-python3 bench/run.py --dataset "$dataset" \
+# For the first run of a new series only. Omit --reference for a release gate.
+python3 bench/run.py --dataset "$dataset" --reference \
   --agora target/release/agora --agora-revision "$(git rev-parse HEAD)" \
   --pneuma ../pneuma/target/release/pneuma --pneuma-revision "$(git -C ../pneuma rev-parse HEAD)"
 ```
+
+Review the new reference and store its results as `bench/release.json` or
+supply `--baseline PATH` on later runs. Without a reference the release gate
+stops before launching any trials. Use `--plan --baseline PATH` to check a
+specific reference without running agents.
 
 The executable paths select the builds. Revisions are optional labels, so supply
 them only for clean builds of those commits. The report also records versions
@@ -69,9 +82,9 @@ policy. This is a short release comparison, not a leaderboard submission.
   [tasks.json](tasks.json) pins each task's instruction and configuration by
   SHA-256. The configuration includes both image digests, artifact paths and
   resource limits. The harness uses the exact same operator text for all four
-  arms. It changes the upstream eight-hour allowance to the trial limit,
-  normalizes `/app/` paths to repository-relative paths for Git worktrees, and
-  adds the shared delivery instructions. Native system prompts and the agents'
+  arms. It removes the upstream eight-hour allowance, makes repository paths
+  relative to the agent’s working copy and asks for a complete, verified
+  solution without clarifying questions. Native system prompts and the agents'
   own orchestration remain intact. Launch order rotates by task and repetition.
 * Each trial starts from a clean image, private home and Git history. The trial
   receives a read-only tool bundle and the selected CLI login. It has no mount
@@ -83,14 +96,16 @@ policy. This is a short release comparison, not a leaderboard submission.
   operator message via `agora chat`. We wait for the reply, queue, workers and
   bus to settle. A single delivered branch tip or the top of a stack is graded
   in a fresh detached worktree, even if the orchestrator also wrote to /app.
-  Independent unintegrated tips are ambiguous and reported as an error. With no
-  shipped commit we collect the original checkout. The agent decides how to do
-  the work. Pneuma runs on a fresh journaled bus with its ordinary peer and
-  helper tools. Native runs call `claude -p` and `codex exec`.
+  Independent tips with no single delivery are reported as an error. A trial
+  with no shipped commit submits a clean copy of the starting commit. Changes
+  in the original checkout or an unfinished worker tree cannot substitute for
+  delivery. Pneuma runs on a fresh journaled bus. We wait for its detached
+  helpers as well as the foreground process. Native runs call `claude -p` and `codex exec`.
 * The agent clock starts after repository setup and includes server startup,
-  orchestration and delivery. The default `--limit 240` seconds allows for the
-  observed 143 s Agora and 164 s Pneuma runs on risk-scorer-replay. Agent
-  seconds, whole-trial wall time and total elapsed run time are separate.
+  orchestration and delivery. Agent seconds, whole-trial wall time and run
+  elapsed time are separate. Setup, API operations and the official verifier
+  have their own failure timeouts. An agent that stalls without spending can
+  wait indefinitely. Agents may choose their own internal limits.
   Each stopped container's declared regular files are transferred to a second,
   networkless verifier. Only its official binary reward counts. An interrupted
   agent can receive a diagnostic reward but still counts as a nonpass.
@@ -100,8 +115,10 @@ policy. This is a short release comparison, not a leaderboard submission.
   [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna). The default
   `--spend 0.05` USD is a **metered stop**, not a hard billing guarantee.
   The controller checks reported usage about every 250 ms, using per-message
-  Claude estimates until final results and cumulative Codex rollout counters
-  per session. In-flight requests, delayed usage and pricing tiers can overshoot.
+  Claude estimates and streamed thinking estimates until a final result.
+  Resumed Claude sessions contribute their cumulative model usage and cost
+  once. Codex rollout and CLI totals for the same thread count once. Distinct
+  helpers count separately. In-flight requests, delayed usage and pricing tiers can overshoot.
   Claude's reported dollars are list-price equivalents on a subscription.
   Codex reports no dollars. Estimates never fill the measured dollar column.
   Interrupted totals are unknown, with observed counts kept separately.
@@ -116,51 +133,49 @@ to select a fresh directory. Keep raw runs private. Journals and CLI output
 can contain sensitive information. Only reviewable measurements and sanitized
 screenshots belong in Git. The harness never retries a trial.
 
-By default the script compares against [baseline.json](baseline.json).
-`--baseline PATH` selects another stored release. The settings and trial pairs
-must match. The HTML highlights lower pass rates, fewer verifier checks passed,
-time increases over 25% at equal pass counts, and higher mean tokens or cost
-among successful trials. Those descriptive changes can be noisy.
+The default gate compares against `bench/release.json`. The task manifest,
+exact prompt hashes, models, prices, effort, spend, repetitions, concurrency
+and native CLI and Git binaries must match. The runner checks every planned
+pair and rejects incomplete references before spending. It never promotes or
+retries a run. An agent may retry its own operations inside a trial. Its time,
+logs, usage and failed jobs remain part of the trial.
 
-The gate counts one vote per task for each arm, using the change in number of
-passes over both repetitions. It ignores ties, tests the probability of at
-least as many losses under a fair sign flip, then applies a Bonferroni correction
-over the four arms and three metrics. Eight worse tasks and no improvements
-are significant. A single flaky task cannot trip the gate. A low-scoring
-baseline with fewer than eight solved tasks in an arm cannot detect a
-significant drop in that arm’s pass rate.
+The report shows **checks passed / checks available** beside **trials passed /
+trials graded**. A spend stop earns zero on both metrics. Any verifier output
+after a stop is diagnostic. Engine and infrastructure errors are shown as
+incomplete and invalidate the comparison. A verifier failure with valid results
+is a scored nonpass. The report also flags higher mean cost or tokens on
+successful trials when both totals are known.
 
-The second metric compares the number of verifier checks passed per task,
-summed across repetitions. Time and spend stops get zero credit. This can
-detect widespread losses even when neither version fully solved a task.
-Checks within one task still yield only one vote. Only the binary verifier
-reward determines a pass.
+Each arm has three one-sided paired sign tests. One task contributes at most
+one vote per metric across both repetitions.
 
-The third metric tests for a typical slowdown beyond 25% in agent time.
-It compares summed agent seconds across repetitions on tasks with unchanged
-pass counts, including failed tasks and timeouts. It excludes pairs stopped
-by spend limits. The one-sided sign test counts tasks over that threshold
-against all other comparable tasks. The same multiple-testing correction
-applies. This catches sustained latency increases even when successes are rare.
+* Compare full passes, then separately compare checks passed. Both ignore
+  ties. The verifier counts must agree for each task, so comparing check
+  counts is equivalent to comparing fractions within the task. Large test
+  suites have more weight in the descriptive totals and still get one vote.
+* Compare summed agent seconds on tasks with equal full-pass counts. Count a
+  slowdown above 25% against all other comparable tasks. Exclude spend stops.
 
-A trial hitting its time or spend limit is a nonpass, distinct from a
-grader failure. Agent errors and infrastructure failures are inconclusive.
+The gate uses the exact binomial tail with a Bonferroni correction across 12
+tests at a family-wide 5% level. Eight losses without improvements suffice.
+It assumes independent task signs under the null. Shared provider outages,
+load and small samples can distort results. The gate detects broad losses.
+It has little power for isolated changes. A reference must have at least
+eight tasks with some check credit in **each** arm for a release comparison.
+A sparse binary pass rate alone cannot establish stability.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | No significant loss, or explicit reference run |
-| 1 | One or more arms significantly worse at family-wide 5% |
-| 2 | Incomplete comparison, engine error, infrastructure problem or invalid arguments |
-
-Promote a reviewed release by replacing `bench/baseline.json` with its
-`results.json` in a deliberate commit. Keep the previous version in Git history.
-The runner never promotes a candidate itself.
+| 0 | No significant loss, successful plan or explicit reference run |
+| 1 | Significant loss in one or more arms |
+| 2 | Incomplete comparison, invalid setup or agent or infrastructure error |
 
 ## First reference
 
 The [stored measurements](baseline.json) are a pre-fix reference from Agora
 `29f4491` and Pneuma `d53b46b`. See the [task grid](evidence/overview.png)
-and [one trial](evidence/trial.png). Too few tasks passed for the pass-rate
+and [one trial](evidence/trial.png) as originally rendered. Too few tasks passed for the pass-rate
 test to trigger against this reference. We added the separate check-count
 comparison after observing this floor, using the original verifier records.
 

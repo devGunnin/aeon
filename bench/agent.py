@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -28,7 +29,7 @@ def save(name, data):
 
 
 def api(path):
-    with urllib.request.urlopen("http://127.0.0.1:7420/api/" + path, timeout=3) as response:
+    with urllib.request.urlopen("http://127.0.0.1:7420/api/" + path, timeout=15) as response:
         if response.status != 200:
             raise RuntimeError(f"Agora API {path}: {response.status}")
         return json.load(response)
@@ -78,6 +79,19 @@ def start_agora(config, output):
     raise TimeoutError("agora serve did not become ready")
 
 
+def start_bus():
+    bus = subprocess.Popen(
+        ["pneuma", "serve", "--state", LOG / "bus.jsonl"], stdout=subprocess.PIPE, text=True
+    )
+    if not select.select([bus.stdout], [], [], 15)[0]:
+        raise TimeoutError("Pneuma bus did not announce its address")
+    address = bus.stdout.readline().strip()
+    if not address.startswith("http://127.0.0.1:"):
+        raise RuntimeError("pneuma serve did not return its loopback address")
+    os.environ["PNEUMA_BUS"] = address
+    return bus
+
+
 def launch(config, output):
     prompt, arm = config["prompt"], config["arm"]
     os.environ["TRIAL_ENGINE"] = config["engine"]
@@ -85,15 +99,10 @@ def launch(config, output):
     os.environ["TRIAL_EFFORT"] = config["effort"]
     model, effort = config["model"], config["effort"]
     if arm == "Agora":
-        return start_agora(config, output)
+        return start_agora(config, output), None
+    bus = None
     if arm == "Pneuma":
-        bus = subprocess.Popen(
-            ["pneuma", "serve", "--state", LOG / "bus.jsonl"], stdout=subprocess.PIPE, text=True
-        )
-        address = bus.stdout.readline().strip()
-        if not address.startswith("http://127.0.0.1:"):
-            raise RuntimeError("pneuma serve did not return its loopback address")
-        os.environ["PNEUMA_BUS"] = address
+        bus = start_bus()
         args = [
             "pneuma",
             "run",
@@ -134,22 +143,34 @@ def launch(config, output):
         ]
     else:
         raise ValueError(f"Unsupported arm {arm}")
-    return subprocess.Popen(args, stdout=output)
+    return subprocess.Popen(args, stdout=output, stdin=subprocess.DEVNULL), bus
 
 
-def pending_runs(journal):
+def bus_status(journal):
     active = set()
+    failures = []
     if not journal.exists():
-        return False
-    for line in journal.read_bytes().splitlines(keepends=True):
-        if not line.endswith(b"\n"):
-            return True
-        event = json.loads(line)
-        if event["type"] == "register":
-            active.add(event["job"]["id"])
-        if event["type"] == "finished":
-            active.discard(event["id"])
-    return bool(active)
+        return False, failures
+    with journal.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                return True, failures
+            event = json.loads(line)
+            if event["type"] == "register":
+                job = event["job"]
+                # Agora reserves the inbox with a deliberately expired placeholder.
+                if (
+                    job["id"] == "orchestrator"
+                    and job["prompt"] == "Reserve the orchestrator inbox."
+                ):
+                    continue
+                active.add(job["id"])
+            if event["type"] == "finished" and event["id"] in active:
+                active.remove(event["id"])
+                status = event["done"]["status"]
+                if status != "ok":
+                    failures.append(f"{event['id']} {status}")
+    return bool(active), failures
 
 
 def settled():
@@ -158,35 +179,29 @@ def settled():
         return False
     if api("agents")["agents"][0]["state"] != "idle":
         return False
-    if pending_runs(AGORA / "bus.jsonl"):
+    if bus_status(AGORA / "bus.jsonl")[0]:
         return False
     messages = api("chat")["messages"]
     return messages and messages[-1]["role"] in ("orchestrator", "system")
 
 
-def monitor(process, config, meter, start):
+def monitor(process, bus, config, meter):
     idle_since = None
     agora = config["arm"] == "Agora"
     while True:
         usage = meter.sample()
-        if usage["estimated_usd"] >= config["spend"]:
-            return "spend", "Reached the estimated spend limit"
-        if time.monotonic() - start >= config["limit"]:
-            return "timeout", "Agent wall-time limit reached"
         if (LOG / "mismatch.txt").exists():
             return "error", "Worker requested a different engine, model or effort"
+        if bus is not None and bus.poll() is not None:
+            return "error", f"Pneuma bus exited with code {bus.returncode}"
         code = process.poll()
-        if code is not None:
-            if code != 0 or agora:
-                return "error", f"Agent process exited with code {code}"
+        if code is not None and (code != 0 or agora):
+            return "error", f"Agent process exited with code {code}"
+        if usage["estimated_usd"] >= config["spend"]:
+            return "spend", "Reached the estimated spend limit"
+        if code is not None and (bus is None or not bus_status(LOG / "bus.jsonl")[0]):
             return "finished", ""
-        try:
-            done = agora and settled()
-        except TimeoutError:
-            print("Agora status poll timed out. Checking the trial limits again.", file=sys.stderr)
-            idle_since = None
-            continue
-        if done:
+        if agora and settled():
             idle_since = idle_since or time.monotonic()
             if time.monotonic() - idle_since >= 1:
                 return "finished", ""
@@ -211,38 +226,44 @@ def stop_agents(keep):
             continue
 
 
-def delivery(items, status):
-    shipped = [i for i in items if i["commit_sha"] and i["state"] == "succeeded"]
-    active = [i for i in items if i["worktree"] and Path(i["worktree"]).is_dir()]
-    if status != "finished" and active:
-        return Path(max(active, key=lambda item: item["id"])["worktree"])
-    if shipped:
-        commits = [i["commit_sha"] for i in shipped]
-        tip = commits[0]
-        if len(commits) > 1:
-            bases = execute("git", "merge-base", "--independent", *commits).splitlines()
-            if len(bases) != 1:
-                raise RuntimeError("Independent deliveries without a single final commit")
-            tip = bases[0]
-        # The orchestrator can also have written untracked files in /app.
-        work = Path("/trial/delivered")
-        execute("git", "worktree", "add", "--detach", work, tip)
-        assert execute("git", "rev-parse", "HEAD", cwd=work) == tip
-        return work
-    return APP
+def delivery(items, base):
+    commits = [i["commit_sha"] for i in items if i["commit_sha"] and i["state"] == "succeeded"]
+    tip = commits[0] if commits else base
+    if len(commits) > 1:
+        tips = execute("git", "merge-base", "--independent", *commits).splitlines()
+        if len(tips) != 1:
+            raise RuntimeError("Independent deliveries without a single final commit")
+        tip = tips[0]
+    # Even an empty delivery must be isolated from changes to the source checkout.
+    work = Path("/trial/delivered")
+    execute("git", "worktree", "add", "--detach", work, tip)
+    assert execute("git", "rev-parse", "HEAD", cwd=work) == tip
+    return work, tip
 
 
-def collect(process, config, status, error):
+def agora_failures(chat, items):
+    failures = [f"turn {m['id']} failed" for m in chat if m["role"] == "system"]
+    for item in items:
+        if item["error"] or item["state"] in ("failed", "cancelled", "blocked"):
+            failures.append(
+                f"item {item['id']} {item['state']}: {item['error'] or 'see items.json'}"
+            )
+    return failures
+
+
+def collect(process, arm, status, error, base):
     items = []
     if status != "finished":
-        stop_agents(process.pid if config["arm"] == "Agora" else None)
-    if config["arm"] == "Agora" and process.poll() is None:
+        stop_agents(process.pid if arm == "Agora" else None)
+    if arm == "Agora" and process.poll() is None:
         chat, items = snapshot()
-        if status == "finished" and (
-            chat[-1]["role"] == "system"
-            or (items and not any(i["state"] == "succeeded" for i in items))
-        ):
-            status, error = "error", "Agora turn or delivery failed. See chat and items."
+        failures = agora_failures(chat, items)
+        if failures:
+            error += " Agora: " + " | ".join(failures)
+            if status == "finished":
+                status = "error"
+    if arm == "Agora" and process.poll() is not None and status == "finished":
+        status, error = "error", "Agora exited before delivery collection"
     if process.poll() is None:
         if status != "finished":
             process.kill()
@@ -250,16 +271,30 @@ def collect(process, config, status, error):
             process.terminate()
         try:
             process.wait(timeout=6)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             process.kill()
             process.wait()
-            error += " Process required SIGKILL."
-    return status, error, delivery(items, status)
+            raise RuntimeError(f"{error} Agent shutdown required SIGKILL") from exc
+    journal = AGORA / "bus.jsonl" if arm == "Agora" else LOG / "bus.jsonl"
+    if arm in ("Pneuma", "Agora"):
+        pending, failures = bus_status(journal)
+        if failures:
+            error += " Bus failures: " + ", ".join(failures)
+            if status == "finished":
+                status = "error"
+        if status == "finished" and (pending or not journal.is_file()):
+            raise RuntimeError("Incomplete bus journal")
+    work = APP
+    if arm == "Agora":
+        work, tip = delivery(items, base)
+        if tip == base:
+            error += " No shipped commit. Graded the unchanged input."
+    return status, error.strip(), work
 
 
 def run(config):
     assert Path.cwd() == APP and os.getuid() == 1000
-    assert config["prompt"] and config["limit"] > 0 and config["spend"] > 0
+    assert config["prompt"] and config["spend"] > 0
     execute("git", "config", "--global", "user.name", config["name"])
     execute("git", "config", "--global", "user.email", config["email"])
     execute("git", "init", "-b", "main")
@@ -269,16 +304,16 @@ def run(config):
     meter = Meter(config["rates"])
     start = time.monotonic()
     with (LOG / "stdout.jsonl").open("w") as output:
-        process = launch(config, output)
+        process, bus = launch(config, output)
         try:
-            status, error = monitor(process, config, meter, start)
+            status, error = monitor(process, bus, config, meter)
             seconds = time.monotonic() - start
-            status, error, work = collect(process, config, status, error)
+            status, error, work = collect(process, config["arm"], status, error, base)
         finally:
             journal = AGORA / "bus.jsonl"
             if config["arm"] == "Agora" and journal.exists():
                 shutil.copyfile(journal, LOG / "bus.jsonl")
-    usage = meter.sample()
+    usage = meter.sample(final=status == "finished")
     if status != "finished":
         usage["observed_tokens"] = usage["tokens"]
         usage["tokens"] = None

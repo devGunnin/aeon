@@ -80,10 +80,7 @@ def logs(name, path, target, prefix=""):
 def transfer(name, work, selected, stream):
     roots = [PurePosixPath(p) for p in selected]
     assert roots and all(p.is_relative_to("/app") for p in roots)
-    if work not in ("/app", "/trial/delivered") and not (
-        PurePosixPath(work).parent == PurePosixPath("/trial/agora/worktrees/task")
-        and PurePosixPath(work).name.isdecimal()
-    ):
+    if work not in ("/app", "/trial/delivered"):
         raise ValueError(f"Invalid worktree {work!r}")
     with tarfile.open(fileobj=stream, mode="w") as result:
         for path, member, source in archive(name, work, roots):
@@ -99,9 +96,11 @@ def verifier_checks(directory):
     tests = results["tests"]
     summary = results["summary"]
     passed = sum(test["status"] == "passed" for test in tests)
+    if any(test["status"] not in ("passed", "failed") for test in tests):
+        raise ValueError("Verifier checks did not complete")
     if not tests or summary["tests"] != len(tests):
         raise ValueError("Missing or inconsistent verifier checks")
-    if summary["passed"] != passed:
+    if summary["passed"] != passed or summary["failed"] != len(tests) - passed:
         raise ValueError("Inconsistent verifier pass count")
     return {"checks_passed": passed, "checks_total": len(tests)}
 
@@ -152,7 +151,6 @@ def agent(row, config, tools, spec, directory, submission):
                 input=json.dumps(config).encode(),
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=config["limit"] + 90,
                 check=False,
             )
         logs(name, "/trial/logs", directory)
@@ -170,19 +168,26 @@ def trial(row, spec, config, tools, root):
     assert row["arm"] == config["arm"]
     assert Path(row["id"]).name == row["id"]
     directory = root / row["id"]
-    directory.mkdir()
-    (directory / "prompt.txt").write_text(config["prompt"])
     start = time.monotonic()
     try:
+        directory.mkdir()
+    except OSError as exc:
+        row.update(status="infra", error=str(exc), traceback=traceback.format_exc())
+        return row
+    try:
+        (directory / "prompt.txt").write_text(config["prompt"])
         with tempfile.TemporaryFile() as submission:
             agent(row, config, tools, spec, directory, submission)
             row["reward"] = grade(spec, submission, directory)
             row.update(verifier_checks(directory))
+            if row["reward"] and row["checks_passed"] != row["checks_total"]:
+                raise ValueError("Positive reward with failed verifier checks")
             if row["status"] == "finished":
                 row["status"] = "pass" if row["reward"] else "fail"
     except Exception as exc:  # noqa: BLE001 — each job must return its own failure and traceback.
-        (directory / "exception.txt").write_text(traceback.format_exc())
+        trace = traceback.format_exc()
         row.update(status="infra", error=f"{row['error']} {type(exc).__name__}: {exc}".strip())
+        (directory / "exception.txt").write_text(trace)
     row["wall_seconds"] = round(time.monotonic() - start, 3)
     (directory / "result.json").write_text(json.dumps(row, indent=2))
     return row

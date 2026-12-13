@@ -1,6 +1,6 @@
 # Task selection
 
-The panel uses [Terminal-Bench 4.1.0](https://github.com/harbor-framework/terminal-bench/tree/4070d6cef56a7d20cb5dc98d5e10ada88a6b9440/tasks).
+The original panel uses [Terminal-Bench 4.1.0](https://github.com/harbor-framework/terminal-bench/tree/4070d6cef56a7d20cb5dc98d5e10ada88a6b9440/tasks).
 The counts below come from the [65-run analysis of the 4.1 leaderboard](https://turbo998.github.io/workshops/terminal-bench/index.en.html).
 Each task had 325 trials, five apiece. The top 12 entries account for 60 of those
 trials. Subtracting their passes from the overall count gives the other 265.
@@ -12,7 +12,29 @@ single-container workspaces with file outputs and separate verifiers.
 A candidate, mvcc-lsm-compaction, took 243 seconds just to grade untouched
 input, so the panel uses hof-topology-interpenetration instead. These are
 historical signals at leaderboard budgets. Short, low-effort runs can score
-much lower. The panel stays fixed across both releases and repetitions.
+much lower. The release subset stays fixed across both builds and repetitions.
+
+## Release subset
+
+We graded the untouched input of all 15 tasks in the separate verifiers.
+Three remain available with `--task` for exploration only by default.
+
+* `risk-scorer-replay` scored 2/5 and `photonic-waveguide-routing` scored
+  12/14 with no edits. All eight submissions per task returned those same
+  diagnostic counts, including interrupted trials.
+* `wal-recovery-ordering` returned 1/2 on untouched input because its
+  preliminary gate stopped evaluation. The original submissions reached a
+  different suite of 97 checks. Those fractions cannot be paired reliably.
+
+Across the remaining 12 tasks, untouched input passed 4/9 session checks,
+3/11 embedding checks, 1/9 layout checks and none of the other checks.
+[Replaying those controls](evidence/README.md) against both repetitions
+detected a regression in all four arms. The models and low effort stay fixed.
+The release panel keeps the second repetition because either repetition alone
+missed a loss. This is a sensitivity check on historical data. Performance
+under the new prompt and uncapped runtime still needs a new reference.
+
+## Historical selection
 
 | Task | Top 12 / 60 | Others / 265 | What distinguishes solutions |
 | --- | ---: | ---: | --- |

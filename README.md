@@ -307,7 +307,7 @@ commands the harness answers itself.
 ## Release benchmark
 
 Before releasing Agora or Pneuma, [run the manual benchmark](bench/README.md) against the
-candidate builds. It compares Agora, Pneuma, Claude Code and Codex on the same 15 pinned
+candidate builds. It compares Agora, Pneuma, Claude Code and Codex on the same 12 pinned
 Terminal-Bench tasks. No pull request or merge runs it.
 
 ## Development

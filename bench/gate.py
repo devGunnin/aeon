@@ -32,16 +32,22 @@ def _arm_summary(arm, trials):
     assert all(trial["arm"] == arm for trial in trials)
     counts = Counter(trial["status"] for trial in trials)
     total = len(trials)
+    graded = [r for r in trials if r["status"] not in ("infra", "error")]
     passed = counts["pass"]
+    binary = f"{passed}/{len(graded)} ({passed / len(graded):.1%})" if graded else "unknown"
+    checks = "unknown"
+    if graded and not _check_issues(graded):
+        possible = sum(row["checks_total"] for row in graded)
+        earned = sum(_check_score(row) for row in graded)
+        checks = f"{earned}/{possible} ({earned / possible:.1%})"
+    if len(graded) < total:
+        checks += " (incomplete)"
     outcomes = ", ".join(f"{status} {counts[status]}" for status in STATUSES[1:])
     costs = [trial["cost"] for trial in trials if trial["cost"] is not None]
     tokens = [trial["tokens"] for trial in trials if trial["tokens"] is not None]
     cost = f"${fsum(costs):.6f} known, {total - len(costs)} unknown" if costs else "unknown"
     usage = f"{sum(tokens):,} known, {total - len(tokens)} unknown" if tokens else "unknown"
-    return (
-        f"{arm}: pass {passed}/{total} ({passed / total:.1%}), {outcomes}"
-        f" | cost {cost} | tokens {usage}"
-    )
+    return f"{arm}: pass {binary}, {outcomes} | checks {checks} | cost {cost} | tokens {usage}"
 
 
 def _adjusted_p(worse, better, comparisons):
@@ -61,6 +67,18 @@ def _check_score(row):
     return row["checks_passed"]
 
 
+def require_signal(trials, arms):
+    """Even a complete loss of partial credit must be detectable."""
+    assert trials and arms
+    for arm in arms:
+        positive = {r["task"] for r in trials if r["arm"] == arm and _check_score(r) > 0}
+        if _adjusted_p(len(positive), 0, 3 * len(arms)) > ALPHA:
+            raise ValueError(
+                f"{arm} baseline has too few tasks with credit ({len(positive)}) "
+                "to detect even a total loss. Use --reference for exploratory runs."
+            )
+
+
 def _task_votes(current, baseline):
     assert current and current.keys() == baseline.keys()
     pairs = defaultdict(list)
@@ -74,6 +92,7 @@ def _task_votes(current, baseline):
     for (arm, _), trials in pairs.items():
         change = sum((now["status"] == "pass") - (old["status"] == "pass") for now, old in trials)
         quality[arm][(change > 0) - (change < 0)] += 1
+        # Equal denominators are checked before voting. Each task still has one vote.
         delta = sum(_check_score(now) - _check_score(old) for now, old in trials)
         checks[arm][(delta > 0) - (delta < 0)] += 1
         if change or any(row["status"] == "spend" for pair in trials for row in pair):
@@ -121,6 +140,9 @@ def _check_issues(trials):
     for row in trials:
         if row["status"] in ("infra", "error"):
             continue
+        seconds = row.get("seconds")
+        if type(seconds) not in (int, float) or not isfinite(seconds) or seconds <= 0:
+            return [f"invalid agent duration for {row['id']}"]
         passed, total = row.get("checks_passed"), row.get("checks_total")
         if (
             type(passed) is not int
@@ -129,6 +151,10 @@ def _check_issues(trials):
             or not total
         ):
             return [f"invalid verifier counts for {row['id']}"]
+        if row["status"] in ("pass", "fail") and (
+            row.get("reward") != int(row["status"] == "pass") or (row["reward"] and passed != total)
+        ):
+            return [f"inconsistent reward for {row['id']}"]
         if sizes.setdefault(row["task"], total) != total:
             return [f"verifier checks changed for {row['task']}"]
     return []

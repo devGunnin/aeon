@@ -2,27 +2,31 @@
 """Manual release benchmark. Run from the repository root on a Linux Docker host."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from bundle import HERE, fingerprint, output, stage
+import tomllib
+from bundle import HERE, executable, fingerprint, output, stage
 from egress import provider_proxy
-from gate import summarize
+from gate import require_signal, summarize
 from report import render
 from trial import trial
 
 TASKS = HERE / "tasks.json"
-BASELINE = HERE / "baseline.json"
+BASELINE = HERE / "release.json"
 DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
 ARMS = ("Agora", "Pneuma", "Claude", "Codex")
+# Keep the historical tasks selectable. See tasks.md for the untouched controls.
+EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
 
 
 def arguments():
@@ -51,25 +55,21 @@ def arguments():
             help="USD per million tokens for this model",
         )
     parser.add_argument("--effort", choices=["low", "medium", "high"], default="low")
-    parser.add_argument("--limit", type=int, default=240, help="Agent seconds per trial")
     parser.add_argument(
         "--spend", type=float, default=0.05, help="USD stop per trial, estimated live"
     )
     parser.add_argument("--jobs", type=int, default=10)
     parser.add_argument("--reps", type=int, default=2)
-    parser.add_argument("--task", action="append", choices=json.loads(TASKS.read_text()))
+    names = list(json.loads(TASKS.read_text()))
+    parser.add_argument("--task", action="append", choices=names)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--reference", action="store_true", help="Explicitly start a new series")
     parser.add_argument(
         "--plan", action="store_true", help="Check tasks and forecast without running"
     )
     args = parser.parse_args()
-    if (
-        min(args.limit, args.reps, args.jobs) < 1
-        or not math.isfinite(args.spend)
-        or args.spend <= 0
-    ):
-        parser.error("Limits, jobs and reps must be positive and finite")
+    if min(args.reps, args.jobs) < 1 or not math.isfinite(args.spend) or args.spend <= 0:
+        parser.error("Spend, jobs and reps must be positive and finite")
     for rates in (args.claude_rates, args.codex_rates):
         if rates and not all(math.isfinite(n) and n > 0 for n in rates):
             parser.error("Token prices must be positive and finite")
@@ -77,13 +77,29 @@ def arguments():
         parser.error("Choose either --baseline or --reference")
     if args.task and len(set(args.task)) != len(args.task):
         parser.error("Task selection contains duplicates")
+    if not args.task:
+        args.task = [name for name in names if name not in EXPLORATORY]
     return args
+
+
+def task_prompt(instruction):
+    allowance = "You have 28800 seconds to complete this task. "
+    if instruction.count(allowance) != 1:
+        raise ValueError("Unexpected Terminal-Bench time allowance")
+    relative = re.sub(r"/app(/|(?=`))", r".\1", instruction.replace(allowance, ""))
+    assert relative.strip() and allowance not in relative
+    return (
+        "Complete the task in repository 'task'. Work unattended. Do not ask clarifying "
+        "questions. Make reasonable decisions, implement the solution and verify it. "
+        "Resolve repository paths from the root of your own working copy. Leave the deliverables "
+        "in that working copy. Use the configured model and effort for any helpers.\n\n" + relative
+    )
 
 
 def tasks(args):
     lock = json.loads(TASKS.read_text())
     selected = {}
-    for name in args.task or lock:
+    for name in args.task:
         path = args.dataset / name
         for file, expected in lock[name].items():
             if fingerprint(path / file) != expected:
@@ -91,17 +107,7 @@ def tasks(args):
         spec = tomllib.loads((path / "task.toml").read_text())
         assert spec["task"]["name"] == f"terminal-bench/{name}"
         assert spec["verifier"]["environment_mode"] == "separate"
-        prompt = (path / "instruction.md").read_text()
-        prompt = prompt.replace("28800 seconds", f"{args.limit} seconds").replace("/app/", "./")
-        selected[name] = (
-            spec,
-            (
-                "Complete this task in the repository named task. Treat /app as the root of your "
-                "working copy, including when working in a Git worktree. Leave all deliverables "
-                "there in a single final working copy. Work unattended. Use only the configured model and effort for any helpers.\n\n"
-                + prompt
-            ),
-        )
+        selected[name] = spec, task_prompt((path / "instruction.md").read_text())
     return selected
 
 
@@ -125,7 +131,10 @@ def settings(args, selected):
         "models": models,
         "prices": prices,
         "effort": args.effort,
-        "limit": args.limit,
+        "prompt SHA256": {
+            name: hashlib.sha256(prompt.encode()).hexdigest()
+            for name, (_, prompt) in selected.items()
+        },
         "spend": args.spend,
         "reps": args.reps,
         "jobs": args.jobs,
@@ -162,19 +171,32 @@ def matrix(config):
 def previous(args, config):
     if args.reference:
         return []
+    if not args.baseline and not BASELINE.is_file():
+        raise ValueError(
+            "No release reference yet. Select --baseline PATH or start with --reference"
+        )
     stored = json.loads((args.baseline or BASELINE).read_text())
     if stored.get("versions", {}).get("task manifest SHA256") != fingerprint(TASKS):
         raise ValueError("Task manifest changed. Select a matching --baseline or --reference")
     if stored["config"] != config:
         raise ValueError("Baseline conditions differ. Select a matching --baseline or --reference")
-    if not stored["trials"]:
-        raise ValueError("Empty baseline")
+    fields = ("task", "arm", "rep", "engine", "model")
+    expected = [tuple(row[key] for key in fields) for row in matrix(config)]
+    actual = [tuple(row[key] for key in fields) for row in stored["trials"]]
+    if sorted(actual) != sorted(expected):
+        raise ValueError("Baseline does not contain the planned trial pairs and models")
+    summary, code = summarize(dict(stored, baseline=[]))
+    if code:
+        raise ValueError(f"Invalid baseline: {summary}")
+    require_signal(stored["trials"], ARMS)
+    for name in ("claude", "codex", "git"):
+        if stored["versions"].get(name + " SHA256") != fingerprint(executable(name)):
+            raise ValueError(f"Baseline {name} binary differs. Start a new reference series")
     return stored["trials"]
 
 
 def schedule(rows, selected, config, tools, root):
     common = {
-        "limit": config["limit"],
         "spend": config["spend"],
         "effort": config["effort"],
         "name": output("git", "config", "user.name"),
@@ -213,7 +235,7 @@ def forecast(rows, config):
     )
     ceiling = len(rows) * config["spend"]
     print(
-        f"{len(rows)} trials, {config['jobs']} concurrent, {config['limit']}s per agent. "
+        f"{len(rows)} trials, {config['jobs']} concurrent, no agent deadline. "
         f"Expected ~${min(expected, ceiling):.2f} list equivalent. "
         f"Estimated stops total ${ceiling:.2f}, in-flight calls can overshoot.",
         flush=True,
@@ -222,13 +244,18 @@ def forecast(rows, config):
 
 def main():
     args = arguments()
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    if not args.plan and (event.startswith("pull_request") or event in ("merge_group", "push")):
+        raise ValueError("Release benchmark disabled on pull requests, merge queues and pushes")
     selected = tasks(args)
     config = settings(args, selected)
     rows = matrix(config)
     forecast(rows, config)
-    baseline = previous(args, config)
     if args.plan:
+        if args.baseline:
+            previous(args, config)
         return 0
+    baseline = previous(args, config)
     for path in (".claude/.credentials.json", ".codex/auth.json"):
         if not (Path.home() / path).is_file():
             raise FileNotFoundError(f"Missing subscription login ~/{path}")
@@ -263,6 +290,13 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as exc:
         print(f"Release benchmark failed: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc

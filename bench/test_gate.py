@@ -1,6 +1,8 @@
+import json
 import unittest
+from pathlib import Path
 
-from gate import summarize
+from gate import require_signal, summarize
 
 
 def trial(task, status, *, arm="agora", rep=0, cost=None, tokens=None):
@@ -10,6 +12,7 @@ def trial(task, status, *, arm="agora", rep=0, cost=None, tokens=None):
         "arm": arm,
         "rep": rep,
         "status": status,
+        "reward": int(status == "pass"),
         "seconds": 4.0,
         "checks_passed": 2 if status == "pass" else 1,
         "checks_total": 2,
@@ -58,7 +61,7 @@ class GateTests(unittest.TestCase):
 
     def test_repeated_trials_give_each_task_one_vote(self):
         baseline = [trial("a", "pass", rep=i) for i in range(12)]
-        rows = [dict(row, status="fail") for row in baseline]
+        rows = [dict(row, status="fail", reward=0, checks_passed=1) for row in baseline]
         report, code = summarize(run(rows, baseline))
 
         self.assertEqual(code, 0)
@@ -70,7 +73,13 @@ class GateTests(unittest.TestCase):
         baseline.append(trial("tie", "fail", rep=1))
         statuses = ["fail"] * 6 + ["pass", "fail", "pass"]
         rows = [
-            dict(row, id="new-" + row["id"], status=status)
+            dict(
+                row,
+                id="new-" + row["id"],
+                status=status,
+                reward=int(status == "pass"),
+                checks_passed=2 if status == "pass" else 1,
+            )
             for row, status in zip(baseline, statuses)
         ]
         report, code = summarize(run(list(reversed(rows)), baseline))
@@ -127,7 +136,7 @@ class GateTests(unittest.TestCase):
 
     def test_extra_time_for_better_outcomes_is_not_a_slowdown(self):
         baseline = [trial(str(i), "fail") for i in range(10)]
-        rows = [dict(row, status="pass", seconds=50) for row in baseline]
+        rows = [dict(row, status="pass", reward=1, checks_passed=2, seconds=50) for row in baseline]
         report, code = summarize(run(rows, baseline))
         self.assertEqual(code, 0)
         self.assertIn("10 better", report)
@@ -153,3 +162,46 @@ class GateTests(unittest.TestCase):
         report, code = summarize(run([row], [dict(row, checks_total=3)]))
         self.assertEqual(code, 2)
         self.assertIn("verifier checks changed", report)
+
+    def test_partial_credit_reports_stops_and_missing_checks(self):
+        rows = [trial("a", "fail"), trial("b", "timeout"), trial("c", "spend")]
+        report, code = summarize(run(rows))
+        self.assertEqual(code, 0)
+        self.assertIn("checks 1/6 (16.7%)", report)
+        report, code = summarize(run(rows + [trial("d", "infra")]))
+        self.assertEqual(code, 2)
+        self.assertIn("checks 1/6 (16.7%) (incomplete)", report)
+        self.assertIn("pass 0/3", report)
+
+    def test_invalid_measurements_cannot_clear_the_gate(self):
+        row = trial("a", "fail")
+        for invalid in ({"seconds": float("nan")}, {"seconds": None}, {"reward": 1}):
+            report, code = summarize(run([row], [dict(row, **invalid)]))
+            self.assertEqual(code, 2)
+            self.assertIn("comparison unavailable", report)
+
+    def test_uninformative_reference_cannot_clear_a_release(self):
+        rows = [trial(str(i), "fail", arm=arm) for arm in "abcd" for i in range(8)]
+        require_signal(rows, "abcd")
+        rows[-1]["status"] = "spend"
+        with self.assertRaisesRegex(ValueError, "too few tasks"):
+            require_signal(rows, "abcd")
+
+    def test_untouched_submissions_regress_on_the_release_panel(self):
+        controls = {
+            "session-window-debug": 4,
+            "embedding-drift-monitor": 3,
+            "layout-config-recreation2": 1,
+        }
+        excluded = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
+        first = json.loads((Path(__file__).parent / "baseline.json").read_text())
+        baseline = [r for r in first["trials"] if r["task"] not in excluded]
+        rows = [
+            dict(r, status="fail", reward=0, checks_passed=controls.get(r["task"], 0))
+            for r in baseline
+        ]
+        report, code = summarize(run(rows, baseline))
+        self.assertEqual(code, 1)
+        for arm in ("Agora", "Claude", "Codex", "Pneuma"):
+            self.assertIn(arm + " verifier checks", report)
+            self.assertNotIn(arm + " pass rate", report)

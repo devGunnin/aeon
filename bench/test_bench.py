@@ -19,18 +19,33 @@ from report import render
 from usage import Meter, codex_tokens
 
 
+def settings(args, names):
+    return run.settings(args, {name: ({}, "test prompt") for name in names})
+
+
 def options(*extra):
     with patch.object(sys, "argv", ["run.py", "--dataset", "fixtures", *extra]):
         return run.arguments()
 
 
 class PlanTests(unittest.TestCase):
+    def test_pull_request_and_merge_events_cannot_schedule_trials(self):
+        for event in ("pull_request", "pull_request_target", "merge_group", "push"):
+            with (
+                patch.dict(run.os.environ, GITHUB_EVENT_NAME=event),
+                patch.object(run, "arguments", return_value=options("--reference")),
+                patch.object(run, "tasks") as load,
+                self.assertRaisesRegex(ValueError, "disabled"),
+            ):
+                run.main()
+            load.assert_not_called()
+
     def test_full_default_matrix(self):
-        tasks = json.loads(run.TASKS.read_text())
-        rows = run.matrix(run.settings(options(), tasks))
-        self.assertEqual(len(tasks), 15)
-        self.assertEqual(len(rows), 120)
-        self.assertEqual(len({row["id"] for row in rows}), 120)
+        tasks = options().task
+        rows = run.matrix(settings(options(), tasks))
+        self.assertEqual(len(tasks), 12)
+        self.assertEqual(len(rows), 96)
+        self.assertEqual(len({row["id"] for row in rows}), 96)
         for task in tasks:
             for rep in (1, 2):
                 group = [row for row in rows if row["task"] == task and row["rep"] == rep]
@@ -38,33 +53,59 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual([row["model"] for row in group].count("claude-haiku-5-5"), 3)
                 self.assertEqual([row["model"] for row in group].count("gpt-6-luna"), 1)
 
+    def test_prompt_is_relative_unattended_and_has_no_deadline(self):
+        prompt = run.task_prompt(
+            "Work in `/app` on `/app/app/file.py` with -I/app`. "
+            "You have 28800 seconds to complete this task. Do not cheat."
+        )
+        self.assertIn("Work in `.` on `./app/file.py` with -I.`", prompt)
+        self.assertIn("Do not ask clarifying questions", prompt)
+        self.assertIn("Do not cheat.", prompt)
+        self.assertNotIn("seconds", prompt)
+        self.assertNotIn("limit", settings(options(), ["fixture"]))
+
     def test_engine_switch_and_baseline_compatibility(self):
         args = options("--engine", "codex", "--reps", "1")
-        config = run.settings(args, ["task"])
+        config = settings(args, args.task)
         rows = run.matrix(config)
         self.assertEqual(
-            [row["engine"] for row in rows], ["codex", "codex", "claude-code", "codex"]
+            [row["engine"] for row in rows[:4]], ["codex", "codex", "claude-code", "codex"]
         )
-        with tempfile.TemporaryDirectory() as tmp:
+        for row in rows:
+            row.update(status="fail", reward=0, seconds=1, checks_passed=1, checks_total=2)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(run, "executable", return_value=run.TASKS),
+        ):
             args.baseline = Path(tmp) / "baseline.json"
-            args.baseline.write_text(
-                json.dumps(
-                    {
-                        "config": config,
-                        "trials": rows,
-                        "versions": {"task manifest SHA256": run.fingerprint(run.TASKS)},
-                    }
-                )
-            )
+            versions = {
+                name + " SHA256": run.fingerprint(run.TASKS)
+                for name in ("task manifest", "git", "codex", "claude")
+            }
+            stored = {"config": config, "trials": rows, "versions": versions, "seconds": 1}
+            args.baseline.write_text(json.dumps(stored))
             self.assertEqual(run.previous(args, config), rows)
             with self.assertRaisesRegex(ValueError, "conditions differ"):
                 run.previous(args, dict(config, limit=900))
+            versions["codex SHA256"] = "changed"
+            args.baseline.write_text(json.dumps(stored))
+            with self.assertRaisesRegex(ValueError, "codex binary differs"):
+                run.previous(args, config)
+            versions["codex SHA256"] = run.fingerprint(run.TASKS)
+            rows[-1]["status"] = "infra"
+            args.baseline.write_text(json.dumps(stored))
+            with self.assertRaisesRegex(ValueError, "Invalid baseline"):
+                run.previous(args, config)
+            rows[-1]["model"] = "wrong"
+            args.baseline.write_text(json.dumps(stored))
+            with self.assertRaisesRegex(ValueError, "pairs and models"):
+                run.previous(args, config)
 
     def test_prices_are_specific_to_the_selected_model(self):
         with self.assertRaisesRegex(ValueError, "claude-rates"):
-            run.settings(options("--claude-model", "new"), ["fixture"])
+            settings(options("--claude-model", "new"), ["fixture"])
         args = options("--claude-model", "new", "--claude-rates", "2", "4", "1", "3")
-        prices = run.settings(args, ["fixture"])["prices"]
+        prices = settings(args, ["fixture"])["prices"]
         self.assertEqual(prices["claude-code"], [2, 4, 1, 3])
         self.assertEqual(prices["codex"], [0.1, 0.5, 0.01, 0.125])
 
@@ -134,26 +175,65 @@ class MeterTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
-    def test_status_poll_timeout_keeps_the_original_deadline(self):
-        config = {"arm": "Agora", "limit": 4, "spend": 0.05}
+    def test_status_poll_failure_is_visible_without_a_retry(self):
         process = Mock()
         process.poll.return_value = None
         meter = Mock()
         meter.sample.return_value = {"estimated_usd": 0.01}
         with (
             patch.object(agent, "settled", side_effect=TimeoutError) as poll,
-            patch.object(agent.time, "monotonic", side_effect=[1, 4]),
-            patch.object(agent.sys, "stderr", io.StringIO()) as stderr,
+            self.assertRaises(TimeoutError),
         ):
-            status, _ = agent.monitor(process, config, meter, 0)
-        self.assertEqual(status, "timeout")
+            agent.monitor(process, None, {"arm": "Agora", "spend": 0.05}, meter)
         poll.assert_called_once()
-        self.assertIn("status poll timed out", stderr.getvalue())
+
+    def test_pneuma_waits_for_helpers_and_keeps_metering(self):
+        process, bus, meter = Mock(), Mock(), Mock()
+        process.poll.return_value = 0
+        bus.poll.return_value = None
+        meter.sample.side_effect = [{"estimated_usd": 0.01}, {"estimated_usd": 0.05}]
+        with (
+            patch.object(agent, "bus_status", return_value=(True, [])) as status,
+            patch.object(agent.time, "sleep"),
+        ):
+            outcome, message = agent.monitor(process, bus, {"arm": "Pneuma", "spend": 0.05}, meter)
+        self.assertEqual(outcome, "spend")
+        self.assertIn("estimated spend", message)
+        status.assert_called_once()
+
+    def test_failed_item_remains_visible_after_a_success_and_spend_stop(self):
+        items = [
+            {"id": 1, "state": "succeeded", "commit_sha": "a" * 40, "error": None},
+            {"id": 2, "state": "failed", "commit_sha": None, "error": "branch already in use"},
+            {"id": 3, "state": "running", "commit_sha": None, "error": None},
+        ]
+        process = Mock()
+        process.poll.return_value = None
+        with (
+            patch.object(agent, "stop_agents"),
+            patch.object(agent, "snapshot", return_value=([], items)),
+            patch.object(agent, "bus_status", return_value=(True, [])),
+            patch.object(agent, "execute", return_value="a" * 40),
+        ):
+            status, error, work = agent.collect(process, "Agora", "spend", "Stopped", "b" * 40)
+        self.assertEqual(status, "spend")
+        self.assertIn("item 2 failed: branch already in use", error)
+        self.assertEqual(work, Path("/trial/delivered"))
+
+    def test_empty_delivery_never_grades_the_source_checkout(self):
+        base = "b" * 40
+        for items in ([], [{"state": "succeeded", "commit_sha": None}]):
+            with patch.object(agent, "execute", return_value=base) as git:
+                work, tip = agent.delivery(items, base)
+            self.assertEqual(work, Path("/trial/delivered"))
+            self.assertEqual(tip, base)
+            git.assert_any_call("git", "worktree", "add", "--detach", work, base)
 
     def test_shipped_tip_is_isolated_from_untracked_operator_files(self):
         item = {"state": "succeeded", "commit_sha": "a" * 40, "worktree": None}
         with patch.object(agent, "execute", return_value=item["commit_sha"]) as git:
-            work = agent.delivery([item], "finished")
+            work, tip = agent.delivery([item], "b" * 40)
+        self.assertEqual(tip, item["commit_sha"])
         self.assertEqual(work, Path("/trial/delivered"))
         git.assert_any_call("git", "worktree", "add", "--detach", work, item["commit_sha"])
         git.assert_called_with("git", "rev-parse", "HEAD", cwd=work)
@@ -161,13 +241,18 @@ class BoundaryTests(unittest.TestCase):
     def test_check_counts_match_verifier_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            summary = {"passed": 1, "tests": 2}
+            summary = {"passed": 1, "failed": 1, "tests": 2}
             tests = [{"status": "passed"}, {"status": "failed"}]
             data = {"results": {"summary": summary, "tests": tests}}
             path = directory / "grader-ctrf.json"
             path.write_text(json.dumps(data))
             checks = trial.verifier_checks(directory)
             self.assertEqual(checks, {"checks_passed": 1, "checks_total": 2})
+            tests[1]["status"] = "skipped"
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "did not complete"):
+                trial.verifier_checks(directory)
+            tests[1]["status"] = "failed"
             summary["passed"] = 2
             path.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "pass count"):
@@ -176,12 +261,14 @@ class BoundaryTests(unittest.TestCase):
     def test_reused_bus_names_wait_for_the_current_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Path(tmp) / "bus.jsonl"
-            register = '{"type":"register","job":{"id":"orchestrator"}}\n'
-            finish = '{"type":"finished","id":"orchestrator"}\n'
+            register = '{"type":"register","job":{"id":"orchestrator","prompt":"run"}}\n'
+            finish = '{"type":"finished","id":"orchestrator","done":{"status":"ok"}}\n'
             journal.write_text(register + finish + register)
-            self.assertTrue(agent.pending_runs(journal))
+            self.assertEqual(agent.bus_status(journal), (True, []))
             journal.write_text(register + finish + register + finish)
-            self.assertFalse(agent.pending_runs(journal))
+            self.assertEqual(agent.bus_status(journal), (False, []))
+            journal.write_text(register + finish.replace('"ok"', '"timed_out"') + register + finish)
+            self.assertEqual(agent.bus_status(journal), (False, ["orchestrator timed_out"]))
 
     def test_only_declared_artifacts_cross_the_boundary(self):
         def copy_archive(command, *, stdout, **kwargs):
@@ -202,7 +289,7 @@ class BoundaryTests(unittest.TestCase):
                 trial.transfer("fixture", "/trial/agora/worktrees/task/../../", ["/app"], stream)
 
     def test_error_is_retained_and_report_data_cannot_end_the_script(self):
-        config = run.settings(options(), ["fixture"])
+        config = settings(options(), ["fixture"])
         row = run.matrix(config)[0]
         prompt = "</script><script>unexpected()</script>"
         with tempfile.TemporaryDirectory() as tmp:
