@@ -83,6 +83,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         ..RunSpec::default()
     };
     let (done, _) = run_agent(ctx, &item, &spec, cancel, None).await?;
+    follow_up::record_first_turn(ctx, id, &done)?;
     let stop = cancel.reason();
     if done.status != "ok" {
         return settle_failure(ctx, &item, done, stop);

@@ -48,6 +48,12 @@ case $PNEUMA_NAME in
       reply=$(head -n 1 "$AGORA_HOME/follow-ups")
       sed -i 1d "$AGORA_HOME/follow-ups"
     fi
+    # The reply HANG leaves the run alive until it is stopped.
+    if [ "$reply" = HANG ]; then
+      trap 'kill "$napping"; exit 130' TERM INT
+      sleep 60 & napping=$!
+      wait $napping
+    fi
     printf '{"type":"session","id":"%s"}\n' "$session"
     printf '{"type":"done","status":"ok","final_text":"%s","tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":null,"seconds":0.1,"session":"%s"}\n' "$reply" "$session"
     exit 0 ;;

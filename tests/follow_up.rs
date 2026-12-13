@@ -3,9 +3,10 @@
 mod common;
 
 use std::fs;
+use std::process::{Child, Command, Stdio};
 
 use agora::model::{Delivery, FollowUp, Item, ItemState};
-use common::{World, git, wait_for};
+use common::{World, agora_bin, git, wait_for};
 
 /// The orchestrator's next replies, one line each; `\n` breaks lines inside a reply.
 fn replies(world: &World, lines: &[&str]) {
@@ -133,7 +134,46 @@ async fn a_failed_or_cancelled_run_gets_no_follow_up() {
         assert_eq!(worker_runs(&item).len(), 1, "{}", item.title);
         let record = item.follow_up.expect("the mode is recorded for every run");
         assert_eq!((record.limit, record.exchanges), (3, 0));
+        assert!(item.tokens > 0, "{} ran", item.title);
+        assert_eq!(record.first_tokens, item.tokens, "{}", item.title);
     }
+}
+
+/// A daemon of this test's own, killed however the test ends.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        self.0.kill().and_then(|()| self.0.wait()).expect("could not stop the test's daemon");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_stops_the_orchestrator_left_in_the_middle_of_a_follow_up() {
+    let world = World::new("followup-killed", Delivery::Local);
+    replies(&world, &["HANG"]);
+    let store = world.store();
+    let item = world.queue("Survives a crash", "SAY: done", |_| {});
+    let mut serve = Command::new(agora_bin());
+    serve.arg("--home").arg(&world.home).args(["serve", "--port", "0", "--pneuma"]);
+    let first = KillOnDrop(serve.arg(&world.pneuma).stdout(Stdio::null()).spawn().unwrap());
+    wait_for("the orchestrator's follow-up", || {
+        (!orchestrator_runs(&world).is_empty()).then_some(())
+    })
+    .await;
+    let reviewer = wait_for("its process to be recorded", || {
+        let pid = store.item(item.id).unwrap().pid? as i32;
+        let cmdline = fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
+        cmdline.contains("/orchestrator\0").then_some(pid)
+    })
+    .await;
+    drop(first);
+    assert!(agora::pneuma::is_alive(reviewer), "the run outlives its daemon");
+
+    let daemon = world.start().await;
+    world.wait_item(item.id, ItemState::Succeeded).await;
+    assert!(!agora::pneuma::is_alive(reviewer), "the stale orchestrator was stopped");
+    daemon.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -42,8 +42,12 @@ impl Spend {
 /// `streamed` is what the run's own messages added up to while it ran.
 fn own_spend(engine: &str, done: &Done, session: &mut Spend, streamed: i64) -> Spend {
     assert!(session.tokens >= 0 && streamed >= 0, "token counts are never negative");
-    let cumulative =
-        engine == "claude-code" && done.tokens.total() >= session.tokens + streamed.max(1);
+    let total = done.tokens.total();
+    // A session that added nothing repeats its totals; only the cost tells that from a twin run.
+    let repeated = session.cost_usd.is_some() && done.cost_usd == session.cost_usd;
+    let cumulative = engine == "claude-code"
+        && total >= session.tokens + streamed
+        && (total > session.tokens || repeated);
     let reported = Spend { tokens: done.usage(), cost_usd: done.cost() };
     if !cumulative {
         *session = session.plus(Spend { tokens: done.tokens.total(), cost_usd: done.cost_usd });
@@ -89,6 +93,17 @@ struct Talk<'a> {
     orchestrator_resume: Option<String>,
 }
 
+/// Records what the first turn used, however it ended.
+pub(crate) fn record_first_turn(ctx: &Ctx, id: i64, first: &Done) -> Result<()> {
+    let record = ctx.store.item(id)?.follow_up;
+    let mut record = record.context("the run has no follow-up record")?;
+    assert!(record.exchanges == 0, "the first turn comes before any follow-up");
+    record.first_tokens = first.usage();
+    record.first_cost_usd = first.cost();
+    assert!(record.first_tokens >= 0, "token counts are never negative");
+    ctx.store.set_follow_up(id, &record)
+}
+
 /// Runs the conversation that follows a successful first run. Returns the item's report,
 /// or `None` when the item was stopped meanwhile.
 pub(crate) async fn converse(
@@ -100,10 +115,7 @@ pub(crate) async fn converse(
     cancel: &Cancel<Stop>,
 ) -> Result<Option<String>> {
     let item = ctx.store.item(id)?;
-    let mut record = item.follow_up.clone().context("the run has no follow-up record")?;
-    record.first_tokens = first.usage();
-    record.first_cost_usd = first.cost();
-    ctx.store.set_follow_up(id, &record)?;
+    let record = item.follow_up.clone().context("the run has no follow-up record")?;
     if record.limit == 0 {
         return Ok(Some(first.final_text.clone()));
     }
@@ -215,12 +227,19 @@ impl Talk<'_> {
         let spec = self.orchestrator_spec(url).await?;
         self.save(Some("the orchestrator is reading the worker's reply"))?;
         let mut streamed = 0;
-        let done = pneuma::run(&self.ctx.pneuma, &spec, self.cancel, |event| {
-            if let Event::Usage { tokens, cost_usd: None } = event {
-                streamed = tokens.total();
+        let mut unrecorded = None;
+        let done = pneuma::run(&self.ctx.pneuma, &spec, self.cancel, |event| match event {
+            // A restart finds the process to stop by the item's pid.
+            Event::Spawned { pid } => {
+                unrecorded = self.save_live(None, Some(i64::from(*pid))).err();
             }
+            Event::Usage { tokens, cost_usd: None } => streamed = tokens.total(),
+            _ => {}
         })
         .await;
+        if let Some(err) = unrecorded {
+            return Err(err.context("could not record the orchestrator's process"));
+        }
         let own = own_spend(&spec.engine, &done, &mut self.orchestrator_session, streamed);
         let record = &mut self.record;
         add(&mut record.orchestrator_tokens, &mut record.orchestrator_cost_usd, own);
@@ -278,14 +297,19 @@ impl Talk<'_> {
 
     /// Records the conversation so far and the item's totals.
     fn save(&self, activity: Option<&str>) -> Result<()> {
-        let spent = self.spent();
         self.ctx.store.set_follow_up(self.item.id, &self.record)?;
+        self.save_live(activity, None)
+    }
+
+    /// The item's row as it is now; `pid` is kept when `None`.
+    fn save_live(&self, activity: Option<&str>, pid: Option<i64>) -> Result<()> {
+        let spent = self.spent();
         let live = Live {
             activity: activity.map(str::to_owned),
             tokens: spent.tokens,
             cost_usd: spent.cost_usd,
             session: self.worker.resume.clone(),
-            pid: None,
+            pid,
         };
         self.ctx.store.set_live(self.item.id, &live)
     }
@@ -341,6 +365,14 @@ mod tests {
             assert_eq!(own, Spend { tokens: 300, cost_usd: Some(0.125) }, "{engine}");
             assert_eq!(session, Spend { tokens: 1300, cost_usd: Some(0.625) }, "{engine}");
         }
+    }
+
+    #[test]
+    fn a_cumulative_total_with_nothing_new_is_not_charged_again() {
+        let mut session = Spend { tokens: 1000, cost_usd: Some(0.5) };
+        let own = own_spend("claude-code", &done(1000, 0.5), &mut session, 0);
+        assert_eq!(own, Spend { tokens: 0, cost_usd: Some(0.0) });
+        assert_eq!(session, Spend { tokens: 1000, cost_usd: Some(0.5) });
     }
 
     #[test]
