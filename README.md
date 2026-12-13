@@ -132,23 +132,6 @@ decides for each waiting item whether it starts, and otherwise records why not:
 A worker starts with its item brief as the user message in Pneuma. Agora uses the
 worker's final reply as the item report and the description of a new pull request.
 
-### Follow-up
-
-When a worker's run succeeds, the orchestrator reads its reply, with the brief, the repo's
-rules, its directives and the state of the worktree, and decides from that what the item
-still needs. Its message goes into the worker's own session: ask for a commit or evidence,
-send it back to unfinished work, answer a question. The worker replies, and this repeats
-until the orchestrator declares the item delivered. It runs as its own session per item,
-with the orchestrator's engine, model and effort, so your chat is not held up. A failed or
-cancelled run gets no follow-up.
-
-`agora config follow_up_limit` caps the messages per run (default 3; `0` turns follow-ups
-off). At the cap, on a failed or timed out follow-up, or over the item's spend limit, the
-item ships as it is, with a note in its report. A follow-up turn of the worker stops after
-the item's time limit and at most 30 minutes; the orchestrator's read after 10 minutes.
-The item's `follow_up` field and its page show the number of exchanges and what the first
-turn, the follow-up turns and the orchestrator each used.
-
 When a worker finishes successfully with changes and no new commit, Agora uses Git's
 configured identity, hooks and ignore rules to commit the worktree. If the worker
 staged changes, Agora commits the staged version and keeps the unstaged edits in the

@@ -15,20 +15,6 @@ function fact(label, value) {
   return h("div.item-fact", {}, h("dt", {}, label), h("dd", {}, value));
 }
 
-/** The orchestrator's follow-up, whose usage the item's totals include. */
-function followUpText(record) {
-  if (!record) return null;
-  if (record.limit === 0) return "off";
-  assert(record.exchanges <= record.limit, "a run stays within its follow-up limit");
-  const side = (name, count, usd) => `${name} ${tokens(count)} tokens, ${cost(usd)}`;
-  return [
-    `${record.exchanges} of ${record.limit} exchanges`,
-    side("first turn", record.first_tokens, record.first_cost_usd),
-    side("worker after", record.worker_tokens, record.worker_cost_usd),
-    side("orchestrator", record.orchestrator_tokens, record.orchestrator_cost_usd),
-  ].join(" · ");
-}
-
 function updateLiveFacts(head, item, rows) {
   const agent = state.agents.find((each) => each.item_id === item.id);
   head.dataset.phase = phaseOf(item, agent);
@@ -97,7 +83,6 @@ function renderHead(head, item) {
     time,
     usage,
     spend,
-    fact("Follow-up", followUpText(item.follow_up)),
     fact("Branch", item.branch),
     fact("Commit", item.commit_sha?.slice(0, 12)),
     fact("Pull request", pr),

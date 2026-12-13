@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::json;
 
-use crate::model::{FollowUp, Item, ItemState, NewItem, PullRequestTarget};
+use crate::model::{Item, ItemState, NewItem, PullRequestTarget};
 use crate::store::{Store, append_event, now};
 
 const RESULT_CHARS: usize = 8000;
@@ -118,7 +118,6 @@ impl Store {
         self.read(|conn| {
             let mut query = conn.prepare(
                 "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
-                 LEFT JOIN follow_ups ON follow_item = items.id AND follow_attempt = attempt
                  WHERE ?1 OR state NOT IN ('succeeded', 'failed', 'cancelled')
                  ORDER BY priority DESC, id",
             )?;
@@ -193,28 +192,6 @@ impl Store {
                 sql,
                 params![id, activity, live.tokens, live.cost_usd, live.session, live.pid],
             )?;
-            Ok(())
-        })
-    }
-
-    /// Saves the current run's follow-up record.
-    pub(crate) fn set_follow_up(&self, id: i64, record: &FollowUp) -> Result<()> {
-        assert!(record.exchanges <= record.limit, "item #{id} is over its follow-up limit");
-        self.write(|tx| {
-            let sql = "INSERT OR REPLACE INTO follow_ups
-                       SELECT id, attempt, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM items WHERE id = ?1";
-            let args = params![
-                id,
-                record.limit,
-                record.exchanges,
-                record.first_tokens,
-                record.first_cost_usd,
-                record.worker_tokens,
-                record.worker_cost_usd,
-                record.orchestrator_tokens,
-                record.orchestrator_cost_usd
-            ];
-            ensure!(tx.execute(sql, args)? == 1, "no item #{id}");
             Ok(())
         })
     }
@@ -437,17 +414,13 @@ fn cancel_if_requested(tx: &Transaction, id: i64) -> Result<bool> {
 fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
     let Some(key) = key else { return Ok(None) };
     ensure!(!key.is_empty(), "an idempotency key must not be empty");
-    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
-               LEFT JOIN follow_ups ON follow_item = items.id AND follow_attempt = attempt
-               WHERE key = ?1";
+    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id) WHERE key = ?1";
     let found = conn.query_row(sql, [key], |row| Ok(from_row(row)));
     found.optional()?.transpose()
 }
 
 fn load(conn: &Connection, id: i64) -> Result<Option<Item>> {
-    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
-               LEFT JOIN follow_ups ON follow_item = items.id AND follow_attempt = attempt
-               WHERE id = ?1";
+    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id) WHERE id = ?1";
     let found = conn.query_row(sql, [id], |row| Ok(from_row(row)));
     found.optional()?.transpose()
 }
@@ -559,22 +532,5 @@ fn from_row(row: &Row) -> Result<Item> {
         finished_at: row.get("finished_at")?,
         cancel_requested: row.get("cancel_requested")?,
         merged_at: row.get("merged_at")?,
-        follow_up: follow_up_of(row)?,
     })
-}
-
-fn follow_up_of(row: &Row) -> Result<Option<FollowUp>> {
-    let Some(limit) = row.get::<_, Option<i64>>("follow_limit")? else {
-        return Ok(None);
-    };
-    Ok(Some(FollowUp {
-        limit,
-        exchanges: row.get("exchanges")?,
-        first_tokens: row.get("first_tokens")?,
-        first_cost_usd: row.get("first_cost_usd")?,
-        worker_tokens: row.get("worker_tokens")?,
-        worker_cost_usd: row.get("worker_cost_usd")?,
-        orchestrator_tokens: row.get("orchestrator_tokens")?,
-        orchestrator_cost_usd: row.get("orchestrator_cost_usd")?,
-    }))
 }

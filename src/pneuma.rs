@@ -66,9 +66,6 @@ pub struct Done {
     pub seconds: f64,
     pub session: Option<String>,
     pub error: Option<String>,
-    /// No `done` line came: the usage is the last usage event's, counted as this run's own.
-    #[serde(skip)]
-    pub lost: bool,
 }
 
 impl Done {
@@ -205,15 +202,7 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         .map(str::to_owned);
     let mut stderr =
         tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped"), credential));
-    // A run cut off without a result has used what its last usage event says.
-    let mut used = (Tokens::default(), None);
-    let mut observe = |event: &Event| {
-        if let Event::Usage { tokens, cost_usd } = event {
-            used = (*tokens, *cost_usd);
-        }
-        on_event(event);
-    };
-    let done = read_events(&mut child, pid, cancel, &mut observe).await;
+    let done = read_events(&mut child, pid, cancel, &mut on_event).await;
     let status = child.wait().await;
     // A process the agent left behind may hold stderr open: do not wait for it.
     let stderr = match tokio::time::timeout(STDERR_WAIT, &mut stderr).await {
@@ -226,8 +215,7 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         }
     };
     done.unwrap_or_else(|| {
-        let why = format!("pneuma ended without a result ({status:?}): {}", stderr.trim());
-        Done { tokens: used.0, cost_usd: used.1, lost: true, ..failed(why) }
+        failed(format!("pneuma ended without a result ({status:?}): {}", stderr.trim()))
     })
 }
 
