@@ -11,6 +11,7 @@
 #   EXIT               die without a result
 # The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
 [ "$1" = serve ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
+[ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
 [ "$1" = run ] || { echo "usage: pneuma run ..." >&2; exit 2; }
 shift
 cwd=. resume= prompt= limit= system=no

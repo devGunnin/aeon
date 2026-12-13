@@ -31,9 +31,11 @@ orchestrator's working directory. Keep the journal private. It contains raw prom
 results and messages.
 `agora serve --pneuma PATH` or `$AGORA_PNEUMA` names a Pneuma that is not on `PATH`.
 
-Use a Pneuma build with `serve --state` and reusable run names (R7). Agora starts one
-local server, restarts it if it exits and stops it after the agents. Its URL in
-`PNEUMA_BUS` grants access to run jobs on this machine. Keep it private.
+Agora requires Pneuma R7, from Pneuma main at
+[`d53b46b`](https://github.com/devGunnin/pneuma/commit/d53b46b447f8d3f5de1c7aa768bfcba20def6d76)
+or later, for `serve --state` and reusable run names. Agora starts one local server,
+restarts it if it exits and stops it after the agents. Its URL in `PNEUMA_BUS` grants
+access to run jobs on this machine. Keep it private.
 
 ## The orchestrator and its tools
 

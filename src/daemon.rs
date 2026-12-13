@@ -86,8 +86,12 @@ impl Ctx {
         let effort = self.store.setting("orchestrator_effort")?;
         let engine = self.store.setting("orchestrator_engine")?;
         let model = self.store.setting("orchestrator_model")?;
-        let mut agents =
-            vec![self.session.lock().expect("session lock").view(engine, model, effort)];
+        let mut orchestrator =
+            self.session.lock().expect("session lock").view(engine, model, effort);
+        if self.bus.lock().unwrap().url().is_err() {
+            orchestrator.activity = Some("Waiting for the Pneuma bus to reconnect.".into());
+        }
+        let mut agents = vec![orchestrator];
         let active = self.store.items(false)?.into_iter().filter(|item| item.state.is_active());
         let outputs = self.store.last_outputs()?;
         agents.extend(active.map(|item| worker_view(&item, outputs.get(&item.id))));
@@ -176,11 +180,13 @@ impl Daemon {
             None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
                 .context("invalid allow_origin setting")?,
         };
+        let mut shell = Shell::with_path_prefix(&config.path_prefix)?;
+        shell.redactor = store.redactor.clone();
         let ctx = Arc::new(Ctx {
             store,
             home: config.home.clone(),
             pneuma: config.pneuma.clone(),
-            shell: Shell::with_path_prefix(&config.path_prefix)?,
+            shell,
             agora_dir: config.agora_dir.clone(),
             web_dir: config.web_dir.clone(),
             allow_origins,

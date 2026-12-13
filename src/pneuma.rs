@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
+use crate::redact::{bus_credential, redact_with};
 use crate::shell::without_provider_keys;
 
 /// How long a stopped `pneuma` gets to print `done` before its group is killed.
@@ -193,7 +194,14 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         return failed(format!("could not hand the prompt to pneuma: {err}"));
     }
     drop(stdin);
-    let mut stderr = tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped")));
+    let credential = spec
+        .env
+        .iter()
+        .find(|(key, _)| key == "PNEUMA_BUS")
+        .and_then(|(_, url)| bus_credential(url.to_str()?))
+        .map(str::to_owned);
+    let mut stderr =
+        tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped"), credential));
     let done = read_events(&mut child, pid, cancel, &mut on_event).await;
     let status = child.wait().await;
     // A process the agent left behind may hold stderr open: do not wait for it.
@@ -248,9 +256,13 @@ async fn read_events<R: Clone + Send + Sync + 'static>(
     done
 }
 
-async fn read_tail(mut stderr: impl AsyncReadExt + Unpin) -> std::io::Result<String> {
+async fn read_tail(
+    mut stderr: impl AsyncReadExt + Unpin,
+    credential: Option<String>,
+) -> std::io::Result<String> {
     let mut tail = Vec::with_capacity(2 * STDERR_TAIL_BYTES);
     let mut chunk = [0; STDERR_TAIL_BYTES];
+    let mut partial = false;
     loop {
         let read = stderr.read(&mut chunk).await?;
         if read == 0 {
@@ -258,10 +270,20 @@ async fn read_tail(mut stderr: impl AsyncReadExt + Unpin) -> std::io::Result<Str
         }
         assert!(read <= chunk.len(), "read past the chunk");
         tail.extend_from_slice(&chunk[..read]);
-        tail.drain(..tail.len().saturating_sub(STDERR_TAIL_BYTES));
+        let drop = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        if drop > 0 {
+            partial = tail[drop - 1] != b'\n';
+            tail.drain(..drop);
+        }
         assert!(tail.len() <= STDERR_TAIL_BYTES, "the stderr tail must stay bounded");
     }
-    Ok(String::from_utf8_lossy(&tail).into_owned())
+    // Omit a partial line at the byte limit, where a credential could be split.
+    let start = if partial {
+        tail.iter().position(|byte| *byte == b'\n').map_or(tail.len(), |at| at + 1)
+    } else {
+        0
+    };
+    Ok(redact_with(&String::from_utf8_lossy(&tail[start..]), credential.as_deref()))
 }
 
 /// Sends `signal` to a process (or, for a negative id, a process group) we started.
@@ -312,12 +334,26 @@ mod tests {
 
     #[tokio::test]
     async fn stderr_tail_is_read_in_bounded_memory() {
-        let data: Vec<u8> = (0..1_000_000).map(|i| b'a' + (i % 23) as u8).collect();
+        let data = b"abcdefghijklmnopqrs\n".repeat(50_000);
         let expected = String::from_utf8(data[data.len() - STDERR_TAIL_BYTES..].to_vec()).unwrap();
         let mut source = Source { data, sent: 0, largest_offer: 0 };
-        assert_eq!(read_tail(&mut source).await.unwrap(), expected);
+        assert_eq!(read_tail(&mut source, None).await.unwrap(), expected);
         // A buffer that grows with the input means every byte is being retained.
         assert!(source.largest_offer <= STDERR_TAIL_BYTES, "offered {}", source.largest_offer);
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_drops_a_split_token_and_masks_a_complete_one() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let last = format!("error from _{token}_\n");
+        let padding = "x".repeat(STDERR_TAIL_BYTES - last.len() - 10);
+        let stderr = format!("_{token}_{padding}\n{last}");
+        let clipped_at = stderr.len() - STDERR_TAIL_BYTES;
+        assert!((1..token.len()).contains(&clipped_at), "the raw cap splits the first token");
+        assert_eq!(
+            read_tail(stderr.as_bytes(), Some(token.into())).await.unwrap(),
+            "error from _[redacted]_\n"
+        );
     }
 
     #[tokio::test]

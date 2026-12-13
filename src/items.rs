@@ -6,8 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::json;
 
 use crate::model::{Item, ItemState, NewItem, PullRequestTarget};
-use crate::redact::redact;
-use crate::store::{Store, append_event, insert_chat, now};
+use crate::store::{Store, append_event, now};
 
 const RESULT_CHARS: usize = 8000;
 
@@ -49,7 +48,7 @@ impl Store {
         let default_limit = self.setting_number("time_limit_secs")? as i64;
         let time_limit = new.time_limit_secs.or(Some(default_limit)).filter(|secs| *secs > 0);
         let key = new.key.as_deref();
-        let plain = key.is_none_or(|key| redact(key) == key);
+        let plain = key.is_none_or(|key| self.redactor.redact(key) == key);
         ensure!(plain, "an idempotency key must not look like a credential: pick a plain one");
         self.write(|tx| {
             if let Some(existing) = find_by_key(tx, key)? {
@@ -76,8 +75,8 @@ impl Store {
                 params![
                     key,
                     repo.name,
-                    redact(new.title.trim()),
-                    redact(&new.brief),
+                    self.redactor.redact(new.title.trim()),
+                    self.redactor.redact(&new.brief),
                     new.priority,
                     serde_json::to_string(&depends_on)?,
                     new.stack_on,
@@ -181,7 +180,7 @@ impl Store {
             let sql = "UPDATE items SET activity = ?2, tokens = ?3, cost_usd = ?4,
                          session = COALESCE(?5, session), pid = COALESCE(?6, pid)
                        WHERE id = ?1 AND state IN ('running', 'shipping')";
-            let activity = live.activity.as_deref().map(redact);
+            let activity = live.activity.as_deref().map(|text| self.redactor.redact(text));
             tx.execute(
                 sql,
                 params![id, activity, live.tokens, live.cost_usd, live.session, live.pid],
@@ -193,7 +192,7 @@ impl Store {
     /// Moves a finished run on to shipping. `false`: a cancel was asked for meanwhile,
     /// and the item is cancelled instead.
     pub fn set_shipping(&self, id: i64, report: &str) -> Result<bool> {
-        let report = clip(&redact(report), RESULT_CHARS);
+        let report = clip(&self.redactor.redact(report), RESULT_CHARS);
         self.write(|tx| {
             if cancel_if_requested(tx, id)? {
                 return Ok(false);
@@ -226,8 +225,11 @@ impl Store {
                          activity = NULL, pid = NULL, waiting = NULL, finished_at = ?7,
                          cancel_requested = 0
                        WHERE id = ?1 AND state IN ('running', 'shipping')";
-            let result = outcome.result.as_deref().map(|text| clip(&redact(text), RESULT_CHARS));
-            let error = outcome.error.as_deref().map(redact);
+            let result = outcome
+                .result
+                .as_deref()
+                .map(|text| clip(&self.redactor.redact(text), RESULT_CHARS));
+            let error = outcome.error.as_deref().map(|text| self.redactor.redact(text));
             let args = params![
                 id,
                 state.as_str(),
@@ -245,7 +247,7 @@ impl Store {
                 tx.execute(sql, params![id, path])?;
             }
             if state != ItemState::Cancelled {
-                insert_chat(tx, "event", &outcome_line(&item), false)?;
+                self.insert_chat(tx, "event", &outcome_line(&item), false)?;
             }
             Ok(item)
         })
@@ -296,7 +298,7 @@ impl Store {
                        WHERE id = ?1 AND state = 'queued'";
             if tx.execute(sql, params![id, reason])? == 1 {
                 let item = item_event(tx, id, "blocked")?;
-                insert_chat(tx, "event", &outcome_line(&item), false)?;
+                self.insert_chat(tx, "event", &outcome_line(&item), false)?;
             }
             Ok(())
         })

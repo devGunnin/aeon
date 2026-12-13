@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
@@ -25,9 +25,8 @@ use tokio::sync::oneshot;
 use crate::daemon::Ctx;
 use crate::orchestrator::{AGENT_ENV, agent_path};
 use crate::pneuma::{Done, signal};
-use crate::redact::redact;
+use crate::redact::bus_credential;
 use crate::shell::without_provider_keys;
-use crate::store::insert_chat;
 
 // R7 can take up to three seconds to kill engine groups and two more to drain output.
 const STOP_GRACE: Duration = Duration::from_secs(6);
@@ -136,9 +135,9 @@ impl Bus {
             Change::Consume { .. } | Change::Cancel | Change::Other => return Ok(()),
         };
         if let Some(m) = &mut message {
-            m.from = redact(&m.from);
-            m.to = redact(&m.to);
-            m.text = redact(&m.text);
+            m.from = ctx.store.redactor.redact(&m.from);
+            m.to = ctx.store.redactor.redact(&m.to);
+            m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
                 notify(ctx, offset, &format!("{}: {}", m.from, m.text))?;
                 self.orchestrator_unread = true;
@@ -160,7 +159,7 @@ fn notify(ctx: &Ctx, offset: i64, text: &str) -> Result<()> {
                    ON CONFLICT(id) DO UPDATE SET position=?1 WHERE position < ?1";
         let fresh = tx.execute(sql, [offset])?;
         if fresh == 1 {
-            insert_chat(tx, "event", text, false)?;
+            ctx.store.insert_chat(tx, "event", text, false)?;
         }
         Ok(())
     })
@@ -175,11 +174,14 @@ pub(crate) async fn consume_before_turn(ctx: &Ctx) -> Result<()> {
         }
         bus.url()?.to_owned()
     };
-    request(&url, "/inbox").await?.collect().await?;
+    request(&url, "/inbox", Some(json!({"id":"orchestrator","timeout":0})))
+        .await?
+        .collect()
+        .await?;
     Ok(())
 }
 
-async fn request(url: &str, route: &str) -> Result<hyper::body::Incoming> {
+async fn request(url: &str, route: &str, body: Option<Value>) -> Result<hyper::body::Incoming> {
     let (base, token) = url.split_once("/#").context("invalid Pneuma URL")?;
     let addr: SocketAddr = base.strip_prefix("http://").context("expected HTTP")?.parse()?;
     ensure!(addr.ip().is_loopback() && !token.is_empty(), "expected a private local bus");
@@ -195,11 +197,11 @@ async fn request(url: &str, route: &str) -> Result<hyper::body::Incoming> {
         .uri(route)
         .header("Host", addr.to_string())
         .header("Authorization", format!("Bearer {token}"));
-    let request = if route == "/inbox" {
+    let request = if let Some(body) = body {
         request
             .method("POST")
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"id":"orchestrator","timeout":0}"#))?
+            .body(Body::from(body.to_string()))?
     } else {
         request.body(Body::empty())?
     };
@@ -208,8 +210,36 @@ async fn request(url: &str, route: &str) -> Result<hyper::body::Incoming> {
     Ok(response.into_body())
 }
 
+async fn peers(url: &str) -> Result<Vec<Run>> {
+    let body = request(url, "/peers", None).await?.collect().await?.to_bytes();
+    serde_json::from_slice(&body).context("invalid Pneuma peers")
+}
+
+async fn register_orchestrator(url: &str) -> Result<()> {
+    if peers(url).await?.iter().any(|run| run.id == "orchestrator") {
+        return Ok(());
+    }
+    // R7 registers via /run. Expire the placeholder at the login check, before any turn.
+    let job = json!({
+        "id": "orchestrator", "engine": "claude-code", "model": "default", "effort": "low",
+        "prompt": "Reserve the orchestrator inbox.", "time_limit": {"secs": 0, "nanos": 1},
+    });
+    let body = request(url, "/run", Some(job)).await?.collect().await?.to_bytes();
+    let done: Value =
+        serde_json::from_slice(&body).context("invalid Pneuma registration result")?;
+    ensure!(
+        done["type"] == "done" && done["id"] == "orchestrator",
+        "Pneuma did not finish the orchestrator registration"
+    );
+    ensure!(
+        matches!(done["status"].as_str(), Some("timed_out" | "failed")),
+        "Pneuma ran the orchestrator placeholder past its login check"
+    );
+    Ok(())
+}
+
 async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
-    let mut events = request(url, "/events").await?;
+    let mut events = request(url, "/events", None).await?;
     let file = tokio::fs::File::open(ctx.home.join(JOURNAL)).await?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -234,8 +264,7 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
         }
         // Cancellation may also change descendants that already finished.
         if refresh {
-            let peers = request(url, "/peers").await?.collect().await?.to_bytes();
-            let runs: Vec<Run> = serde_json::from_slice(&peers)?;
+            let runs = peers(url).await?;
             let mut bus = ctx.bus.lock().unwrap();
             if initial {
                 *bus = std::mem::take(&mut view);
@@ -304,8 +333,15 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     }
     let mut child = command.spawn().context("could not start pneuma serve")?;
     let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
-    let url = lines.next_line().await?.context("pneuma serve exited without a URL")?;
-    ensure!(url.starts_with("http://127.0.0.1:") && url.contains("/#"), "invalid Pneuma URL");
+    let url = lines.next_line().await?.context(
+        "pneuma serve exited without a URL; Agora requires Pneuma R7 (main d53b46b or later) with `serve --state`",
+    )?;
+    ensure!(
+        url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
+        "invalid Pneuma URL"
+    );
+    ctx.store.redactor.set_bus(&url);
+    register_orchestrator(&url).await.context("could not register the orchestrator inbox")?;
     Ok((child, url))
 }
 

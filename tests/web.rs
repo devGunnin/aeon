@@ -735,9 +735,13 @@ async fn registry_supplies_helper_status_without_exposing_prompts() {
     std::fs::write(world.home.join("bus.peers"), json!([peer]).to_string()).unwrap();
     let daemon = world.start().await;
     let mut socket = connect(daemon.addr).await;
-    let frames = read_until(&mut socket, |frame| frame["runs"][0]["id"] == "review").await;
+    let frames = read_until(&mut socket, |frame| {
+        frame["runs"].as_array().is_some_and(|runs| {
+            runs.iter().any(|run| run["id"] == "review" && run["status"] == "running")
+        })
+    })
+    .await;
     let frame = frames.last().unwrap();
-    assert_eq!(frame["runs"][0]["status"], "running");
     assert!(!frame.to_string().contains("private task"));
     let prompt = wait_for("helper notification", || world.orchestrator_prompts().pop()).await;
     assert!(prompt.contains("[event] item-4 registered helper review (codex, sol, medium)"));
@@ -765,7 +769,10 @@ async fn helper_during_turn() {
     let registered = json!({"type":"register","job":job});
     let finished = json!({"type":"finished","id":"helper","ts":42,
         "done":{"status":"ok","final_text":"reviewed"}});
-    std::fs::write(world.home.join("bus.jsonl"), format!("{registered}\n{finished}\n")).unwrap();
+    let mut journal =
+        std::fs::OpenOptions::new().append(true).open(world.home.join("bus.jsonl")).unwrap();
+    std::io::Write::write_all(&mut journal, format!("{registered}\n{finished}\n").as_bytes())
+        .unwrap();
     let (_, addr) = bus_server(&world);
     let headers = format!("Host: {addr}\r\nAuthorization: Bearer test-bus\r\n");
     let wake = json!({"from":"other","to":"item-1","text":"ping","ts":43});

@@ -1,6 +1,8 @@
 //! Keeps credentials out of the database: text that came from an agent or a command is
 //! passed through `redact` before it is stored.
 
+use std::sync::{Arc, RwLock};
+
 const MASK: &str = "[redacted]";
 /// Prefixes of well-known tokens; the token runs until a character no token contains.
 const TOKEN_PREFIXES: [&str; 11] = [
@@ -20,12 +22,39 @@ const TOKEN_PREFIXES: [&str; 11] = [
 const SECRET_LABELS: [&str; 2] = ["bearer ", "x-access-token:"];
 const MIN_TOKEN_CHARS: usize = 16;
 
+#[derive(Clone, Default)]
+pub(crate) struct Redactor {
+    credential: Arc<RwLock<Option<String>>>,
+}
+
+impl Redactor {
+    pub fn set_bus(&self, url: &str) {
+        *self.credential.write().unwrap() = bus_credential(url).map(str::to_owned);
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        redact_with(text, self.credential.read().unwrap().as_deref())
+    }
+}
+
+pub(crate) fn bus_credential(url: &str) -> Option<&str> {
+    url.split_once("/#").map(|(_, token)| token).filter(|token| !token.is_empty())
+}
+
 fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '=')
 }
 
 /// `text` with anything that looks like an access token masked.
 pub fn redact(text: &str) -> String {
+    redact_with(text, None)
+}
+
+pub(crate) fn redact_with(text: &str, credential: Option<&str>) -> String {
+    debug_assert!(credential.is_none_or(|token| !token.is_empty()));
+    let masked =
+        credential.filter(|token| text.contains(token)).map(|token| text.replace(token, MASK));
+    let text = masked.as_deref().unwrap_or(text);
     let lower = text.to_ascii_lowercase();
     debug_assert_eq!(lower.len(), text.len(), "ASCII lowercasing keeps byte offsets");
     let mut out = String::with_capacity(text.len());
@@ -93,7 +122,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use super::redact;
+    use super::{Redactor, redact};
 
     #[test]
     fn masks_tokens_and_keeps_the_rest() {
@@ -127,6 +156,23 @@ mod tests {
                 format!("{before}{url}[redacted]{after}")
             );
         }
+    }
+
+    #[test]
+    fn masks_the_active_credential_with_or_without_a_url() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let prefix = "http://127.0.0.1:4242/#";
+        let url = format!("{prefix}{token}");
+        let redactor = Redactor::default();
+        redactor.set_bus(&url);
+        for markup in ["_", "*", "**", "`"] {
+            assert_eq!(
+                redactor.redact(&format!("{markup}{url}{markup}")),
+                format!("{markup}{prefix}[redacted]{markup}")
+            );
+        }
+        assert_eq!(redactor.redact(&format!("{url}_")), format!("{prefix}[redacted]_"));
+        assert_eq!(redactor.redact(&format!("x{token}_")), "x[redacted]_");
     }
 
     #[test]

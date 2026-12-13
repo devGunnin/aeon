@@ -7,7 +7,6 @@ use serde_json::json;
 
 use crate::context::DIRECTIVES_BUDGET_TOKENS;
 use crate::model::{Directive, Memory};
-use crate::redact::redact;
 use crate::store::{Store, append_event, now};
 
 const MEMORY_MAX_CHARS: usize = 4000;
@@ -15,7 +14,7 @@ const MEMORY_MAX_CHARS: usize = 4000;
 impl Store {
     /// Saves a memory. `replaces` supersedes an older one, which then leaves the index.
     pub fn remember(&self, text: &str, replaces: Option<i64>) -> Result<Memory> {
-        let text = redact(text.trim());
+        let text = self.redactor.redact(text.trim());
         ensure!(!text.is_empty(), "a memory needs text");
         ensure!(text.chars().count() <= MEMORY_MAX_CHARS, "a memory holds at most 4000 characters");
         self.write(|tx| {
@@ -78,7 +77,7 @@ impl Store {
     /// Saves a standing directive in the operator's words. All directives are shown in
     /// full at every session start, so together they must fit their budget.
     pub fn set_directive(&self, text: &str, replaces: Option<i64>) -> Result<Directive> {
-        let text = redact(text.trim());
+        let text = self.redactor.redact(text.trim());
         ensure!(!text.is_empty(), "a directive needs text");
         self.write(|tx| {
             if let Some(old) = replaces {

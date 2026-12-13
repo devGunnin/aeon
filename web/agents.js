@@ -147,7 +147,8 @@ function updateTile(tile, agent) {
   setText(tile, ".agent-phase", quiet ? `quiet for ${duration(agent.quiet_secs)}` : phase);
   const idleLine = agent.kind === "orchestrator" ? "Waiting for you or for news from the queue." : "";
   setText(tile, ".agent-activity", agent.activity || (agent.phase === "idle" ? idleLine : ""));
-  setText(tile, ".agent-choices", choices(run ?? agent));
+  const usingConfig = agent.kind === "orchestrator" && agent.phase === "idle";
+  setText(tile, ".agent-choices", choices(usingConfig ? agent : run ?? agent));
   setText(tile, '[data-fact="repo"]', agent.repo || "");
   setText(tile, '[data-fact="time"]', agent.phase === "idle" ? "" : duration(agent.elapsed_secs));
   setText(tile, '[data-fact="tokens"]', tokens(agent.tokens));

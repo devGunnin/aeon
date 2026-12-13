@@ -218,6 +218,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         return serve(home, port, pneuma, web, allow_origin).await;
     }
     let store = Store::open(&home.join("agora.db"))?;
+    if let Ok(url) = std::env::var("PNEUMA_BUS") {
+        store.redactor.set_bus(&url);
+    }
     let caller = agent_role();
     match cli.command {
         Command::Serve { .. } => unreachable!("handled above"),

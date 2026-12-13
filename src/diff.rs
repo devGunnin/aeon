@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::daemon::Ctx;
 use crate::model::{Item, ItemState};
 use crate::new_file::{DiffKind, new_file, open_worktree};
-use crate::redact::redact;
+use crate::redact::Redactor;
 use crate::shell::Shell;
 use crate::worker::worktree_dir;
 
@@ -35,7 +35,7 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
         && let Some(root) = open_worktree(&path)?
     {
         let patch = worktree_patch(&ctx.shell, root, &from).await?;
-        return Ok(finished(patch, from, "worktree".into()));
+        return Ok(finished(patch, from, "worktree".into(), &ctx.store.redactor));
     }
     let repo = ctx.store.repo(&item.repo)?;
     let dir = Path::new(&repo.path);
@@ -43,7 +43,7 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
         return Ok(Diff { from: Some(from), ..Diff::default() });
     };
     let patch = git_diff(&ctx.shell, dir, &[&from, &rev]).await?;
-    Ok(finished(patch, from, to))
+    Ok(finished(patch, from, to, &ctx.store.redactor))
 }
 
 /// Where the item's worktree is, if it may be read: a run still preparing one owns it. An
@@ -206,7 +206,7 @@ fn append_new_files(root: &File, names: &[String], kinds: &[DiffKind], patch: &m
     }
 }
 
-fn finished(patch: Patch, from: String, to: String) -> Diff {
+fn finished(patch: Patch, from: String, to: String, redactor: &Redactor) -> Diff {
     assert!(
         patch.text.len() <= MAX_BYTES,
         "a patch of {} bytes passed the limit",
@@ -214,10 +214,10 @@ fn finished(patch: Patch, from: String, to: String) -> Diff {
     );
     let text = String::from_utf8_lossy(&patch.text).into_owned();
     let (diff, truncated) = cut(text, patch.incomplete);
-    // Redacting after the cut is safe (no token spans lines) and never makes text longer.
-    let diff = redact(&diff);
+    // The raw byte cap drops incomplete lines before masking.
+    let (diff, grew) = cut(redactor.redact(&diff), false);
     assert!(diff.len() <= MAX_BYTES, "a diff of {} bytes passed the cut", diff.len());
-    Diff { diff, from: Some(from), to: Some(to), truncated: truncated || patch.incomplete }
+    Diff { diff, from: Some(from), to: Some(to), truncated: truncated || patch.incomplete || grew }
 }
 
 /// At most `MAX_BYTES` of whole lines, and whether anything was left out. `partial`: the

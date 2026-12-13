@@ -15,6 +15,66 @@ use tokio_tungstenite::tungstenite::Message;
 const QUEUE: &[&str] =
     &["queue", "--engine=claude-code", "--model=opus", "--effort=high", "--repo", "demo"];
 
+#[tokio::test]
+async fn a_cli_worker_can_message_the_orchestrator_before_its_first_turn() {
+    first_worker_follow_up(World::new("first-worker-follow-up", Delivery::Local)).await;
+}
+
+#[test]
+fn startup_names_the_required_pneuma_revision_if_serve_exits() {
+    let world = World::new("pneuma-revision-required", Delivery::Local);
+    let (ok, error) = world.agora(&["serve", "--port", "0", "--pneuma", "/bin/false"]);
+    assert!(!ok, "startup requires a Pneuma URL");
+    assert!(error.contains("Pneuma R7 (main d53b46b or later)"), "{error}");
+    assert!(error.contains("serve --state"), "{error}");
+}
+
+async fn first_worker_follow_up(world: World) {
+    let brief = "RUN: pneuma send orchestrator 'please queue the follow-up'";
+    let (ok, output) =
+        world.agora(&[QUEUE, &["--title", "First worker", "--brief", brief]].concat());
+    assert!(ok, "{output}");
+    assert!(world.orchestrator_prompts().is_empty());
+    let daemon = world.start().await;
+    let prompt = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        wait_for("the first orchestrator turn", || world.orchestrator_prompts().first().cloned()),
+    )
+    .await;
+    daemon.stop().await.unwrap();
+    let prompt = prompt.expect("the worker's message started the first turn");
+    assert!(prompt.contains("[event] item-1: please queue the follow-up"), "{prompt}");
+}
+
+#[tokio::test]
+async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() {
+    let world = World::new("active-bus-token", Delivery::Pr);
+    let daemon = world.start().await;
+    let server = std::fs::read_to_string(world.home.join("bus.server")).unwrap();
+    let (_, url) = server.split_once(' ').unwrap();
+    let (base, token) = url.split_once("/#").unwrap();
+    let decorated = |value: &str| format!("_{value}_ *{value}* **{value}** `{value}` {value}_");
+    let report = decorated(url);
+    let masked_url = format!("{base}/#[redacted]");
+    let expected = decorated(&masked_url);
+    let result_chars = 8000;
+    let ending = format!("{base}/#[r…");
+    let padding = "x".repeat(result_chars - expected.len() - 1 - ending.chars().count());
+    let commit = commit_brief("report.txt");
+    let (command, _) = commit.split_once('\n').unwrap();
+    let brief = format!("{command}\nSAY: {report} {padding}{url}_ continue");
+    world.queue("Report with URLs", &brief, |_| {});
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    let body = world.gh_log();
+    daemon.stop().await.unwrap();
+    let result = item.result.unwrap();
+    assert!(result.starts_with(&expected), "the stored report should mask each decorated URL");
+    assert!(result.ends_with(&ending), "the clipped result should end in the mask");
+    assert!(!result.contains(token));
+    assert!(body.contains(&format!("--body {expected}")));
+    assert!(!body.contains(token));
+}
+
 fn queue_on_pr(world: &World, title: &str, brief: &str) -> (bool, String) {
     let args = ["--title", title, "--brief", brief, "--onto", "#12"];
     world.agora(&[QUEUE, &args].concat())
@@ -1112,4 +1172,12 @@ async fn the_flow_works_through_the_real_pneuma() {
     assert!(item.tokens > 0 && item.cost_usd.is_some(), "usage is recorded");
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+async fn the_first_worker_follow_up_works_through_the_real_pneuma() {
+    let mut world = World::new("real-first-worker-follow-up", Delivery::Local);
+    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();
+    first_worker_follow_up(world).await;
 }

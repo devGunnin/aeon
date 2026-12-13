@@ -8,7 +8,6 @@ use rusqlite::{Connection, params};
 use crate::items::clip;
 use crate::model::LogEntry;
 use crate::pneuma::Event;
-use crate::redact::redact;
 use crate::store::{Store, now};
 
 const TEXT_CHARS: usize = 8000;
@@ -39,7 +38,7 @@ impl Store {
     pub fn append_log(&self, item_id: i64, kind: &str, text: &str) -> Result<()> {
         assert!(item_id > 0, "item ids start at 1");
         assert!(matches!(kind, "note" | "text" | "tool"), "unknown log kind {kind}");
-        let text = clip(&redact(text), TEXT_CHARS);
+        let text = clip(&self.redactor.redact(text), TEXT_CHARS);
         self.write(|tx| {
             let sql = "INSERT INTO item_log (item_id, at, kind, text) VALUES (?1, ?2, ?3, ?4)";
             tx.execute(sql, params![item_id, now(), kind, text])?;

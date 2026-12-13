@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::model::{ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
+use crate::redact::Redactor;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS bus_cursor (id INTEGER PRIMARY KEY, position INTEGER NOT NULL);
@@ -74,6 +75,7 @@ pub fn now() -> i64 {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    pub(crate) redactor: Redactor,
 }
 
 impl Store {
@@ -84,7 +86,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA).context("could not create the schema")?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), redactor: Redactor::default() })
     }
 
     pub(crate) fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -213,7 +215,23 @@ impl Store {
             "bad role {role}"
         );
         ensure!(!text.trim().is_empty(), "a chat message needs text");
-        self.write(|tx| insert_chat(tx, role, text, delivered))
+        self.write(|tx| self.insert_chat(tx, role, text, delivered))
+    }
+
+    pub(crate) fn insert_chat(
+        &self,
+        tx: &Transaction,
+        role: &str,
+        text: &str,
+        delivered: bool,
+    ) -> Result<ChatMessage> {
+        let text = self.redactor.redact(text);
+        let at = now();
+        let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
+        tx.execute(sql, params![role, text, at, delivered])?;
+        let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
+        append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
+        Ok(message)
     }
 
     /// Operator and event messages the orchestrator has not read yet, oldest first.
@@ -230,7 +248,7 @@ impl Store {
         self.write(|tx| {
             tx.execute("UPDATE chat SET delivered = 1 WHERE id <= ?1", [up_to_id])?;
             if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
-                insert_chat(tx, role, text.trim(), true)?;
+                self.insert_chat(tx, role, text.trim(), true)?;
             }
             Ok(())
         })
@@ -330,21 +348,6 @@ impl Store {
     pub fn log_event(&self, kind: &str, item_id: Option<i64>, data: Value) -> Result<()> {
         self.write(|tx| append_event(tx, kind, item_id, data))
     }
-}
-
-pub(crate) fn insert_chat(
-    tx: &Transaction,
-    role: &str,
-    text: &str,
-    delivered: bool,
-) -> Result<ChatMessage> {
-    let text = crate::redact::redact(text);
-    let at = now();
-    let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
-    tx.execute(sql, params![role, text, at, delivered])?;
-    let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
-    append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
-    Ok(message)
 }
 
 pub(crate) fn append_event(

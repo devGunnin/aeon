@@ -105,7 +105,11 @@
     bus_snapshot_and_deltas_render_choices_helpers_and_threads() {
       unmount = mountAgents(view);
       frame({ type: "hello" });
-      frame({ type: "agents", agents: [worker] });
+      const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null,
+        title: "Orchestrator", phase: "idle", engine: "codex", model: "astra", effort: "high" };
+      const placeholder = { id: orchestrator.id, parent: null, engine: "claude-code",
+        model: "default", effort: "low", status: "timed_out" };
+      frame({ type: "agents", agents: [orchestrator, worker] });
       frame({ type: "stream", parts: [] });
       const card = view.querySelector('.agent[data-agent="item-1"]');
       const choices = card.querySelector(".agent-choices");
@@ -113,7 +117,9 @@
       const sent = { from: worker.id, to: helperRun.id, text: literalMessage, ts: now };
       const received = { from: helperRun.id, to: worker.id, text: "Got it.", ts: now + 1 };
       const nested = { from: nestedRun.id, to: helperRun.id, text: "Timed out.", ts: now + 2 };
-      bus(true, [rootRun, helperRun, nestedRun], [sent, received, nested]);
+      bus(true, [placeholder, rootRun, helperRun, nestedRun], [sent, received, nested]);
+      const idleChoices = view.querySelector('.agent[data-agent="orchestrator"] .agent-choices');
+      assert(idleChoices.textContent === "codex · astra · high", "idle choices come from configuration");
       assert(choices.textContent === "codex · sol · high", "the registry supplies the reported choices");
       assert(card.querySelector(".agent-phase").textContent === "running a tool", "agents still supply the phase");
       const helper = card.querySelector('.agent-helper[data-agent="helper-a"]');
