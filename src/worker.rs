@@ -10,7 +10,7 @@ use crate::context::{worker_prompt, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{Live, Outcome, clip};
 use crate::log::{output_line, run_started};
-use crate::model::{Item, ItemState, Repo};
+use crate::model::{Delivery, Item, ItemState, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::redact;
@@ -53,10 +53,17 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let repo = ctx.store.repo(&item.repo)?;
-    let workspace = {
+    let prepared = {
         let _one_at_a_time = ctx.worktrees.lock().await;
-        prepare(ctx, &item, &repo).await?
+        if stop_preparing(ctx, id, cancel)? {
+            return Ok(());
+        }
+        prepare(ctx, &item, &repo).await
     };
+    if stop_preparing(ctx, id, cancel)? {
+        return Ok(());
+    }
+    let workspace = prepared?;
     let prompt = match &item.session {
         Some(_) => worker_resume_prompt(&item),
         None => worker_prompt(&item, &workspace.branch, &workspace.base),
@@ -74,6 +81,21 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     };
     let done = run_agent(ctx, &item, &spec, cancel).await?;
     settle(ctx, &item, &repo, done, cancel.reason()).await
+}
+
+fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
+    if cancel.reason() == Some(Stop::Shutdown) {
+        ctx.store.requeue_item(id, "the daemon stopped; resumes when it is back")?;
+        return Ok(true);
+    }
+    // The request can reach SQLite before the queue signals the worker.
+    let item = ctx.store.item(id)?;
+    ensure!(item.state == ItemState::Running, "item #{id} is no longer running");
+    if item.cancel_requested || cancel.reason() == Some(Stop::Operator) {
+        ctx.store.finish_item(id, ItemState::Cancelled, &Outcome::default())?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
@@ -95,11 +117,9 @@ fn activity_line(text: &str) -> String {
 async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
     let mut write_error = None;
+    let mut received_result = false;
     ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
-    let done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
-        if matches!(event, Event::Done(_) | Event::Unknown) {
-            return;
-        }
+    let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
         let line = output_line(event);
         if let Some((_, text)) = &line {
             live.activity = Some(activity_line(text));
@@ -112,15 +132,26 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
                 live.cost_usd = *cost_usd;
                 check_spend(item, *cost_usd, cancel);
             }
-            _ => {}
+            Event::Done(_) => {
+                received_result = true;
+                return;
+            }
+            Event::Unknown => return,
+            Event::Text { .. } | Event::Tool { .. } => {}
         }
         let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
         let stored = ctx.store.set_live(item.id, &live);
         write_error = write_error.take().or(logged.err()).or(stored.err());
     })
     .await;
+    // Corrected before the closing note, so the log names a stopped run as cancelled too.
+    let stopped = if received_result { Ok(false) } else { stop_requested(ctx, item.id, cancel) };
+    if matches!(stopped, Ok(true)) {
+        debug_assert_eq!(done.status, "failed", "Pneuma synthesizes a failure without a result");
+        done.status = "cancelled".into();
+    }
     let ended = ctx.store.append_log(item.id, "note", &ending(&done));
-    if let Some(err) = write_error.or(ended.err()) {
+    if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
     live.tokens = live.tokens.max(done.tokens.total());
@@ -128,6 +159,15 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     live.session = done.session.clone().or(live.session);
     ctx.store.set_live(item.id, &live)?;
     Ok(done)
+}
+
+/// Whether the harness or the operator asked this run to stop.
+fn stop_requested(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
+    if cancel.reason().is_some() {
+        return Ok(true);
+    }
+    // The request can reach SQLite before the queue signals the worker.
+    Ok(ctx.store.item(id)?.cancel_requested)
 }
 
 /// The note that closes a run in the item's log.
@@ -234,9 +274,10 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo, report: &str) -> Result<
     if left > 0 {
         return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
     }
-    // The branch stays. Without `--force` git refuses to delete anything uncommitted.
+    // Git's final check must also see untracked files created after shipping's status check.
     let _one_at_a_time = ctx.worktrees.lock().await;
-    let removed = ctx.shell.git(Path::new(&repo.path), &["worktree", "remove", dir]).await;
+    let remove = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", dir];
+    let removed = ctx.shell.git(Path::new(&repo.path), &remove).await;
     match removed {
         Ok(_) => Ok(()),
         Err(err) => {
@@ -275,6 +316,21 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     let remote = |branch: &str| if has_origin { format!("origin/{branch}") } else { branch.into() };
     let dir = ctx.home.join("worktrees").join(&repo.name).join(item.id.to_string());
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
+    if let Some(branch) = &item.onto
+        && item.worktree.is_none()
+        && item.branch.is_some()
+    {
+        let refused =
+            || format!("fresh retry refused for --onto branch `{branch}` (worktree `{dir_text}`)");
+        let start = item
+            .start_sha
+            .as_deref()
+            .context("the original start commit was not recorded")
+            .with_context(refused)?;
+        fresh_onto_worktree(shell, repo, branch, start, dir_text).await.with_context(refused)?;
+        ctx.store.set_workspace(item.id, branch, &repo.base, start, dir_text)?;
+        return Ok(Workspace { dir, branch: branch.clone(), base: repo.base.clone() });
+    }
     let (branch, base, start, flag) = if let Some(parent) = item.stack_on {
         let parent = ctx.store.item(parent)?;
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
@@ -296,6 +352,52 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
 
 fn on_base(branch: &str) -> String {
     format!("work on the base branch `{branch}` would land without a merge")
+}
+
+async fn fresh_onto_worktree(
+    shell: &Shell,
+    repo: &Repo,
+    branch: &str,
+    start: &str,
+    dir: &str,
+) -> Result<()> {
+    let repo_dir = Path::new(&repo.path);
+    let local_ref = format!("refs/heads/{branch}");
+    let local = shell.ask("git", repo_dir, &["rev-parse", "--verify", "-q", &local_ref]).await?;
+    ensure!(
+        local.as_deref().is_none_or(|tip| tip == start),
+        "the local branch moved from its original start commit {start}; reconcile its work first"
+    );
+    if repo.delivery != Delivery::Local {
+        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let remote =
+            shell.ask("git", repo_dir, &["rev-parse", "--verify", "-q", &remote_ref]).await?;
+        ensure!(
+            remote.as_deref().is_none_or(|tip| tip == start),
+            "the remote branch differs from its original start commit {start}"
+        );
+        let unpublished = shell
+            .git(repo_dir, &["rev-list", "--count", start, "--not", "--remotes=origin"])
+            .await?;
+        ensure!(unpublished == "0", "starting again would publish pre-existing local commits");
+    }
+
+    let worktree = Path::new(dir);
+    if worktree.exists() {
+        ensure!(worktree.join(".git").is_file(), "the saved path is not a Git worktree");
+        let on_branch = shell.git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+        ensure!(on_branch == branch, "the saved worktree is on `{on_branch}`");
+        let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
+        let changes = shell.git(worktree, &status).await?;
+        ensure!(changes.is_empty(), "the saved worktree contains local files or changes");
+    } else if local.is_some() {
+        shell.git(repo_dir, &["worktree", "add", dir, branch]).await?;
+    } else {
+        shell.git(repo_dir, &["worktree", "add", "-b", branch, dir, start]).await?;
+    }
+    let head = shell.git(worktree, &["rev-parse", "HEAD"]).await?;
+    ensure!(head == start, "the worktree moved from its original start commit {start}");
+    Ok(())
 }
 
 /// Creates the worktree at `dir` on `branch`: started from `start`, or continuing the

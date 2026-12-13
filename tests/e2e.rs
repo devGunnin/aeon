@@ -168,6 +168,7 @@ async fn a_foreign_commit_that_exists_only_locally_is_never_pushed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_that_leaves_uncommitted_work_fails_and_one_without_changes_succeeds() {
     let world = World::new("nocommit", Delivery::Push);
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
     let dirty = world.queue("Forget to commit", "RUN: echo x > x.txt", |_| {});
     let idle = world.queue("Only look", "SAY: nothing to change", |_| {});
     let daemon = world.start().await;
@@ -603,7 +604,10 @@ async fn a_fresh_retry_resets_its_branch_when_the_worktree_is_gone() {
     git(Path::new(&dir), &["commit", "-q", "--allow-empty", "-m", "keep on the old branch"]);
     git(&world.repo, &["worktree", "remove", &dir]);
     assert!(!Path::new(&dir).exists());
+    git(&world.repo, &["commit", "-q", "--allow-empty", "-m", "advance main"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
     let base = git(&world.repo, &["rev-parse", "origin/main"]);
+    assert_ne!(failed.start_sha.as_deref(), Some(base.as_str()));
     assert_ne!(git(&world.repo, &["rev-parse", &branch]), base);
 
     let (ok, text) = world.agora(&["retry", "1", "--fresh"]);

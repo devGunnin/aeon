@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 
 use crate::items::clip;
 use crate::model::{Delivery, Item, ItemState, Repo};
@@ -23,6 +24,23 @@ pub struct Shipped {
     pub uncommitted: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedPullRequest {
+    url: String,
+    state: String,
+    base_ref_name: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestStatus {
+    state: String,
+    head_ref_oid: String,
+}
+
 /// Ships the item's worktree as its repo's delivery setting says.
 pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Result<Shipped> {
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
@@ -30,7 +48,8 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.start_sha.as_deref().context("the item has no start commit")?;
     let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-    let uncommitted = shell.git(dir, &["status", "--porcelain"]).await?.lines().count();
+    let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
+    let uncommitted = status.lines().count();
     if head == start {
         ensure!(
             uncommitted == 0,
@@ -110,19 +129,83 @@ async fn pull_request(
     branch: &str,
     report: &str,
 ) -> Result<String> {
-    let view = ["pr", "view", branch, "--json", "url", "--jq", ".url"];
-    let existing = shell.ask("gh", dir, &view).await?;
-    if let Some(url) = existing.filter(|url| url.starts_with("http")) {
+    let base = item.base_ref.as_deref().unwrap_or(&repo.base);
+    let remote = shell.git(dir, &["remote", "get-url", "--push", "origin"]).await?;
+    let origin = gh_remote(&remote);
+    ensure!(!origin.is_empty(), "origin has no repository URL");
+    if let Some(url) = open_pull_request(shell, dir, &origin, base, branch).await? {
         return Ok(url);
     }
-    let base = item.base_ref.as_deref().unwrap_or(&repo.base);
     let body = if report.trim().is_empty() { item.title.clone() } else { redact(report) };
     let body = clip(&body, PR_BODY_CHARS);
-    let args =
-        ["pr", "create", "--head", branch, "--base", base, "--title", &item.title, "--body", &body];
+    let args = [
+        "pr",
+        "create",
+        "--head",
+        branch,
+        "--base",
+        base,
+        "--title",
+        &item.title,
+        "--body",
+        &body,
+        "--repo",
+        &origin,
+    ];
     let created = shell.run("gh", dir, &args).await?;
-    let url = created.lines().rev().find(|line| line.starts_with("http"));
+    let url = created
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("https://") || line.starts_with("http://"));
     Ok(url.with_context(|| format!("gh printed no pull request URL: {created}"))?.to_string())
+}
+
+async fn open_pull_request(
+    shell: &Shell,
+    dir: &Path,
+    origin: &str,
+    base: &str,
+    branch: &str,
+) -> Result<Option<String>> {
+    let list = [
+        "pr",
+        "list",
+        "--repo",
+        origin,
+        "--state",
+        "open",
+        "--base",
+        base,
+        "--head",
+        branch,
+        "--json",
+        "url,state,baseRefName,headRefName,isCrossRepository",
+    ];
+    let output = shell.run("gh", dir, &list).await?;
+    let existing: Vec<ListedPullRequest> =
+        serde_json::from_str(&output).context("could not read pull requests from gh")?;
+    let found = existing.into_iter().find(|pr| {
+        pr.state == "OPEN"
+            && pr.base_ref_name == base
+            && pr.head_ref_name == branch
+            && !pr.is_cross_repository
+    });
+    let Some(pr) = found else { return Ok(None) };
+    ensure!(
+        pr.url.starts_with("https://") || pr.url.starts_with("http://"),
+        "gh returned an invalid pull request URL"
+    );
+    Ok(Some(pr.url))
+}
+
+fn gh_remote(remote: &str) -> String {
+    if let Some((scheme, address)) = remote.split_once("://")
+        && let Some((authority, path)) = address.split_once('/')
+        && let Some((_, host)) = authority.rsplit_once('@')
+    {
+        return format!("{scheme}://{host}/{path}");
+    }
+    remote.to_string()
 }
 
 fn normalized(text: &str) -> String {
@@ -184,19 +267,49 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
          words of theirs that stand as a directive; words that name other items do not count"
     );
     let repo = store.repo(&item.repo)?;
-    let merged = match (&item.pr_url, repo.delivery) {
-        (Some(url), Delivery::Pr) => {
-            let method = format!("--{}", store.setting("merge_method")?);
-            let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
-            // gh refuses when the pull request has moved on from the commit that was shipped.
-            let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
-            shell.run("gh", Path::new(&repo.path), &args).await?;
-            format!("merged {url}")
-        }
-        _ => merge_local(shell, &repo, &item).await?,
+    let merged = match &item.pr_url {
+        Some(url) => merge_pr(store, shell, &repo, &item, url).await?,
+        None => merge_local(shell, &repo, &item).await?,
     };
     store.set_merged(id, asked)?;
     Ok(merged)
+}
+
+async fn merge_pr(
+    store: &Store,
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    url: &str,
+) -> Result<String> {
+    let dir = Path::new(&repo.path);
+    let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
+    let state = pr_state_at_shipped_head(shell, dir, url, shipped).await?;
+    if state == "MERGED" {
+        return Ok(format!("merged {url}"));
+    }
+    ensure!(state == "OPEN", "merge refused: pull request {url} is {state}");
+    let method = format!("--{}", store.setting("merge_method")?);
+    let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
+    shell.run("gh", dir, &args).await?;
+    let state = pr_state_at_shipped_head(shell, dir, url, shipped).await?;
+    ensure!(state == "MERGED", "pull request {url} is still {state} after gh merge");
+    Ok(format!("merged {url}"))
+}
+
+async fn pr_state_at_shipped_head(
+    shell: &Shell,
+    dir: &Path,
+    url: &str,
+    shipped: &str,
+) -> Result<String> {
+    let view = ["pr", "view", url, "--json", "state,headRefOid"];
+    let output = shell.run("gh", dir, &view).await?;
+    let pr: PullRequestStatus =
+        serde_json::from_str(&output).context("could not read pull request status from gh")?;
+    ensure!(!pr.head_ref_oid.is_empty(), "pull request {url} has no reported head commit");
+    ensure!(pr.head_ref_oid == shipped, "pull request {url} moved since the item shipped");
+    Ok(pr.state)
 }
 
 /// Fast-forwards the repo's base branch to the item's branch in the local repository.
@@ -225,7 +338,15 @@ async fn merge_local(shell: &Shell, repo: &Repo, item: &Item) -> Result<String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{named_items, operator_said};
+    use super::{gh_remote, named_items, operator_said};
+
+    #[test]
+    fn gh_receives_clone_urls_without_user_info() {
+        let url = "https://fixture-user:fixture-token@example.test/owner/repo.git";
+        assert_eq!(gh_remote(url), "https://example.test/owner/repo.git");
+        let ssh = "git@example.test:owner/repo.git";
+        assert_eq!(gh_remote(ssh), ssh);
+    }
 
     #[test]
     fn a_merge_needs_the_operators_own_words() {

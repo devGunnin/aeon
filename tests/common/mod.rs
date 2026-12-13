@@ -85,14 +85,37 @@ impl World {
 
     /// A `gh` that records its arguments and knows no pull request until it made one.
     fn write_fake_gh(&self) {
-        let log = self.root.join("gh.log");
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$*\" in\n\
-             *headRefName*) echo feature ;;\n\
-             'pr view'*) grep -q '^pr create' '{log}' && echo '{PR_URL}' || exit 1 ;;\n\
-             'pr create'*) echo 'Creating pull request'; echo '{PR_URL}' ;;\n\
-             esac\n",
-            log = log.display()
+            r#"#!/bin/sh
+set -eu
+root='{root}'
+echo "$*" >> "$root/gh.log"
+case "$*" in
+    'pr list '*)
+        if [ -f "$root/gh-list.json" ]; then cat "$root/gh-list.json"; else echo '[]'; fi ;;
+    'pr view '*headRefOid*) cat "$root/gh-status.json" ;;
+    'pr view '*headRefName*) echo feature ;;
+    'pr view '*)
+        if [ -f "$root/gh-legacy-url" ]; then
+            cat "$root/gh-legacy-url"
+        else
+            grep -q '^pr create ' "$root/gh.log" && echo '{PR_URL}'
+        fi ;;
+    'pr create '*)
+        head=$(git rev-parse "refs/heads/$4")
+        printf '{{"state":"OPEN","headRefOid":"%s"}}\n' "$head" > "$root/gh-status.json"
+        echo 'Creating pull request'
+        echo '{PR_URL}' ;;
+    'pr merge '*)
+        if [ -f "$root/gh-after-merge.json" ]; then
+            cp "$root/gh-after-merge.json" "$root/gh-status.json"
+        else
+            printf '{{"state":"MERGED","headRefOid":"%s"}}\n' "$6" > "$root/gh-status.json"
+        fi ;;
+    *) echo "unexpected gh arguments: $*" >&2; exit 1 ;;
+esac
+"#,
+            root = self.root.display()
         );
         let path = self.bin.join("gh");
         fs::write(&path, script).unwrap();
