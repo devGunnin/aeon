@@ -46,7 +46,7 @@ enum Command {
         #[arg(long, value_name = "ORIGIN", value_parser = AllowedOrigin::parse)]
         allow_origin: Vec<AllowedOrigin>,
     },
-    /// Queue a work item for a worker agent
+    /// Delegate a review, tests, investigation or coding to a worker and return immediately
     Queue(QueueArgs),
     /// List open items, one line each
     List {
@@ -131,7 +131,7 @@ struct QueueArgs {
     /// Build on the branch of this item, once it succeeded
     #[arg(long)]
     stack: Option<i64>,
-    /// Work on an existing branch, or with `#N` on the branch of that pull request
+    /// Work on an existing branch or PR. Use --onto '#N' to review and fix PR #N in place
     #[arg(long)]
     onto: Option<String>,
     /// claude-code or codex
