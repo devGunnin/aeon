@@ -1,6 +1,7 @@
 //! The `agora` command: the daemon (`serve`) and the orchestrator's tools. The tools
 //! work on the store directly, so they need no running daemon and no network.
 
+use std::env::VarError;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
 use crate::model::{Delivery, Item, NewItem, Repo};
 use crate::orchestrator::AGENT_ENV;
+use crate::origin::AllowedOrigin;
 use crate::shell::Shell;
 use crate::store::{SETTINGS, Store};
 use crate::{chat, ship};
@@ -35,6 +37,13 @@ enum Command {
         /// The pneuma binary [default: $AGORA_PNEUMA or `pneuma` on PATH]
         #[arg(long)]
         pneuma: Option<PathBuf>,
+        /// Serve the web app from this directory instead of the built-in copy, for working
+        /// on it
+        #[arg(long, value_name = "DIR")]
+        web: Option<PathBuf>,
+        /// Allow a reverse proxy origin (repeatable, overrides $AGORA_ALLOW_ORIGIN and allow_origin)
+        #[arg(long, value_name = "ORIGIN", value_parser = AllowedOrigin::parse)]
+        allow_origin: Vec<AllowedOrigin>,
     },
     /// Queue a work item for a worker agent
     Queue(QueueArgs),
@@ -194,8 +203,8 @@ fn parse_id(text: &str) -> Result<i64> {
 
 pub async fn run(cli: Cli) -> Result<()> {
     let home = home_dir(cli.home)?;
-    if let Command::Serve { port, pneuma } = cli.command {
-        return serve(home, port, pneuma).await;
+    if let Command::Serve { port, pneuma, web, allow_origin } = cli.command {
+        return serve(home, port, pneuma, web, allow_origin).await;
     }
     let store = Store::open(&home.join("agora.db"))?;
     let caller = std::env::var(AGENT_ENV).ok();
@@ -248,7 +257,13 @@ pub async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-async fn serve(home: PathBuf, port: u16, pneuma: Option<PathBuf>) -> Result<()> {
+async fn serve(
+    home: PathBuf,
+    port: u16,
+    pneuma: Option<PathBuf>,
+    web_dir: Option<PathBuf>,
+    allow_origin: Vec<AllowedOrigin>,
+) -> Result<()> {
     let from_env = std::env::var_os("AGORA_PNEUMA").map(PathBuf::from);
     let pneuma = pneuma.or(from_env).unwrap_or_else(|| PathBuf::from("pneuma"));
     let exe = std::env::current_exe().context("could not find the agora binary")?;
@@ -260,6 +275,8 @@ async fn serve(home: PathBuf, port: u16, pneuma: Option<PathBuf>) -> Result<()> 
         tick: Duration::from_millis(500),
         path_prefix: Vec::new(),
         agora_dir,
+        web_dir,
+        allow_origins: serve_origins(allow_origin)?,
     };
     let daemon = Daemon::start(config).await?;
     println!("agora: serving http://{} (home {})", daemon.addr, home.display());
@@ -270,6 +287,19 @@ async fn serve(home: PathBuf, port: u16, pneuma: Option<PathBuf>) -> Result<()> 
     }
     println!("agora: stopping; running items go back to the queue");
     daemon.stop().await
+}
+
+fn serve_origins(flags: Vec<AllowedOrigin>) -> Result<Option<Vec<AllowedOrigin>>> {
+    if !flags.is_empty() {
+        return Ok(Some(flags));
+    }
+    match std::env::var("AGORA_ALLOW_ORIGIN") {
+        Ok(list) => {
+            AllowedOrigin::parse_list(&list).map(Some).context("invalid AGORA_ALLOW_ORIGIN")
+        }
+        Err(VarError::NotPresent) => Ok(None),
+        Err(err) => Err(err).context("could not read AGORA_ALLOW_ORIGIN"),
+    }
 }
 
 fn brief_text(given: &str) -> Result<String> {

@@ -112,7 +112,9 @@ stops the agents the dead one left behind.
 Only these, and nothing else is policed:
 
 - **No credentials.** Agora never reads, stores or passes one: `git`, `gh` and the CLIs
-  use their own logins. Text from agents and commands is stripped of anything shaped like
+  use their own logins. An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `CODEX_API_KEY` in
+  the daemon's environment is kept from every process it starts, so agents work on the
+  subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it is stored.
 - **Identity.** Nothing is pushed unless every new commit is by the repository's own git
   identity.
@@ -121,16 +123,77 @@ Only these, and nothing else is policed:
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.
-- **Local only.** The API listens on 127.0.0.1 and refuses requests from other sites.
+- **Loopback by default.** The API listens on 127.0.0.1. A reverse proxy's origin
+  must be explicitly allowed.
 
 Agents run as your user with their permission prompts off (that is how Pneuma runs the
 CLIs), so these rules guard against mistakes, not against an agent set on breaking them.
 
+## The web app
+
+`agora serve` serves it at <http://127.0.0.1:7420>. It is built into the binary and uses
+only the API below.
+
+![The chat beside the agents at work](docs/screenshots/desktop-light-chat.png)
+
+- **Chat** with the orchestrator is the main view. Its reply appears as it is written:
+  each message and each tool it runs, while the turn is still going. Type `/` for the
+  commands (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`).
+- **Agents** shows who is working on what. Every agent has a band along which a thread
+  runs while it works: slow and blue while it thinks, fast and yellow while a tool runs,
+  green when it shipped, broken and red when it failed, and paused once it has been
+  silent for five minutes. Beside it: item, repo, model, time, tokens, cost and what it
+  is doing right now. The sentence above the list is the whole queue in one line.
+- **Queue** is the board (waiting with the reason, running, done, failed). An item's page
+  has its live log, its diff, its pull request, cost and time, and Cancel and Retry.
+- **Memory** and **Directives** list what lasts, and let you forget, add and clear.
+- **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
+  blockers and decisions, and makes the page hold still: no motion, one line per agent.
+  A system set to reduce motion gets the still page always.
+
+Light and dark follow the system until you choose one. On a phone the sections move to
+the bottom of the screen and the agents become a strip above the chat.
+
+The app is plain HTML, CSS and JavaScript modules in `web/`: no framework, no build step,
+no fonts or scripts from elsewhere. That keeps it small (about 95 kB before compression)
+and lets it ship inside the one binary. `agora serve --web web` serves the files from
+disk instead, so an edit shows on the next reload.
+
+To see it at work without a model, `scripts/demo.sh [PORT [SERVE OPTIONS]]` starts a
+throwaway Agora (two small git repositories, scripted agents, nothing leaves the machine)
+and prints the address to open; the port defaults to 7421, and `scripts/demo.sh 7421
+--web web` serves the files from disk. `AGORA_BIN` names the binary (default
+`target/debug/agora`, built if missing) and `AGORA_DEMO_DIR` the directory to use, which must
+be new or empty (default a new temporary one). Ctrl-C stops it. More pictures are in
+[docs/screenshots](docs/screenshots).
+
+### Open it from another device (tailnet)
+
+On the Agora machine, replace `agora.example.ts.net` with its full Tailscale DNS
+name. Run Agora in one terminal and Tailscale Serve in another. [Tailscale Serve docs](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+```sh
+agora serve --allow-origin https://agora.example.ts.net
+tailscale serve 7420
+```
+
+Open that HTTPS address from your phone while it is on the tailnet. Agora still
+listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Agora to the
+public internet, and Agora has no login. Restrict Serve access to trusted devices.
+[Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
+
+Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
+list in `AGORA_ALLOW_ORIGIN` or save it with
+`agora config allow_origin 'https://agora.example.ts.net'` and restart Agora. The
+flags override the environment variable, which overrides saved config. Use exact
+`http(s)://host[:port]` values with any non-default port and no trailing slash or
+wildcard. Host names are case-insensitive.
+
 ## API
 
-HTTP and WebSocket on 127.0.0.1: chat, items, live agents, memory, directives, events.
-See [docs/api.md](docs/api.md). `/calm` and `/status` are chat commands the harness
-answers itself.
+HTTP and WebSocket on 127.0.0.1: chat, items, their logs and diffs, live agents, memory,
+directives, events. See [docs/api.md](docs/api.md). `/calm` and `/status` are chat
+commands the harness answers itself.
 
 ## Development
 
@@ -139,6 +202,9 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+Run the browser regressions with `node --test tests/web-ui.test.mjs` (Node and Chromium).
+Set `CHROMIUM` to use a different Chromium binary.
 
 The tests call no model. `tests/fake/pneuma` stands in for Pneuma and obeys directive
 lines in the prompt, so an end-to-end test is: the operator's chat message makes the
@@ -159,3 +225,6 @@ AGORA_TEST_PNEUMA=/path/to/pneuma cargo test --test e2e -- --ignored
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/pneuma.rs` | Running an agent through the `pneuma` CLI. |
 | `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `agora` command. |
+| `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
+| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view. |
+| `scripts/demo.sh`, `scripts/demo-pneuma` | The demo: a scripted stand-in for Pneuma. |

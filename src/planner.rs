@@ -152,7 +152,9 @@ fn queued(
     }
     // With nothing running the load is not ours to wait for: start, or nothing ever would.
     if capacity.active > 0 && input.load > input.max_load {
-        return wait(format!("host load {:.1} is above {:.1}", input.load, input.max_load));
+        // Without the load itself: a reason that changed with every reading would be
+        // announced with every reading.
+        return wait(format!("host load is above {:.1}", input.max_load));
     }
     capacity.take(item);
     Decision::Start { id: item.id }
@@ -325,7 +327,7 @@ mod tests {
     fn a_loaded_host_starts_nothing_more_while_an_agent_runs() {
         let mut state = input(vec![item(1, Running), item(2, Queued)]);
         state.load = 9.5;
-        assert_eq!(wait_reason(&plan(&state), 2), "host load 9.5 is above 8.0");
+        assert_eq!(wait_reason(&plan(&state), 2), "host load is above 8.0");
     }
 
     #[test]
@@ -334,7 +336,7 @@ mod tests {
         state.load = 9.5;
         let decisions = plan(&state);
         assert_eq!(starts(&decisions), [1]);
-        assert_eq!(wait_reason(&decisions, 2), "host load 9.5 is above 8.0");
+        assert_eq!(wait_reason(&decisions, 2), "host load is above 8.0");
     }
 
     #[test]

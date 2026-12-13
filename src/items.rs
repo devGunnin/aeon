@@ -122,11 +122,14 @@ impl Store {
         })
     }
 
-    /// Sets why a queued item waits; no event, the reason is a view of the plan.
+    /// Sets why a queued item waits. Call it when the reason changed: each call that
+    /// finds the item queued tells the live stream, so every view shows the new reason.
     pub fn set_waiting(&self, id: i64, reason: &str) -> Result<()> {
         self.write(|tx| {
             let sql = "UPDATE items SET waiting = ?2 WHERE id = ?1 AND state = 'queued'";
-            tx.execute(sql, params![id, reason])?;
+            if tx.execute(sql, params![id, reason])? == 1 {
+                item_event(tx, id, "waiting")?;
+            }
             Ok(())
         })
     }

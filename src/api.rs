@@ -7,7 +7,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -16,13 +16,11 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use crate::chat;
 use crate::daemon::Ctx;
 use crate::model::ItemState;
-
-const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Agora</title>\
-<h1>Agora</h1><p>The daemon is running. The web app is not installed yet; the API is \
-under <code>/api</code> (see <code>docs/api.md</code>).</p>";
+use crate::orchestrator::stream_message;
+use crate::origin::is_loopback_host;
+use crate::{chat, diff, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -43,7 +41,8 @@ impl IntoResponse for ApiError {
         let message = format!("{:#}", self.0);
         let missing = message.starts_with("no item #")
             || message.starts_with("no memory")
-            || message.starts_with("no directive");
+            || message.starts_with("no directive")
+            || message.starts_with("no web file");
         let status = if missing { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
         (status, Json(json!({ "error": message }))).into_response()
     }
@@ -64,13 +63,16 @@ pub async fn serve(listener: TcpListener, ctx: Arc<Ctx>, mut stopped: watch::Rec
 
 pub fn router(ctx: Arc<Ctx>) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(PLACEHOLDER) }))
+        .route("/", get(index))
+        .route("/assets/{name}", get(asset))
         .route("/api/status", get(status))
         .route("/api/chat", get(chat_list).post(chat_post))
         .route("/api/items", get(items))
         .route("/api/items/{id}", get(item))
         .route("/api/items/{id}/cancel", post(item_cancel))
         .route("/api/items/{id}/retry", post(item_retry))
+        .route("/api/items/{id}/log", get(item_log))
+        .route("/api/items/{id}/diff", get(item_diff))
         .route("/api/agents", get(agents))
         .route("/api/memory", get(memory))
         .route("/api/memory/{id}", delete(memory_forget))
@@ -80,29 +82,32 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/repos", get(repos))
         .route("/api/ws", get(ws))
         .layer(middleware::from_fn(json_errors))
-        .layer(middleware::from_fn(local_only))
+        .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
         .with_state(ctx)
 }
 
-fn is_loopback_host(authority: &str) -> bool {
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
-}
-
-/// Refuses requests a web page on another site could make a browser send: the `Host`
-/// must be this machine (DNS rebinding) and so must the `Origin`, when there is one.
-async fn local_only(headers: HeaderMap, request: Request, next: Next) -> Response {
-    let text = |name| headers.get(name).and_then(|value: &header::HeaderValue| value.to_str().ok());
-    let host_ok = text(header::HOST).is_some_and(is_loopback_host);
-    let origin_ok = match text(header::ORIGIN) {
-        None => true,
-        Some(origin) => origin.split("://").nth(1).is_some_and(is_loopback_host),
-    };
-    if !(host_ok && origin_ok) {
-        let body = Json(json!({ "error": "only requests from this machine are served" }));
+/// Check Host against DNS rebinding and Origin against requests initiated by other sites.
+async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Response {
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host_ok = hosts.next().and_then(|host| host.to_str().ok()).is_some_and(|host| {
+        is_loopback_host(host) || ctx.allow_origins.iter().any(|origin| origin.matches_host(host))
+    });
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    let origin_ok = origins.next().is_none_or(|origin| {
+        origin.to_str().ok().and_then(|origin| origin.split_once("://")).is_some_and(
+            |(scheme, authority)| {
+                is_loopback_host(authority)
+                    || ctx.allow_origins.iter().any(|origin| origin.matches(scheme, authority))
+            },
+        )
+    });
+    if !host_ok || !origin_ok || hosts.next().is_some() || origins.next().is_some() {
+        let error = if ctx.allow_origins.is_empty() {
+            "only requests from this machine are served"
+        } else {
+            "request Host or Origin is not allowed"
+        };
+        let body = Json(json!({ "error": error }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
     next.run(request).await
@@ -141,6 +146,27 @@ impl Page {
     fn limit(&self) -> i64 {
         self.limit.unwrap_or(200).clamp(1, 1000)
     }
+}
+
+async fn index(State(ctx): Shared, headers: HeaderMap) -> Result<Response, ApiError> {
+    web_file(&ctx, "index.html", &headers).await
+}
+
+async fn asset(
+    State(ctx): Shared,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    web_file(&ctx, &name, &headers).await
+}
+
+async fn web_file(ctx: &Ctx, name: &str, headers: &HeaderMap) -> Result<Response, ApiError> {
+    let found = web::file(ctx.web_dir.as_deref(), name).await?;
+    let mut response = found.ok_or_else(|| anyhow::anyhow!("no web file `{name}`"))?;
+    if let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()) {
+        web::allow_proxy_websocket(&mut response, host, &ctx.allow_origins);
+    }
+    Ok(response)
 }
 
 async fn status(State(ctx): Shared) -> Reply {
@@ -193,6 +219,23 @@ async fn item_cancel(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
 
 async fn item_retry(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     Ok(Json(json!({ "item": ctx.store.retry_item(id, false)? })))
+}
+
+/// Unlike `Page`, `after=0` and no `after` differ here: from the first row, or the latest.
+#[derive(Deserialize)]
+struct LogPage {
+    after: Option<i64>,
+    limit: Option<i64>,
+}
+
+async fn item_log(State(ctx): Shared, Path(id): Path<i64>, Query(page): Query<LogPage>) -> Reply {
+    ctx.store.item(id)?;
+    let limit = page.limit.unwrap_or(200).clamp(1, 1000);
+    Ok(Json(json!({ "log": ctx.store.item_log(id, page.after.map(|after| after.max(0)), limit)? })))
+}
+
+async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(serde_json::to_value(diff::item_diff(&ctx, id).await?)?))
 }
 
 async fn agents(State(ctx): Shared) -> Reply {
@@ -264,15 +307,26 @@ async fn replay(socket: &mut WebSocket, ctx: &Ctx, after: i64) -> anyhow::Result
     }
 }
 
-/// One client: a hello, the agents, the stored events after `after` when it is given
-/// (0 = all), then every event as it happens. The client may send a `chat` message.
-async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
-    let mut live = ctx.live.subscribe();
-    let last_event_id = ctx.store.last_event_id()?;
+/// What every client gets first: a hello, the agents and the parts of a running turn.
+async fn greet(socket: &mut WebSocket, ctx: &Ctx, last_event_id: i64) -> anyhow::Result<()> {
+    assert!(last_event_id >= 0, "event ids start at 1");
     let hello = json!({ "type": "hello", "last_event_id": last_event_id });
     socket.send(Message::Text(hello.to_string().into())).await?;
     let agents = json!({ "type": "agents", "agents": ctx.agents()? });
     socket.send(Message::Text(agents.to_string().into())).await?;
+    // The parts last broadcast, not newer ones: every later change then reaches this client.
+    // Sent even when empty: a client that reconnects must drop the draft of a finished turn.
+    let parts = ctx.session.lock().expect("session lock").sent_parts.clone();
+    socket.send(Message::Text(stream_message(&parts).into())).await?;
+    Ok(())
+}
+
+/// One client: the greeting, the stored events after `after` when it is given
+/// (0 = all), then every event as it happens. The client may send a `chat` message.
+async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
+    let mut live = ctx.live.subscribe();
+    let last_event_id = ctx.store.last_event_id()?;
+    greet(&mut socket, &ctx, last_event_id).await?;
     let mut sent = match after {
         Some(after) => replay(&mut socket, &ctx, after.max(0)).await?,
         None => last_event_id,
@@ -324,4 +378,31 @@ async fn receive(socket: &mut WebSocket, ctx: &Ctx, text: &str) -> anyhow::Resul
         socket.send(Message::Text(error.to_string().into())).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn only_this_machine_with_at_most_a_port_is_a_loopback_host() {
+        for local in
+            ["127.0.0.1", "127.0.0.1:7420", "localhost", "localhost:80", "[::1]", "[::1]:7420"]
+        {
+            assert!(is_loopback_host(local), "{local}");
+        }
+        let foreign = [
+            "evil.example",
+            "127.0.0.1.evil.example",
+            "localhost:1@evil.example",
+            "localhost:",
+            "[::1]evil.example",
+            "[::1",
+            "::1",
+            "",
+        ];
+        for foreign in foreign {
+            assert!(!is_loopback_host(foreign), "{foreign}");
+        }
+    }
 }

@@ -12,6 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
+use crate::shell::without_provider_keys;
+
 /// How long a stopped `pneuma` gets to print `done` before its group is killed.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 const STDERR_TAIL_BYTES: usize = 2000;
@@ -134,6 +136,7 @@ fn failed(error: String) -> Done {
 
 fn command(bin: &Path, spec: &RunSpec) -> Command {
     let mut command = Command::new(bin);
+    without_provider_keys(&mut command);
     command.arg("run").args(["--engine", &spec.engine, "--model", &spec.model]);
     command.arg("--cwd").arg(&spec.cwd);
     let optional = [

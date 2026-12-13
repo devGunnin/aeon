@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::context::{worker_prompt, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{Live, Outcome, clip};
+use crate::log::{output_line, run_started};
 use crate::model::{Delivery, Item, ItemState, Repo};
 use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
@@ -108,21 +109,26 @@ fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
     env
 }
 
-/// Runs the agent, mirroring what it does into the item's row as it happens.
+/// What the agent does right now, for its row. Masked before the cut: the start of a
+/// token that the cut left behind would be too short to recognise afterwards.
+fn activity_line(text: &str) -> String {
+    clip(&redact(text), ACTIVITY_CHARS)
+}
+
+/// Runs the agent, mirroring what it does into the item's row and log as it happens.
 async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
     let mut write_error = None;
     let mut received_result = false;
+    ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
     let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
+        let line = output_line(event);
+        if let Some((_, text)) = &line {
+            live.activity = Some(activity_line(text));
+        }
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
             Event::Session { id } => live.session = Some(id.clone()),
-            Event::Text { text } => {
-                live.activity = Some(clip(&redact(text.trim()), ACTIVITY_CHARS))
-            }
-            Event::Tool { name, summary } => {
-                live.activity = Some(clip(&redact(&format!("{name}: {summary}")), ACTIVITY_CHARS))
-            }
             Event::Usage { tokens, cost_usd } => {
                 live.tokens = tokens.total();
                 live.cost_usd = *cost_usd;
@@ -133,23 +139,47 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
                 return;
             }
             Event::Unknown => return,
+            Event::Text { .. } | Event::Tool { .. } => {}
         }
-        write_error = ctx.store.set_live(item.id, &live).err().or(write_error.take());
+        let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
+        let stored = ctx.store.set_live(item.id, &live);
+        write_error = write_error.take().or(logged.err()).or(stored.err());
     })
     .await;
-    if let Some(err) = write_error {
-        return Err(err.context("could not record the agent's progress"));
-    }
-    if !received_result && (cancel.reason().is_some() || ctx.store.item(item.id)?.cancel_requested)
-    {
+    // Corrected before the closing note, so the log names a stopped run as cancelled too.
+    let stopped = if received_result { Ok(false) } else { stop_requested(ctx, item.id, cancel) };
+    if matches!(stopped, Ok(true)) {
         debug_assert_eq!(done.status, "failed", "Pneuma synthesizes a failure without a result");
         done.status = "cancelled".into();
+    }
+    let ended = ctx.store.append_log(item.id, "note", &ending(&done));
+    if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
+        return Err(err.context("could not record the agent's progress"));
     }
     live.tokens = live.tokens.max(done.tokens.total());
     live.cost_usd = done.cost_usd.or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
     ctx.store.set_live(item.id, &live)?;
     Ok(done)
+}
+
+/// Whether the harness or the operator asked this run to stop.
+fn stop_requested(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
+    if cancel.reason().is_some() {
+        return Ok(true);
+    }
+    // The request can reach SQLite before the queue signals the worker.
+    Ok(ctx.store.item(id)?.cancel_requested)
+}
+
+/// The note that closes a run in the item's log.
+fn ending(done: &Done) -> String {
+    match done.status.as_str() {
+        "ok" => "the agent finished".into(),
+        "cancelled" => "cancelled".into(),
+        "timed_out" => "timed out".into(),
+        _ => format!("the agent failed: {}", done.error.as_deref().unwrap_or("no reason given")),
+    }
 }
 
 /// Why a run that cost this much is over the item's spend limit, if it is.
@@ -298,7 +328,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
     let remote = |branch: &str| {
         if has_origin { format!("refs/remotes/origin/{branch}") } else { branch.into() }
     };
-    let dir = ctx.home.join("worktrees").join(&repo.name).join(item.id.to_string());
+    let dir = worktree_dir(&ctx.home, &repo.name, item.id);
     if let Some(branch) = &item.onto
         && item.branch.is_some()
         && (fresh_onto || item.worktree.is_none())
@@ -331,6 +361,13 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Resul
     };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
     Ok(Workspace { dir, branch, base })
+}
+
+/// Where an item's worktree is made: one directory per item, by its repository's name.
+pub fn worktree_dir(home: &Path, repo: &str, id: i64) -> PathBuf {
+    assert!(id > 0, "item ids start at 1");
+    assert!(!repo.is_empty() && !repo.contains('/'), "`{repo}` is no repository name");
+    home.join("worktrees").join(repo).join(id.to_string())
 }
 
 async fn fetch_origin(shell: &Shell, repo_dir: &Path, pr_head: Option<&str>) -> Result<bool> {
@@ -490,7 +527,16 @@ async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::slug;
+    use super::{ACTIVITY_CHARS, activity_line, slug};
+
+    #[test]
+    fn an_activity_line_is_masked_before_it_is_cut() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let line = format!("{} {token}", "x".repeat(ACTIVITY_CHARS - 16));
+        let shown = activity_line(&line);
+        assert!(shown.chars().count() <= ACTIVITY_CHARS, "{shown}");
+        assert!(!shown.contains("ghp_abc"), "{shown}");
+    }
 
     #[test]
     fn a_slug_is_a_short_branch_safe_name() {

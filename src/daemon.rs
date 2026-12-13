@@ -7,14 +7,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::items::Outcome;
+use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
-use crate::orchestrator::{self, Session};
+use crate::orchestrator::{self, Session, stream_message};
+use crate::origin::{self, AllowedOrigin};
 use crate::planner::{self, Decision, PlanInput, PlanItem};
 use crate::pneuma::{self, Cancel};
 use crate::shell::Shell;
@@ -23,6 +25,8 @@ use crate::worker::{self, Stop};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
+const LOCK_TRIES: u32 = 40;
+const LOCK_RETRY: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -36,6 +40,10 @@ pub struct Config {
     pub path_prefix: Vec<PathBuf>,
     /// Directory of the `agora` binary the orchestrator calls.
     pub agora_dir: PathBuf,
+    /// Serve the web app from this directory instead of the built-in copy.
+    pub web_dir: Option<PathBuf>,
+    /// When omitted, use the allow_origin setting in this home's database.
+    pub allow_origins: Option<Vec<AllowedOrigin>>,
 }
 
 /// What the daemon's tasks share.
@@ -45,6 +53,8 @@ pub struct Ctx {
     pub pneuma: PathBuf,
     pub shell: Shell,
     pub agora_dir: PathBuf,
+    pub web_dir: Option<PathBuf>,
+    pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub session: Mutex<Session>,
     /// Held while a worktree is added to or removed from a repository: git's own locks
     /// make two such commands at once fail.
@@ -62,25 +72,51 @@ impl Ctx {
         let mut agents =
             vec![self.session.lock().expect("session lock").view(engine, model, effort)];
         let active = self.store.items(false)?.into_iter().filter(|item| item.state.is_active());
-        agents.extend(active.map(|item| worker_view(&item)));
+        let outputs = self.store.last_outputs()?;
+        agents.extend(active.map(|item| worker_view(&item, outputs.get(&item.id))));
         Ok(agents)
     }
 }
 
 /// Takes the home's lock, so a second daemon cannot "recover" this one's running items.
-fn lock_home(home: &std::path::Path) -> Result<std::fs::File> {
+/// Tried for a second: a child a daemon here just started holds a copy until it execs.
+async fn lock_home(home: &std::path::Path) -> Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let path = home.join("daemon.lock");
     let file = std::fs::File::create(&path)
         .with_context(|| format!("could not create {}", path.display()))?;
-    // SAFETY: flock only takes the descriptor of the file we own.
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    ensure!(locked, "another agora daemon already serves {}", home.display());
-    Ok(file)
+    for attempt in 0..LOCK_TRIES {
+        // SAFETY: flock only takes the descriptor of the file we own.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let busy = std::io::Error::last_os_error();
+        ensure!(
+            busy.kind() == std::io::ErrorKind::WouldBlock,
+            "could not lock {}: {busy}",
+            path.display()
+        );
+        if attempt + 1 < LOCK_TRIES {
+            tokio::time::sleep(LOCK_RETRY).await;
+        }
+    }
+    bail!("another agora daemon already serves {}", home.display())
 }
 
-fn worker_view(item: &Item) -> AgentView {
+fn worker_view(item: &Item, last: Option<&LastOutput>) -> AgentView {
+    assert!(item.state.is_active(), "item #{} has no agent", item.id);
+    let output = last.filter(|last| last.kind != "note");
+    let phase = match output.map(|last| last.kind.as_str()) {
+        _ if item.state == ItemState::Shipping => "shipping",
+        Some("tool") => "tool",
+        Some(_) => "thinking",
+        None => "starting",
+    };
+    let quiet_since = output.map(|last| last.at).or(item.started_at);
     AgentView {
+        repo: Some(item.repo.clone()),
+        phase: phase.into(),
+        quiet_secs: quiet_since.map_or(0, |at| (now() - at).max(0)),
         id: format!("item-{}", item.id),
         kind: "worker".into(),
         item_id: Some(item.id),
@@ -111,14 +147,24 @@ impl Daemon {
     pub async fn start(config: Config) -> Result<Daemon> {
         ensure!(config.home.is_absolute(), "the home directory must be absolute");
         std::fs::create_dir_all(&config.home).context("could not create the home directory")?;
-        let lock = lock_home(&config.home)?;
+        if let Some(dir) = &config.web_dir {
+            ensure!(dir.is_dir(), "the web directory {} is not a directory", dir.display());
+        }
+        let lock = lock_home(&config.home).await?;
         let store = Arc::new(Store::open(&config.home.join("agora.db"))?);
+        let allow_origins = match config.allow_origins {
+            Some(origins) => origins,
+            None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
+                .context("invalid allow_origin setting")?,
+        };
         let ctx = Arc::new(Ctx {
             store,
             home: config.home.clone(),
             pneuma: config.pneuma.clone(),
             shell: Shell::with_path_prefix(&config.path_prefix)?,
             agora_dir: config.agora_dir.clone(),
+            web_dir: config.web_dir.clone(),
+            allow_origins,
             session: Mutex::new(Session::default()),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,
@@ -149,6 +195,7 @@ struct Queue {
     workers: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
     orchestrator: Option<(Cancel<Stop>, JoinHandle<()>)>,
     event_cursor: i64,
+    log_cursor: i64,
     agents_sent: String,
 }
 
@@ -159,6 +206,7 @@ impl Queue {
             workers: HashMap::new(),
             orchestrator: None,
             event_cursor: 0,
+            log_cursor: 0,
             agents_sent: String::new(),
         }
     }
@@ -182,6 +230,7 @@ impl Queue {
     /// Recover unfinished cleanup and work after a daemon restart.
     async fn recover(&mut self) -> Result<()> {
         self.event_cursor = self.ctx.store.last_event_id()?;
+        self.log_cursor = self.ctx.store.last_log_id()?;
         let orchestrator_dir = self.ctx.home.join("orchestrator");
         let pid = std::fs::read_to_string(self.ctx.home.join(orchestrator::PID_FILE)).ok();
         let pid = pid.and_then(|text| text.trim().parse().ok());
@@ -283,17 +332,30 @@ impl Queue {
         }
     }
 
-    /// Sends new events and, when it changed, the agents overview to the live stream.
+    /// Sends new events and log rows and, when they changed, the agents overview and the
+    /// orchestrator's parts to the live stream.
     fn broadcast(&mut self) -> Result<()> {
+        // Read before the events: a turn's answer is stored before its parts are cleared.
+        let parts = self.ctx.session.lock().expect("session lock").parts.clone();
         for event in self.ctx.store.events(self.event_cursor, 500)? {
             self.event_cursor = event.id;
             // No receiver just means no WebSocket client is connected.
             let _ = self.ctx.live.send(json!({ "type": "event", "event": event }).to_string());
         }
+        for entry in self.ctx.store.log_after(self.log_cursor, 500)? {
+            assert!(entry.id > self.log_cursor, "log rows come back in id order");
+            self.log_cursor = entry.id;
+            let _ = self.ctx.live.send(json!({ "type": "log", "entry": entry }).to_string());
+        }
         let agents = json!({ "type": "agents", "agents": self.ctx.agents()? }).to_string();
         if agents != self.agents_sent {
             let _ = self.ctx.live.send(agents.clone());
             self.agents_sent = agents;
+        }
+        let mut session = self.ctx.session.lock().expect("session lock");
+        if parts != session.sent_parts {
+            let _ = self.ctx.live.send(stream_message(&parts));
+            session.sent_parts = parts;
         }
         Ok(())
     }

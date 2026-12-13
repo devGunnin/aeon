@@ -52,6 +52,8 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     let daemon = world.start().await;
     let url = format!("ws://{}/api/ws", daemon.addr);
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    // Only after its hello is the client sure to be sent what happens next.
+    let Message::Text(hello) = socket.next().await.unwrap().unwrap() else { panic!("no hello") };
 
     say(daemon.addr, QUEUE_BY_CHAT).await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
@@ -83,7 +85,8 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
 
-    let seen = stream_until_success(&mut socket).await;
+    let mut seen = vec![serde_json::from_str::<Value>(&hello).unwrap()];
+    seen.extend(stream_until_success(&mut socket).await);
     let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
     assert_eq!(kinds[..2], ["hello", "agents"]);
     assert!(
@@ -739,6 +742,9 @@ async fn the_cap_makes_an_item_wait_with_a_reason_and_a_fresh_retry_starts_over(
     assert_eq!(reason, "agent cap reached (1 of 1)");
     let (_, listed) = http(daemon.addr, "GET", "/api/items", None).await;
     assert_eq!(listed["items"][1]["waiting"], "agent cap reached (1 of 1)", "{listed}");
+    // The reason is announced, so a view that is open shows it without a reload.
+    let told = store.events(0, 100).unwrap().into_iter().find(|e| e.data["what"] == "waiting");
+    assert_eq!(told.unwrap().data["item"]["waiting"], "agent cap reached (1 of 1)");
 
     wait_for("the first commit", || {
         let dir = store.item(first.id).unwrap().worktree?;

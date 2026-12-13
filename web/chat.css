@@ -1,0 +1,456 @@
+/* The chat: a dialogue with speakers in the margin, the running turn, the composer. */
+
+.chat {
+  position: relative;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.chat > .strip {
+  grid-row: 1;
+}
+
+.chat > .composer {
+  grid-row: 3;
+}
+
+.chat-scroll {
+  grid-row: 2;
+  overflow-y: auto;
+  padding: 1.5rem var(--gap) 1rem;
+  overscroll-behavior: contain;
+}
+
+.dialogue,
+.draft {
+  max-width: 50rem;
+  margin: 0 auto;
+}
+
+.turn {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  column-gap: 1.5rem;
+  padding: 0.3rem 0;
+}
+
+.turn[data-follows="no"] {
+  padding-top: 1.1rem;
+}
+
+.speaker {
+  text-align: right;
+  line-height: 1.3;
+  padding-top: 0.12rem;
+}
+
+.speaker-name {
+  display: block;
+  font: italic var(--step-1) / 1.3 var(--display);
+  color: var(--soft);
+}
+
+.speaker-time {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--faint);
+}
+
+.turn[data-follows="yes"] .speaker {
+  visibility: hidden;
+  height: 0;
+}
+
+.turn[data-role="operator"] .speaker-name {
+  color: var(--lapis);
+}
+
+.said {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.turn[data-role="operator"] .said {
+  font: var(--step-1) / 1.5 var(--display);
+  max-width: 38rem;
+}
+
+.turn[data-role="system"] .said,
+.turn[data-role="event"] .said {
+  font-size: 0.9375rem;
+  color: var(--soft);
+  max-width: 40rem;
+}
+
+.turn[data-role="event"] .said {
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--rule);
+}
+
+.turn[data-role="event"][data-tone="good"] .said {
+  border-left-color: var(--malachite);
+}
+
+.turn[data-role="event"][data-tone="bad"] .said {
+  border-left-color: var(--cinnabar);
+  color: var(--ink);
+}
+
+.turn[data-role="event"][data-tone="warn"] .said {
+  border-left-color: var(--saffron-bright);
+}
+
+/* A message that just arrived is written in, block by block, once. */
+@keyframes write-in {
+  from {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.turn[data-fresh="yes"] .said > *,
+.turn[data-fresh="yes"][data-role="operator"] .said,
+.draft-parts > * {
+  animation: write-in 420ms var(--ease) both;
+}
+
+.turn[data-fresh="yes"] .said > :nth-child(2) {
+  animation-delay: 90ms;
+}
+
+.turn[data-fresh="yes"] .said > :nth-child(3) {
+  animation-delay: 180ms;
+}
+
+.turn[data-fresh="yes"] .said > :nth-child(n + 4) {
+  animation-delay: 270ms;
+}
+
+/* ---- prose: what agents write ---- */
+
+.prose {
+  white-space: normal;
+  max-width: 40rem;
+}
+
+.prose > * + * {
+  margin-top: 0.7em;
+}
+
+.prose p {
+  white-space: pre-line;
+}
+
+.prose h2,
+.prose h3,
+.prose h4,
+.prose h5 {
+  font: 600 var(--step-0) / 1.3 var(--text);
+  margin-top: 1.2em;
+}
+
+.prose h2 {
+  font: 400 var(--step-2) / 1.25 var(--display);
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.3rem;
+}
+
+.prose li + li {
+  margin-top: 0.25em;
+}
+
+.prose code,
+.said code {
+  font: 0.875em / 1.4 var(--mono);
+  background: var(--sunk);
+  padding: 0.1em 0.35em;
+  border-radius: 3px;
+}
+
+.prose pre {
+  background: var(--sunk);
+  border-radius: 4px;
+  padding: 0.75rem 0.9rem;
+  overflow-x: auto;
+}
+
+.prose pre code {
+  background: none;
+  padding: 0;
+  font-size: var(--step--1);
+  white-space: pre;
+}
+
+.prose blockquote {
+  padding-left: 0.9rem;
+  border-left: 2px solid var(--rule);
+  color: var(--soft);
+}
+
+.prose hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.prose table {
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.prose th,
+.prose td {
+  text-align: left;
+  padding: 0.3rem 0.9rem 0.3rem 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+
+.item-ref {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.item-ref:hover {
+  text-decoration: underline;
+}
+
+/* ---- the running turn ---- */
+
+.draft .meander {
+  max-width: 14.5rem;
+  margin: 0.45rem 0 0.2rem;
+}
+
+.draft-parts {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.5rem;
+  white-space: normal;
+}
+
+.draft-parts:empty {
+  display: none;
+}
+
+.draft-tool {
+  font: var(--step--1) / 1.45 var(--mono);
+  color: var(--soft);
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--saffron-bright);
+  overflow-wrap: anywhere;
+}
+
+.draft-text {
+  color: var(--soft);
+}
+
+.draft-still {
+  display: none;
+  color: var(--soft);
+}
+
+[data-calm="on"] .draft .meander,
+[data-calm="on"] .draft-parts {
+  display: none;
+}
+
+[data-calm="on"] .draft-still {
+  display: block;
+}
+
+/* ---- empty chat ---- */
+
+.chat-empty {
+  padding: 12vh 0 2rem 8rem;
+  max-width: 44rem;
+  color: var(--soft);
+}
+
+.chat-empty-title {
+  font: 400 clamp(1.75rem, 4vw, 2.5rem) / 1.12 var(--display);
+  color: var(--ink);
+  margin-bottom: 0.9rem;
+  max-width: 14em;
+  letter-spacing: -0.01em;
+}
+
+/* ---- composer ---- */
+
+.composer {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  width: min(50rem, calc(100% - 2 * var(--gap)));
+  margin: 0 auto 1.25rem;
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+}
+
+.composer:focus-within {
+  border-color: var(--lapis);
+  box-shadow: 0 0 0 3px var(--lapis-wash);
+}
+
+.composer-field {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: none;
+  padding: 0.8rem 0.9rem;
+  line-height: 1.45;
+  max-height: 220px;
+}
+
+.composer-field::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--faint);
+}
+
+.composer-send {
+  margin: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 3px;
+  background: var(--lapis);
+  color: var(--on-lapis);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.composer-send[disabled] {
+  opacity: 0.55;
+}
+
+.suggestions {
+  position: absolute;
+  left: -1.5px;
+  right: -1.5px;
+  bottom: calc(100% + 0.5rem);
+  max-height: min(21rem, 50vh);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  padding: 0.3rem;
+  z-index: 5;
+}
+
+.suggestion {
+  display: grid;
+  grid-template-columns: 11.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.suggestion[aria-selected="true"],
+.suggestion:hover {
+  background: var(--lapis-wash);
+}
+
+.suggestion-name {
+  font: 0.875rem / 1.6 var(--mono);
+  color: var(--lapis);
+  font-weight: 600;
+}
+
+.suggestion-help {
+  color: var(--soft);
+  font-size: 0.9375rem;
+}
+
+.jump {
+  position: absolute;
+  left: 50%;
+  bottom: 5.5rem;
+  transform: translateX(-50%);
+  padding: 0.35rem 0.9rem;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--ink);
+  color: var(--marble);
+  font-size: var(--step--1);
+  cursor: pointer;
+  z-index: 4;
+}
+
+/* ---- phone ---- */
+
+@media (max-width: 47.99rem) {
+  .chat-scroll {
+    padding-top: 0.75rem;
+  }
+
+  .turn {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .speaker {
+    text-align: left;
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding-bottom: 0.15rem;
+  }
+
+  .speaker-name {
+    font-size: var(--step-0);
+  }
+
+  .turn[data-follows="yes"] .speaker {
+    display: none;
+  }
+
+  .chat-empty {
+    padding: 6vh 0 1rem;
+  }
+
+  .composer {
+    margin-bottom: 0.75rem;
+  }
+
+  .suggestion {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* ---- calm: tighter, and the queue's news in one quiet line each ---- */
+
+[data-calm="on"] .turn[data-follows="no"] {
+  padding-top: 0.7rem;
+}
+
+[data-calm="on"] .turn[data-role="operator"] .said {
+  font-size: var(--step-0);
+}
+
+[data-calm="on"] .speaker-time {
+  display: none;
+}

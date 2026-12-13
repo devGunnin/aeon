@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 
 use crate::model::{ChatMessage, Delivery, Event, Repo};
+use crate::origin::{self, AllowedOrigin};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -45,10 +46,14 @@ CREATE TABLE IF NOT EXISTS chat (
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
   item_id INTEGER, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS item_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at INTEGER NOT NULL,
+  kind TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.
-pub const SETTINGS: [(&str, &str, &str); 12] = [
+pub const SETTINGS: [(&str, &str, &str); 13] = [
     ("max_agents", "2", "worker agents that may run at once"),
     ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
     ("orchestrator_engine", "claude-code", "claude-code or codex"),
@@ -61,6 +66,7 @@ pub const SETTINGS: [(&str, &str, &str); 12] = [
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
+    (origin::SETTING, "", "comma-separated reverse proxy origins, read at startup"),
 ];
 
 pub fn now() -> i64 {
@@ -115,6 +121,9 @@ impl Store {
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
+        if key == origin::SETTING {
+            AllowedOrigin::parse_list(value).context("invalid allow_origin setting")?;
+        }
         let range = match key {
             "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
             "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {

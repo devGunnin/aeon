@@ -1,0 +1,369 @@
+/* The square: the glance sentence, agent tiles and the meander that shows their work. */
+
+.glance {
+  margin-bottom: 1.5rem;
+}
+
+.glance-first {
+  font: 400 var(--step-2) / 1.25 var(--display);
+}
+
+.glance-second {
+  margin-top: 0.25rem;
+  color: var(--soft);
+}
+
+.glance-second:empty {
+  display: none;
+}
+
+.glance-second[data-alarm="yes"] {
+  color: var(--saffron);
+  font-weight: 600;
+}
+
+/* ---- the meander ---- */
+
+.meander {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+}
+
+.meander path {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+.meander-base {
+  stroke: var(--rule);
+}
+
+.meander-thread {
+  stroke: var(--thread, var(--lapis));
+  stroke-dasharray: 18 54;
+  opacity: 0;
+}
+
+@keyframes thread {
+  to {
+    stroke-dashoffset: -72;
+  }
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+[data-phase="starting"] .meander-thread {
+  opacity: 1;
+  stroke-dasharray: 6 30;
+  animation: thread 3.6s linear infinite, breathe 1.8s ease-in-out infinite;
+}
+
+[data-phase="thinking"] .meander-thread {
+  opacity: 1;
+  animation: thread 4.8s linear infinite;
+}
+
+[data-phase="tool"] .meander-thread {
+  --thread: var(--saffron-bright);
+  opacity: 1;
+  stroke-dasharray: 36 36;
+  animation: thread 1.5s linear infinite;
+}
+
+[data-phase="shipping"] .meander-thread {
+  --thread: var(--malachite);
+  opacity: 1;
+  stroke-dasharray: 54 18;
+  animation: thread 2.4s linear infinite;
+}
+
+[data-phase="done"] .meander-thread {
+  --thread: var(--malachite);
+  opacity: 1;
+  stroke-dasharray: none;
+}
+
+[data-phase="failed"] .meander-thread {
+  --thread: var(--cinnabar);
+  opacity: 1;
+  stroke-dasharray: 28 8;
+}
+
+[data-phase="cancelled"] .meander-thread {
+  --thread: var(--faint);
+  opacity: 1;
+  stroke-dasharray: 4 8;
+}
+
+[data-quiet="yes"] .meander-thread {
+  --thread: var(--saffron-bright);
+  animation-play-state: paused;
+}
+
+/* ---- tiles ---- */
+
+.agents {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.agent {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 0.75rem 0.875rem 0.8rem;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.agent .meander {
+  margin: 0 -0.875rem 0.7rem;
+  width: calc(100% + 1.75rem);
+  padding-left: 0.875rem;
+}
+
+.agent-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.agent-name {
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+a.agent-name:hover {
+  text-decoration: underline;
+}
+
+.agent-phase {
+  flex: none;
+  font-size: var(--step--1);
+  font-weight: 600;
+  color: var(--soft);
+}
+
+[data-phase="thinking"] .agent-phase,
+[data-phase="starting"] .agent-phase {
+  color: var(--lapis);
+}
+
+[data-phase="tool"] .agent-phase,
+.agent[data-quiet="yes"] .agent-phase {
+  color: var(--saffron);
+}
+
+[data-phase="shipping"] .agent-phase,
+[data-phase="done"] .agent-phase {
+  color: var(--malachite);
+}
+
+[data-phase="failed"] .agent-phase {
+  color: var(--cinnabar);
+}
+
+.agent-activity {
+  margin-top: 0.3rem;
+  min-height: 1.5em;
+  color: var(--soft);
+  font-size: 0.9375rem;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.agent-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  margin-top: 0.6rem;
+  font-size: var(--step--1);
+}
+
+.fact {
+  display: flex;
+  gap: 0.35em;
+  min-width: 0;
+}
+
+.fact dt {
+  color: var(--faint);
+}
+
+.fact dd {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fact:has(dd:empty) {
+  display: none;
+}
+
+.agent[data-phase="idle"] {
+  background: none;
+}
+
+/* ---- waiting list under the tiles ---- */
+
+.square-sub {
+  margin: 1.75rem 0 0.5rem;
+  font: 400 var(--step-1) / 1.3 var(--display);
+}
+
+.waiting {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.waiting li {
+  display: grid;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--rule);
+  min-width: 0;
+}
+
+.waiting li[data-state="blocked"] {
+  border-left-color: var(--saffron-bright);
+}
+
+.waiting a {
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waiting a:hover {
+  text-decoration: underline;
+}
+
+.waiting-why {
+  font-size: var(--step--1);
+  color: var(--soft);
+}
+
+.more {
+  display: inline-block;
+  margin-top: 0.75rem;
+  font-size: var(--step--1);
+}
+
+.square-page {
+  margin-top: 1.5rem;
+}
+
+/* ---- the phone's strip above the chat ---- */
+
+.strip {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.6rem var(--gap);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--rule);
+  scrollbar-width: none;
+}
+
+.chip {
+  flex: none;
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 0.5rem;
+  align-items: baseline;
+  width: 9.5rem;
+  padding: 0 0.6rem 0.4rem;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: var(--step--1);
+  overflow: hidden;
+}
+
+.chip .meander {
+  grid-column: 1 / -1;
+  margin: 0.4rem 0 0.3rem;
+}
+
+.chip-name {
+  font-weight: 600;
+}
+
+.chip-phase {
+  justify-self: end;
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+@media (min-width: 68rem) {
+  .strip {
+    display: none;
+  }
+}
+
+/* ---- calm: one line per agent, nothing decorative ---- */
+
+[data-calm="on"] .agent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  background: none;
+}
+
+[data-calm="on"] .agents {
+  gap: 0;
+}
+
+[data-calm="on"] .agent .meander,
+[data-calm="on"] .agent-facts,
+[data-calm="on"] .chip .meander {
+  display: none;
+}
+
+[data-calm="on"] .agent-head {
+  display: contents;
+}
+
+[data-calm="on"] .agent-activity {
+  grid-column: 1 / -1;
+  margin-top: 0;
+  min-height: 0;
+  font-size: var(--step--1);
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+[data-calm="on"] .glance-first {
+  font-size: var(--step-1);
+}
+
+[data-calm="on"] .chip {
+  width: auto;
+  padding: 0.3rem 0.6rem;
+}

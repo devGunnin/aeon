@@ -62,13 +62,18 @@ fn token_at(rest: &str, lower_rest: &str, at_word_start: bool) -> Option<(usize,
             return (len >= MIN_TOKEN_CHARS).then_some((label.len(), label.len() + len));
         }
     }
-    let prefixed = TOKEN_PREFIXES.iter().any(|prefix| rest.starts_with(prefix));
+    if !TOKEN_PREFIXES.iter().any(|prefix| rest.starts_with(prefix)) {
+        return None;
+    }
     let len = token_len(rest);
-    (prefixed && len >= MIN_TOKEN_CHARS).then_some((0, len))
+    (len >= MIN_TOKEN_CHARS).then_some((0, len))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use super::redact;
 
     #[test]
@@ -94,5 +99,17 @@ mod tests {
         ] {
             assert_eq!(redact(text), text);
         }
+    }
+
+    #[test]
+    fn redacts_a_large_diff_line_within_two_seconds() {
+        let line = format!("+{}\n", "Ab+/".repeat(125 * 1024));
+        let text = format!("{line}+Bearer abcdefghijklmnop\n");
+        let (send, recv) = mpsc::channel();
+        let worker = std::thread::spawn(move || send.send(redact(&text)));
+        let redacted = recv.recv_timeout(Duration::from_secs(2)).expect("redacting a 500 KiB line");
+        worker.join().unwrap().unwrap();
+        assert_eq!(redacted.len(), line.len() + "+Bearer [redacted]\n".len());
+        assert_eq!(redacted.strip_prefix(&line), Some("+Bearer [redacted]\n"));
     }
 }

@@ -362,6 +362,9 @@ async fn shutdown_requeues_a_worker_when_pneuma_exits_without_a_result() {
     assert_eq!(stopped.state, ItemState::Queued, "{:?}", stopped.error);
     assert_eq!(stopped.waiting.as_deref(), Some("the daemon stopped; resumes when it is back"));
     assert_eq!(stopped.session.as_deref(), Some(session.as_str()));
+    // The log closes as the item settled: a stop, not the failure Pneuma had to make up.
+    let closing = store.item_log(item.id, None, 1).unwrap().pop().expect("a closing note");
+    assert_eq!((closing.kind.as_str(), closing.text.as_str()), ("note", "cancelled"));
 }
 
 #[tokio::test]

@@ -1,0 +1,616 @@
+//! End to end: what the web app is served and shown: its files, item logs, diffs, the
+//! agents' phases and the orchestrator's stream.
+
+mod common;
+
+use std::ffi::OsStr;
+use std::net::SocketAddr;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use agora::model::{Delivery, ItemState};
+use agora::new_file::{DiffKind, new_file, open_worktree};
+use common::*;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
+
+const PROXY_HOST: &str = "agora.example.ts.net";
+const PROXY_ORIGIN: &str = "https://agora.example.ts.net";
+const EDGE_WAIT: Duration = Duration::from_secs(5);
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(addr: SocketAddr) -> Socket {
+    let url = format!("ws://{addr}/api/ws");
+    tokio_tungstenite::connect_async(url).await.unwrap().0
+}
+
+/// The messages up to and including the first that `last` accepts.
+async fn read_until(socket: &mut Socket, last: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut seen: Vec<Value> = Vec::new();
+    let reading = async {
+        while !seen.last().is_some_and(&last) {
+            let message = socket.next().await.expect("the stream goes on").unwrap();
+            if let Message::Text(text) = message {
+                seen.push(serde_json::from_str(&text).unwrap());
+            }
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(10), reading).await;
+    assert!(done.is_ok(), "the awaited message never came: {seen:#?}");
+    seen
+}
+
+async fn get(addr: SocketAddr, path: &str) -> (u16, String, String) {
+    exchange(addr, "GET", path, &format!("Host: {addr}\r\n"), None).await
+}
+
+async fn ws_status(addr: SocketAddr, host: &str, origin: &str) -> u16 {
+    let url = format!("ws://{addr}/api/ws");
+    let mut request = url.into_client_request().unwrap();
+    request.headers_mut().insert("Host", host.parse().unwrap());
+    request.headers_mut().insert("Origin", origin.parse().unwrap());
+    let handshake = timeout(EDGE_WAIT, tokio_tungstenite::connect_async(request)).await.unwrap();
+    match handshake {
+        Ok((mut socket, response)) => {
+            let greeting = read_until(&mut socket, |frame| frame["type"] == "stream").await;
+            assert_eq!(greeting[0]["type"], "hello");
+            assert_eq!(greeting[1]["type"], "agents");
+            timeout(EDGE_WAIT, socket.close(None)).await.unwrap().unwrap();
+            response.status().as_u16()
+        }
+        Err(Error::Http(response)) => response.status().as_u16(),
+        Err(err) => panic!("WebSocket handshake with {host} and {origin}: {err}"),
+    }
+}
+
+async fn assert_edge_status(addr: SocketAddr, host: &str, origin: &str, http_status: u16) {
+    let headers = format!("Host: {host}\r\nOrigin: {origin}\r\n");
+    for path in ["/", "/api/status"] {
+        let response =
+            timeout(EDGE_WAIT, exchange(addr, "GET", path, &headers, None)).await.unwrap();
+        assert_eq!(response.0, http_status, "{path} with {host} and {origin}: {}", response.2);
+    }
+    let expected_ws = if http_status == 200 { 101 } else { http_status };
+    assert_eq!(
+        ws_status(addr, host, origin).await,
+        expected_ws,
+        "/api/ws with {host} and {origin}"
+    );
+}
+
+#[tokio::test]
+async fn proxy_access_is_opt_in_and_exact_across_routes() {
+    let world = World::new("web-proxy", Delivery::Local);
+    let daemon = world.start().await;
+    assert_edge_status(daemon.addr, PROXY_HOST, PROXY_ORIGIN, 403).await;
+    assert_edge_status(daemon.addr, "localhost", PROXY_ORIGIN, 403).await;
+    assert_edge_status(daemon.addr, "localhost", "http://localhost:5173", 200).await;
+    daemon.stop().await.unwrap();
+
+    let store = world.store();
+    for invalid in [
+        "https://*.example.ts.net",
+        "https://agora.example.ts.net/",
+        "https://user@agora.example.ts.net",
+        "https://agora.example.ts.net:65536",
+    ] {
+        assert!(store.set_setting("allow_origin", invalid).is_err(), "{invalid}");
+        assert!(store.setting("allow_origin").unwrap().is_empty());
+    }
+    store.set_setting("allow_origin", PROXY_ORIGIN).unwrap();
+    let daemon = world.start().await;
+    assert!(daemon.addr.ip().is_loopback());
+    assert_edge_status(daemon.addr, "AGORA.example.ts.net", "https://AGORA.example.ts.net", 200)
+        .await;
+    assert_edge_status(daemon.addr, "localhost", "http://localhost:5173", 200).await;
+    for origin in [
+        "https://foreign.example",
+        "https://agora.example.ts.net.foreign.example",
+        "http://agora.example.ts.net",
+        "https://agora.example.ts.net:8443",
+    ] {
+        assert_edge_status(daemon.addr, PROXY_HOST, origin, 403).await;
+    }
+    for host in ["agora.example.ts.net.foreign.example", "agora.example.ts.net:8443"] {
+        assert_edge_status(daemon.addr, host, PROXY_ORIGIN, 403).await;
+    }
+
+    let headers = "Host: agora.example.ts.net\r\n";
+    let (status, head, body) =
+        timeout(EDGE_WAIT, exchange(daemon.addr, "GET", "/", headers, None)).await.unwrap();
+    assert_eq!(status, 200, "navigation without an Origin: {body}");
+    assert!(head.contains(" wss://agora.example.ts.net;"), "{head}");
+    let duplicate =
+        format!("{headers}Origin: {PROXY_ORIGIN}\r\nOrigin: https://foreign.example\r\n");
+    let request = http_with(daemon.addr, "GET", "/api/status", &duplicate, None);
+    assert_eq!(timeout(EDGE_WAIT, request).await.unwrap().0, 403);
+    daemon.stop().await.unwrap();
+}
+
+async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAddr) {
+    let mut child = Command::new(agora_bin())
+        .arg("--home")
+        .arg(&world.home)
+        .args(["serve", "--port", "0"])
+        .args(flags)
+        .env("AGORA_ALLOW_ORIGIN", env)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut startup = String::new();
+    timeout(EDGE_WAIT, stdout.read_line(&mut startup)).await.unwrap().unwrap();
+    assert!(startup.starts_with("agora: serving http://"), "{startup:?}");
+    let addr: SocketAddr = startup.split_whitespace().nth(2).unwrap()[7..].parse().unwrap();
+    assert!(addr.ip().is_loopback(), "{addr}");
+    (child, addr)
+}
+
+#[tokio::test]
+async fn serve_flags_and_environment_override_saved_origins() {
+    let world = World::new("web-proxy-cli", Delivery::Local);
+    let (ok, output) = world.agora(&["config", "allow_origin", PROXY_ORIGIN]);
+    assert!(ok, "{output}");
+    let first = "https://first.example.ts.net";
+    let second = "https://second.example.ts.net:8443";
+    let env = format!("{first}, {second}");
+    let (mut daemon, addr) = serve_cli(&world, &[], &env).await;
+    assert_edge_status(addr, "first.example.ts.net", first, 200).await;
+    assert_edge_status(addr, "second.example.ts.net:8443", second, 200).await;
+    assert_edge_status(addr, PROXY_HOST, PROXY_ORIGIN, 403).await;
+    daemon.kill().await.unwrap();
+
+    let flags = ["--allow-origin", PROXY_ORIGIN, "--allow-origin", second];
+    let (mut daemon, addr) = serve_cli(&world, &flags, &env).await;
+    assert_edge_status(addr, PROXY_HOST, PROXY_ORIGIN, 200).await;
+    assert_edge_status(addr, "second.example.ts.net:8443", second, 200).await;
+    assert_edge_status(addr, "first.example.ts.net", first, 403).await;
+    daemon.kill().await.unwrap();
+}
+
+/// Waits until the agent `id` of `GET /api/agents` is in `phase`, and returns it.
+async fn agent_in(addr: SocketAddr, id: &str, phase: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, body) = http(addr, "GET", "/api/agents", None).await;
+        let agents = body["agents"].as_array().unwrap();
+        if let Some(agent) = agents.iter().find(|a| a["id"] == id && a["phase"] == phase) {
+            return agent.clone();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{id} never was {phase}: {body}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_built_in_web_app_is_served_with_its_headers() {
+    let world = World::new("web-built-in", Delivery::Local);
+    let daemon = world.start().await;
+
+    let (status, head, body) = get(daemon.addr, "/").await;
+    assert_eq!(status, 200);
+    assert_eq!(body, include_str!("../web/index.html"));
+    assert!(head.contains("content-type: text/html; charset=utf-8"), "{head}");
+    assert!(head.contains("cache-control: no-cache"), "{head}");
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    let policy = "content-security-policy: default-src 'self'; connect-src 'self' \
+                  ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; \
+                  object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+    assert!(head.contains(policy), "{head}");
+
+    let (status, head, body) = get(daemon.addr, "/assets/app.js").await;
+    assert_eq!((status, body.as_str()), (200, include_str!("../web/app.js")));
+    assert!(head.contains("content-type: text/javascript"), "{head}");
+    assert!(head.contains("cache-control: no-cache") && head.contains("nosniff"), "{head}");
+    assert!(!head.contains("content-security-policy"), "{head}");
+
+    for path in ["/assets/nothing.js", "/assets/..%2FCargo.toml", "/assets/a/b", "/assets/"] {
+        let (status, body) = http(daemon.addr, "GET", path, None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+        assert!(body["error"].is_string(), "{path}: {body}");
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_directory_is_read_on_each_request_and_cannot_be_left() {
+    let world = World::new("web-dir", Delivery::Local);
+    let dir = world.root.join("app");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(world.root.join("secret.txt"), "outside").unwrap();
+    std::fs::write(dir.join(".hidden"), "hidden").unwrap();
+    std::fs::write(dir.join("index.html"), "first").unwrap();
+    let daemon = world.start_with_web(Some(dir.clone())).await;
+
+    assert_eq!(get(daemon.addr, "/").await.2, "first");
+    std::fs::write(dir.join("index.html"), "second").unwrap();
+    assert_eq!(get(daemon.addr, "/").await.2, "second", "no restart is needed");
+    std::fs::write(dir.join("data.bin"), "bytes").unwrap();
+    let (status, head, _) = get(daemon.addr, "/assets/data.bin").await;
+    assert!(status == 200 && head.contains("application/octet-stream"), "{status} {head}");
+
+    // A link is not followed out of the directory, and a directory is no file.
+    std::os::unix::fs::symlink(world.root.join("secret.txt"), dir.join("link.txt")).unwrap();
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    let outside = ["..%2Fsecret.txt", "%2E%2E%2Fsecret.txt", ".hidden", "..", "link.txt"];
+    let long_name = format!("{}.js", "a".repeat(300));
+    for name in outside.into_iter().chain(["folder", "app.js", &long_name]) {
+        let (status, _, body) = get(daemon.addr, &format!("/assets/{name}")).await;
+        assert_eq!(status, 404, "{name}: {body}");
+        assert!(!body.contains("outside") && !body.contains("hidden\""), "{name}: {body}");
+        assert!(!body.contains(dir.to_str().unwrap()), "{name}: {body}");
+    }
+    daemon.stop().await.unwrap();
+}
+
+fn item_worktree(world: &World) -> PathBuf {
+    let item = world.queue("Show a diff", "Show the retained worktree", |_| {});
+    let store = world.store();
+    assert_eq!(store.cancel_item(item.id).unwrap().state, ItemState::Cancelled);
+    let dir = world.home.join("worktrees/demo").join(item.id.to_string());
+    let start = git(&world.repo, &["rev-parse", "HEAD"]);
+    let path = dir.to_str().unwrap();
+    git(&world.repo, &["worktree", "add", "-q", "-b", "item", path, &start]);
+    store.set_workspace(item.id, "item", "main", &start, path).unwrap();
+    assert!(dir.join(".git").is_file(), "the fixture is a linked Git worktree");
+    dir
+}
+
+async fn item_diff(addr: SocketAddr) -> Value {
+    let request = http(addr, "GET", "/api/items/1/diff", None);
+    let (status, diff) = tokio::time::timeout(Duration::from_secs(5), request).await.unwrap();
+    assert_eq!(status, 200, "{diff}");
+    assert!(diff["diff"].is_string(), "{diff}");
+    diff
+}
+
+#[tokio::test]
+async fn a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree() {
+    let world = World::new("web-refused-fresh", Delivery::Local);
+    git(&world.repo, &["branch", "feature"]);
+    let brief = "RUN: printf 'changed\\n' >> README.md";
+    let item = world.queue("Leave a change", brief, |new| new.onto = Some("feature".into()));
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    assert!(failed.worktree.is_some(), "{:?}", failed.error);
+    let before = item_diff(daemon.addr).await;
+    assert_eq!(before["to"], "worktree");
+    assert!(before["diff"].as_str().unwrap().contains("+changed\n"), "{before}");
+
+    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{message}");
+    let store = world.store();
+    let refused = wait_for("the retry to be refused", || {
+        Some(store.item(item.id).unwrap()).filter(|item| item.attempt == 2 && !item.state.is_open())
+    })
+    .await;
+    assert!(refused.error.as_deref().unwrap().contains("fresh retry refused"), "{refused:?}");
+    assert_eq!(refused.worktree, failed.worktree, "a refused retry keeps its worktree");
+    let after = item_diff(daemon.addr).await;
+    assert_eq!(after, before, "the changes to reconcile are still shown");
+
+    forget_worktree(&world, item.id);
+    let forgotten = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(forgotten, before, "the worktree is found where it was made");
+}
+
+/// Leaves the item as an older fresh `--onto` retry did: its worktree on disk, unrecorded.
+fn forget_worktree(world: &World, id: i64) {
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let changed = db.execute("UPDATE items SET worktree = NULL WHERE id = ?1", [id]).unwrap();
+    assert_eq!(changed, 1, "item #{id} is in the store");
+    let item = world.store().item(id).unwrap();
+    assert!(item.worktree.is_none() && item.start_sha.is_some(), "{item:?}");
+}
+
+#[tokio::test]
+async fn a_worktree_being_made_again_is_not_shown_as_the_items_changes() {
+    let world = World::new("web-fresh-remake", Delivery::Local);
+    git(&world.repo, &["branch", "feature"]);
+    let item = world.queue("Fail cleanly", "FAIL: deliberate failure", |new| {
+        new.onto = Some("feature".into());
+    });
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    let dir = failed.worktree.clone().unwrap();
+    git(&world.repo, &["worktree", "remove", &dir]);
+    let (paused, resume) = (world.root.join("paused"), world.root.join("resume"));
+    pause_worktree_add(&world, &dir, &paused, &resume);
+
+    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{message}");
+    wait_for("the checkout to pause", || paused.exists().then_some(())).await;
+    let during = item_diff(daemon.addr).await;
+    std::fs::write(&resume, "").unwrap();
+    let store = world.store();
+    let retried = wait_for("the retry to settle", || {
+        Some(store.item(item.id).unwrap()).filter(|item| item.attempt == 2 && !item.state.is_open())
+    })
+    .await;
+    let after = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(during["to"], "feature", "a checkout still being made is not read: {during}");
+    assert_eq!(during["diff"], "", "{during}");
+    assert_eq!(retried.error.as_deref(), Some("deliberate failure"), "{retried:?}");
+    assert_eq!(after["to"], "worktree", "{after}");
+    assert_eq!(after["diff"], "", "{after}");
+}
+
+/// A `git worktree add` that halts with `dir` half made, a tracked file still missing,
+/// until `resume` exists or five seconds passed.
+fn pause_worktree_add(world: &World, dir: &str, paused: &Path, resume: &Path) {
+    assert!(!Path::new(dir).exists(), "the worktree at {dir} is to be made again");
+    assert!(!paused.exists() && !resume.exists(), "the pause was not used yet");
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+PATH=${{PATH#*:}}
+case "$*" in
+    *'worktree add '*)
+        git "$@"
+        rm '{dir}/README.md'
+        touch '{paused}'
+        tries=0
+        until [ -e '{resume}' ] || [ "$tries" -ge 100 ]; do
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        exec git -C '{dir}' checkout -q -- README.md ;;
+esac
+exec git "$@"
+"#,
+        paused = paused.display(),
+        resume = resume.display(),
+    );
+    let path = world.bin.join("git");
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn an_item_directory_must_not_be_opened_through_a_link() {
+    let world = World::new("web-worktree-link", Delivery::Local);
+    let dir = item_worktree(&world);
+    let daemon = world.start().await;
+    let diff = item_diff(daemon.addr).await;
+    assert_eq!(diff["to"], "worktree");
+
+    let moved = dir.with_file_name("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &dir).unwrap();
+    let diff = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(diff["to"], "item", "use the branch when the worktree entry is a link");
+    assert_eq!(diff["diff"], "");
+}
+
+#[tokio::test]
+async fn a_new_file_marked_binary_uses_only_its_git_summary() {
+    let world = World::new("web-binary-attribute", Delivery::Local);
+    let dir = item_worktree(&world);
+    std::fs::write(dir.join(".gitattributes"), "*.dat -diff\n*.opaque diff=opaque\n").unwrap();
+    git(&dir, &["config", "diff.opaque.binary", "yes"]);
+    let payload = "ordinary example data\n".repeat(30_000);
+    std::fs::write(dir.join("large.dat"), payload).unwrap();
+    std::fs::write(dir.join("later.txt"), "still shown\n").unwrap();
+    std::fs::write(dir.join("named.opaque"), "opaque example data\n").unwrap();
+    let mut binary = vec![b'x'; 600_000];
+    binary[0] = 0;
+    std::fs::write(dir.join("probe.bin"), binary).unwrap();
+    git(&dir, &["add", "large.dat"]);
+    let git_patch = git(&dir, &["diff", "--cached", "--no-textconv", "--", "large.dat"]);
+    git(&dir, &["reset", "-q", "HEAD", "--", "large.dat"]);
+    let expected = git_patch.lines().last().unwrap();
+    assert_eq!(expected, "Binary files /dev/null and b/large.dat differ");
+
+    let daemon = world.start().await;
+    let diff = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains(expected), "the same binary summary as git diff");
+    assert!(!text.contains("ordinary example data"), "the file body is omitted");
+    assert!(text.contains("+still shown\n"), "the next file still fits");
+    assert!(text.contains("Binary files /dev/null and b/named.opaque differ"));
+    assert!(!text.contains("opaque example data"));
+    assert!(text.contains("Binary files /dev/null and b/probe.bin differ"));
+    assert_eq!(diff["truncated"], false);
+}
+
+#[tokio::test]
+async fn an_unreadable_new_file_does_not_hide_the_rest_of_the_diff() {
+    let world = World::new("web-unreadable-new-file", Delivery::Local);
+    let dir = item_worktree(&world);
+    let restricted = dir.join("restricted.txt");
+    std::fs::write(&restricted, "restricted contents\n").unwrap();
+    std::fs::write(dir.join("visible.txt"), "visible contents\n").unwrap();
+    std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can still read a mode-000 file.
+    let unreadable = match std::fs::File::open(&restricted) {
+        Ok(_) => false,
+        Err(err) => {
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            true
+        }
+    };
+    let daemon = world.start().await;
+    let diff = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains("+visible contents\n"), "{diff}");
+    assert_eq!(text.contains("restricted contents"), !unreadable, "{diff}");
+    assert_eq!(diff["truncated"], unreadable, "{diff}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_logged_streamed_and_its_commit_shown_as_a_diff() {
+    let world = World::new("web-log", Delivery::Local);
+    let daemon = world.start().await;
+    let mut socket = connect(daemon.addr).await;
+    read_until(&mut socket, |m| m["type"] == "hello").await;
+    // Sent to every new client, so that one reconnecting drops a finished turn's draft.
+    read_until(&mut socket, |m| m["type"] == "stream" && m["parts"] == json!([])).await;
+    let item = world.queue("Add a file", &commit_brief("new.txt"), |_| {});
+
+    let seen = read_until(&mut socket, |m| m["entry"]["text"] == "the agent finished").await;
+    let live: Vec<&Value> =
+        seen.iter().filter(|m| m["type"] == "log").map(|m| &m["entry"]).collect();
+    let (status, body) = http(daemon.addr, "GET", "/api/items/1/log", None).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["log"].as_array().unwrap();
+    assert_eq!(live, rows.iter().collect::<Vec<_>>(), "the stream sends the stored rows");
+    let shown: Vec<(&str, &str)> =
+        rows.iter().map(|r| (r["kind"].as_str().unwrap(), r["text"].as_str().unwrap())).collect();
+    let expected = [
+        ("note", "run 1 started"),
+        ("tool", "Bash: command 1"),
+        ("text", "added new.txt"),
+        ("note", "the agent finished"),
+    ];
+    assert_eq!(shown, expected);
+    let path = format!("/api/items/1/log?after={}&limit=2", rows[0]["id"]);
+    let (_, page) = http(daemon.addr, "GET", &path, None).await;
+    assert_eq!(page["log"].as_array().unwrap()[..], rows[1..3]);
+    let (_, latest) = http(daemon.addr, "GET", "/api/items/1/log?limit=1", None).await;
+    assert_eq!(latest["log"].as_array().unwrap()[..], rows[3..]);
+    // `after=0` is the start of the log, not its end: a reader that had nothing catches up.
+    let (_, first) = http(daemon.addr, "GET", "/api/items/1/log?after=0&limit=1", None).await;
+    assert_eq!(first["log"].as_array().unwrap()[..], rows[..1]);
+    assert_eq!(http(daemon.addr, "GET", "/api/items/9/log", None).await.0, 404);
+    assert_eq!(http(daemon.addr, "GET", "/api/items/9/diff", None).await.0, 404);
+
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    let worktree = done.worktree.clone().unwrap();
+    wait_for("the worktree's removal", || (!Path::new(&worktree).exists()).then_some(())).await;
+    let (_, diff) = http(daemon.addr, "GET", "/api/items/1/diff", None).await;
+    assert_eq!(diff["from"].as_str(), done.start_sha.as_deref());
+    assert_eq!(diff["to"].as_str(), done.commit_sha.as_deref());
+    assert_eq!(diff["truncated"], false);
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains("+++ b/new.txt") && text.ends_with("+content\n"), "{text}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_item_shows_its_phase_and_uncommitted_change() {
+    let world = World::new("web-running", Delivery::Local);
+    let daemon = world.start().await;
+    let (_, waiting) = http(daemon.addr, "GET", "/api/agents", None).await;
+    let orchestrator = &waiting["agents"][0];
+    assert_eq!(
+        (&orchestrator["phase"], &orchestrator["quiet_secs"], &orchestrator["repo"]),
+        (&json!("idle"), &json!(0), &Value::Null)
+    );
+
+    world.queue("Quiet", "SLEEP: 30", |_| {});
+    let quiet = agent_in(daemon.addr, "item-1", "starting").await;
+    assert_eq!(quiet["repo"], "demo");
+    assert!(quiet["quiet_secs"].as_i64().unwrap() >= 0);
+    // The opening note follows the worktree: only then is there a start to diff from.
+    let store = world.store();
+    wait_for("the run's opening note", || store.item_log(1, None, 1).unwrap().pop()).await;
+    let (_, unchanged) = http(daemon.addr, "GET", "/api/items/1/diff", None).await;
+    assert_eq!((&unchanged["diff"], &unchanged["to"]), (&json!(""), &json!("worktree")));
+
+    let work = "RUN: printf 'more\\n\\n' >> README.md && printf 'fresh\\n' > new.txt\nSLEEP: 30";
+    world.queue("Busy", work, |_| {});
+    agent_in(daemon.addr, "item-2", "tool").await;
+    let change = async {
+        loop {
+            let (_, diff) = http(daemon.addr, "GET", "/api/items/2/diff", None).await;
+            if diff["diff"].as_str().unwrap().contains("new.txt") {
+                return diff;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let diff = tokio::time::timeout(Duration::from_secs(10), change).await.expect("a change");
+    assert_eq!((&diff["to"], &diff["truncated"]), (&json!("worktree"), &json!(false)));
+    // The edit of a tracked file, then the file the agent created and never added.
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains("+more\n+\ndiff --git a/new.txt b/new.txt\nnew file"), "{diff}");
+    assert!(text.ends_with("+++ b/new.txt\n@@ -0,0 +1 @@\n+fresh\n"), "{diff}");
+
+    // New files that cannot be shown are left out, and the diff says it is not whole.
+    let worktree = PathBuf::from(store.item(2).unwrap().worktree.unwrap());
+    let outside = world.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("null"), "TOPSECRET").unwrap();
+    std::os::unix::fs::symlink(&outside, worktree.join("leak")).unwrap();
+    std::fs::write(worktree.join(OsStr::from_bytes(b"caf\xe9.txt")), "latin").unwrap();
+    std::fs::write(worktree.join("-"), "dash\n").unwrap();
+    let (_, odd) = http(daemon.addr, "GET", "/api/items/2/diff", None).await;
+    let text = odd["diff"].as_str().unwrap();
+    assert_eq!(odd["truncated"], true, "{odd}");
+    assert!(text.contains("+++ b/-\n@@ -0,0 +1 @@\n+dash\n"), "{odd}");
+    assert!(text.contains("+fresh\n") && !text.contains("TOPSECRET"), "{odd}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_orchestrator_turn_is_streamed_while_it_runs() {
+    let world = World::new("web-stream", Delivery::Local);
+    let daemon = world.start().await;
+    let mut socket = connect(daemon.addr).await;
+    let body = json!({ "text": "RUN: sleep 2" });
+    assert_eq!(http(daemon.addr, "POST", "/api/chat", Some(body)).await.0, 200);
+
+    let part = json!([{ "kind": "tool", "text": "Bash: command 1" }]);
+    read_until(&mut socket, |m| m["type"] == "stream" && m["parts"] == part).await;
+    let busy = agent_in(daemon.addr, "orchestrator", "tool").await;
+    assert_eq!(busy["state"], "working");
+
+    let mut late = connect(daemon.addr).await;
+    let greeting = read_until(&mut late, |m| m["type"] == "stream").await;
+    let kinds: Vec<&str> = greeting.iter().filter_map(|m| m["type"].as_str()).collect();
+    assert_eq!(kinds, ["hello", "agents", "stream"]);
+    assert_eq!(greeting[2]["parts"], part);
+
+    read_until(&mut socket, |m| m["type"] == "stream" && m["parts"] == json!([])).await;
+    agent_in(daemon.addr, "orchestrator", "idle").await;
+    daemon.stop().await.unwrap();
+}
+
+#[test]
+fn no_link_leads_the_read_of_a_new_file_out_of_its_root() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("new_file_links");
+    if scratch.exists() {
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+    let (root, outside) = (scratch.join("root"), scratch.join("outside"));
+    std::fs::create_dir_all(root.join("dir")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret"), "TOPSECRET\n").unwrap();
+    std::fs::write(root.join("dir/inside"), "inside\n").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("way-out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret"), root.join("dir/link")).unwrap();
+
+    let pinned = open_worktree(&root).unwrap().unwrap();
+    let inside = new_file(&pinned, "dir/inside", 4096, DiffKind::Auto).unwrap();
+    assert!(!inside.cut && inside.patch.ends_with(b"@@ -0,0 +1 @@\n+inside\n"));
+    let refused =
+        ["way-out/secret", "dir/link", "../outside/secret", "dir", "gone", "/etc/hostname", ""];
+    for name in refused {
+        assert!(new_file(&pinned, name, 4096, DiffKind::Auto).is_err(), "{name} must not be read");
+    }
+    assert!(new_file(&pinned, "dir/in\nside", 4096, DiffKind::Auto).is_err());
+    let small = new_file(&pinned, "dir/inside", 16, DiffKind::Auto).unwrap();
+    assert!(small.cut && small.patch == b"diff --git a/dir");
+
+    std::fs::rename(&root, scratch.join("moved")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    assert!(!root.join("dir/inside").exists());
+    assert_eq!(new_file(&pinned, "dir/inside", 4096, DiffKind::Auto).unwrap(), inside);
+}
