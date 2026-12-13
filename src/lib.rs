@@ -12,6 +12,7 @@ pub mod memory;
 pub mod model;
 pub mod new_file;
 pub mod orchestrator;
+pub mod origin;
 pub mod planner;
 pub mod pneuma;
 pub mod redact;

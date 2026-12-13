@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use crate::daemon::Ctx;
 use crate::model::ItemState;
 use crate::orchestrator::stream_message;
+use crate::origin::is_loopback_host;
 use crate::{chat, diff, web};
 
 const ERROR_BYTES: usize = 4096;
@@ -81,37 +82,32 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/repos", get(repos))
         .route("/api/ws", get(ws))
         .layer(middleware::from_fn(json_errors))
-        .layer(middleware::from_fn(local_only))
+        .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
         .with_state(ctx)
 }
 
-/// True for `host` or `host:port` naming this machine; anything else after the host is refused.
-fn is_loopback_host(authority: &str) -> bool {
-    let (host, rest) = match authority.strip_prefix('[') {
-        Some(v6) => match v6.split_once(']') {
-            Some((host, rest)) => (host, rest),
-            None => return false,
-        },
-        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
-    };
-    let is_port = |port: &str| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit());
-    let port_ok = rest.is_empty() || rest.strip_prefix(':').is_some_and(is_port);
-    let v6 = authority.starts_with('[');
-    port_ok && if v6 { host == "::1" } else { matches!(host, "127.0.0.1" | "localhost") }
-}
-
-/// Refuses requests a web page on another site could make a browser send: the `Host`
-/// must be this machine (DNS rebinding) and so must the `Origin`, when there is one.
-async fn local_only(headers: HeaderMap, request: Request, next: Next) -> Response {
-    let text = |name| headers.get(name).and_then(|value: &header::HeaderValue| value.to_str().ok());
-    let host_ok = text(header::HOST).is_some_and(is_loopback_host);
-    // An `Origin` that is present but unreadable is refused like a foreign one.
-    let origin_ok = !headers.contains_key(header::ORIGIN)
-        || text(header::ORIGIN)
-            .and_then(|origin| origin.split_once("://"))
-            .is_some_and(|(_, authority)| is_loopback_host(authority));
-    if !(host_ok && origin_ok) {
-        let body = Json(json!({ "error": "only requests from this machine are served" }));
+/// Check Host against DNS rebinding and Origin against requests initiated by other sites.
+async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Response {
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host_ok = hosts.next().and_then(|host| host.to_str().ok()).is_some_and(|host| {
+        is_loopback_host(host) || ctx.allow_origins.iter().any(|origin| origin.matches_host(host))
+    });
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    let origin_ok = origins.next().is_none_or(|origin| {
+        origin.to_str().ok().and_then(|origin| origin.split_once("://")).is_some_and(
+            |(scheme, authority)| {
+                is_loopback_host(authority)
+                    || ctx.allow_origins.iter().any(|origin| origin.matches(scheme, authority))
+            },
+        )
+    });
+    if !host_ok || !origin_ok || hosts.next().is_some() || origins.next().is_some() {
+        let error = if ctx.allow_origins.is_empty() {
+            "only requests from this machine are served"
+        } else {
+            "request Host or Origin is not allowed"
+        };
+        let body = Json(json!({ "error": error }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
     next.run(request).await
@@ -153,17 +149,25 @@ impl Page {
     }
 }
 
-async fn index(State(ctx): Shared) -> Result<Response, ApiError> {
-    web_file(&ctx, "index.html").await
+async fn index(State(ctx): Shared, headers: HeaderMap) -> Result<Response, ApiError> {
+    web_file(&ctx, "index.html", &headers).await
 }
 
-async fn asset(State(ctx): Shared, Path(name): Path<String>) -> Result<Response, ApiError> {
-    web_file(&ctx, &name).await
+async fn asset(
+    State(ctx): Shared,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    web_file(&ctx, &name, &headers).await
 }
 
-async fn web_file(ctx: &Ctx, name: &str) -> Result<Response, ApiError> {
+async fn web_file(ctx: &Ctx, name: &str, headers: &HeaderMap) -> Result<Response, ApiError> {
     let found = web::file(ctx.web_dir.as_deref(), name).await?;
-    Ok(found.ok_or_else(|| anyhow::anyhow!("no web file `{name}`"))?)
+    let mut response = found.ok_or_else(|| anyhow::anyhow!("no web file `{name}`"))?;
+    if let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()) {
+        web::allow_proxy_websocket(&mut response, host, &ctx.allow_origins);
+    }
+    Ok(response)
 }
 
 async fn status(State(ctx): Shared) -> Reply {

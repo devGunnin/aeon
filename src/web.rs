@@ -8,9 +8,12 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use tokio::io::AsyncReadExt;
 
-// A policy source cannot name an IPv6 address; the daemon listens on 127.0.0.1 only.
-const CSP: &str = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; \
-img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+use crate::origin::AllowedOrigin;
+
+const CSP_CONNECT: &str =
+    "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*";
+const CSP_REST: &str =
+    "; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 macro_rules! embed {
     ($name:literal) => {
@@ -107,10 +110,34 @@ fn respond(name: &str, bytes: Cow<'static, [u8]>) -> Response {
     ];
     let mut response = (headers, bytes).into_response();
     if name == "index.html" {
-        let policy = header::HeaderValue::from_static(CSP);
-        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy);
+        set_policy(&mut response, "");
     }
     response
+}
+
+fn set_policy(response: &mut Response, sources: &str) {
+    let policy = format!("{CSP_CONNECT}{sources}{CSP_REST}");
+    let value = header::HeaderValue::from_str(&policy).expect("CSP sources are validated");
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+}
+
+pub(crate) fn allow_proxy_websocket(
+    response: &mut Response,
+    host: &str,
+    origins: &[AllowedOrigin],
+) {
+    if !response.headers().contains_key(header::CONTENT_SECURITY_POLICY) {
+        return;
+    }
+    // Some browsers require an explicit WebSocket source even for same-origin connections.
+    let mut sources = String::new();
+    for origin in origins.iter().filter(|origin| origin.matches_host(host)) {
+        sources.push(' ');
+        sources.push_str(&origin.websocket_source());
+    }
+    if !sources.is_empty() {
+        set_policy(response, &sources);
+    }
 }
 
 #[cfg(test)]
