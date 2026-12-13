@@ -102,6 +102,11 @@ async fn without_a_commit_from_the_follow_up_agora_still_commits() {
     assert_eq!(report, "ok\n\n[agora] the follow-up run failed: the engine broke");
     assert_eq!(shipped_file(&world, &broken, "two.txt"), "two");
 
+    replies(&world, &["Commit it.\\nEXIT"]);
+    let dead = succeeded(&world, "Dead follow-up", "RUN: echo 4 > 4.txt\nSAY: ok").await;
+    let record = dead.follow_up.unwrap();
+    assert_eq!((record.worker_tokens, dead.tokens), (100, 210), "what it streamed counts");
+
     replies(&world, &["Commit it.\\nCOST: 3"]);
     let item = world.queue("Costly follow-up", "RUN: echo 3 > 3.txt\nSAY: ok", |new| {
         new.spend_limit_usd = Some(2.0);
