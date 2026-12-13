@@ -248,6 +248,9 @@ impl Store {
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
             let item = item_event(tx, id, state.as_str())?;
+            if state == ItemState::Succeeded {
+                tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
+            }
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
                 let sql = "INSERT INTO worktree_cleanup (item_id, repo_path) VALUES (?1, ?2)";
@@ -343,6 +346,40 @@ impl Store {
         })
     }
 
+    /// Queue the request and its message together so a restart cannot lose the prompt.
+    pub(crate) fn queue_follow_up(&self, item: &Item, message: &str) -> Result<Item> {
+        assert_eq!(item.state, ItemState::Succeeded);
+        assert!(item.session.is_some() && !message.trim().is_empty());
+        let id = item.id;
+        self.write(|tx| {
+            let sql = "UPDATE items SET state = 'queued', finished_at = NULL, result = NULL
+                       WHERE id = ?1 AND state = 'succeeded' AND attempt = ?2 AND merged_at IS NULL";
+            ensure!(tx.execute(sql, [id, item.attempt])? == 1, "item #{id} changed, check it again");
+            tx.execute(
+                "INSERT INTO worker_follow_ups (item_id, message) VALUES (?1, ?2)",
+                params![id, self.redactor.redact(message)],
+            )?;
+            item_event(tx, id, "follow_up")
+        })
+    }
+
+    pub(crate) fn follow_up_message(&self, id: i64) -> Result<Option<String>> {
+        self.read(|conn| {
+            let sql =
+                "SELECT message FROM worker_follow_ups WHERE item_id = ?1 AND message IS NOT NULL";
+            Ok(conn.query_row(sql, [id], |row| row.get(0)).optional()?)
+        })
+    }
+
+    /// Once the agent acts on the message, ordinary retries should continue, not replay it.
+    pub(crate) fn follow_up_received(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            let sql = "UPDATE worker_follow_ups SET message = NULL WHERE item_id = ?1";
+            ensure!(tx.execute(sql, [id])? == 1, "no follow-up for item #{id}");
+            Ok(())
+        })
+    }
+
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
     /// and session. For a fresh `--onto` retry, keep them until preparation accepts the restart.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
@@ -351,7 +388,19 @@ impl Store {
             let state = item.state;
             let retryable =
                 matches!(state, ItemState::Failed | ItemState::Cancelled | ItemState::Blocked);
+            ensure!(
+                state != ItemState::Succeeded,
+                "item #{id} succeeded, use --message TEXT to follow up"
+            );
             ensure!(retryable, "item #{id} is {}; nothing to retry", state.as_str());
+            if fresh {
+                let sql = "SELECT EXISTS(SELECT 1 FROM worker_follow_ups WHERE item_id = ?1)";
+                let pending: bool = tx.query_row(sql, [id], |row| row.get(0))?;
+                ensure!(
+                    !pending,
+                    "cannot reset a follow-up, use `agora queue --onto` for a new worker"
+                );
+            }
             let sql = "UPDATE items SET state = 'queued', waiting = NULL, finished_at = NULL
                        WHERE id = ?1";
             tx.execute(sql, [id])?;

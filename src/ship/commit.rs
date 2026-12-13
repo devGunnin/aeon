@@ -18,7 +18,7 @@ pub(super) async fn worktree(
     [author, committer]: [&str; 2],
 ) -> Result<String> {
     let branch = item.branch.as_deref().expect("delivery has a branch");
-    let start = item.start_sha.as_deref().expect("delivery has a start commit");
+    let start = item.delivery_start().expect("delivery has a start commit");
     check_index(shell, dir, git_dir).await?;
     let detached = detached_shell(shell, dir, git_dir, common, start).await?;
     check_config(shell, &detached, dir).await?;

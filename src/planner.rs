@@ -24,7 +24,11 @@ impl PlanItem {
             priority: item.priority,
             depends_on: item.depends_on.clone(),
             heavy: item.heavy,
-            lock: item.onto.as_ref().map(|branch| format!("{}:{branch}", item.repo)),
+            lock: item
+                .onto
+                .as_ref()
+                .or(item.branch.as_ref())
+                .map(|branch| format!("{}:{branch}", item.repo)),
         }
     }
 }

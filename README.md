@@ -48,6 +48,7 @@ shell:
 | `agora queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
+| `agora retry ID --message TEXT` | Resume a succeeded worker in its own session on the same branch and update its open PR. |
 | `agora notify TEXT` | Message the operator now. |
 | `agora merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
 | `agora remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
@@ -131,6 +132,14 @@ decides for each waiting item whether it starts, and otherwise records why not:
 
 A worker starts with its item brief as the user message in Pneuma. Agora uses the
 worker's final reply as the item report and the description of a new pull request.
+
+For a small follow-up, the orchestrator can run
+`agora retry 4 --message "Also handle the empty case"`. Only an explicit message
+reopens a succeeded item. The worker gets the new request in its saved session.
+Agora restores the worktree on the same branch and checks the original PR before
+queueing and again before pushing. Merged, closed or changed PRs are refused.
+If the session is gone, use `agora queue --onto '#7'` with a new brief for an open PR,
+or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
 
 When a worker finishes successfully with changes and no new commit, Agora uses Git's
 configured identity, hooks and ignore rules to commit the worktree. If the worker

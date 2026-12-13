@@ -48,21 +48,28 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let repo = ctx.store.repo(&item.repo)?;
     let fresh_onto = item.onto.is_some() && ctx.store.fresh_onto_retry(id)?;
+    let follow_up = ctx.store.follow_up_message(id)?;
     let prepared = {
         let _one_at_a_time = ctx.worktrees.lock().await;
         if stop_preparing(ctx, id, cancel)? {
             return Ok(());
         }
-        prepare(ctx, &item, &repo, fresh_onto).await
+        if follow_up.is_some() {
+            prepare_follow_up(&ctx.shell, &item, &repo).await
+        } else {
+            prepare(ctx, &item, &repo, fresh_onto).await
+        }
     };
     if stop_preparing(ctx, id, cancel)? {
         return Ok(());
     }
     let cwd = prepared?;
     let resume = item.session.as_ref().filter(|_| !fresh_onto);
-    let prompt = match resume {
-        Some(_) => worker_resume_prompt(&item),
-        None => item.brief.clone(),
+    let prompt = match (resume, &follow_up) {
+        (Some(_), Some(message)) => format!("Follow-up on this item:\n{message}"),
+        (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `agora queue --onto`"),
+        (Some(_), None) => worker_resume_prompt(&item),
+        (None, None) => item.brief.clone(),
     };
     let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
         return Ok(());
@@ -78,7 +85,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
-    let done = run_agent(ctx, &item, &spec, cancel).await?;
+    let done = run_agent(ctx, &item, &spec, cancel, follow_up.is_some()).await?;
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
@@ -117,10 +124,17 @@ fn activity_line(redactor: &Redactor, text: &str) -> String {
 }
 
 /// Runs the agent, mirroring what it does into the item's row and log as it happens.
-async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>) -> Result<Done> {
+async fn run_agent(
+    ctx: &Ctx,
+    item: &Item,
+    spec: &RunSpec,
+    cancel: &Cancel<Stop>,
+    mut pending_message: bool,
+) -> Result<Done> {
     let mut live = Live { activity: Some("starting the agent".into()), ..Live::default() };
     let mut write_error = None;
     let mut received_result = false;
+    let mut session_changed = false;
     ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
     let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
         let line = output_line(event);
@@ -129,7 +143,10 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
         }
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
-            Event::Session { id } => live.session = Some(id.clone()),
+            Event::Session { id } => {
+                session_changed |= spec.resume.as_ref().is_some_and(|expected| expected != id);
+                live.session = Some(spec.resume.as_ref().unwrap_or(id).clone());
+            }
             Event::Usage { tokens, cost_usd } => {
                 live.tokens = tokens.total();
                 live.cost_usd = *cost_usd;
@@ -140,7 +157,13 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
                 return;
             }
             Event::Unknown => return,
-            Event::Text { .. } | Event::Tool { .. } => {}
+            Event::Text { .. } | Event::Tool { .. } => {
+                if pending_message && !session_changed {
+                    write_error =
+                        write_error.take().or(ctx.store.follow_up_received(item.id).err());
+                    pending_message = false;
+                }
+            }
         }
         let logged = line.map_or(Ok(()), |(kind, text)| ctx.store.append_log(item.id, kind, &text));
         let stored = ctx.store.set_live(item.id, &live);
@@ -153,15 +176,39 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
         debug_assert_eq!(done.status, "failed", "Pneuma synthesizes a failure without a result");
         done.status = "cancelled".into();
     }
-    let ended = ctx.store.append_log(item.id, "note", &ending(&done));
-    if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
+    if let Some(expected) = &spec.resume {
+        check_session(&mut done, expected, session_changed);
+    }
+    close_run(ctx, item.id, live, &done, write_error.or(stopped.err()))?;
+    Ok(done)
+}
+
+fn close_run(
+    ctx: &Ctx,
+    id: i64,
+    mut live: Live,
+    done: &Done,
+    write_error: Option<anyhow::Error>,
+) -> Result<()> {
+    let ended = ctx.store.append_log(id, "note", &ending(done));
+    if let Some(err) = write_error.or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
     live.tokens = done.total_tokens.unwrap_or_else(|| live.tokens.max(done.tokens.total()));
     live.cost_usd = done.cost().or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
-    ctx.store.set_live(item.id, &live)?;
-    Ok(done)
+    ctx.store.set_live(id, &live)
+}
+
+fn check_session(done: &mut Done, expected: &str, changed: bool) {
+    if !changed && done.session.as_deref().is_none_or(|actual| actual == expected) {
+        return;
+    }
+    done.session = Some(expected.to_owned());
+    if done.status == "ok" {
+        done.status = "failed".into();
+        done.error = Some("Pneuma started a different session, refusing delivery".into());
+    }
 }
 
 /// Whether the harness or the operator asked this run to stop.
@@ -306,6 +353,27 @@ fn slug(title: &str) -> String {
     let text: String = mapped.collect();
     let words: Vec<&str> = text.split('-').filter(|word| !word.is_empty()).collect();
     clip(&words.join("-"), 40).trim_end_matches(['…', '-']).to_string()
+}
+
+/// Successful cleanup removes the worktree but leaves the item's branch intact.
+async fn prepare_follow_up(shell: &Shell, item: &Item, repo: &Repo) -> Result<PathBuf> {
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    ensure!(branch != repo.base, "{}", on_base(branch));
+    let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
+    let dir = Path::new(path);
+    let checkout = Path::new(&repo.path);
+    if !dir.try_exists()? {
+        shell.git(checkout, &["worktree", "add", path, branch]).await?;
+    }
+    ship::check_worktree(shell, dir, checkout).await?;
+    let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+    ensure!(Some(head.as_str()) == item.delivery_start(), "branch `{branch}` moved since delivery");
+    ensure!(
+        ship::uncommitted_files(shell, dir).await? == 0,
+        "resolve leftover changes in {path} first"
+    );
+    check_worktree_branch(shell, dir, branch).await?;
+    Ok(dir.into())
 }
 
 /// The item's worktree: the one it already has, or a new one from the fetched base.
@@ -528,7 +596,17 @@ async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVITY_CHARS, Redactor, activity_line, slug};
+    use super::{ACTIVITY_CHARS, Done, Redactor, activity_line, check_session, slug};
+
+    #[test]
+    fn a_different_session_cannot_replace_the_worker_or_ship_its_work() {
+        let mut done =
+            Done { status: "ok".into(), session: Some("other".into()), ..Done::default() };
+        check_session(&mut done, "original", false);
+        assert_eq!(done.status, "failed");
+        assert_eq!(done.session.as_deref(), Some("original"));
+        assert!(done.error.unwrap().contains("different session"));
+    }
 
     #[test]
     fn an_activity_line_is_masked_before_it_is_cut() {

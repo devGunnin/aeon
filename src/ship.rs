@@ -139,7 +139,7 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
     let dir = Path::new(dir);
     let branch = item.branch.as_deref().context("the item has no branch")?;
-    let start = item.start_sha.as_deref().context("the item has no start commit")?;
+    let start = item.delivery_start().context("the item has no start commit")?;
     let checkout = Path::new(&repo.path);
     let common = check_worktree(shell, dir, checkout).await?;
     let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
@@ -171,16 +171,13 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
     if repo.delivery == Delivery::Local {
+        ensure!(item.pr_url.is_none(), "local delivery cannot update the item's pull request");
         check_identity(shell, dir, start, &head, None, [&author, &committer]).await?;
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
     let remote = origin_push_url(shell, dir).await?;
-    let selected_url = if let Some(target) = &item.onto_pr {
-        Some(check_selected_pr_for_push(shell, dir, item, target, branch, &remote).await?)
-    } else {
-        None
-    };
     check_identity(shell, dir, start, &head, Some(&remote), [&author, &committer]).await?;
+    let selected_url = check_pr_for_push(shell, dir, item, branch, &remote, &head).await?;
     ensure!(
         origin_push_url(shell, dir).await? == remote,
         "identity refusal: origin's push URL changed before delivery"
@@ -198,12 +195,12 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     Ok(Shipped { commit: Some(head), pr_url, uncommitted })
 }
 
-async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
+pub(crate) async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
     let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
     Ok(status.lines().count())
 }
 
-async fn check_worktree(shell: &Shell, dir: &Path, checkout: &Path) -> Result<PathBuf> {
+pub(crate) async fn check_worktree(shell: &Shell, dir: &Path, checkout: &Path) -> Result<PathBuf> {
     let root = shell.git(dir, &["rev-parse", "--show-toplevel"]).await?;
     ensure!(Path::new(&root) == dir.canonicalize()?, "the saved path is not the Git worktree root");
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
@@ -226,23 +223,58 @@ async fn check_branch(shell: &Shell, dir: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-async fn check_selected_pr_for_push(
+pub(crate) async fn check_follow_up(shell: &Shell, repo: &Repo, item: &Item) -> Result<()> {
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let start = item.delivery_start().context("the item has no start commit")?;
+    ensure!(branch != repo.base, "cannot follow up on the base branch `{branch}`");
+    let checkout = Path::new(&repo.path);
+    if item.pr_url.is_some() || item.onto_pr.is_some() {
+        ensure!(repo.delivery != Delivery::Local, "local delivery cannot update a pull request");
+        let remote = origin_push_url(shell, checkout).await?;
+        check_pr_for_push(shell, checkout, item, branch, &remote, start).await.context(
+            "cannot resume this pull request, use `agora queue --onto` for a new target",
+        )?;
+    }
+    let tip =
+        shell.git(checkout, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).await?;
+    ensure!(tip == start, "branch `{branch}` moved, use `agora queue --onto`");
+    Ok(())
+}
+
+async fn check_pr_for_push(
     shell: &Shell,
     dir: &Path,
     item: &Item,
-    target: &PullRequestTarget,
     branch: &str,
     remote: &str,
-) -> Result<String> {
-    ensure!(
-        item.onto.as_deref() == Some(branch)
-            && item.base_ref.as_deref() == Some(target.base.as_str()),
-        "the worktree does not match selected pull request #{}",
-        target.number
-    );
+    head: &str,
+) -> Result<Option<String>> {
+    let target = if let Some(url) = &item.pr_url {
+        let (_, number) = url.rsplit_once("/pull/").context("invalid shipped pull request URL")?;
+        PullRequestTarget {
+            number: number.parse().context("invalid shipped pull request number")?,
+            base: item.base_ref.clone().context("the item has no pull request base")?,
+            url: url.clone(),
+        }
+    } else if let Some(target) = &item.onto_pr {
+        ensure!(
+            item.onto.as_deref() == Some(branch)
+                && item.base_ref.as_deref() == Some(target.base.as_str()),
+            "the worktree does not match selected pull request #{}",
+            target.number
+        );
+        target.clone()
+    } else {
+        return Ok(None);
+    };
     let pr = open_pull_request_by_number(shell, dir, target.number, remote).await?;
-    pr.check_target(target, branch)?;
-    Ok(pr.url)
+    pr.check_target(&target, branch)?;
+    if let Some(shipped) = &item.commit_sha {
+        // A restarted delivery may already have pushed this exact commit.
+        let tip = &pr.status.head_ref_oid;
+        ensure!(tip == shipped || tip == head, "pull request {} moved since delivery", pr.url);
+    }
+    Ok(Some(pr.url))
 }
 
 async fn origin_push_url(shell: &Shell, dir: &Path) -> Result<String> {

@@ -95,6 +95,13 @@ pub struct Item {
     pub merged_at: Option<i64>,
 }
 
+impl Item {
+    /// Follow-ups build on the last delivery. The item diff still starts at the original commit.
+    pub(crate) fn delivery_start(&self) -> Option<&str> {
+        self.commit_sha.as_deref().or(self.start_sha.as_deref())
+    }
+}
+
 /// What the orchestrator gives to queue an item.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct NewItem {
