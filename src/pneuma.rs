@@ -202,7 +202,15 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         .map(str::to_owned);
     let mut stderr =
         tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped"), credential));
-    let done = read_events(&mut child, pid, cancel, &mut on_event).await;
+    // Usage events are snapshots of this run. A real result takes precedence.
+    let mut last_usage = (Tokens::default(), None);
+    let mut observe = |event: &Event| {
+        if let Event::Usage { tokens, cost_usd } = event {
+            last_usage = (*tokens, *cost_usd);
+        }
+        on_event(event);
+    };
+    let done = read_events(&mut child, pid, cancel, &mut observe).await;
     let status = child.wait().await;
     // A process the agent left behind may hold stderr open: do not wait for it.
     let stderr = match tokio::time::timeout(STDERR_WAIT, &mut stderr).await {
@@ -215,7 +223,9 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         }
     };
     done.unwrap_or_else(|| {
-        failed(format!("pneuma ended without a result ({status:?}): {}", stderr.trim()))
+        let why = format!("pneuma ended without a result ({status:?}): {}", stderr.trim());
+        let (tokens, cost_usd) = last_usage;
+        Done { tokens, cost_usd, ..failed(why) }
     })
 }
 
