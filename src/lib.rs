@@ -21,5 +21,6 @@ pub mod redact;
 pub mod shell;
 pub mod ship;
 pub mod store;
+mod summary;
 pub mod web;
 pub mod worker;

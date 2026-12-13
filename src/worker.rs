@@ -115,7 +115,7 @@ async fn release_unchanged_tree(ctx: &Ctx, item: &Item, repo: &Repo, dir: &Path)
         return Ok(());
     }
     let path = dir.to_str().context("the worktree path is not UTF-8")?;
-    ctx.shell.git(checkout, &["worktree", "remove", path]).await?;
+    remove_clean_worktree(&ctx.shell, checkout, path).await?;
     Ok(())
 }
 
@@ -281,10 +281,7 @@ impl WorkerRun<'_> {
         ensure!(worker >= 0 && done.usage() >= worker, "invalid worker or helper token count");
         self.live.tokens = done.usage();
         // R7 warns when it could not subtract earlier Codex turns. Helpers are per-run.
-        let cumulative = done.warning.as_deref().is_some_and(|warning| {
-            warning.ends_with("token counts include the session's earlier runs")
-        });
-        if cumulative
+        if done.includes_prior_turns()
             && item.engine == "codex"
             && !self.session_changed
             && self.live.session.is_some()
@@ -431,10 +428,8 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
 pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &str) -> Result<()> {
     assert!(Path::new(repo_path).is_absolute());
     assert!(Path::new(dir).is_absolute());
-    // Git's final check must also see untracked files created after shipping's status check.
     let _one_at_a_time = ctx.worktrees.lock().await;
-    let remove = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", dir];
-    let removed = ctx.shell.git(Path::new(repo_path), &remove).await;
+    let removed = remove_clean_worktree(&ctx.shell, Path::new(repo_path), dir).await;
     if let Err(err) = removed
         && Path::new(dir)
             .try_exists()
@@ -443,6 +438,17 @@ pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &st
         return ctx.store.finish_worktree_cleanup(id, Some((dir, &format!("{err:#}"))));
     }
     ctx.store.finish_worktree_cleanup(id, None)
+}
+
+async fn remove_clean_worktree(shell: &Shell, checkout: &Path, dir: &str) -> Result<()> {
+    // Git's final check must see untracked files created after the earlier status check.
+    let remove = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", dir];
+    shell.git(checkout, &remove).await?;
+    Ok(())
+}
+
+pub(crate) fn default_branch(id: i64, title: &str) -> String {
+    format!("agora/{id}-{}", slug(title))
 }
 
 fn slug(title: &str) -> String {
@@ -481,17 +487,18 @@ async fn prepare_follow_up(
 
 /// The item's worktree: the one it already has, or a new one from the fetched base.
 async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Result<PathBuf> {
+    let repo_dir = Path::new(&repo.path);
     if !fresh_onto
         && let (Some(dir), Some(branch)) = (&item.worktree, &item.branch)
         && item.base_ref.is_some()
         && Path::new(dir).join(".git").exists()
     {
         ensure!(*branch != repo.base, "{}", on_base(branch));
+        ship::check_follow_up_tree(&ctx.shell, Path::new(dir), repo_dir, branch, false).await?;
         return Ok(dir.into());
     }
-    let repo_dir = Path::new(&repo.path);
     ensure!(repo_dir.join(".git").exists(), "{} is not a git repository", repo.path);
-    let own_branch = format!("agora/{}-{}", item.id, slug(&item.title));
+    let own_branch = default_branch(item.id, &item.title);
     let target_branch = item.onto.as_deref().unwrap_or(&own_branch);
     ensure!(target_branch != repo.base, "{}", on_base(target_branch));
     let shell = &ctx.shell;
@@ -581,7 +588,7 @@ async fn prepare_onto_retry(
             .with_context(refused)?;
     } else if dir.exists() {
         // Older retries could clear the recorded path while keeping this worktree.
-        check_worktree_branch(&ctx.shell, dir, branch).await?;
+        ship::check_follow_up_tree(&ctx.shell, dir, Path::new(&repo.path), branch, false).await?;
     } else {
         return Ok(None);
     }
@@ -624,7 +631,7 @@ async fn fresh_onto_worktree(
 
     let worktree = Path::new(dir);
     if worktree.exists() {
-        check_worktree_branch(shell, worktree, branch).await?;
+        ship::check_follow_up_tree(shell, worktree, repo_dir, branch, false).await?;
         let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
         let changes = shell.git(worktree, &status).await?;
         ensure!(changes.is_empty(), "the saved worktree contains local files or changes");
@@ -635,13 +642,6 @@ async fn fresh_onto_worktree(
     }
     let head = shell.git(worktree, &["rev-parse", "HEAD"]).await?;
     ensure!(head == start, "the worktree moved from its original start commit {start}");
-    Ok(())
-}
-
-async fn check_worktree_branch(shell: &Shell, worktree: &Path, branch: &str) -> Result<()> {
-    ensure!(worktree.join(".git").is_file(), "the saved path is not a Git worktree");
-    let on_branch = shell.git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    ensure!(on_branch == branch, "the saved worktree is on `{on_branch}`");
     Ok(())
 }
 

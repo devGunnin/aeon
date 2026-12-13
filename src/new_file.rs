@@ -57,24 +57,33 @@ pub fn new_file(root: &File, name: &str, room: usize, kind: DiffKind) -> io::Res
     if !found.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
     }
-    let mut content = Vec::new();
-    if !matches!(kind, DiffKind::Binary) {
-        let limit =
-            if matches!(kind, DiffKind::Auto) { (room + 1).max(BINARY_PROBE) } else { room + 1 };
-        file.take(limit as u64).read_to_end(&mut content)?;
-        assert!(content.len() <= limit, "the read is bounded");
-    }
-    let binary = match kind {
-        DiffKind::Auto => content[..content.len().min(BINARY_PROBE)].contains(&0),
-        DiffKind::Text => false,
-        DiffKind::Binary => true,
-    };
-    let executable = found.permissions().mode() & 0o111 != 0;
+    let (content, binary) = read_content(file, room, kind)?;
+    let executable = found.permissions().mode() & 0o100 != 0;
     let mut patch = patch_text(name, &content[..content.len().min(room + 1)], executable, binary);
     let cut = (!binary && content.len() > room) || patch.len() > room;
     patch.truncate(room);
     assert!(patch.len() <= room, "the patch stays inside its room");
     Ok(NewFile { patch, cut })
+}
+
+fn read_content(mut file: impl Read, room: usize, kind: DiffKind) -> io::Result<(Vec<u8>, bool)> {
+    assert!((1..usize::MAX).contains(&room), "a patch needs room and one lookahead byte");
+    let mut content = Vec::new();
+    if matches!(kind, DiffKind::Binary) {
+        return Ok((content, true));
+    }
+    if matches!(kind, DiffKind::Auto) {
+        file.by_ref().take(BINARY_PROBE as u64).read_to_end(&mut content)?;
+        assert!(content.len() <= BINARY_PROBE, "the binary probe is bounded");
+        let binary = content.contains(&0);
+        if binary || content.len() < BINARY_PROBE {
+            return Ok((content, binary));
+        }
+    }
+    let remaining = (room + 1).saturating_sub(content.len());
+    file.take(remaining as u64).read_to_end(&mut content)?;
+    assert!(content.len() <= (room + 1).max(BINARY_PROBE), "the read is bounded");
+    Ok((content, false))
 }
 
 /// Opens `name` below `root` one component at a time, following no link: a directory
@@ -137,7 +146,9 @@ fn patch_text(name: &str, content: &[u8], executable: bool, binary: bool) -> Vec
 
 #[cfg(test)]
 mod tests {
-    use super::patch_text;
+    use std::io::Cursor;
+
+    use super::{BINARY_PROBE, DiffKind, patch_text, read_content};
 
     fn text(name: &str, content: &[u8]) -> String {
         String::from_utf8(patch_text(name, content, false, false)).unwrap()
@@ -155,5 +166,23 @@ mod tests {
         assert!(binary.ends_with(b"Binary files /dev/null and b/a.txt differ\n"));
         let script = patch_text("run", b"#!/bin/sh\n", true, false);
         assert!(script.starts_with(b"diff --git a/run b/run\nnew file mode 100755\n"));
+    }
+
+    #[test]
+    fn a_binary_file_stops_at_the_probe_limit() {
+        let room = 512 * 1024;
+        let mut bytes = vec![b'x'; room + 2];
+        bytes[BINARY_PROBE - 1] = 0;
+        let mut file = Cursor::new(&bytes);
+        let (content, binary) = read_content(&mut file, room, DiffKind::Auto).unwrap();
+        assert!(binary);
+        assert_eq!(content.len(), BINARY_PROBE);
+        assert_eq!(file.position(), BINARY_PROBE as u64);
+
+        file.set_position(0);
+        let (content, binary) = read_content(&mut file, room, DiffKind::Text).unwrap();
+        assert!(!binary);
+        assert_eq!(content.len(), room + 1);
+        assert_eq!(file.position(), (room + 1) as u64);
     }
 }

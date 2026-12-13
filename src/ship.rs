@@ -706,7 +706,8 @@ async fn merge_local(
     let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
     let base = repo.base.as_str();
     let dir = Path::new(&repo.path);
-    let tip = shell.git(dir, &["rev-parse", branch]).await?;
+    let branch_ref = format!("refs/heads/{branch}");
+    let tip = shell.git(dir, &["show-ref", "--verify", "--hash", &branch_ref]).await?;
     if tip != shipped {
         // A failed follow-up can leave unpublished commits. Merge only the recorded SHA.
         let contains = ["merge-base", "--is-ancestor", shipped, &tip];
@@ -717,9 +718,9 @@ async fn merge_local(
         );
     }
     let base_ref = format!("refs/heads/{base}");
-    let head_args = ["symbolic-ref", "--short", "-q", "HEAD"];
+    let head_args = ["symbolic-ref", "-q", "HEAD"];
     let checked_out = shell.ask("git", dir, &head_args).await?;
-    if checked_out.as_deref() == Some(base) {
+    if checked_out.as_deref() == Some(base_ref.as_str()) {
         shell.git(dir, &["merge", "--ff-only", shipped]).await?;
     } else if shell
         .ask("git", dir, &["merge-base", "--is-ancestor", shipped, &base_ref])

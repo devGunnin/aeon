@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -18,7 +19,7 @@ use crate::shell::without_provider_keys;
 /// How long a stopped `pneuma` gets to print `done` before its group is killed.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 const STDERR_TAIL_BYTES: usize = 2000;
-const STDERR_WAIT: Duration = Duration::from_secs(1);
+const PIPE_DRAIN_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Default)]
 pub struct RunSpec {
@@ -72,6 +73,12 @@ pub struct Done {
 impl Done {
     pub fn usage(&self) -> i64 {
         self.total_tokens.unwrap_or_else(|| self.tokens.total())
+    }
+
+    pub(crate) fn includes_prior_turns(&self) -> bool {
+        self.warning.as_deref().is_some_and(|warning| {
+            warning.ends_with("token counts include the session's earlier runs")
+        })
     }
 
     pub fn cost(&self) -> Option<f64> {
@@ -169,7 +176,7 @@ fn command(bin: &Path, spec: &RunSpec) -> Command {
     command.arg("-").envs(spec.env.iter().map(|(key, value)| (key, value)));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Its own process group: a Ctrl-C at the daemon's terminal does not reach it.
-    command.process_group(0);
+    command.process_group(0).kill_on_drop(true);
     command
 }
 
@@ -189,21 +196,14 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
     };
     let pid = child.id().expect("a child that was just spawned has a pid");
     on_event(&Event::Spawned { pid });
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    if let Err(err) = stdin.write_all(spec.prompt.as_bytes()).await {
-        signal(pid as i32, libc::SIGTERM);
-        return failed(format!("could not hand the prompt to pneuma: {err}"));
-    }
-    drop(stdin);
     let credential = spec
         .env
         .iter()
         .find(|(key, _)| key == "PNEUMA_BUS")
         .and_then(|(_, url)| bus_credential(url.to_str()?))
         .map(str::to_owned);
-    let mut stderr =
-        tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped"), credential));
-    // Usage events are snapshots of this run. A real result takes precedence.
+    let stderr = read_tail(child.stderr.take().expect("stderr is piped"), credential);
+    tokio::pin!(stderr);
     let mut last_usage = (Tokens::default(), None);
     let mut observe = |event: &Event| {
         if let Event::Usage { tokens, cost_usd } = event {
@@ -211,60 +211,91 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         }
         on_event(event);
     };
-    let done = read_events(&mut child, pid, cancel, &mut observe).await;
-    let status = child.wait().await;
-    // A process the agent left behind may hold stderr open: do not wait for it.
-    let stderr = match tokio::time::timeout(STDERR_WAIT, &mut stderr).await {
-        Ok(Ok(Ok(tail))) => tail,
-        Ok(Ok(Err(err))) => format!("could not read stderr: {err}"),
-        Ok(Err(err)) => format!("stderr reader failed: {err}"),
-        Err(_) => {
-            stderr.abort();
-            "stderr did not close before its drain deadline".into()
+    let (result, tail) = {
+        let run = exchange(&mut child, pid, cancel, &spec.prompt, &mut observe);
+        tokio::pin!(run);
+        tokio::select! {
+            tail = &mut stderr => (run.await, tail),
+            result = &mut run => {
+                let tail = tokio::time::timeout(PIPE_DRAIN_WAIT, stderr).await
+                    .unwrap_or_else(|err| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, err)));
+                (result, tail)
+            }
         }
     };
-    done.unwrap_or_else(|| {
-        let why = format!("pneuma ended without a result ({status:?}): {}", stderr.trim());
+    result.unwrap_or_else(|err| {
+        let stderr = tail.unwrap_or_else(|err| format!("could not drain stderr: {err}"));
         let (tokens, cost_usd) = last_usage;
-        Done { tokens, cost_usd, ..failed(why) }
+        Done { tokens, cost_usd, ..failed(format!("{err:#}: {}", stderr.trim())) }
     })
 }
 
-async fn read_events<R: Clone + Send + Sync + 'static>(
+async fn exchange<R: Clone + Send + Sync + 'static>(
     child: &mut Child,
     pid: u32,
     cancel: &Cancel<R>,
-    on_event: &mut impl FnMut(&Event),
-) -> Option<Done> {
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let mut done = None;
-    let mut stopping = false;
-    let kill_at = tokio::time::sleep(Duration::MAX);
-    tokio::pin!(kill_at);
-    loop {
-        tokio::select! {
-            line = lines.next_line() => {
-                let Ok(Some(line)) = line else { break };
-                let Ok(event) = serde_json::from_str::<Event>(&line) else { continue };
-                on_event(&event);
-                // `done` is the last line by contract; whatever still holds the pipe is not awaited.
-                if let Event::Done(result) = event {
-                    done = Some(result);
-                    break;
-                }
-            }
-            _ = cancel.cancelled(), if !stopping => {
-                stopping = true;
-                signal(pid as i32, libc::SIGTERM);
-                kill_at.as_mut().reset(tokio::time::Instant::now() + STOP_GRACE);
-            }
-            _ = &mut kill_at => {
+    prompt: &str,
+    observe: &mut impl FnMut(&Event),
+) -> Result<Done> {
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let input = async move {
+        stdin.write_all(prompt.as_bytes()).await.context("could not hand the prompt to pneuma")
+    };
+    let pipes = async { tokio::try_join!(input, read_events(stdout, observe)) };
+    let exit = wait_for_exit(child, pid, cancel);
+    tokio::pin!(pipes, exit);
+    let (status, result) = tokio::select! {
+        result = &mut pipes => {
+            if result.is_err() {
                 signal(-(pid as i32), libc::SIGKILL);
-                break;
             }
+            (exit.await, result)
+        }
+        status = &mut exit => {
+            // A descendant can inherit stdout even after the CLI has exited.
+            let result = tokio::time::timeout(PIPE_DRAIN_WAIT, pipes).await
+                .context("pneuma ended without a result before its pipe drain deadline")?;
+            (status, result)
+        }
+    };
+    let status = status.context("could not reap pneuma")?;
+    let (_, done) = result?;
+    done.with_context(|| format!("pneuma ended without a result ({status})"))
+}
+
+async fn wait_for_exit<R: Clone + Send + Sync + 'static>(
+    child: &mut Child,
+    pid: u32,
+    cancel: &Cancel<R>,
+) -> std::io::Result<std::process::ExitStatus> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => signal(pid as i32, libc::SIGTERM),
+        status = child.wait() => return status,
+    }
+    let stopped = tokio::time::timeout(STOP_GRACE, child.wait()).await;
+    // A cancelled leader can exit before its descendants release their pipes and worktree.
+    signal(-(pid as i32), libc::SIGKILL);
+    match stopped {
+        Ok(status) => status,
+        Err(_) => child.wait().await,
+    }
+}
+
+async fn read_events(
+    stdout: tokio::process::ChildStdout,
+    observe: &mut impl FnMut(&Event),
+) -> Result<Option<Done>> {
+    let mut lines = BufReader::new(stdout).lines();
+    while let Some(line) = lines.next_line().await.context("could not read pneuma stdout")? {
+        let Ok(event) = serde_json::from_str::<Event>(&line) else { continue };
+        observe(&event);
+        if let Event::Done(done) = event {
+            return Ok(Some(done));
         }
     }
-    done
+    Ok(None)
 }
 
 async fn read_tail(

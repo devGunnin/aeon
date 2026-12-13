@@ -27,8 +27,22 @@ pub(super) async fn worktree(
             && git_identity(&detached, dir, "GIT_COMMITTER_IDENT").await? == committer,
         "identity refusal: the commit would use a different identity from the registered repository"
     );
-    let staged = shell.git(dir, &["diff", "--cached", "--raw", "--no-renames"]).await?;
-    if staged.is_empty() {
+    let diff = [
+        "diff",
+        "--cached",
+        "--quiet",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "--",
+    ];
+    let staged = shell.git_capped(dir, &diff, 0).await?;
+    ensure!(
+        !staged.cut && matches!(staged.code, Some(0 | 1)),
+        "could not check the worker's staged changes: {}",
+        staged.stderr
+    );
+    if staged.code == Some(0) {
         shell.git(dir, &["add", "--all"]).await.context("could not stage the worker's changes")?;
     }
     check_branch(shell, dir, branch).await?;

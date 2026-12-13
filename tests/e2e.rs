@@ -255,10 +255,13 @@ fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
 }
 
 #[test]
-fn invalid_numeric_settings_leave_the_last_valid_values_and_events_intact() {
+fn invalid_settings_leave_the_last_valid_values_and_events_intact() {
     let world = World::new("numeric-settings", Delivery::Local);
     let store = world.store();
     for (key, valid, bad) in [
+        ("calm", "on", ["yes", "1", "", "maybe"]),
+        ("merge_method", "rebase", ["fast", "sqush", "", "--merge"]),
+        ("orchestrator_engine", "codex", ["claude", "openai", "", "unknown"]),
         ("max_agents", "0", ["two", "-1", "1.5", "18446744073709551616"]),
         ("max_load", "0", ["NaN", "-1", "inf", "1e999"]),
         ("time_limit_secs", "0", ["later", "-1", "0.5", "9223372036854775808"]),

@@ -27,6 +27,7 @@ export const state = {
 
 const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile"];
 const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));
+const messageIds = new Set();
 
 export function subscribe(topic, listener) {
   assert(listeners.has(topic), `unknown topic ${topic}`);
@@ -42,8 +43,16 @@ function emit(topic, detail) {
 export function addMessages(messages, { fresh }) {
   assert(Array.isArray(messages), "chat messages come as a list");
   assert(messages.every((message) => typeof message.text === "string"), "a chat message has text");
-  const known = new Set(state.messages.map((message) => message.id));
-  const added = messages.filter((message) => message.id === null || !known.has(message.id));
+  assert(messages.every(({ id }) => id === null || Number.isInteger(id)), "chat messages have an integer id or a local null id");
+  const added = [];
+  for (const message of messages) {
+    const { id } = message;
+    if (id !== null) {
+      if (messageIds.has(id)) continue;
+      messageIds.add(id);
+    }
+    added.push(message);
+  }
   if (added.length === 0) return;
   state.messages.push(...added);
   emit("chat", { added, fresh });

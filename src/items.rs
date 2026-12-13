@@ -37,6 +37,11 @@ fn validate_item(new: &NewItem) -> Result<()> {
     ensure!(!new.title.trim().is_empty(), "an item needs a title");
     ensure!(!new.brief.trim().is_empty(), "an item needs a brief");
     ensure!(new.stack_on.is_none() || new.onto.is_none(), "use --stack or --onto, not both");
+    ensure!(new.time_limit_secs.is_none_or(|s| s >= 0), "--time-limit must be nonnegative");
+    ensure!(
+        new.spend_limit_usd.is_none_or(|usd| usd.is_finite() && usd >= 0.0),
+        "--spend-limit must be finite and nonnegative"
+    );
     let engine = &new.engine;
     ensure!(matches!(engine.as_str(), "claude-code" | "codex"), "unknown engine `{engine}`");
     ensure!(!new.model.trim().is_empty(), "--model is required");
@@ -119,13 +124,26 @@ impl Store {
 
     /// Open items only, or every item; in queue order.
     pub fn items(&self, include_settled: bool) -> Result<Vec<Item>> {
+        let filter = if include_settled {
+            ""
+        } else {
+            "WHERE state IN ('queued', 'blocked', 'running', 'shipping')"
+        };
+        self.ordered_items(filter)
+    }
+
+    pub(crate) fn active_items(&self) -> Result<Vec<Item>> {
+        self.ordered_items("WHERE state IN ('running', 'shipping')")
+    }
+
+    fn ordered_items(&self, filter: &str) -> Result<Vec<Item>> {
         self.read(|conn| {
-            let mut query = conn.prepare(
+            let sql = format!(
                 "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
-                 WHERE ?1 OR state NOT IN ('succeeded', 'failed', 'cancelled')
-                 ORDER BY priority DESC, id",
-            )?;
-            let rows = query.query_map([include_settled], |row| Ok(from_row(row)))?;
+                 {filter} ORDER BY priority DESC, id"
+            );
+            let mut query = conn.prepare_cached(&sql)?;
+            let rows = query.query_map([], |row| Ok(from_row(row)))?;
             rows.map(|row| row?).collect()
         })
     }
@@ -571,7 +589,8 @@ pub fn outcome_line(item: &Item) -> String {
         }
         _ => item.state.as_str().to_owned(),
     };
-    let mut line = format!("#{} \"{}\" {status}", item.id, item.title);
+    let title = clip(item.title.lines().next().unwrap_or_default(), 140);
+    let mut line = format!("#{} \"{title}\" {status}", item.id);
     let detail = match item.state {
         ItemState::Succeeded => item.pr_url.clone().or_else(|| item.branch.clone()),
         ItemState::Blocked => item.waiting.clone(),

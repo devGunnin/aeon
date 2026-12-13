@@ -17,7 +17,6 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
 use crate::daemon::Ctx;
-use crate::model::ItemState;
 use crate::orchestrator::stream_message;
 use crate::origin::is_loopback_host;
 use crate::profile::MODE;
@@ -176,19 +175,15 @@ async fn web_file(ctx: &Ctx, name: &str, headers: &HeaderMap) -> Result<Response
 }
 
 async fn status(State(ctx): Shared) -> Reply {
-    let items = ctx.store.items(true)?;
-    let mut counts = serde_json::Map::new();
-    for state in ItemState::ALL {
-        let count = items.iter().filter(|item| item.state == state).count();
-        counts.insert(state.as_str().into(), json!(count));
-    }
+    let last_event_id = ctx.store.last_event_id()?;
+    let status = crate::summary::status(&ctx.store)?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "calm": ctx.store.calm()?,
-        "items": counts,
+        "calm": status.calm,
+        "items": status.counts,
         "max_agents": ctx.store.setting_number("max_agents")? as u64,
-        "last_event_id": ctx.store.last_event_id()?,
-        "text": chat::status_text(&ctx.store)?,
+        "last_event_id": last_event_id,
+        "text": status.text,
     })))
 }
 
@@ -348,8 +343,14 @@ struct Since {
 
 async fn ws(State(ctx): Shared, Query(since): Query<Since>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| async move {
-        if let Err(err) = stream(socket, ctx, since.after).await {
-            eprintln!("agora: a WebSocket client was dropped: {err:#}");
+        let mut stopped = ctx.stopped.clone();
+        tokio::select! {
+            _ = stopped.wait_for(|stop| *stop) => {}
+            result = stream(socket, ctx, since.after) => {
+                if let Err(err) = result {
+                    eprintln!("agora: a WebSocket client was dropped: {err:#}");
+                }
+            }
         }
     })
 }
@@ -401,12 +402,12 @@ async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> any
     loop {
         tokio::select! {
             message = live.recv() => match message {
-                Ok(text) => {
-                    let id = event_id(&text);
+                Ok(frame) => {
+                    let id = frame.event_id;
                     // An event the replay above already sent arrives once more here.
                     if id.is_none_or(|id| id > sent) {
                         sent = id.unwrap_or(sent);
-                        socket.send(Message::Text(text.into())).await?;
+                        socket.send(Message::Text(frame.text)).await?;
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
@@ -423,11 +424,6 @@ async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> any
             },
         }
     }
-}
-
-fn event_id(message: &str) -> Option<i64> {
-    let value: Value = serde_json::from_str(message).ok()?;
-    value["event"]["id"].as_i64()
 }
 
 async fn receive(socket: &mut WebSocket, ctx: &Ctx, text: &str) -> anyhow::Result<()> {

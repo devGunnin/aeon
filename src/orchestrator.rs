@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
 use crate::context::{
@@ -36,6 +36,8 @@ pub struct Session {
     pub id: Option<String>,
     pub turns: u32,
     global_profile: String,
+    engine: String,
+    session_tokens: i64,
     pub tokens: i64,
     pub cost_usd: Option<f64>,
     pub turn_started_at: Option<i64>,
@@ -74,6 +76,33 @@ impl Session {
             phase: phase.into(),
             quiet_secs: quiet_since.filter(|_| busy).map_or(0, |at| (now() - at).max(0)),
         }
+    }
+
+    fn prepare(&mut self, engine: &str, profile: &str, max_turns: u32) {
+        self.begin_run();
+        let profile_changed = engine == "codex" && self.global_profile != profile;
+        if self.id.is_none() || self.engine != engine || self.turns >= max_turns || profile_changed
+        {
+            self.id = None;
+            self.turns = 0;
+            self.session_tokens = 0;
+        }
+        engine.clone_into(&mut self.engine);
+        profile.clone_into(&mut self.global_profile);
+    }
+
+    fn finish_usage(&mut self, before: i64, done: &Done) -> Result<()> {
+        let own = done.tokens.total();
+        ensure!(own >= 0 && done.usage() >= own, "invalid orchestrator or helper token count");
+        let same = self.id.is_some() && self.id == done.session;
+        let prior = if same { self.session_tokens } else { 0 };
+        let repeated =
+            if self.engine == "codex" && done.includes_prior_turns() { prior.min(own) } else { 0 };
+        let delta = done.usage() - repeated;
+        self.tokens = before.checked_add(delta).context("orchestrator token count overflow")?;
+        self.session_tokens =
+            prior.checked_add(own - repeated).context("session token count overflow")?;
+        Ok(())
     }
 
     /// Forgets what an earlier run wrote.
@@ -167,13 +196,7 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     let global_profile = profile_for_prompt(&ctx.store, None);
     let (resume, tokens_before, cost_before) = {
         let mut session = ctx.session.lock().expect("session lock");
-        session.begin_run();
-        let must_refresh = engine == "codex" && session.global_profile != global_profile;
-        if session.turns >= max_turns.max(1) || must_refresh {
-            session.id = None;
-            session.turns = 0;
-        }
-        session.global_profile.clone_from(&global_profile);
+        session.prepare(&engine, &global_profile, max_turns.max(1));
         (session.id.clone(), session.tokens, session.cost_usd)
     };
     let resumed = resume.is_some();
@@ -204,7 +227,10 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     })
     .await;
     let mut session = ctx.session.lock().expect("session lock");
-    session.tokens = tokens_before + done.usage();
+    if let Err(err) = session.finish_usage(tokens_before, &done) {
+        // Keep the last live reading and deliver the reply. Replaying could repeat tool calls.
+        eprintln!("agora: could not reconcile orchestrator usage: {err:#}");
+    }
     session.cost_usd = total_cost(done.cost());
     Ok(Turn { done, resumed, acted })
 }
@@ -217,7 +243,7 @@ fn turn_spec(
     engine: String,
     global_profile: &str,
 ) -> Result<RunSpec> {
-    let parts = ContextParts::load(&ctx.store)?;
+    let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
     let cwd = ctx.home.join("orchestrator");

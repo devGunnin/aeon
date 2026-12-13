@@ -18,18 +18,22 @@ pub struct PlanItem {
 
 impl PlanItem {
     pub fn of(item: &Item) -> PlanItem {
+        let branch = item.onto.as_deref().or(item.branch.as_deref());
         PlanItem {
             id: item.id,
             state: item.state,
             priority: item.priority,
             depends_on: item.depends_on.clone(),
             heavy: item.heavy,
-            lock: item
-                .onto
-                .as_ref()
-                .or(item.branch.as_ref())
-                .map(|branch| format!("{}:{branch}", item.repo)),
+            lock: Some(branch_lock(item.id, &item.repo, &item.title, branch)),
         }
+    }
+}
+
+pub(crate) fn branch_lock(id: i64, repo: &str, title: &str, branch: Option<&str>) -> String {
+    match branch {
+        Some(branch) => format!("{repo}:{branch}"),
+        None => format!("{repo}:{}", crate::worker::default_branch(id, title)),
     }
 }
 

@@ -172,6 +172,10 @@ async fn worktree_patch(shell: &Shell, root: File, from: &str) -> Result<Patch> 
     // Each Git child changes into this directory before exec closes the descriptor.
     let dir = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
     let mut patch = git_diff(shell, &dir, &[from]).await?;
+    if patch.incomplete {
+        assert_eq!(patch.text.len(), MAX_BYTES, "Git filled the patch before it was stopped");
+        return Ok(patch);
+    }
     let (names, more) = new_files(shell, &dir).await?;
     patch.incomplete |= more;
     if names.is_empty() {

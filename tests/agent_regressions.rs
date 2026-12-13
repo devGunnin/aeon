@@ -207,10 +207,7 @@ async fn an_accepted_fresh_onto_retry_starts_a_new_session() {
     assert!(retried.session.is_some() && retried.session != failed.session);
 }
 
-#[tokio::test]
-async fn an_untracked_file_created_during_cleanup_keeps_the_worktree() {
-    let world = World::new("late-untracked-file", Delivery::Local);
-    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+fn create_file_during_removal(world: &World) {
     script(
         &world.bin.join("git"),
         r#"#!/bin/sh
@@ -223,6 +220,13 @@ esac
 PATH=${PATH#*:} exec git "$@"
 "#,
     );
+}
+
+#[tokio::test]
+async fn an_untracked_file_created_during_cleanup_keeps_the_worktree() {
+    let world = World::new("late-untracked-file", Delivery::Local);
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+    create_file_during_removal(&world);
     let item = world.queue("Ship a change", &commit_brief("committed.txt"), |_| {});
     let daemon = world.start().await;
     let shipped = settled(&world, item.id, 1).await;
@@ -462,4 +466,165 @@ exec sleep 10
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("[operator] first\n[event] item-1: need help\n[operator] during"));
     assert_eq!(prompts[0].matches("item-1: need help").count(), 1);
+}
+
+#[tokio::test]
+async fn a_large_prompt_and_engine_output_can_cross_in_flight() {
+    let world = World::new("pneuma-pipe-pressure", Delivery::Local);
+    let bin = world.bin.join("pneuma");
+    script(
+        &bin,
+        "#!/bin/sh\nset -eu\nhead -c 2097152 /dev/zero >&2\nwc -c > \"$0.count\"\necho '{\"type\":\"done\",\"status\":\"ok\"}'\n",
+    );
+    let spec =
+        RunSpec { cwd: world.repo.clone(), prompt: "x".repeat(2097152), ..Default::default() };
+    let done = tokio::time::timeout(
+        Duration::from_secs(3),
+        pneuma::run(&bin, &spec, &Cancel::<()>::default(), |_| {}),
+    )
+    .await
+    .expect("both pipes should make progress");
+    assert_eq!(done.status, "ok", "{done:?}");
+    assert_eq!(
+        fs::read_to_string(bin.with_extension("count")).unwrap().trim(),
+        spec.prompt.len().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_stop_after_done_still_reaps_the_engine() {
+    let world = World::new("stop-after-done", Delivery::Local);
+    let bin = world.bin.join("pneuma");
+    script(
+        &bin,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"done\",\"status\":\"ok\"}'\nexec sleep 5\n",
+    );
+    let spec = RunSpec { cwd: world.repo.clone(), prompt: "go".into(), ..Default::default() };
+    let cancel = Cancel::default();
+    let mut pid = None;
+    let done = tokio::time::timeout(
+        Duration::from_secs(3),
+        pneuma::run(&bin, &spec, &cancel, |event| match event {
+            pneuma::Event::Spawned { pid: child } => pid = Some(*child),
+            pneuma::Event::Done(_) => cancel.cancel(()),
+            _ => {}
+        }),
+    )
+    .await
+    .expect("shutdown should reach the process after its last event");
+    assert_eq!(done.status, "ok");
+    assert!(!pneuma::is_alive(pid.unwrap() as i32));
+}
+
+#[tokio::test]
+async fn an_inherited_stdout_cannot_hide_engine_exit() {
+    let world = World::new("lost-engine-open-stdout", Delivery::Local);
+    let bin = world.bin.join("pneuma");
+    script(
+        &bin,
+        "#!/bin/sh\ncat >/dev/null\nsleep 5 2>/dev/null &\necho '{\"type\":\"usage\",\"input\":13}'\nexit 3\n",
+    );
+    let spec = RunSpec { cwd: world.repo.clone(), prompt: "go".into(), ..Default::default() };
+    let done = tokio::time::timeout(
+        Duration::from_secs(3),
+        pneuma::run(&bin, &spec, &Cancel::<()>::default(), |_| {}),
+    )
+    .await
+    .expect("inherited stdout should have a drain deadline");
+    assert_eq!(done.status, "failed");
+    assert_eq!(done.usage(), 13);
+}
+
+#[tokio::test]
+async fn an_ordinary_retry_checks_the_saved_branch_before_starting_the_worker() {
+    let world = World::new("retry-wrong-branch", Delivery::Local);
+    let item = world.queue("Resume here", "FAIL: interrupted", |_| {});
+    let daemon = world.start().await;
+    let first = settled(&world, item.id, 1).await;
+    let dir = Path::new(first.worktree.as_deref().unwrap());
+    git(dir, &["switch", "-qc", "unrelated"]);
+    let log = format!("{}.prompts.log", dir.display());
+    let first_prompt = fs::read_to_string(&log).unwrap();
+    let (ok, text) = world.agora(&["retry", "1"]);
+    assert!(ok, "{text}");
+    let retry = settled(&world, item.id, 2).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(retry.state, ItemState::Failed);
+    assert_eq!(fs::read_to_string(&log).unwrap(), first_prompt, "worker ran on the wrong branch");
+    assert!(retry.error.unwrap().contains("unrelated"));
+}
+
+#[test]
+fn a_new_worker_reserves_its_destination_branch_before_preparation() {
+    use agora::planner::{PlanInput, PlanItem, plan, starts};
+    let world = World::new("initial-branch-lock", Delivery::Local);
+    let first = world.queue("New Work", "go", |_| {});
+    let second = world.queue("Use same branch", "go", |new| {
+        new.onto = Some(format!("agora/{}-new-work", first.id))
+    });
+    let items = vec![PlanItem::of(&first), PlanItem::of(&second)];
+    assert_eq!(first.branch, None);
+    assert_eq!(
+        starts(&plan(&PlanInput { items, max_agents: 2, load: 0.0, max_load: 1.0 })),
+        [first.id]
+    );
+}
+
+#[tokio::test]
+async fn failed_follow_up_cleanup_keeps_files_created_during_removal() {
+    let world = World::new("late-file-after-follow-up", Delivery::Local);
+    let daemon = world.start().await;
+    let item = world.queue("Deliver", &commit_brief("delivered"), |_| {});
+    let first = settled(&world, item.id, 1).await;
+    let dir = Path::new(first.worktree.as_deref().unwrap());
+    wait_for("initial cleanup", || (!dir.exists()).then_some(())).await;
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+    create_file_during_removal(&world);
+    let (ok, text) = world.agora(&["retry", "1", "--message", "FAIL_RESUMED: session unavailable"]);
+    assert!(ok, "{text}");
+    let retried = settled(&world, item.id, 2).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(retried.commit_sha, first.commit_sha);
+    assert!(retried.error.unwrap().contains("session unavailable"));
+    assert_eq!(fs::read_to_string(dir.join("late.txt")).unwrap(), "late work\n");
+}
+
+#[tokio::test]
+async fn cancelled_leader_cannot_leave_a_writer_behind() {
+    let world = World::new("cancel-lingering-writer", Delivery::Local);
+    let bin = world.bin.join("pneuma");
+    script(
+        &bin,
+        r#"#!/bin/sh
+set -eu
+cat >/dev/null
+trap 'exit 0' TERM
+exec 4>"$0.lock"
+flock 4
+sleep 5 2>/dev/null &
+echo '{"type":"usage","input":13}'
+wait
+"#,
+    );
+    let spec = RunSpec { cwd: world.repo.clone(), prompt: "go".into(), ..Default::default() };
+    let cancel = Cancel::default();
+    let result = pneuma::run(&bin, &spec, &cancel, |event| {
+        if matches!(event, pneuma::Event::Usage { .. }) {
+            cancel.cancel(());
+        }
+    });
+    let done = tokio::time::timeout(Duration::from_secs(3), result).await.unwrap();
+    assert_eq!(done.status, "failed");
+    assert_eq!(done.usage(), 13);
+    let lock = fs::File::open(bin.with_extension("lock")).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        wait_for("release writer lock", || match lock.try_lock() {
+            Ok(()) => Some(()),
+            Err(std::fs::TryLockError::WouldBlock) => None,
+            Err(err) => panic!("lock failed: {err}"),
+        }),
+    )
+    .await
+    .expect("descendant still owns the worktree");
 }

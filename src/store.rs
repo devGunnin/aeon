@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS items (
   activity TEXT, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0, merged_at INTEGER);
+CREATE INDEX IF NOT EXISTS items_by_state ON items (state);
 CREATE TABLE IF NOT EXISTS worker_follow_ups (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT);
 CREATE TABLE IF NOT EXISTS codex_session_usage (
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS onto_pull_requests (
 CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL,
   superseded_by INTEGER);
+CREATE INDEX IF NOT EXISTS current_memories ON memories (id) WHERE superseded_by IS NULL;
 CREATE TABLE IF NOT EXISTS directives (
   id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chat (
@@ -60,6 +62,7 @@ CREATE TABLE IF NOT EXISTS item_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at INTEGER NOT NULL,
   kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
+CREATE INDEX IF NOT EXISTS item_notes ON item_log (item_id, id) WHERE kind = 'note';
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.
@@ -130,6 +133,13 @@ impl Store {
             AllowedOrigin::parse_list(value).context("invalid allow_origin setting")?;
         }
         let range = match key {
+            "calm" if !matches!(value, "on" | "off") => Some("on or off"),
+            "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
+                Some("squash, merge or rebase")
+            }
+            "orchestrator_engine" if !matches!(value, "claude-code" | "codex") => {
+                Some("claude-code or codex")
+            }
             "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
             "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
                 Some("nonempty")

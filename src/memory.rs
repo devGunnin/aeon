@@ -55,16 +55,19 @@ impl Store {
 
     /// Current memories, newest first.
     pub fn memories(&self) -> Result<Vec<Memory>> {
-        self.read(|conn| memory_rows(conn, "%"))
+        self.read(|conn| memory_rows(conn, None))
     }
 
     /// Current memories matching `query`: `m12` or `12` is that memory, anything else
     /// must have every word in its text. No query recalls everything.
     pub fn recall(&self, query: &str) -> Result<Vec<Memory>> {
         let query = query.trim();
-        let memories = self.memories()?;
         if let Ok(id) = query.trim_start_matches('m').parse::<i64>() {
-            return Ok(memories.into_iter().filter(|memory| memory.id == id).collect());
+            return self.read(|conn| memory_rows(conn, Some(id)));
+        }
+        let memories = self.memories()?;
+        if query.is_empty() {
+            return Ok(memories);
         }
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let matches = |memory: &Memory| {
@@ -125,11 +128,14 @@ impl Store {
     }
 }
 
-fn memory_rows(conn: &Connection, like: &str) -> Result<Vec<Memory>> {
-    let sql = "SELECT id, text, created_at FROM memories
-               WHERE superseded_by IS NULL AND text LIKE ?1 ORDER BY id DESC";
+fn memory_rows(conn: &Connection, id: Option<i64>) -> Result<Vec<Memory>> {
+    let sql = if id.is_some() {
+        "SELECT id, text, created_at FROM memories WHERE superseded_by IS NULL AND id = ?1"
+    } else {
+        "SELECT id, text, created_at FROM memories WHERE superseded_by IS NULL ORDER BY id DESC"
+    };
     let mut query = conn.prepare(sql)?;
-    let rows = query.query_map([like], |row| {
+    let rows = query.query_map(rusqlite::params_from_iter(id), |row| {
         Ok(Memory { id: row.get(0)?, text: row.get(1)?, created_at: row.get(2)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

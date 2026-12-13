@@ -17,7 +17,7 @@
   import { mountItem } from "../web/item.js";
   import { mountProfile } from "../web/profile.js";
   import { mountQueue } from "../web/queue.js";
-  import { putItem, start, subscribe } from "../web/state.js";
+  import { addMessages, putItem, start, subscribe } from "../web/state.js";
 
   const view = document.querySelector("#view");
   const results = document.querySelector("#results");
@@ -259,6 +259,62 @@
         putItem(item);
       }
     },
+    async leaving_an_item_stops_log_catch_up() {
+      const fetch = window.fetch;
+      const requests = [];
+      let signal;
+      let finishPage;
+      const pending = new Promise((resolve) => { finishPage = resolve; });
+      window.fetch = (path, options) => {
+        if (!path.startsWith("/api/items/1/log?after=")) return fetch(path, options);
+        requests.push(path);
+        signal = options.signal;
+        return requests.length === 1 ? pending : Response.json({ log: [] });
+      };
+      try {
+        unmount = mountItem(view, item.id);
+        await until(() => view.querySelector(".item-state"), "the item and initial empty log loaded");
+        socket.dispatchEvent(new Event("open"));
+        await until(() => requests.length === 1, "reconnect requested a catch-up page");
+        const pane = view.querySelector(".run-log");
+        unmount();
+        unmount = undefined;
+        view.replaceChildren();
+        const log = Array.from({ length: 500 }, (_, index) =>
+          ({ id: index + 1, item_id: item.id, kind: "text", text: "Missed entry", at: now }));
+        finishPage(Response.json({ log }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert(requests.length === 1, `unmount stops pagination after ${requests.length} catch-up requests`);
+        assert(!pane.querySelector(".log-line"), "an abandoned response leaves the old log untouched");
+        assert(signal?.aborted, "unmount aborts the in-flight log request");
+      } finally {
+        window.fetch = fetch;
+      }
+    },
+    async reselecting_diff_reuses_its_pending_request() {
+      const fetch = window.fetch;
+      let reads = 0;
+      let finishDiff;
+      const pending = new Promise((resolve) => { finishDiff = resolve; });
+      const result = { diff: "", from: null, to: null };
+      window.fetch = (path, options) => {
+        if (path !== "/api/items/1/diff") return fetch(path, options);
+        return ++reads === 1 ? pending : Response.json(result);
+      };
+      try {
+        unmount = mountItem(view, item.id);
+        const tab = view.querySelector('[data-tab="diff"]');
+        tab.click();
+        tab.click();
+        assert(reads === 1, `Diff makes ${reads} requests while its first read is pending`);
+        finishDiff(Response.json(result));
+        await until(() => view.querySelector(".diff-pane").textContent.includes("has not started"), "the diff loaded");
+        tab.click();
+        assert(reads === 2, "the selected Diff tab can refresh after the first read finishes");
+      } finally {
+        window.fetch = fetch;
+      }
+    },
     bus_snapshot_and_deltas_render_choices_helpers_and_threads() {
       unmount = mountAgentsPage(view);
       frame({ type: "hello" });
@@ -473,6 +529,16 @@
         assert(earlier?.textContent === tool.text && earlier === draft.querySelector(".tool-call"),
           "new output preserves the existing tool node");
         assert(draft.querySelector('strong a.ref[href="#/item/1"]'), "stream text retains Markdown and item links");
+        const readHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight").get;
+        let heightReads = 0;
+        Object.defineProperty(scroll, "scrollHeight", { get() { heightReads++; return readHeight.call(scroll); } });
+        frame({ type: "agents", agents: [{ ...orchestrator, elapsed_secs: 43 }] });
+        bus(false, [{ ...rootRun, id: "orchestrator", model: "astra" }]);
+        assert(model.textContent === "codex · astra · high", "changing run choices still updates the header");
+        assert(heightReads === 0, `unchanged output triggered ${heightReads} scroll height reads`);
+        frame({ type: "stream", parts: [tool, { kind: "text", text: "Checking **#1**. Done." }] });
+        assert(earlier === draft.querySelector(".tool-call") && draft.querySelector(".draft-text").textContent.includes("Done."),
+          "extending a text part updates it while preserving the preceding tool node");
         frame({ type: "agents", agents: [{ ...orchestrator, phase: "idle" }] });
         frame({ type: "stream", parts: [] });
         assert(draft.hidden && !draft.querySelector(".tool-call"), "ending the turn clears the live draft");
@@ -647,6 +713,21 @@
       const said = view.querySelector(".dialogue article:last-child .said");
       assert(said?.textContent === text && !said.querySelector("img"), "system chat shows the entire diff literally");
       assert(getComputedStyle(said).whiteSpace === "pre-wrap", "system chat preserves diff whitespace");
+    },
+    chat_delivery_indexes_ids_and_accepts_local_notes() {
+      let historyReads = 0;
+      const history = { get id() { historyReads += 1; return 1000; }, role: "system", text: "History", at: now };
+      addMessages([history], { fresh: false });
+      historyReads = 0;
+      const added = [];
+      unmount = subscribe("chat", (change) => added.push(...change.added));
+      const fresh = { id: 1001, role: "system", text: "Delivered", at: now };
+      const local = { ...fresh, id: null, text: "Local notice" };
+      addMessages([{ ...fresh, id: 1000 }, fresh], { fresh: true });
+      assert(historyReads === 0, `delivery reread ${historyReads} historical message IDs`);
+      addMessages([fresh, local, local, { ...fresh, id: 1002 }, { ...fresh, id: 1002 }], { fresh: true });
+      assert(JSON.stringify(added.map(({ id }) => id)) === "[1001,null,null,1002]",
+        "replayed IDs collapse and local notes remain distinct");
     },
   };
 
