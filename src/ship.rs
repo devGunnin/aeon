@@ -1,5 +1,5 @@
-//! Shipping, done by the harness and never by an agent: check who authored the commits,
-//! push, open the pull request. Merging happens only on the operator's word.
+//! Shipping: commit worktree changes when needed, check identities, push and open
+//! the pull request. Merging happens only on the operator's word.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -138,21 +138,22 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let dir = Path::new(dir);
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.start_sha.as_deref().context("the item has no start commit")?;
-    let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-    let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
-    let uncommitted = status.lines().count();
+    let mut head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+    let mut uncommitted = uncommitted_files(shell, dir).await?;
     if head == start && uncommitted == 0 {
         return Ok(Shipped::default());
     }
-    let author = git_identity(shell, repo, "GIT_AUTHOR_IDENT").await?;
-    let committer = git_identity(shell, repo, "GIT_COMMITTER_IDENT").await?;
-    ensure!(
-        head != start,
-        "the worker finished without committing ({uncommitted} changed files left)"
-    );
-    let on_branch = shell.git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    ensure!(on_branch == branch, "the worktree is on `{on_branch}`, not on `{branch}`");
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
+    check_branch(shell, dir, branch).await?;
+    let checkout = Path::new(&repo.path);
+    let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
+    let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
+    if head == start {
+        commit_worktree(shell, dir, item, start, branch, [&author, &committer]).await?;
+        head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+        ensure!(head != start, "the worktree commit did not advance HEAD");
+        uncommitted = uncommitted_files(shell, dir).await?;
+    }
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
     if repo.delivery == Delivery::Local {
@@ -181,6 +182,62 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
         (url, _) => url,
     };
     Ok(Shipped { commit: Some(head), pr_url, uncommitted })
+}
+
+async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
+    let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
+    Ok(status.lines().count())
+}
+
+async fn check_branch(shell: &Shell, dir: &Path, branch: &str) -> Result<()> {
+    let reference = shell.git(dir, &["symbolic-ref", "HEAD"]).await?;
+    ensure!(
+        reference == format!("refs/heads/{branch}"),
+        "expected branch `{branch}`, found `{reference}`"
+    );
+    Ok(())
+}
+
+/// Capture a successful worker's edits before the normal delivery checks.
+async fn commit_worktree(
+    shell: &Shell,
+    dir: &Path,
+    item: &Item,
+    start: &str,
+    branch: &str,
+    [author, committer]: [&str; 2],
+) -> Result<()> {
+    ensure!(
+        git_identity(shell, dir, "GIT_AUTHOR_IDENT").await? == author
+            && git_identity(shell, dir, "GIT_COMMITTER_IDENT").await? == committer,
+        "identity refusal: the worktree and registered checkout have different Git identities"
+    );
+    let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    for operation in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ] {
+        ensure!(
+            !Path::new(&git_dir).join(operation).try_exists()?,
+            "cannot commit the worker's changes with a Git operation in progress ({operation})"
+        );
+    }
+    let conflicts = shell.git(dir, &["ls-files", "--unmerged"]).await?;
+    ensure!(conflicts.is_empty(), "cannot commit the worker's changes with unresolved conflicts");
+    shell.git(dir, &["add", "--all"]).await.context("could not stage the worker's changes")?;
+    check_branch(shell, dir, branch).await?;
+    let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
+    ensure!(head == start, "the branch advanced before Agora could commit the worker's changes");
+    let message = format!("chore: {}", item.title);
+    shell
+        .git(dir, &["-c", "user.useConfigOnly=true", "commit", "-m", &message])
+        .await
+        .context("could not commit the worker's changes")?;
+    check_branch(shell, dir, branch).await
 }
 
 async fn check_selected_pr_for_push(
@@ -279,14 +336,14 @@ async fn fetch_missing_tips(shell: &Shell, dir: &Path, remote: &str, tips: &[&st
     Ok(())
 }
 
-/// Resolve identity from the registered checkout, with Git's guessing disabled.
-async fn git_identity(shell: &Shell, repo: &Repo, variable: &str) -> Result<String> {
+/// Resolve identity with Git's guessing disabled.
+async fn git_identity(shell: &Shell, dir: &Path, variable: &str) -> Result<String> {
     let args = ["-c", "user.useConfigOnly=true", "var", variable];
-    let Some(ident) = shell.ask("git", Path::new(&repo.path), &args).await? else {
+    let Some(ident) = shell.ask("git", dir, &args).await? else {
         bail!(
             "identity refusal: Git has no configured identity for {}; set it with \
              `git config user.name ...` and `git config user.email ...`",
-            repo.path
+            dir.display()
         );
     };
     let (identity, date) = ident.rsplit_once("> ").context("Git returned an invalid identity")?;

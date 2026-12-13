@@ -3,8 +3,8 @@
 One orchestrator you talk to, a work queue, and a memory that outlives every session.
 
 You chat with a single orchestrator agent. It turns what you ask into work items; each
-item gets one worker agent in its own git worktree; the daemon ships what the worker
-committed as a pull request. Agents run through [Pneuma](https://github.com/devGunnin/pneuma)
+item gets one worker agent in its own git worktree; the daemon delivers the work
+as a pull request by default. Agents run through [Pneuma](https://github.com/devGunnin/pneuma)
 (Claude Code or Codex, on their subscription logins) and are left to work as they see fit:
 Agora gives them a brief, not a process.
 
@@ -129,20 +129,22 @@ decides for each waiting item whether it starts, and otherwise records why not:
   `--onto` branch, and no further start while the 1-minute load is above `max_load`
   (default: the CPU count) and an agent is already running.
 
-A worker's prompt is the brief plus about 130 tokens: where it is, that it may use any
-tool and start helper agents (a reviewer too, if it judges that useful), and that it
-finishes by committing. There is no review contract and no parsing of what it says.
+A worker starts with its item brief as the user message in Pneuma. Agora uses the
+worker's final reply as the item report and the description of a new pull request.
 
-When the worker is done the daemon ships: it refuses when any commit the push would
+When a worker finishes successfully with changes and no new commit, Agora stages and
+commits the worktree using Git's configured identity, hooks and ignore rules. A worker
+can also make its own commits. Files left beside those commits stay in the kept
+worktree, and the result says so. A worker that changed nothing succeeds with its report.
+
+When the daemon ships, it refuses when any commit the push would
 publish (all that `origin` lacks, also ones from before the run) has an author or
 committer other than Git's configured identity for the registered checkout. Git can
 use global or system config when the repository has no local identity. If Git has no
 configured identity, set it with `git config user.name ...` and `git config user.email ...`.
 Agora pushes the commit it checked and opens the pull request with
 `gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
-commit it records is `git rev-parse HEAD` of what it shipped. A worker that changed
-nothing succeeds with its report; one that committed nothing but left changes fails; files
-left beside a commit stay in the kept worktree, and the result says so.
+commit it records is the SHA it shipped.
 
 An `--onto` item starts from the branch as you and `origin` have it; when the two have
 diverged it fails instead of dropping either side, and it also fails when the branch is

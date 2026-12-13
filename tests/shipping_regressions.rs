@@ -137,16 +137,63 @@ async fn identity_walk_accepts_published_history_when_the_remote_tip_advances() 
 }
 
 #[tokio::test]
-async fn untracked_file_prevents_success_without_a_commit() {
+async fn agora_commits_untracked_work_once_and_honors_git_ignore() {
     let world = World::new("shipping-untracked-only", Delivery::Local);
+    let exclude = world.repo.join(".git/info/exclude");
+    fs::write(exclude, "ignored.txt\n").unwrap();
     let item = work(&world, "main");
     git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
     fs::write(world.repo.join("untracked.txt"), "keep me").unwrap();
+    fs::write(world.repo.join("ignored.txt"), "ignore me").unwrap();
     assert_eq!(git(&world.repo, &["status", "--porcelain"]), "");
 
-    let result = deliver(&world, &item).await;
-    let err = result.expect_err("untracked-only work must not successfully ship as a no-op");
-    assert!(err.to_string().contains("without committing (1 changed files left)"), "{err:#}");
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.uncommitted, 0);
+    assert_eq!(git(&world.repo, &["show", "HEAD:untracked.txt"]), "keep me");
+    assert_eq!(git(&world.repo, &["ls-files", "ignored.txt"]), "");
+    let parent = git(&world.repo, &["rev-parse", "HEAD^"]);
+    assert_eq!(item.start_sha.as_deref(), Some(parent.as_str()));
+    assert_eq!(deliver(&world, &item).await.unwrap(), shipped, "delivery may restart");
+}
+
+#[tokio::test]
+async fn a_failed_commit_hook_preserves_the_work_and_prevents_push() {
+    let world = World::new("shipping-commit-hook", Delivery::Push);
+    let item = work(&world, "main");
+    let hooks = world.repo.join(".git/hooks");
+    git(&world.repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    let hook = hooks.join("pre-commit");
+    fs::write(&hook, "#!/bin/sh\necho 'fixture hook refused the commit' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(world.repo.join("work.txt"), "keep me").unwrap();
+
+    let error = deliver(&world, &item).await.unwrap_err();
+    assert!(format!("{error:#}").contains("fixture hook refused the commit"), "{error:#}");
+    assert_eq!(fs::read_to_string(world.repo.join("work.txt")).unwrap(), "keep me");
+    let head = git(&world.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(item.start_sha.as_deref(), Some(head.as_str()));
+    assert!(git(&world.remote, &["branch", "--list", BRANCH]).is_empty());
+}
+
+#[tokio::test]
+async fn agora_leaves_a_merge_in_progress_for_the_worker_to_resolve() {
+    let world = World::new("shipping-in-progress", Delivery::Local);
+    git(&world.repo, &["checkout", "-qb", "other"]);
+    fs::write(world.repo.join("other.txt"), "other branch").unwrap();
+    git(&world.repo, &["add", "other.txt"]);
+    git(&world.repo, &["commit", "-qm", "add a file on another branch"]);
+    git(&world.repo, &["checkout", "-q", "main"]);
+    let item = work(&world, "main");
+    git(&world.repo, &["merge", "--no-ff", "--no-commit", "other"]);
+    fs::write(world.repo.join("worker.txt"), "keep me").unwrap();
+
+    let error = deliver(&world, &item).await.unwrap_err();
+    assert!(error.to_string().contains("Git operation in progress (MERGE_HEAD)"), "{error:#}");
+    assert_eq!(
+        git(&world.repo, &["rev-parse", "MERGE_HEAD"]),
+        git(&world.repo, &["rev-parse", "other"])
+    );
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "A  other.txt\n?? worker.txt");
 }
 
 #[tokio::test]

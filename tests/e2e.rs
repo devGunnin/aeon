@@ -376,14 +376,26 @@ async fn a_foreign_commit_that_exists_only_locally_is_never_pushed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_worker_that_leaves_uncommitted_work_fails_and_one_without_changes_succeeds() {
+async fn a_worker_gets_only_the_brief_and_agora_commits_its_edits() {
     let world = World::new("nocommit", Delivery::Push);
     git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
-    let dirty = world.queue("Forget to commit", "RUN: echo x > x.txt", |_| {});
+    let brief = "RUN: echo x > x.txt\n\nSAY: edited x.txt\n";
+    let item = world.queue("Add an example file", brief, |_| {});
     let idle = world.queue("Only look", "SAY: nothing to change", |_| {});
     let daemon = world.start().await;
-    let dirty = world.wait_item(dirty.id, ItemState::Failed).await;
-    assert!(dirty.error.unwrap().contains("without committing (1 changed files left)"));
+    let shipped = world.wait_item(item.id, ItemState::Succeeded).await;
+    let log = format!("{}.prompts.log", shipped.worktree.as_deref().unwrap());
+    let logged = std::fs::read_to_string(log).unwrap();
+    let (header, prompt) = logged.split_once('\n').unwrap();
+    assert!(header.ends_with("resumed= system=no"), "{header}");
+    assert_eq!(prompt, format!("{brief}\n"));
+    let branch = shipped.branch.as_deref().unwrap();
+    assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
+    assert_eq!(
+        shipped.commit_sha.as_deref(),
+        Some(git(&world.remote, &["rev-parse", branch]).as_str())
+    );
+    assert_eq!(shipped.result.as_deref(), Some("edited x.txt"));
     let idle = world.wait_item(idle.id, ItemState::Succeeded).await;
     assert_eq!((idle.commit_sha, idle.result.as_deref()), (None, Some("nothing to change")));
 
