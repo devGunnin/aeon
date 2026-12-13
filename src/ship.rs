@@ -141,20 +141,22 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
     let status = shell.git(dir, &["status", "--porcelain", "--untracked-files=all"]).await?;
     let uncommitted = status.lines().count();
-    if head == start {
-        ensure!(
-            uncommitted == 0,
-            "the worker finished without committing ({uncommitted} changed files left)"
-        );
+    if head == start && uncommitted == 0 {
         return Ok(Shipped::default());
     }
+    let author = git_identity(shell, repo, "GIT_AUTHOR_IDENT").await?;
+    let committer = git_identity(shell, repo, "GIT_COMMITTER_IDENT").await?;
+    ensure!(
+        head != start,
+        "the worker finished without committing ({uncommitted} changed files left)"
+    );
     let on_branch = shell.git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     ensure!(on_branch == branch, "the worktree is on `{on_branch}`, not on `{branch}`");
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
     let grown = shell.ask("git", dir, &["merge-base", "--is-ancestor", start, &head]).await?;
     ensure!(grown.is_some(), "the branch no longer contains its start commit {start}");
     if repo.delivery == Delivery::Local {
-        check_identity(shell, repo, dir, start, &head, None).await?;
+        check_identity(shell, dir, start, &head, None, [&author, &committer]).await?;
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
     let remote = origin_push_url(shell, dir).await?;
@@ -163,7 +165,7 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     } else {
         None
     };
-    check_identity(shell, repo, dir, start, &head, Some(&remote)).await?;
+    check_identity(shell, dir, start, &head, Some(&remote), [&author, &committer]).await?;
     ensure!(
         origin_push_url(shell, dir).await? == remote,
         "identity refusal: origin's push URL changed before delivery"
@@ -277,27 +279,32 @@ async fn fetch_missing_tips(shell: &Shell, dir: &Path, remote: &str, tips: &[&st
     Ok(())
 }
 
-/// Refuses unless every commit this ship would publish was authored and committed by
-/// the identity in the repository's own config: not a global one, not a worktree's.
+/// Resolve identity from the registered checkout, with Git's guessing disabled.
+async fn git_identity(shell: &Shell, repo: &Repo, variable: &str) -> Result<String> {
+    let args = ["-c", "user.useConfigOnly=true", "var", variable];
+    let Some(ident) = shell.ask("git", Path::new(&repo.path), &args).await? else {
+        bail!(
+            "identity refusal: Git has no configured identity for {}; set it with \
+             `git config user.name ...` and `git config user.email ...`",
+            repo.path
+        );
+    };
+    let (identity, date) = ident.rsplit_once("> ").context("Git returned an invalid identity")?;
+    ensure!(identity.contains(" <"), "Git returned an invalid identity");
+    ensure!(date.split_whitespace().count() == 2, "Git returned an invalid identity date");
+    Ok(format!("{identity}>"))
+}
+
+/// Refuses commits whose author or committer differs from the registered checkout's identity.
 async fn check_identity(
     shell: &Shell,
-    repo: &Repo,
     dir: &Path,
     start: &str,
     head: &str,
     remote: Option<&str>,
+    [expected_author, expected_committer]: [&str; 2],
 ) -> Result<()> {
-    let own = Path::new(&repo.path);
-    let name = shell.ask("git", own, &["config", "--local", "user.name"]).await?;
-    let email = shell.ask("git", own, &["config", "--local", "user.email"]).await?;
-    let (name, email) = (name.unwrap_or_default(), email.unwrap_or_default());
-    ensure!(
-        !name.is_empty() && !email.is_empty(),
-        "identity refusal: the repository has no user.name and user.email of its own (set \
-         them with `git config user.name ...` and `git config user.email ...` in {})",
-        repo.path
-    );
-    let format = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce";
+    let format = "--format=%H%x1f%an <%ae>%x1f%cn <%ce>";
     let log = if let Some(remote) = remote {
         let exclusions = advertised_exclusions(shell, dir, remote, head.len()).await?;
         // Advertised refs may also point at non-commit objects, such as a tag on a blob.
@@ -310,16 +317,15 @@ async fn check_identity(
     };
     for line in log.lines() {
         let fields: Vec<&str> = line.split('\u{1f}').collect();
-        ensure!(fields.len() == 5, "unexpected git log line: {line}");
-        let (author, committer) = ((fields[1], fields[2]), (fields[3], fields[4]));
-        for (role, who) in [("authored", author), ("committed", committer)] {
-            if who != (name.as_str(), email.as_str()) {
+        ensure!(fields.len() == 3, "unexpected git log line: {line}");
+        for (role, who, expected) in
+            [("authored", fields[1], expected_author), ("committed", fields[2], expected_committer)]
+        {
+            if who != expected {
                 bail!(
-                    "identity refusal: commit {} was {role} by {} <{}>, not by the \
-                     repository's identity {name} <{email}>; nothing was pushed",
-                    &fields[0][..12.min(fields[0].len())],
-                    who.0,
-                    who.1
+                    "identity refusal: commit {} was {role} by {who}, not by the \
+                     repository's identity {expected}; nothing was pushed",
+                    &fields[0][..12.min(fields[0].len())]
                 );
             }
         }
