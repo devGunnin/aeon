@@ -241,6 +241,8 @@ PATH=${PATH#*:} exec git "$@"
         }),
         "{events:#?}"
     );
+    let chat = world.store().chat(None, 10).unwrap();
+    assert!(chat.iter().any(|m| m.role == "event" && m.text.contains("kept worktree")), "{chat:?}");
     fs::remove_file(world.bin.join("git")).unwrap();
     fs::remove_file(Path::new(dir).join("late.txt")).unwrap();
     let daemon = world.start().await;
@@ -422,4 +424,42 @@ async fn settled(world: &World, id: i64, attempt: i64) -> Item {
 fn script(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_without_a_result_replays_the_inbox_in_order() {
+    let mut world = World::new("shutdown-inbox", Delivery::Local);
+    let real = world.pneuma.clone();
+    world.pneuma = world.bin.join("silent");
+    script(
+        &world.pneuma,
+        r#"#!/bin/sh
+[ "$1" = serve ] && exec pneuma "$@"
+cat > "$AGORA_HOME/first-prompt"
+touch "$AGORA_HOME/started"
+exec sleep 10
+"#,
+    );
+    let message = json!({"type":"send", "message":{
+        "from":"item-1","to":"orchestrator","text":"need help","ts":42}});
+    fs::write(world.home.join("bus.jsonl"), format!("{message}\n")).unwrap();
+    let store = world.store();
+    store.post_chat("operator", "first", false).unwrap();
+    let daemon = world.start().await;
+    wait_for("first turn", || world.home.join("started").exists().then_some(())).await;
+    let first = fs::read_to_string(world.home.join("first-prompt")).unwrap();
+    assert!(first.contains("[operator] first\n[event] item-1: need help"));
+    store.post_chat("operator", "during", false).unwrap();
+    daemon.stop().await.unwrap();
+    let pending: Vec<_> = store.undelivered_chat().unwrap().into_iter().map(|m| m.text).collect();
+    assert_eq!(pending, ["first", "item-1: need help", "during"]);
+
+    world.pneuma = real;
+    let daemon = world.start().await;
+    wait_for("replay", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    daemon.stop().await.unwrap();
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("[operator] first\n[event] item-1: need help\n[operator] during"));
+    assert_eq!(prompts[0].matches("item-1: need help").count(), 1);
 }

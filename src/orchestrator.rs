@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -114,19 +115,25 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
 }
 
 async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    // Collect a burst across a queue tick boundary without extending the wait on each arrival.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if cancel.reason().is_some() {
+        return Ok(());
+    }
     crate::bus::consume_before_turn(ctx).await?;
     let inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
     let mut turn = run_turn(ctx, &inbox, cancel).await?;
-    if turn.done.status == "failed" && turn.resumed && !turn.acted {
+    if turn.done.status == "failed" && turn.resumed && !turn.acted && cancel.reason().is_none() {
         // The session may be gone on the engine's side: start a new one from saved state.
         // Not after a tool call: a second run would do the same thing twice.
         ctx.session.lock().expect("session lock").id = None;
         turn = run_turn(ctx, &inbox, cancel).await?;
     }
     let done = turn.done;
-    if done.status == "cancelled" && cancel.reason() == Some(Stop::Shutdown) {
+    // Interrupted engines can exit without a final result, which Pneuma reports as failed.
+    if done.status != "ok" && cancel.reason() == Some(Stop::Shutdown) {
         return Ok(());
     }
     if done.status != "ok" {

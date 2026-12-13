@@ -16,6 +16,7 @@ use axum::body::Body;
 use http_body_util::BodyExt;
 use hyper::Request;
 use hyper_util::rt::TokioIo;
+use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -98,13 +99,7 @@ impl Bus {
         let mut message = None;
         let run = match change {
             Change::Register { mut job } => {
-                if let Some(parent) = job.parent.as_ref().filter(|id| id.starts_with("item-")) {
-                    let text = format!(
-                        "{parent} registered helper {} ({}, {}, {})",
-                        job.id, job.engine, job.model, job.effort
-                    );
-                    notify(ctx, offset, &text)?;
-                }
+                record_registration(ctx, offset, &job)?;
                 job.status = "pending".into();
                 Some(self.runs.entry(job.id.clone()).insert_entry(job).into_mut())
             }
@@ -139,7 +134,11 @@ impl Bus {
             m.to = ctx.store.redactor.redact(&m.to);
             m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
-                notify(ctx, offset, &format!("{}: {}", m.from, m.text))?;
+                let text = format!("{}: {}", m.from, m.text);
+                record_once(ctx, offset, |tx| {
+                    ctx.store.insert_chat(tx, "event", &text, false)?;
+                    Ok(())
+                })?;
                 self.orchestrator_unread = true;
             }
         }
@@ -152,14 +151,31 @@ impl Bus {
     }
 }
 
+fn record_registration(ctx: &Ctx, offset: i64, job: &Run) -> Result<()> {
+    let item = job
+        .parent
+        .as_deref()
+        .and_then(|name| name.strip_prefix("item-"))
+        .and_then(|id| id.parse::<i64>().ok())
+        .filter(|id| *id > 0);
+    let Some(id) = item else { return Ok(()) };
+    let text =
+        format!("registered helper {} ({}, {}, {})", job.id, job.engine, job.model, job.effort);
+    record_once(ctx, offset, |tx| ctx.store.insert_log(tx, id, "note", &text))
+}
+
 // Commit the event and its journal position together before draining Pneuma's inbox.
-fn notify(ctx: &Ctx, offset: i64, text: &str) -> Result<()> {
+fn record_once(
+    ctx: &Ctx,
+    offset: i64,
+    record: impl FnOnce(&Transaction) -> Result<()>,
+) -> Result<()> {
     ctx.store.write(|tx| {
         let sql = "INSERT INTO bus_cursor VALUES (1, ?1)
                    ON CONFLICT(id) DO UPDATE SET position=?1 WHERE position < ?1";
         let fresh = tx.execute(sql, [offset])?;
         if fresh == 1 {
-            ctx.store.insert_chat(tx, "event", text, false)?;
+            record(tx)?;
         }
         Ok(())
     })

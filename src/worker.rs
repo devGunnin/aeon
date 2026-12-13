@@ -45,8 +45,11 @@ fn fail(ctx: &Ctx, id: i64, error: String) -> Result<()> {
 
 async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let item = ctx.store.item(id)?;
-    ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let repo = ctx.store.repo(&item.repo)?;
+    if item.state == ItemState::Shipping {
+        return ship_item(ctx, id, &repo).await;
+    }
+    ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let fresh_onto = item.onto.is_some() && ctx.store.fresh_onto_retry(id)?;
     let follow_up = ctx.store.follow_up(id)?;
     let message = follow_up.as_ref().and_then(|f| f.message.as_deref());
@@ -415,7 +418,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         error: None,
     };
     let cleanup_repo = (left == 0).then_some(repo.path.as_str());
-    ctx.store.finish_item_with_cleanup(id, ItemState::Succeeded, &outcome, cleanup_repo)?;
+    ctx.store.finish_item_with_cleanup(id, ItemState::Succeeded, &outcome, cleanup_repo, left)?;
     if left > 0 {
         return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
     }

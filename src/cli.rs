@@ -262,7 +262,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         Command::List { all } => {
             store.items(all)?.iter().for_each(|item| println!("{}", line(item)))
         }
-        Command::Show { id } => println!("{}", serde_json::to_string_pretty(&store.item(id)?)?),
+        Command::Show { id } => show(&store, id)?,
         Command::Cancel { id } => println!("{}", line(&store.cancel_item(id)?)),
         Command::Retry { id, message, fresh } => {
             let _lock = delivery_lock(home, id)?;
@@ -481,6 +481,13 @@ async fn queue_target(
     let (branch, target) =
         ship::select_pull_request(&Shell::default(), Path::new(&repo.path), number).await?;
     Ok((Some(branch), Some(target)))
+}
+
+fn show(store: &Store, id: i64) -> Result<()> {
+    let mut item = serde_json::to_value(store.item(id)?)?;
+    item["run_notes"] = serde_json::to_value(store.run_notes(id)?)?;
+    println!("{}", serde_json::to_string_pretty(&item)?);
+    Ok(())
 }
 
 fn print_repo_profile(store: &Store, repo: &str) {

@@ -697,10 +697,12 @@ async fn exercise_bus() {
     let delivered = |frame: &Value| frame["type"] == "bus" && frame["messages"][0] == message;
     let frames = read_until(&mut socket, delivered).await;
     assert!(!frames.last().unwrap().to_string().contains("test-bus"));
+    world.store().post_chat("operator", "Include mobile", false).unwrap();
     wait_for("the answer", || {
         let prompts = world.orchestrator_prompts();
         (world.home.join("bus.consumed").exists()
-            && prompts.first()?.contains("[event] item-4: please queue tests"))
+            && prompts.first()?.contains("[event] item-4: please queue tests")
+            && prompts.first()?.contains("[operator] Include mobile"))
         .then_some(())
     })
     .await;
@@ -728,10 +730,12 @@ async fn exercise_bus() {
 #[tokio::test]
 async fn registry_supplies_helper_status_without_exposing_prompts() {
     let world = World::new("web-registry", Delivery::Local);
-    let job = json!({"id":"review","parent":"item-4","engine":"codex","model":"sol",
+    let item = world.queue("Review", "SAY: checked", |_| {});
+    assert_eq!(item.id, 1);
+    let job = json!({"id":"review","parent":"item-1","engine":"codex","model":"sol",
         "effort":"medium","prompt":"private task"});
     let registered = json!({"type":"register","job":job});
-    let peer = json!({"id":"review","parent":"item-4","engine":"codex","model":"sol",
+    let peer = json!({"id":"review","parent":"item-1","engine":"codex","model":"sol",
         "effort":"medium","status":"running","task":"private task"});
     std::fs::write(world.home.join("bus.jsonl"), format!("{registered}\n")).unwrap();
     std::fs::write(world.home.join("bus.peers"), json!([peer]).to_string()).unwrap();
@@ -745,8 +749,13 @@ async fn registry_supplies_helper_status_without_exposing_prompts() {
     .await;
     let frame = frames.last().unwrap();
     assert!(!frame.to_string().contains("private task"));
-    let prompt = wait_for("helper notification", || world.orchestrator_prompts().pop()).await;
-    assert!(prompt.contains("[event] item-4 registered helper review (codex, sol, medium)"));
+    world.wait_item(item.id, ItemState::Succeeded).await;
+    let prompt = wait_for("outcome", || world.orchestrator_prompts().first().cloned()).await;
+    assert!(prompt.contains("[event] #1 \"Review\" succeeded"), "{prompt}");
+    assert!(!prompt.contains("registered helper"));
+    let (ok, shown) = world.agora(&["show", "1"]);
+    assert!(ok && shown.contains("registered helper review (codex, sol, medium)"), "{shown}");
+    assert!(!shown.contains("private task"));
     daemon.stop().await.unwrap();
 }
 
@@ -782,11 +791,18 @@ async fn helper_during_turn() {
     read_until(&mut socket, |frame| frame["event"]["data"]["role"] == "event").await;
     assert!(!world.home.join("bus.consumed").exists(), "the running engine owns its inbox");
     assert_eq!(world.orchestrator_prompts().len(), 1);
+    let store = &daemon.ctx.store;
+    store.post_chat("operator", "stop here", false).unwrap();
+    let item = world.queue("Pending", "work", |_| {});
+    assert_eq!(store.cancel_item(item.id).unwrap().state, ItemState::Cancelled);
 
     let mut release = std::fs::OpenOptions::new().read(true).write(true).open(gate).unwrap();
     std::io::Write::write_all(&mut release, b"continue\n").unwrap();
     let prompt = wait_for("next turn", || world.orchestrator_prompts().get(1).cloned()).await;
-    assert!(prompt.contains("helper finished (ok): reviewed"), "{prompt}");
+    let expected = "[event] helper: helper finished (ok): reviewed\n[operator] stop here\n[event] #1 \"Pending\" cancelled";
+    assert!(prompt.contains(expected), "{prompt}");
     assert!(world.home.join("bus.consumed").exists());
+    wait_for("second reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    assert_eq!(world.orchestrator_prompts().len(), 2);
     daemon.stop().await.unwrap();
 }
