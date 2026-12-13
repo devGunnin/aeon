@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::items::{clip, named_items};
+use crate::items::{PrDelivery, clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::shell::Shell;
 use crate::store::Store;
 
 mod commit;
+mod rebase;
 
 const PR_BODY_CHARS: usize = 6000;
 const MIN_QUOTE_CHARS: usize = 8;
@@ -136,21 +137,24 @@ async fn view_selected_pull_request(
 
 /// Ships the item's worktree as its repo's delivery setting says.
 pub async fn ship(
+    store: &Store,
     shell: &Shell,
     repo: &Repo,
     item: &Item,
     report: &str,
-    follow_up: bool,
 ) -> Result<Shipped> {
     let dir = Path::new(item.worktree.as_deref().context("the item has no worktree")?);
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.delivery_start().context("the item has no start commit")?;
     let known_pr = item.onto_pr.is_some() || item.pr_url.is_some();
+    let follow_up = store.follow_up(item.id)?.is_some();
+    let saved = store.pr_delivery(item.id)?;
     let checkout = Path::new(&repo.path);
     let (locked, git_dir, common) = lock_worktree(shell, dir, checkout).await?;
     ensure!(branch != repo.base, "work on the base branch `{branch}` would land without a merge");
     check_branch(&locked, dir, branch).await?;
     let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
+    ensure!(saved.head.as_ref().is_none_or(|sha| sha == &head), "the worktree moved after review");
     let mut uncommitted = uncommitted_files(&locked, dir).await?;
     if head == start && uncommitted == 0 {
         if follow_up && known_pr {
@@ -180,14 +184,12 @@ pub async fn ship(
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
     let remote = origin_push_url(shell, dir).await?;
-    let base = item.base_ref.as_deref().filter(|_| rewritten);
+    let base = item.base_ref.as_deref();
     let published = advertised_history(shell, dir, &remote, head.len(), base).await?;
     check_identity(shell, dir, start, &head, Some(&published.exclusions), identities).await?;
-    if rewritten {
-        check_rebase(shell, dir, start, &head, published.base.as_deref()).await?;
-    }
-    let expected = if follow_up || rewritten { Some(start) } else { item.commit_sha.as_deref() };
-    let mut pr_url = push(shell, dir, item, &remote, &head, expected, rewritten).await?;
+    let update =
+        Update { remote: &remote, head: &head, base: published.base.as_deref(), rewritten, saved };
+    let mut pr_url = push(store, shell, dir, item, update).await?;
     if pr_url.is_none() && repo.delivery == Delivery::Pr {
         pr_url = Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?);
     }
@@ -207,55 +209,33 @@ async fn lock_worktree(
     Ok((locked, git_dir.into(), common))
 }
 
-async fn check_rebase(
-    shell: &Shell,
-    dir: &Path,
-    start: &str,
-    head: &str,
-    base: Option<&str>,
-) -> Result<()> {
-    let base = base.context("the current pull request base is missing on origin")?;
-    let fork = shell.git(dir, &["merge-base", start, base]).await?;
-    ensure!(fork != base, "the pull request base has not advanced since the start commit");
-    ensure!(
-        head != base && shell.git(dir, &["merge-base", head, base]).await? == base,
-        "the rewritten branch must build on the current pull request base {base}"
-    );
-
-    // A clean replay has the same tree as merging the original PR into the new base.
-    // Review fixes may follow it, so look along the rebased branch up to the captured head.
-    let replay = shell
-        .git(dir, &["merge-tree", "--write-tree", base, start])
-        .await
-        .context("cannot verify the rebase with a clean merge of the original pull request")?;
-    let upstream = shell.git(dir, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
-    ensure!(replay != upstream, "the base already contains the pull request changes");
-    let range = format!("{base}..{head}");
-    let trees = shell
-        .git(dir, &["log", "--first-parent", "--ancestry-path", "--format=%T", &range])
-        .await?;
-    ensure!(
-        trees.lines().any(|tree| tree == replay),
-        "cannot verify that the rewritten branch retained the pull request changes from {start}"
-    );
-    Ok(())
+struct Update<'a> {
+    remote: &'a str,
+    head: &'a str,
+    base: Option<&'a str>,
+    rewritten: bool,
+    saved: PrDelivery,
 }
 
 async fn push(
+    store: &Store,
     shell: &Shell,
     dir: &Path,
     item: &Item,
-    remote: &str,
-    head: &str,
-    expected: Option<&str>,
-    rewritten: bool,
+    update: Update<'_>,
 ) -> Result<Option<String>> {
+    let Update { remote, head, base, rewritten, saved } = update;
     let branch = item.branch.as_deref().context("the item has no branch")?;
+    let start = item.delivery_start().context("the item has no start commit")?;
+    let expected = item.commit_sha.as_deref().or(saved.remote_start.as_deref()).unwrap_or(start);
     let pr = check_pr_for_push(shell, dir, item, branch, remote, expected, head).await?;
-    ensure!(
-        origin_push_url(shell, dir).await? == remote,
-        "identity refusal: origin's push URL changed before delivery"
-    );
+    if item.stack_on.is_some() && pr.is_none() {
+        let parent = base.context("stack parent branch is missing on origin")?;
+        ensure!(
+            shell.git(dir, &["merge-base", start, parent]).await? == start,
+            "stack parent no longer contains {start}"
+        );
+    }
     // The commit that was checked, even if the branch moved on meanwhile.
     let refspec = format!("{head}:refs/heads/{branch}");
     let mut args = vec!["push", "--no-follow-tags"];
@@ -263,12 +243,47 @@ async fn push(
     if rewritten {
         let pr = pr.as_ref().context("a rebase requires a pull request")?;
         let tip = &pr.status.head_ref_oid;
+        // Recovery may find an already delivered head after the base advanced again.
+        if !saved.verified || tip != head {
+            ensure!(
+                shell.git(dir, &["merge-base", expected, start]).await? == expected,
+                "the worktree did not start from the selected pull request"
+            );
+            rebase::check(shell, dir, branch, start, head, base).await?;
+            store.verify_delivery(item.id, head, head)?;
+        }
+        check_push_rewrites(shell, dir, remote).await?;
         lease = format!("--force-with-lease=refs/heads/{branch}:{tip}");
         args.push(&lease);
+    } else if saved.head.as_deref() == Some(start) {
+        // An automatic commit advanced the checkout after the worker finished.
+        store.verify_delivery(item.id, start, head)?;
     }
-    args.extend(["origin", &refspec]);
+    ensure!(
+        origin_push_url(shell, dir).await? == remote,
+        "identity refusal: origin's push URL changed before delivery"
+    );
+    let destination = if rewritten { remote } else { "origin" };
+    args.extend(["--", destination, &refspec]);
     shell.git(dir, &args).await?;
     Ok(pr.map(|pr| pr.url))
+}
+
+// A direct URL pins the leased push even if another worktree changes origin.
+// Git can apply pushInsteadOf to that URL a second time.
+async fn check_push_rewrites(shell: &Shell, dir: &Path, remote: &str) -> Result<()> {
+    let args = ["config", "--null", "--get-regexp", r"^url\..*\.pushinsteadof$"];
+    let rules = shell.git_capped(dir, &args, 64 * 1024).await?;
+    ensure!(
+        !rules.cut && matches!(rules.code, Some(0 | 1)),
+        "cannot verify Git push rewrites: {}",
+        rules.stderr
+    );
+    for entry in std::str::from_utf8(&rules.stdout)?.split_terminator('\0') {
+        let (_, prefix) = entry.split_once('\n').context("invalid Git push rewrite")?;
+        ensure!(!remote.starts_with(prefix), "the verified URL would be rewritten on push");
+    }
+    Ok(())
 }
 
 pub(crate) async fn uncommitted_files(shell: &Shell, dir: &Path) -> Result<usize> {
@@ -335,7 +350,7 @@ async fn check_follow_up_pr(shell: &Shell, repo: &Repo, item: &Item, branch: &st
     let checkout = Path::new(&repo.path);
     let remote = origin_push_url(shell, checkout).await?;
     let start = item.delivery_start().context("missing delivery start")?;
-    check_pr_for_push(shell, checkout, item, branch, &remote, Some(start), start)
+    check_pr_for_push(shell, checkout, item, branch, &remote, start, start)
         .await
         .context("cannot resume this pull request, use `agora queue --onto` for a new target")?
         .context("the item has no pull request")?;
@@ -367,7 +382,7 @@ async fn check_pr_for_push(
     item: &Item,
     branch: &str,
     remote: &str,
-    expected: Option<&str>,
+    expected: &str,
     head: &str,
 ) -> Result<Option<SelectedPullRequest>> {
     let target = if let Some(url) = &item.pr_url {
@@ -390,12 +405,9 @@ async fn check_pr_for_push(
     };
     let pr = open_pull_request_by_number(shell, dir, target.number, remote).await?;
     pr.check_target(&target, branch)?;
-    // A report-only item on a selected PR has a start commit but no shipped commit.
-    if let Some(start) = expected {
-        let tip = pr.status.head_ref_oid.as_str();
-        // A restarted delivery may already have pushed this exact commit.
-        ensure!(tip == start || tip == head, "pull request {} moved since delivery", pr.url);
-    }
+    // A restarted delivery may already have pushed this exact commit.
+    let tip = pr.status.head_ref_oid.as_str();
+    ensure!(tip == expected || tip == head, "pull request {} moved since delivery", pr.url);
     Ok(Some(pr))
 }
 
@@ -721,6 +733,12 @@ async fn merge_pr(
     let dir = Path::new(&repo.path);
     let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
     let base = item.base_ref.as_deref().context("the item has no recorded pull request base")?;
+    // A force-push back to a superseded SHA must not revive the old item's approval.
+    let latest = store.shipped_pr_head(url)?;
+    ensure!(
+        latest.as_deref().is_none_or(|sha| sha == shipped),
+        "pull request {url} moved since the item shipped"
+    );
     let state = checked_pr_state(shell, dir, item, url, shipped, base).await?;
     if state == "MERGED" {
         return Ok(format!("merged {url}"));

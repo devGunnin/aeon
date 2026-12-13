@@ -19,6 +19,13 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct PrDelivery {
+    pub remote_start: Option<String>,
+    pub head: Option<String>,
+    pub verified: bool,
+}
+
 pub(crate) struct FollowUp {
     pub message: Option<String>,
 }
@@ -266,9 +273,63 @@ impl Store {
         })
     }
 
+    pub(crate) fn record_pr_start(&self, id: i64, remote: &str) -> Result<()> {
+        ensure!(
+            matches!(remote.len(), 40 | 64) && remote.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid PR head"
+        );
+        self.write(|tx| {
+            // A retry must not adopt a different lease after a concurrent push.
+            tx.execute(
+                "INSERT OR IGNORE INTO pr_delivery (item_id, remote_start) VALUES (?1, ?2)",
+                params![id, remote],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn pr_delivery(&self, id: i64) -> Result<PrDelivery> {
+        self.read(|conn| {
+            let sql = "SELECT remote_start, head, verified FROM pr_delivery WHERE item_id = ?1";
+            let saved = conn
+                .query_row(sql, [id], |row| {
+                    Ok(PrDelivery {
+                        remote_start: row.get(0)?,
+                        head: row.get(1)?,
+                        verified: row.get(2)?,
+                    })
+                })
+                .optional()?;
+            Ok(saved.unwrap_or_default())
+        })
+    }
+
+    pub(crate) fn shipped_pr_head(&self, url: &str) -> Result<Option<String>> {
+        self.read(|conn| {
+            let sql = "SELECT head FROM shipped_pr_heads WHERE url = ?1";
+            Ok(conn.query_row(sql, [url], |row| row.get(0)).optional()?)
+        })
+    }
+
+    pub(crate) fn verify_delivery(&self, id: i64, reviewed: &str, head: &str) -> Result<()> {
+        self.write(|tx| {
+            let sql =
+                "UPDATE pr_delivery SET head = ?3, verified = 1 WHERE item_id = ?1 AND head = ?2";
+            ensure!(
+                tx.execute(sql, params![id, reviewed, head])? == 1,
+                "the reviewed head changed"
+            );
+            Ok(())
+        })
+    }
+
     /// Moves a finished run on to shipping. `false`: a cancel was asked for meanwhile,
     /// and the item is cancelled instead.
     pub fn set_shipping(&self, id: i64, report: &str) -> Result<bool> {
+        self.set_shipping_at(id, report, None)
+    }
+
+    pub fn set_shipping_at(&self, id: i64, report: &str, head: Option<&str>) -> Result<bool> {
         let report = clip(&self.redactor.redact(report), RESULT_CHARS);
         self.write(|tx| {
             if self.cancel_if_requested(tx, id)? {
@@ -278,6 +339,11 @@ impl Store {
                          result = ?2
                        WHERE id = ?1 AND state = 'running'";
             ensure!(tx.execute(sql, params![id, report])? == 1, "item #{id} is not running");
+            if let Some(head) = head {
+                let sql = "INSERT INTO pr_delivery (item_id, head) VALUES (?1, ?2)
+                           ON CONFLICT(item_id) DO UPDATE SET head = excluded.head, verified = 0";
+                tx.execute(sql, params![id, head])?;
+            }
             item_event(tx, id, "shipping").map(|_| true)
         })
     }
@@ -319,6 +385,17 @@ impl Store {
                 now()
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
+            tx.execute(
+                "UPDATE pr_delivery SET head = NULL, verified = 0 WHERE item_id = ?1",
+                [id],
+            )?;
+            if state == ItemState::Succeeded
+                && let Some(url) = &outcome.pr_url
+            {
+                let head = outcome.commit_sha.as_deref().context("missing shipped PR head")?;
+                let sql = "INSERT OR REPLACE INTO shipped_pr_heads (url, head) VALUES (?1, ?2)";
+                tx.execute(sql, params![url, head])?;
+            }
             let item = self.settle_and_notify(tx, id, state, uncommitted)?;
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
