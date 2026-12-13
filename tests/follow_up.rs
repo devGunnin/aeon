@@ -107,6 +107,23 @@ async fn without_a_commit_from_the_follow_up_agora_still_commits() {
     let record = dead.follow_up.unwrap();
     assert_eq!((record.worker_tokens, dead.tokens), (100, 210), "what it streamed counts");
 
+    // The same, when the lost run's usage event carries a cost, on either side.
+    let priced = "Commit it.\\nCOST: 3\\nUSED_OUTPUT: 120\\nEXIT";
+    for (title, reply, worker, orchestrator) in
+        [("Priced worker", priced, 100, 10), ("Priced orchestrator", "DIE", 0, 10)]
+    {
+        replies(&world, &[reply]);
+        let item = world.queue(title, &format!("RUN: echo p > {worker}.txt\nSAY: ok"), |new| {
+            new.spend_limit_usd = Some(2.0);
+        });
+        let lost = world.wait_item(item.id, ItemState::Succeeded).await;
+        let record = lost.follow_up.unwrap();
+        let spent = (record.worker_tokens, record.orchestrator_tokens);
+        assert_eq!((spent, lost.cost_usd), ((worker, orchestrator), Some(3.0)), "{title}");
+        let report = lost.result.unwrap();
+        assert!(report.ends_with("spend limit $2.00 reached at $3.00"), "{report}");
+    }
+
     replies(&world, &["Commit it.\\nCOST: 3"]);
     let item = world.queue("Costly follow-up", "RUN: echo 3 > 3.txt\nSAY: ok", |new| {
         new.spend_limit_usd = Some(2.0);

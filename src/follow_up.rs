@@ -43,11 +43,9 @@ impl Spend {
 fn own_spend(engine: &str, done: &Done, session: &mut Spend, streamed: i64) -> Spend {
     assert!(session.tokens >= 0 && streamed >= 0, "token counts are never negative");
     let cumulative = engine == "claude-code" && done.tokens.total() >= session.tokens + streamed;
-    // A run that died without a result only has what its messages added up to.
-    let reported = Spend { tokens: done.usage().max(streamed), cost_usd: done.cost() };
+    let reported = Spend { tokens: done.usage(), cost_usd: done.cost() };
     if !cumulative {
-        let tokens = done.tokens.total().max(streamed);
-        *session = session.plus(Spend { tokens, cost_usd: done.cost_usd });
+        *session = session.plus(Spend { tokens: done.tokens.total(), cost_usd: done.cost_usd });
         return reported;
     }
     let before = *session;
@@ -375,16 +373,6 @@ mod tests {
         let unpriced = Done { cost_usd: None, ..done(1000, 0.0) };
         let own = own_spend("claude-code", &unpriced, &mut session, 0);
         assert_eq!(own, Spend { tokens: 0, cost_usd: None });
-    }
-
-    #[test]
-    fn a_run_without_a_result_is_charged_for_what_it_streamed() {
-        for engine in ["claude-code", "codex"] {
-            let mut session = Spend { tokens: 1000, cost_usd: Some(0.5) };
-            let lost = Done { status: "failed".into(), ..Done::default() };
-            let own = own_spend(engine, &lost, &mut session, 300);
-            assert_eq!(own, Spend { tokens: 300, cost_usd: None }, "{engine}");
-        }
     }
 
     #[test]
