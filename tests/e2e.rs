@@ -48,6 +48,7 @@ fn chat_texts(world: &World, role: &str) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     let world = World::new("ships", Delivery::Pr);
+    world.delay_worktree_removal();
     let daemon = world.start().await;
     let url = format!("ws://{}/api/ws", daemon.addr);
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
@@ -69,9 +70,8 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
         gh.contains(&format!("pr create --head {branch} --base main --title Add a greeting")),
         "{gh}"
     );
-    // The worktree goes right after the item is marked done.
-    let worktree = item.worktree.clone().unwrap();
-    wait_for("the worktree's removal", || (!Path::new(&worktree).exists()).then_some(())).await;
+    let worktree = Path::new(item.worktree.as_deref().unwrap());
+    wait_for("the worktree to be removed", || (!worktree.exists()).then_some(())).await;
     assert_eq!(git(&world.repo, &["status", "--porcelain"]), "", "the checkout is untouched");
     assert_eq!(git(&world.repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
 
@@ -465,17 +465,6 @@ async fn an_item_onto_an_existing_branch_adds_its_commits_there() {
     assert_eq!(git(&world.remote, &["branch", "--list", "agora/*"]), "");
 
     let brief = commit_brief("again.txt");
-    let queue = ["queue", "--repo", "demo", "--title", "Extend pull request 12", "--brief"];
-    let (ok, text) = world.agora(&[&queue[..], &[&brief, "--onto", "#12"]].concat());
-    assert!(ok, "{text}");
-    let done = world.wait_item(2, ItemState::Succeeded).await;
-    assert_eq!(done.onto.as_deref(), Some("feature"), "queued under the branch gh named");
-    assert_eq!(world.gh_log().matches("pr view").count(), 1, "looked up once, when queued");
-    assert_eq!(
-        git(&world.remote, &["ls-tree", "--name-only", "feature"]),
-        "README.md\nagain.txt\nmore.txt"
-    );
-
     let onto_base = world.queue("Straight onto main", &brief, |new| new.onto = Some("main".into()));
     let refused = world.wait_item(onto_base.id, ItemState::Failed).await;
     assert!(refused.error.unwrap().contains("would land without a merge"));
@@ -485,10 +474,107 @@ async fn an_item_onto_an_existing_branch_adds_its_commits_there() {
         new.onto = Some("agora/mine".into());
     });
     world.wait_item(mine.id, ItemState::Failed).await;
-    let (ok, text) = world.agora(&["retry", "4", "--fresh"]);
+    let (ok, text) = world.agora(&["retry", &mine.id.to_string(), "--fresh"]);
     assert!(ok, "{text}");
     git(&world.repo, &["rev-parse", "--verify", "-q", "refs/heads/agora/mine"]);
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
+    let world = World::new("onto-pr", Delivery::Pr);
+    let main = git(&world.repo, &["rev-parse", "main"]);
+    git(&world.repo, &["checkout", "-qb", "parent"]);
+    git(&world.repo, &["commit", "--allow-empty", "-qm", "parent work"]);
+    git(&world.repo, &["push", "-q", "origin", "parent", "parent:refs/heads/feature"]);
+    world.selected_pr("parent", false);
+    let (ok, text) = world.agora(&[
+        "queue",
+        "--repo",
+        "demo",
+        "--title",
+        "Extend pull request 12",
+        "--brief",
+        &commit_brief("more.txt"),
+        "--onto",
+        "#12",
+    ]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let done = world.wait_item(1, ItemState::Succeeded).await;
+    let gh = world.gh_log();
+    assert!(!gh.contains("pr create"), "the selected PR already exists\n{gh}");
+    assert_eq!(done.onto.as_deref(), Some("feature"));
+    assert_eq!(done.base_ref.as_deref(), Some("parent"));
+    assert_eq!(done.pr_url.as_deref(), Some(SELECTED_PR_URL));
+    assert_eq!(git(&world.remote, &["show", "feature:more.txt"]), "content");
+    assert_eq!(git(&world.remote, &["rev-parse", "main"]), main);
+
+    let asked = "Please merge item #1";
+    world.store().post_chat("operator", asked, true).unwrap();
+    world.selected_pr("main", false);
+    let (ok, refusal) = world.agora(&["merge", "1", "--asked", asked]);
+    assert!(!ok && refusal.contains("main") && refusal.contains("parent"), "{refusal}");
+    assert!(!world.gh_log().contains("pr merge"));
+    world.selected_pr("parent", false);
+    let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
+    assert!(ok, "{text}");
+    assert_eq!(text, format!("merged {SELECTED_PR_URL}"));
+    assert!(world.gh_log().contains(&format!("pr merge {SELECTED_PR_URL} --squash")));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn onto_pr_refuses_delivery_if_the_base_changes_after_queueing() {
+    let world = World::new("onto-pr-retargeted", Delivery::Push);
+    git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
+    let start = git(&world.remote, &["rev-parse", "feature"]);
+    world.selected_pr("parent", false);
+    let (ok, text) = world.agora(&[
+        "queue",
+        "--repo",
+        "demo",
+        "--title",
+        "Extend pull request 12",
+        "--brief",
+        &commit_brief("more.txt"),
+        "--onto",
+        "#12",
+    ]);
+    assert!(ok, "{text}");
+    world.selected_pr("main", false);
+    let daemon = world.start().await;
+    let store = world.store();
+    let done = wait_for("delivery to settle", || {
+        let item = store.item(1).unwrap();
+        (!item.state.is_open()).then_some(item)
+    })
+    .await;
+    assert_eq!(done.state, ItemState::Failed, "{done:#?}");
+    let error = done.error.unwrap();
+    assert!(error.contains("targets `main`, expected `parent`"), "{error}");
+    assert_eq!(git(&world.remote, &["rev-parse", "feature"]), start);
+    daemon.stop().await.unwrap();
+}
+
+#[test]
+fn onto_pr_rejects_a_fork_even_when_origin_has_the_same_branch() {
+    let world = World::new("onto-fork", Delivery::Pr);
+    git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
+    world.selected_pr("main", true);
+    let (ok, text) = world.agora(&[
+        "queue",
+        "--repo",
+        "demo",
+        "--title",
+        "Extend a fork",
+        "--brief",
+        "Make a change",
+        "--onto",
+        "#12",
+    ]);
+    assert!(!ok && text.contains("fork"), "{text}");
+    assert!(world.store().items(true).unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

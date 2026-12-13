@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::items::clip;
-use crate::model::{Delivery, Item, ItemState, Repo};
+use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::redact::redact;
 use crate::shell::Shell;
 use crate::store::Store;
@@ -42,6 +42,96 @@ struct PullRequestStatus {
     base_ref_name: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectedPullRequest {
+    number: i64,
+    url: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+    #[serde(flatten)]
+    status: PullRequestStatus,
+}
+
+impl SelectedPullRequest {
+    fn check_repository(&self) -> Result<()> {
+        ensure!(
+            !self.is_cross_repository,
+            "pull request #{} is from a fork; --onto supports only same-repository pull requests",
+            self.number
+        );
+        Ok(())
+    }
+
+    fn check_target(&self, target: &PullRequestTarget, branch: &str) -> Result<()> {
+        self.check_repository()?;
+        ensure!(
+            self.number == target.number && self.url == target.url,
+            "expected pull request {}, found {}",
+            target.url,
+            self.url
+        );
+        ensure!(
+            self.head_ref_name == branch,
+            "pull request {} has head `{}`, expected `{branch}`",
+            target.url,
+            self.head_ref_name
+        );
+        ensure!(
+            self.status.base_ref_name == target.base,
+            "pull request {} targets `{}`, expected `{}`",
+            target.url,
+            self.status.base_ref_name,
+            target.base
+        );
+        Ok(())
+    }
+}
+
+pub(crate) async fn select_pull_request(
+    shell: &Shell,
+    dir: &Path,
+    number: i64,
+) -> Result<(String, PullRequestTarget)> {
+    let remote = shell.git(dir, &["remote", "get-url", "origin"]).await?;
+    let pr = open_pull_request_by_number(shell, dir, number, &remote).await?;
+    pr.check_repository()?;
+    ensure!(pr.number == number, "expected pull request #{number}, found #{}", pr.number);
+    ensure!(
+        pr.url.starts_with("https://") || pr.url.starts_with("http://"),
+        "gh returned an invalid pull request URL"
+    );
+    let target = PullRequestTarget { number, base: pr.status.base_ref_name, url: pr.url };
+    Ok((pr.head_ref_name, target))
+}
+
+async fn open_pull_request_by_number(
+    shell: &Shell,
+    dir: &Path,
+    number: i64,
+    remote: &str,
+) -> Result<SelectedPullRequest> {
+    let origin = gh_repository(shell, dir, remote).await?;
+    let pr = view_selected_pull_request(shell, dir, &number.to_string(), Some(&origin)).await?;
+    ensure!(pr.status.state == "OPEN", "pull request #{} is {}", pr.number, pr.status.state);
+    Ok(pr)
+}
+
+async fn view_selected_pull_request(
+    shell: &Shell,
+    dir: &Path,
+    reference: &str,
+    origin: Option<&str>,
+) -> Result<SelectedPullRequest> {
+    let fields = "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository";
+    let mut view = vec!["pr", "view", reference, "--json", fields];
+    if let Some(origin) = origin {
+        view.extend(["--repo", origin]);
+    }
+    let output = shell.run("gh", dir, &view).await?;
+    serde_json::from_str(&output).context("could not read selected pull request from gh")
+}
+
 /// Ships the item's worktree as its repo's delivery setting says.
 pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Result<Shipped> {
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
@@ -68,13 +158,38 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item, report: &str) -> Resu
     if repo.delivery == Delivery::Local {
         return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
     }
+    let selected_url = if let Some(target) = &item.onto_pr {
+        Some(check_selected_pr_for_push(shell, dir, item, target, branch).await?)
+    } else {
+        None
+    };
     // The commit that was checked, even if the branch moved on meanwhile.
     shell.git(dir, &["push", "origin", &format!("{head}:refs/heads/{branch}")]).await?;
-    let pr_url = match repo.delivery {
-        Delivery::Pr => Some(pull_request(shell, dir, repo, item, branch, report).await?),
-        _ => None,
+    let pr_url = match (selected_url, repo.delivery) {
+        (None, Delivery::Pr) => Some(pull_request(shell, dir, repo, item, branch, report).await?),
+        (url, _) => url,
     };
     Ok(Shipped { commit: Some(head), pr_url, uncommitted })
+}
+
+async fn check_selected_pr_for_push(
+    shell: &Shell,
+    dir: &Path,
+    item: &Item,
+    target: &PullRequestTarget,
+    branch: &str,
+) -> Result<String> {
+    ensure!(
+        item.onto.as_deref() == Some(branch)
+            && item.base_ref.as_deref() == Some(target.base.as_str()),
+        "the worktree does not match selected pull request #{}",
+        target.number
+    );
+    let remote = shell.git(dir, &["remote", "get-url", "--push", "--all", "origin"]).await?;
+    ensure!(remote.lines().count() == 1, "--onto #PR requires one origin push URL");
+    let pr = open_pull_request_by_number(shell, dir, target.number, &remote).await?;
+    pr.check_target(target, branch)?;
+    Ok(pr.url)
 }
 
 /// Refuses unless every commit this ship would publish was authored and committed by
@@ -299,6 +414,9 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
     let repo = store.repo(&item.repo)?;
     let merged = match &item.pr_url {
         Some(url) => merge_pr(store, shell, &repo, &item, url).await?,
+        None if item.onto_pr.is_some() => {
+            bail!("item #{id} did not ship to its selected pull request")
+        }
         None => merge_local(shell, &repo, &item).await?,
     };
     store.set_merged(id, asked)?;
@@ -315,7 +433,7 @@ async fn merge_pr(
     let dir = Path::new(&repo.path);
     let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
     let base = item.base_ref.as_deref().context("the item has no recorded pull request base")?;
-    let state = checked_pr_state(shell, dir, url, shipped, base).await?;
+    let state = checked_pr_state(shell, dir, item, url, shipped, base).await?;
     if state == "MERGED" {
         return Ok(format!("merged {url}"));
     }
@@ -323,7 +441,7 @@ async fn merge_pr(
     let method = format!("--{}", store.setting("merge_method")?);
     let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
     shell.run("gh", dir, &args).await?;
-    let state = checked_pr_state(shell, dir, url, shipped, base).await?;
+    let state = checked_pr_state(shell, dir, item, url, shipped, base).await?;
     ensure!(state == "MERGED", "pull request {url} is still {state} after gh merge");
     Ok(format!("merged {url}"))
 }
@@ -331,14 +449,22 @@ async fn merge_pr(
 async fn checked_pr_state(
     shell: &Shell,
     dir: &Path,
+    item: &Item,
     url: &str,
     shipped: &str,
     base: &str,
 ) -> Result<String> {
-    let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
-    let output = shell.run("gh", dir, &view).await?;
-    let pr: PullRequestStatus =
-        serde_json::from_str(&output).context("could not read pull request status from gh")?;
+    let pr: PullRequestStatus = if let Some(target) = &item.onto_pr {
+        ensure!(url == target.url, "item #{} shipped to an unexpected pull request", item.id);
+        let branch = item.branch.as_deref().context("the item has no branch")?;
+        let pr = view_selected_pull_request(shell, dir, url, None).await?;
+        pr.check_target(target, branch)?;
+        pr.status
+    } else {
+        let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
+        let output = shell.run("gh", dir, &view).await?;
+        serde_json::from_str(&output).context("could not read pull request status from gh")?
+    };
     ensure!(!pr.head_ref_oid.is_empty(), "pull request {url} has no reported head commit");
     ensure!(pr.head_ref_oid == shipped, "pull request {url} moved since the item shipped");
     ensure!(

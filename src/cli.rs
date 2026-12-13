@@ -292,14 +292,23 @@ fn brief_text(given: &str) -> Result<String> {
 }
 
 async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
-    // A pull request is named by its branch from here on: one branch, one item at a time.
-    let onto = match &args.onto {
-        Some(onto) => {
+    let (onto, onto_pr) = match args.onto.as_deref().and_then(|onto| onto.strip_prefix('#')) {
+        Some(number) => {
+            ensure!(
+                number.bytes().all(|c| c.is_ascii_digit()),
+                "`#{number}` is no pull request number"
+            );
+            let number = number
+                .parse::<i64>()
+                .ok()
+                .filter(|number| *number > 0)
+                .with_context(|| format!("`#{number}` is no pull request number"))?;
             let repo = store.repo(&args.repo)?;
-            let shell = Shell::default();
-            Some(pr_branch(&shell, Path::new(&repo.path), onto).await?)
+            let (branch, target) =
+                ship::select_pull_request(&Shell::default(), Path::new(&repo.path), number).await?;
+            (Some(branch), Some(target))
         }
-        None => None,
+        None => (args.onto, None),
     };
     let new = NewItem {
         key: args.key,
@@ -310,6 +319,7 @@ async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
         depends_on: args.after,
         stack_on: args.stack,
         onto,
+        onto_pr,
         engine: args.engine,
         model: args.model,
         effort: args.effort,
@@ -321,17 +331,6 @@ async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
     let note = if created { "queued" } else { "already queued under this key" };
     println!("{note}: {}", line(&item));
     Ok(())
-}
-
-/// The branch `--onto` names: itself, or for `#N` the branch of that pull request.
-async fn pr_branch(shell: &Shell, repo_dir: &Path, onto: &str) -> Result<String> {
-    let Some(number) = onto.strip_prefix('#') else { return Ok(onto.to_string()) };
-    let is_number = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
-    ensure!(is_number, "`{onto}` is no pull request number");
-    let args = ["pr", "view", number, "--json", "headRefName", "--jq", ".headRefName"];
-    let branch = shell.run("gh", repo_dir, &args).await?;
-    ensure!(!branch.is_empty(), "gh knows no branch for pull request #{number}");
-    Ok(branch)
 }
 
 fn recall(store: &Store, query: &str) -> Result<()> {

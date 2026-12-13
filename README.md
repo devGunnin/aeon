@@ -94,7 +94,9 @@ left beside a commit stay in the kept worktree, and the result says so.
 
 An `--onto` item starts from the branch as you and `origin` have it; when the two have
 diverged it fails instead of dropping either side, and it also fails when the branch is
-checked out in another worktree (git's own rule).
+checked out in another worktree (git's own rule). With `--onto #N`, Agora selects an
+open, same-repository pull request on `origin` and records its base. A push updates that
+pull request, which is also the target of any later `agora merge`.
 
 Limits per run: `--time-limit` (default 4 h, a runaway guard; 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
