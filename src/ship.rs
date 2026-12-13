@@ -39,6 +39,7 @@ struct ListedPullRequest {
 struct PullRequestStatus {
     state: String,
     head_ref_oid: String,
+    base_ref_name: String,
 }
 
 /// Ships the item's worktree as its repo's delivery setting says.
@@ -131,7 +132,7 @@ async fn pull_request(
 ) -> Result<String> {
     let base = item.base_ref.as_deref().unwrap_or(&repo.base);
     let remote = shell.git(dir, &["remote", "get-url", "--push", "origin"]).await?;
-    let origin = gh_remote(&remote);
+    let origin = gh_repository(shell, dir, &remote).await?;
     ensure!(!origin.is_empty(), "origin has no repository URL");
     if let Some(url) = open_pull_request(shell, dir, &origin, base, branch).await? {
         return Ok(url);
@@ -198,7 +199,36 @@ async fn open_pull_request(
     Ok(Some(pr.url))
 }
 
-fn gh_remote(remote: &str) -> String {
+async fn gh_repository(shell: &Shell, dir: &Path, remote: &str) -> Result<String> {
+    let ssh = match remote.split_once("://") {
+        Some(("ssh" | "git+ssh" | "ssh+git", address)) => {
+            address.split_once('/').map(|(authority, path)| (format!("ssh://{authority}"), path))
+        }
+        None => remote
+            .split_once(':')
+            .filter(|(destination, _)| !destination.contains('/'))
+            .map(|(destination, path)| (destination.to_string(), path)),
+        _ => None,
+    };
+    let Some((destination, path)) = ssh else { return Ok(without_url_user_info(remote)) };
+    let path = path.trim_matches('/');
+    let repo = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = repo.split_once('/').context("origin has no owner and repository")?;
+    ensure!(
+        !owner.is_empty() && !name.is_empty() && !name.contains('/'),
+        "origin must name a GitHub repository as owner/repo"
+    );
+    let config = shell.run("ssh", dir, &["-G", "--", &destination]).await?;
+    let host = config
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))
+        .filter(|host| !host.is_empty())
+        .context("ssh did not report the origin's hostname")?;
+    let host = if host == "ssh.github.com" { "github.com" } else { host };
+    Ok(format!("{host}/{repo}"))
+}
+
+fn without_url_user_info(remote: &str) -> String {
     if let Some((scheme, address)) = remote.split_once("://")
         && let Some((authority, path)) = address.split_once('/')
         && let Some((_, host)) = authority.rsplit_once('@')
@@ -284,7 +314,8 @@ async fn merge_pr(
 ) -> Result<String> {
     let dir = Path::new(&repo.path);
     let shipped = item.commit_sha.as_deref().context("the item shipped no commit")?;
-    let state = pr_state_at_shipped_head(shell, dir, url, shipped).await?;
+    let base = item.base_ref.as_deref().context("the item has no recorded pull request base")?;
+    let state = checked_pr_state(shell, dir, url, shipped, base).await?;
     if state == "MERGED" {
         return Ok(format!("merged {url}"));
     }
@@ -292,23 +323,29 @@ async fn merge_pr(
     let method = format!("--{}", store.setting("merge_method")?);
     let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
     shell.run("gh", dir, &args).await?;
-    let state = pr_state_at_shipped_head(shell, dir, url, shipped).await?;
+    let state = checked_pr_state(shell, dir, url, shipped, base).await?;
     ensure!(state == "MERGED", "pull request {url} is still {state} after gh merge");
     Ok(format!("merged {url}"))
 }
 
-async fn pr_state_at_shipped_head(
+async fn checked_pr_state(
     shell: &Shell,
     dir: &Path,
     url: &str,
     shipped: &str,
+    base: &str,
 ) -> Result<String> {
-    let view = ["pr", "view", url, "--json", "state,headRefOid"];
+    let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
     let output = shell.run("gh", dir, &view).await?;
     let pr: PullRequestStatus =
         serde_json::from_str(&output).context("could not read pull request status from gh")?;
     ensure!(!pr.head_ref_oid.is_empty(), "pull request {url} has no reported head commit");
     ensure!(pr.head_ref_oid == shipped, "pull request {url} moved since the item shipped");
+    ensure!(
+        pr.base_ref_name == base,
+        "merge refused: pull request {url} targets `{}`, expected `{base}`",
+        pr.base_ref_name
+    );
     Ok(pr.state)
 }
 
@@ -338,14 +375,13 @@ async fn merge_local(shell: &Shell, repo: &Repo, item: &Item) -> Result<String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{gh_remote, named_items, operator_said};
+    use super::{named_items, operator_said, without_url_user_info};
 
     #[test]
     fn gh_receives_clone_urls_without_user_info() {
         let url = "https://fixture-user:fixture-token@example.test/owner/repo.git";
-        assert_eq!(gh_remote(url), "https://example.test/owner/repo.git");
-        let ssh = "git@example.test:owner/repo.git";
-        assert_eq!(gh_remote(ssh), ssh);
+        assert_eq!(without_url_user_info(url), "https://example.test/owner/repo.git");
+        assert_eq!(without_url_user_info("https://example.test/r"), "https://example.test/r");
     }
 
     #[test]

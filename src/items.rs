@@ -138,7 +138,7 @@ impl Store {
         })
     }
 
-    /// Records where the item works: its branch, base, start commit and worktree.
+    /// Records the workspace and accepts any pending fresh `--onto` retry in the same transaction.
     pub fn set_workspace(
         &self,
         id: i64,
@@ -149,10 +149,21 @@ impl Store {
     ) -> Result<()> {
         ensure!(sha.len() >= 7, "start commit `{sha}` is not a commit id");
         self.write(|tx| {
-            let sql = "UPDATE items SET branch = ?2, base_ref = ?3, start_sha = ?4, worktree = ?5
+            let fresh = tx.execute("DELETE FROM fresh_onto_retries WHERE item_id = ?1", [id])? == 1;
+            let sql = "UPDATE items SET branch = ?2, base_ref = ?3, start_sha = ?4, worktree = ?5,
+                         session = CASE WHEN ?6 THEN NULL ELSE session END,
+                         error = CASE WHEN ?6 THEN NULL ELSE error END
                        WHERE id = ?1";
-            tx.execute(sql, params![id, branch, base, sha, dir])?;
+            let changed = tx.execute(sql, params![id, branch, base, sha, dir, fresh])?;
+            ensure!(changed == 1, "no item #{id}");
             Ok(())
+        })
+    }
+
+    pub(crate) fn fresh_onto_retry(&self, id: i64) -> Result<bool> {
+        self.read(|conn| {
+            let sql = "SELECT EXISTS(SELECT 1 FROM fresh_onto_retries WHERE item_id = ?1)";
+            Ok(conn.query_row(sql, [id], |row| row.get(0))?)
         })
     }
 
@@ -272,7 +283,7 @@ impl Store {
     }
 
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
-    /// and session; `fresh` forgets both, keeping the branch name and any `--onto` start commit.
+    /// and session. For a fresh `--onto` retry, keep them until preparation accepts the restart.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
         self.write(|tx| {
             let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
@@ -283,9 +294,15 @@ impl Store {
             let sql = "UPDATE items SET state = 'queued', waiting = NULL, finished_at = NULL
                        WHERE id = ?1";
             tx.execute(sql, [id])?;
-            if fresh {
-                let sql = "UPDATE items SET session = NULL, base_ref = NULL,
-                             start_sha = CASE WHEN onto IS NULL THEN NULL ELSE start_sha END,
+            if item.onto.is_some() {
+                let sql = if fresh {
+                    "INSERT OR IGNORE INTO fresh_onto_retries (item_id) VALUES (?1)"
+                } else {
+                    "DELETE FROM fresh_onto_retries WHERE item_id = ?1"
+                };
+                tx.execute(sql, [id])?;
+            } else if fresh {
+                let sql = "UPDATE items SET session = NULL, base_ref = NULL, start_sha = NULL,
                              worktree = NULL, error = NULL WHERE id = ?1";
                 tx.execute(sql, [id])?;
             }

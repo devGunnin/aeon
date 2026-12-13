@@ -1,6 +1,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use agora::items::Outcome;
 use agora::model::{Delivery, Item, ItemState};
@@ -136,6 +137,46 @@ async fn the_open_pr_from_origin_is_reused() {
     pr_delivery("shipping-reuse-pr", FOREIGN_PR_URL, candidates, SAME_REPO_URL).await;
 }
 
+#[tokio::test]
+async fn an_ssh_alias_is_resolved_for_pr_lookup_and_creation() {
+    let world = World::new("shipping-ssh-alias", Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    let remote = "git@github-work:owner/demo.git";
+    let ssh = world.bin.join("ssh");
+    fs::write(
+        &ssh,
+        format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    -G)
+        [ "$*" = '-G -- git@github-work' ]
+        echo 'hostname github.com' ;;
+    *)
+        exec git-receive-pack '{}'
+        ;;
+esac
+"#,
+            world.remote.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&world.repo, &["config", "ssh.variant", "simple"]);
+    git(&world.repo, &["remote", "set-url", "--push", "origin", remote]);
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(git(&world.remote, &["rev-parse", BRANCH]), head);
+    assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
+    let gh = world.gh_log();
+    for command in ["pr list ", "pr create "] {
+        let line = gh.lines().find(|line| line.starts_with(command)).unwrap();
+        let repo = line.split_once("--repo ").and_then(|(_, args)| args.split_whitespace().next());
+        assert_eq!(repo, Some("github.com/owner/demo"), "{line}");
+    }
+}
+
 fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {
     let item = work(world, BASE);
     let head = commit(world);
@@ -150,7 +191,7 @@ fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {
     assert_eq!(item.commit_sha.as_deref(), Some(head.as_str()));
     store.post_chat("operator", ASKED, true).unwrap();
     let pr_head = if wrong_head { item.start_sha.as_deref().unwrap() } else { &head };
-    let status = json!({"state": state, "headRefOid": pr_head});
+    let status = json!({"state": state, "headRefOid": pr_head, "baseRefName": BASE});
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
     (item, head)
 }
@@ -185,6 +226,43 @@ async fn an_already_merged_pr_with_a_different_head_is_refused() {
     merge_refused("merge-merged-stale", "MERGED", true, "moved since").await;
 }
 
+async fn retargeted_merge_is_refused(state: &str) {
+    let world = World::new(&format!("merge-retargeted-{state}"), Delivery::Pr);
+    let (item, head) = merge_setup(&world, state, false);
+    let status = json!({"state": state, "headRefOid": head, "baseRefName": "maintenance"});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+
+    let err = merge(&world, &item).await.expect_err("merge into maintenance must be refused");
+    let message = err.to_string();
+    assert!(message.contains("maintenance") && message.contains(BASE), "{message}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn an_open_pr_with_a_different_base_is_refused_before_merge() {
+    retargeted_merge_is_refused("OPEN").await;
+}
+
+#[tokio::test]
+async fn an_already_merged_pr_with_a_different_base_is_refused() {
+    retargeted_merge_is_refused("MERGED").await;
+}
+
+#[tokio::test]
+async fn a_changed_base_after_gh_merge_is_not_recorded() {
+    let world = World::new("merge-retargeted-during-merge", Delivery::Pr);
+    let (item, head) = merge_setup(&world, "OPEN", false);
+    let status = json!({"state": "MERGED", "headRefOid": head, "baseRefName": "maintenance"});
+    fs::write(world.root.join("gh-after-merge.json"), status.to_string()).unwrap();
+
+    let err = merge(&world, &item).await.expect_err("the merge landed on maintenance");
+    let message = err.to_string();
+    assert!(message.contains("maintenance") && message.contains(BASE), "{message}");
+    assert!(world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+}
+
 #[tokio::test]
 async fn an_already_merged_pr_at_the_shipped_head_is_recorded_without_gh_merge() {
     let world = World::new("merge-merged-unchanged", Delivery::Pr);
@@ -213,7 +291,7 @@ async fn changing_delivery_cannot_bypass_a_shipped_pull_requests_merge_guard() {
 async fn a_queued_merge_is_not_recorded_until_confirmed() {
     let world = World::new("merge-queued-pr", Delivery::Pr);
     let (item, head) = merge_setup(&world, "OPEN", false);
-    let status = json!({"state": "OPEN", "headRefOid": head});
+    let status = json!({"state": "OPEN", "headRefOid": head, "baseRefName": BASE});
     fs::write(world.root.join("gh-after-merge.json"), status.to_string()).unwrap();
 
     let err = merge(&world, &item).await.expect_err("a queued merge is still open");
@@ -221,7 +299,7 @@ async fn a_queued_merge_is_not_recorded_until_confirmed() {
     assert!(world.gh_log().contains(&format!("--match-head-commit {head}")));
     assert!(world.store().item(item.id).unwrap().merged_at.is_none());
 
-    let status = json!({"state": "MERGED", "headRefOid": head});
+    let status = json!({"state": "MERGED", "headRefOid": head, "baseRefName": BASE});
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
     assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}"));
     assert_eq!(world.gh_log().matches("pr merge ").count(), 1);

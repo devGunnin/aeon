@@ -52,18 +52,20 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Running, "item #{id} was not claimed");
     let repo = ctx.store.repo(&item.repo)?;
+    let fresh_onto = item.onto.is_some() && ctx.store.fresh_onto_retry(id)?;
     let prepared = {
         let _one_at_a_time = ctx.worktrees.lock().await;
         if stop_preparing(ctx, id, cancel)? {
             return Ok(());
         }
-        prepare(ctx, &item, &repo).await
+        prepare(ctx, &item, &repo, fresh_onto).await
     };
     if stop_preparing(ctx, id, cancel)? {
         return Ok(());
     }
     let workspace = prepared?;
-    let prompt = match &item.session {
+    let resume = item.session.as_ref().filter(|_| !fresh_onto);
+    let prompt = match resume {
         Some(_) => worker_resume_prompt(&item),
         None => worker_prompt(&item, &workspace.branch, &workspace.base),
     };
@@ -72,7 +74,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         model: item.model.clone(),
         effort: item.effort.clone(),
         cwd: workspace.dir.clone(),
-        resume: item.session.clone(),
+        resume: resume.cloned(),
         time_limit_secs: item.time_limit_secs,
         prompt,
         env: worker_env(ctx),
@@ -266,8 +268,10 @@ fn slug(title: &str) -> String {
 }
 
 /// The item's worktree: the one it already has, or a new one from the fetched base.
-async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
-    if let (Some(dir), Some(branch), Some(base)) = (&item.worktree, &item.branch, &item.base_ref)
+async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh_onto: bool) -> Result<Workspace> {
+    if !fresh_onto
+        && let (Some(dir), Some(branch), Some(base)) =
+            (&item.worktree, &item.branch, &item.base_ref)
         && Path::new(dir).join(".git").exists()
     {
         ensure!(*branch != repo.base, "{}", on_base(branch));
@@ -285,22 +289,15 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     }
     let remote = |branch: &str| if has_origin { format!("origin/{branch}") } else { branch.into() };
     let dir = ctx.home.join("worktrees").join(&repo.name).join(item.id.to_string());
-    let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
     if let Some(branch) = &item.onto
-        && item.worktree.is_none()
         && item.branch.is_some()
+        && (fresh_onto || item.worktree.is_none())
+        && let Some(workspace) =
+            prepare_onto_retry(ctx, item, repo, branch, &dir, fresh_onto).await?
     {
-        let refused =
-            || format!("fresh retry refused for --onto branch `{branch}` (worktree `{dir_text}`)");
-        let start = item
-            .start_sha
-            .as_deref()
-            .context("the original start commit was not recorded")
-            .with_context(refused)?;
-        fresh_onto_worktree(shell, repo, branch, start, dir_text).await.with_context(refused)?;
-        ctx.store.set_workspace(item.id, branch, &repo.base, start, dir_text)?;
-        return Ok(Workspace { dir, branch: branch.clone(), base: repo.base.clone() });
+        return Ok(workspace);
     }
+    let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
     let (branch, base, start, flag) = if let Some(parent) = item.stack_on {
         let parent = ctx.store.item(parent)?;
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
@@ -318,6 +315,35 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
     Ok(Workspace { dir, branch, base })
+}
+
+async fn prepare_onto_retry(
+    ctx: &Ctx,
+    item: &Item,
+    repo: &Repo,
+    branch: &str,
+    default_dir: &Path,
+    fresh: bool,
+) -> Result<Option<Workspace>> {
+    let dir = item.worktree.as_deref().map_or(default_dir, Path::new);
+    let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
+    let refused =
+        || format!("fresh retry refused for --onto branch `{branch}` (worktree `{dir_text}`)");
+    let start = item.start_sha.as_deref().context("the original start commit was not recorded");
+    let start = if fresh { start.with_context(refused)? } else { start? };
+
+    if fresh {
+        fresh_onto_worktree(&ctx.shell, repo, branch, start, dir_text)
+            .await
+            .with_context(refused)?;
+    } else if dir.exists() {
+        // Older retries could clear the recorded path while keeping this worktree.
+        check_worktree_branch(&ctx.shell, dir, branch).await?;
+    } else {
+        return Ok(None);
+    }
+    ctx.store.set_workspace(item.id, branch, &repo.base, start, dir_text)?;
+    Ok(Some(Workspace { dir: dir.into(), branch: branch.into(), base: repo.base.clone() }))
 }
 
 fn on_base(branch: &str) -> String {
@@ -354,9 +380,7 @@ async fn fresh_onto_worktree(
 
     let worktree = Path::new(dir);
     if worktree.exists() {
-        ensure!(worktree.join(".git").is_file(), "the saved path is not a Git worktree");
-        let on_branch = shell.git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-        ensure!(on_branch == branch, "the saved worktree is on `{on_branch}`");
+        check_worktree_branch(shell, worktree, branch).await?;
         let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
         let changes = shell.git(worktree, &status).await?;
         ensure!(changes.is_empty(), "the saved worktree contains local files or changes");
@@ -367,6 +391,13 @@ async fn fresh_onto_worktree(
     }
     let head = shell.git(worktree, &["rev-parse", "HEAD"]).await?;
     ensure!(head == start, "the worktree moved from its original start commit {start}");
+    Ok(())
+}
+
+async fn check_worktree_branch(shell: &Shell, worktree: &Path, branch: &str) -> Result<()> {
+    ensure!(worktree.join(".git").is_file(), "the saved path is not a Git worktree");
+    let on_branch = shell.git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    ensure!(on_branch == branch, "the saved worktree is on `{on_branch}`");
     Ok(())
 }
 

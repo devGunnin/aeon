@@ -132,6 +132,99 @@ async fn a_fresh_onto_retry_preserves_work_from_a_rejected_push() {
 }
 
 #[tokio::test]
+async fn an_ordinary_retry_resumes_after_a_fresh_onto_retry_is_refused() {
+    let world = World::new("resume-after-fresh-onto-refusal", Delivery::Local);
+    git(&world.repo, &["branch", "feature"]);
+    fs::write(world.repo.join(".git/info/exclude"), "target/\n").unwrap();
+    let brief = "RUN: mkdir -p target && echo cache > target/build\nFAIL: deliberate failure";
+    let item = world.queue("Work on feature", brief, |new| new.onto = Some("feature".into()));
+    let daemon = world.start().await;
+    let failed = settled(&world, item.id, 1).await;
+    let dir = Path::new(failed.worktree.as_deref().unwrap());
+    assert!(failed.session.is_some());
+    assert_eq!(failed.error.as_deref(), Some("deliberate failure"));
+    assert_eq!(git(dir, &["status", "--porcelain", "--ignored"]), "!! target/");
+
+    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{message}");
+    let refused = settled(&world, item.id, 2).await;
+    assert!(refused.error.as_deref().unwrap().contains("contains local files or changes"));
+    assert_eq!(fs::read_to_string(dir.join("target/build")).unwrap(), "cache\n");
+
+    let (ok, message) = world.agora(&["retry", "1"]);
+    assert!(ok, "{message}");
+    let resumed = settled(&world, item.id, 3).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(resumed.state, ItemState::Succeeded, "{:?}", resumed.error);
+    assert_eq!(refused.worktree, failed.worktree);
+    assert_eq!(refused.base_ref, failed.base_ref);
+    assert_eq!(refused.session, failed.session);
+    assert_eq!(resumed.session, failed.session);
+    let prompts = fs::read_to_string(format!("{}.prompts.log", dir.display())).unwrap();
+    assert!(
+        prompts.contains("resumed=yes") && prompts.contains("fresh retry refused"),
+        "{prompts}"
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_fresh_onto_retry_starts_a_new_session() {
+    let world = World::new("accepted-fresh-onto-retry", Delivery::Local);
+    git(&world.repo, &["branch", "feature"]);
+    let item = world.queue("Work on feature", "FAIL: deliberate failure", |new| {
+        new.onto = Some("feature".into());
+    });
+    let daemon = world.start().await;
+    let failed = settled(&world, item.id, 1).await;
+    assert!(failed.session.is_some());
+
+    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{message}");
+    let retried = settled(&world, item.id, 2).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(retried.error.as_deref(), Some("deliberate failure"));
+    assert_eq!(retried.worktree, failed.worktree);
+    assert_eq!(retried.start_sha, failed.start_sha);
+    assert!(retried.session.is_some() && retried.session != failed.session);
+}
+
+#[tokio::test]
+async fn an_untracked_file_created_during_cleanup_keeps_the_worktree() {
+    let world = World::new("late-untracked-file", Delivery::Local);
+    git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
+    script(
+        &world.bin.join("git"),
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+    *'worktree remove '*)
+        for dir do :; done
+        echo 'late work' > "$dir/late.txt" ;;
+esac
+PATH=${PATH#*:} exec git "$@"
+"#,
+    );
+    let item = world.queue("Ship a change", &commit_brief("committed.txt"), |_| {});
+    let daemon = world.start().await;
+    let shipped = settled(&world, item.id, 1).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(shipped.state, ItemState::Succeeded, "{:?}", shipped.error);
+    let dir = shipped.worktree.as_deref().unwrap();
+    assert_eq!(fs::read_to_string(Path::new(dir).join("late.txt")).unwrap(), "late work\n");
+    let events = world.store().events(0, 100).unwrap();
+    assert!(
+        events.iter().any(|event| {
+            event.kind == "worktree"
+                && event.item_id == Some(item.id)
+                && event.data["kept"] == dir
+                && event.data["why"].is_string()
+        }),
+        "{events:#?}"
+    );
+}
+
+#[tokio::test]
 async fn an_operator_cancel_during_preparation_prevents_agent_start() {
     let world = World::new("cancel-preparing", Delivery::Local);
     let daemon = world.start().await;
