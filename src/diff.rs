@@ -9,10 +9,11 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::daemon::Ctx;
-use crate::model::Item;
+use crate::model::{Item, ItemState};
 use crate::new_file::{DiffKind, new_file, open_worktree};
 use crate::redact::redact;
 use crate::shell::Shell;
+use crate::worker::worktree_dir;
 
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_NEW_FILES: usize = 100;
@@ -30,8 +31,8 @@ pub struct Diff {
 pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     let item = ctx.store.item(id)?;
     let Some(from) = item.start_sha.clone() else { return Ok(Diff::default()) };
-    if let Some(path) = item.worktree.as_deref()
-        && let Some(root) = open_worktree(Path::new(path))?
+    if let Some(path) = shown_worktree(ctx, &item)
+        && let Some(root) = open_worktree(&path)?
     {
         let patch = worktree_patch(&ctx.shell, root, &from).await?;
         return Ok(finished(patch, from, "worktree".into()));
@@ -43,6 +44,16 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     };
     let patch = git_diff(&ctx.shell, dir, &[&from, &rev]).await?;
     Ok(finished(patch, from, to))
+}
+
+/// Where the item's worktree is, if it may be read. A fresh retry forgets the path and
+/// can leave the worktree behind, changes and all; a run still preparing one owns it.
+fn shown_worktree(ctx: &Ctx, item: &Item) -> Option<PathBuf> {
+    assert!(item.start_sha.is_some(), "a worktree is diffed from the item's start commit");
+    if let Some(path) = &item.worktree {
+        return Some(PathBuf::from(path));
+    }
+    (item.state != ItemState::Running).then(|| worktree_dir(&ctx.home, &item.repo, item.id))
 }
 
 /// The shipped commit, else the item's branch: its name to show and the revision to diff.

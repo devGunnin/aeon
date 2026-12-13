@@ -142,6 +142,33 @@ async fn item_diff(addr: SocketAddr) -> Value {
 }
 
 #[tokio::test]
+async fn a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree() {
+    let world = World::new("web-refused-fresh", Delivery::Local);
+    git(&world.repo, &["branch", "feature"]);
+    let brief = "RUN: printf 'changed\\n' >> README.md";
+    let item = world.queue("Leave a change", brief, |new| new.onto = Some("feature".into()));
+    let daemon = world.start().await;
+    let failed = world.wait_item(item.id, ItemState::Failed).await;
+    assert!(failed.worktree.is_some(), "{:?}", failed.error);
+    let before = item_diff(daemon.addr).await;
+    assert_eq!(before["to"], "worktree");
+    assert!(before["diff"].as_str().unwrap().contains("+changed\n"), "{before}");
+
+    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    assert!(ok, "{message}");
+    let store = world.store();
+    let refused = wait_for("the retry to be refused", || {
+        Some(store.item(item.id).unwrap()).filter(|item| item.attempt == 2 && !item.state.is_open())
+    })
+    .await;
+    assert!(refused.error.as_deref().unwrap().contains("fresh retry refused"), "{refused:?}");
+    assert!(refused.worktree.is_none(), "the fresh retry forgot the worktree it left in place");
+    let after = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(after, before, "the changes to reconcile are still shown");
+}
+
+#[tokio::test]
 async fn an_item_directory_must_not_be_opened_through_a_link() {
     let world = World::new("web-worktree-link", Delivery::Local);
     let dir = item_worktree(&world);

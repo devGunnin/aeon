@@ -314,7 +314,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
         shell.git(repo_dir, &["fetch", "origin", "--prune"]).await?;
     }
     let remote = |branch: &str| if has_origin { format!("origin/{branch}") } else { branch.into() };
-    let dir = ctx.home.join("worktrees").join(&repo.name).join(item.id.to_string());
+    let dir = worktree_dir(&ctx.home, &repo.name, item.id);
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
     if let Some(branch) = &item.onto
         && item.worktree.is_none()
@@ -348,6 +348,13 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<Workspace> {
     };
     ctx.store.set_workspace(item.id, &branch, &base, &sha, dir_text)?;
     Ok(Workspace { dir, branch, base })
+}
+
+/// Where an item's worktree is made: one directory per item, by its repository's name.
+pub fn worktree_dir(home: &Path, repo: &str, id: i64) -> PathBuf {
+    assert!(id > 0, "item ids start at 1");
+    assert!(!repo.is_empty() && !repo.contains('/'), "`{repo}` is no repository name");
+    home.join("worktrees").join(repo).join(id.to_string())
 }
 
 fn on_base(branch: &str) -> String {
