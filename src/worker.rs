@@ -383,7 +383,14 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
         let unchecked = "spend limit not checked: the engine reported no cost";
         ctx.store.log_event("limit", Some(id), limit(unchecked))?;
     }
-    if !ctx.store.set_shipping(id, &done.final_text)? {
+    let mut reviewed = None;
+    if item.onto_pr.is_some() || item.pr_url.is_some() {
+        let workspace = ctx.store.item(id)?;
+        let path = workspace.worktree.as_deref().context("missing review worktree")?;
+        let head = ctx.shell.git(Path::new(path), &["rev-parse", "HEAD"]).await?;
+        reviewed = Some(head);
+    }
+    if !ctx.store.set_shipping_at(id, &done.final_text, reviewed.as_deref())? {
         return Ok(());
     }
     ship_item(ctx, id, repo).await
@@ -394,8 +401,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let mut item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Shipping, "item #{id} is not shipping");
     let report = item.result.take().unwrap_or_default();
-    let follow_up = ctx.store.follow_up(id)?.is_some();
-    let shipped = match ship::ship(&ctx.shell, repo, &item, &report, follow_up).await {
+    let shipped = match ship::ship(&ctx.store, &ctx.shell, repo, &item, &report).await {
         Ok(shipped) => shipped,
         Err(err) => {
             let outcome = Outcome {
@@ -537,7 +543,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<Pat
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
         (own_branch, on, start)
     } else if let Some(onto) = &item.onto {
-        let start = onto_start(shell, repo_dir, onto, &remote(onto)).await?;
+        let start = onto_start(ctx, item, repo_dir, onto, &remote(onto)).await?;
         let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
         (onto.clone(), base.clone(), start)
     } else {
@@ -707,7 +713,18 @@ async fn recover_checkout(shell: &Shell, path: &Path, start: &str) -> Result<()>
 
 /// Where work onto an existing branch starts: whichever of the local branch and its
 /// fetched remote has the other's commits. Nothing that exists on one side only is dropped.
-async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) -> Result<String> {
+async fn onto_start(
+    ctx: &Ctx,
+    item: &Item,
+    repo_dir: &Path,
+    branch: &str,
+    remote: &str,
+) -> Result<String> {
+    let shell = &ctx.shell;
+    if item.onto_pr.is_some() && item.start_sha.is_none() {
+        let fetched = shell.git(repo_dir, &["rev-parse", "--verify", remote]).await?;
+        ctx.store.record_pr_start(item.id, &fetched)?;
+    }
     let exists = async |name: &str| -> Result<bool> {
         let verify = ["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")];
         Ok(shell.ask("git", repo_dir, &verify).await?.is_some())

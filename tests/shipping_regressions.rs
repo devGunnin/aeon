@@ -39,7 +39,7 @@ fn commit(world: &World) -> String {
 async fn deliver(world: &World, item: &Item) -> anyhow::Result<ship::Shipped> {
     let repo = world.store().repo("demo").unwrap();
     let shell = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
-    ship::ship(&shell, &repo, item, "", false).await
+    ship::ship(&world.store(), &shell, &repo, item, "").await
 }
 
 #[tokio::test]
