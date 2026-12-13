@@ -189,6 +189,115 @@ a.agent-name:hover {
   overflow-wrap: anywhere;
 }
 
+.agent-choices {
+  margin-top: 0.15rem;
+  color: var(--soft);
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+}
+
+.agent-choices:empty,
+.agent-helpers:empty,
+.helper-choices:empty {
+  display: none;
+}
+
+.agent-helpers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-helpers .agent-helpers {
+  padding-inline-start: 0.45rem;
+  border-inline-start: 1px solid var(--rule);
+}
+
+.agent-helpers .agent-helpers .agent-helpers .agent-helpers {
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+
+.agent-helper {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.agent-helper:has(.agent-thread[open]:not([hidden])) {
+  flex-basis: 100%;
+}
+
+.helper-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: 0.45rem;
+  padding: 0.15rem 0.45rem;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  font-size: var(--step--1);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.helper-chip strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.helper-chip[data-status="running"] .helper-status {
+  color: var(--lapis);
+}
+
+.helper-chip[data-status="ok"] .helper-status {
+  color: var(--malachite);
+}
+
+.helper-chip[data-status="blocked"] .helper-status {
+  color: var(--saffron);
+}
+
+.helper-chip:is([data-status="failed"], [data-status="timed_out"]) .helper-status {
+  color: var(--cinnabar);
+}
+
+.agent-thread {
+  margin-top: 0.4rem;
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+}
+
+.agent-thread summary {
+  padding-block: 0.2rem;
+  color: var(--soft);
+  cursor: pointer;
+}
+
+.agent-thread ol {
+  max-block-size: 14rem;
+  overflow-y: auto;
+  padding: 0 0 0 0.6rem;
+  border-inline-start: 1px solid var(--rule);
+  list-style: none;
+}
+
+.agent-thread li + li {
+  margin-top: 0.55rem;
+}
+
+.thread-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.6rem;
+  color: var(--soft);
+}
+
+.thread-text {
+  white-space: pre-wrap;
+}
+
 .agent-facts {
   display: flex;
   flex-wrap: wrap;
@@ -348,6 +457,10 @@ a.agent-name:hover {
 
 [data-calm="on"] .agent-head {
   display: contents;
+}
+
+[data-calm="on"] .agent > :is(.agent-choices, .agent-thread, .agent-helpers) {
+  grid-column: 1 / -1;
 }
 
 [data-calm="on"] .agent-activity {

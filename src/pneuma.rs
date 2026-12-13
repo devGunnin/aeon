@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
+use crate::redact::{bus_credential, redact_with};
 use crate::shell::without_provider_keys;
 
 /// How long a stopped `pneuma` gets to print `done` before its group is killed.
@@ -23,7 +24,7 @@ const STDERR_WAIT: Duration = Duration::from_secs(1);
 pub struct RunSpec {
     pub engine: String,
     pub model: String,
-    pub effort: Option<String>,
+    pub effort: String,
     pub cwd: PathBuf,
     pub resume: Option<String>,
     pub time_limit_secs: Option<i64>,
@@ -59,10 +60,22 @@ pub struct Done {
     #[serde(default)]
     pub tokens: Tokens,
     pub cost_usd: Option<f64>,
+    pub total_tokens: Option<i64>,
+    pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub seconds: f64,
     pub session: Option<String>,
     pub error: Option<String>,
+}
+
+impl Done {
+    pub fn usage(&self) -> i64 {
+        self.total_tokens.unwrap_or_else(|| self.tokens.total())
+    }
+
+    pub fn cost(&self) -> Option<f64> {
+        self.total_cost_usd.or(self.cost_usd)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -137,10 +150,11 @@ fn failed(error: String) -> Done {
 fn command(bin: &Path, spec: &RunSpec) -> Command {
     let mut command = Command::new(bin);
     without_provider_keys(&mut command);
+    command.env_remove("PNEUMA_RUN").env_remove("PNEUMA_PARENT").env_remove("PNEUMA_DEPTH");
     command.arg("run").args(["--engine", &spec.engine, "--model", &spec.model]);
     command.arg("--cwd").arg(&spec.cwd);
+    command.arg(format!("--effort={}", spec.effort));
     let optional = [
-        ("--effort", spec.effort.clone()),
         ("--resume", spec.resume.clone()),
         ("--time-limit", spec.time_limit_secs.map(|secs| secs.to_string())),
         ("--extra-system", spec.extra_system.clone()),
@@ -180,7 +194,14 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         return failed(format!("could not hand the prompt to pneuma: {err}"));
     }
     drop(stdin);
-    let mut stderr = tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped")));
+    let credential = spec
+        .env
+        .iter()
+        .find(|(key, _)| key == "PNEUMA_BUS")
+        .and_then(|(_, url)| bus_credential(url.to_str()?))
+        .map(str::to_owned);
+    let mut stderr =
+        tokio::spawn(read_tail(child.stderr.take().expect("stderr is piped"), credential));
     let done = read_events(&mut child, pid, cancel, &mut on_event).await;
     let status = child.wait().await;
     // A process the agent left behind may hold stderr open: do not wait for it.
@@ -235,9 +256,13 @@ async fn read_events<R: Clone + Send + Sync + 'static>(
     done
 }
 
-async fn read_tail(mut stderr: impl AsyncReadExt + Unpin) -> std::io::Result<String> {
+async fn read_tail(
+    mut stderr: impl AsyncReadExt + Unpin,
+    credential: Option<String>,
+) -> std::io::Result<String> {
     let mut tail = Vec::with_capacity(2 * STDERR_TAIL_BYTES);
     let mut chunk = [0; STDERR_TAIL_BYTES];
+    let mut partial = false;
     loop {
         let read = stderr.read(&mut chunk).await?;
         if read == 0 {
@@ -245,10 +270,20 @@ async fn read_tail(mut stderr: impl AsyncReadExt + Unpin) -> std::io::Result<Str
         }
         assert!(read <= chunk.len(), "read past the chunk");
         tail.extend_from_slice(&chunk[..read]);
-        tail.drain(..tail.len().saturating_sub(STDERR_TAIL_BYTES));
+        let drop = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        if drop > 0 {
+            partial = tail[drop - 1] != b'\n';
+            tail.drain(..drop);
+        }
         assert!(tail.len() <= STDERR_TAIL_BYTES, "the stderr tail must stay bounded");
     }
-    Ok(String::from_utf8_lossy(&tail).into_owned())
+    // Omit a partial line at the byte limit, where a credential could be split.
+    let start = if partial {
+        tail.iter().position(|byte| *byte == b'\n').map_or(tail.len(), |at| at + 1)
+    } else {
+        0
+    };
+    Ok(redact_with(&String::from_utf8_lossy(&tail[start..]), credential.as_deref()))
 }
 
 /// Sends `signal` to a process (or, for a negative id, a process group) we started.
@@ -299,12 +334,26 @@ mod tests {
 
     #[tokio::test]
     async fn stderr_tail_is_read_in_bounded_memory() {
-        let data: Vec<u8> = (0..1_000_000).map(|i| b'a' + (i % 23) as u8).collect();
+        let data = b"abcdefghijklmnopqrs\n".repeat(50_000);
         let expected = String::from_utf8(data[data.len() - STDERR_TAIL_BYTES..].to_vec()).unwrap();
         let mut source = Source { data, sent: 0, largest_offer: 0 };
-        assert_eq!(read_tail(&mut source).await.unwrap(), expected);
+        assert_eq!(read_tail(&mut source, None).await.unwrap(), expected);
         // A buffer that grows with the input means every byte is being retained.
         assert!(source.largest_offer <= STDERR_TAIL_BYTES, "offered {}", source.largest_offer);
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_drops_a_split_token_and_masks_a_complete_one() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let last = format!("error from _{token}_\n");
+        let padding = "x".repeat(STDERR_TAIL_BYTES - last.len() - 10);
+        let stderr = format!("_{token}_{padding}\n{last}");
+        let clipped_at = stderr.len() - STDERR_TAIL_BYTES;
+        assert!((1..token.len()).contains(&clipped_at), "the raw cap splits the first token");
+        assert_eq!(
+            read_tail(stderr.as_bytes(), Some(token.into())).await.unwrap(),
+            "error from _[redacted]_\n"
+        );
     }
 
     #[tokio::test]
@@ -352,10 +401,11 @@ echo '{"type":"done","status":"ok"}'
             Event::Usage { tokens, cost_usd: None }
         );
         assert_eq!(tokens.total(), 100);
-        let done = r#"{"type":"done","status":"ok","final_text":"hi","tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":0.5,"seconds":4.5,"session":"s1"}"#;
+        let done = r#"{"type":"done","status":"ok","final_text":"hi","total_tokens":251,"total_cost_usd":0.8,"tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4},"cost_usd":0.5,"seconds":4.5,"session":"s1"}"#;
         let Event::Done(done) = serde_json::from_str::<Event>(done).unwrap() else { panic!() };
         assert_eq!((done.status.as_str(), done.session.as_deref()), ("ok", Some("s1")));
         assert_eq!((done.tokens.total(), done.cost_usd), (10, Some(0.5)));
+        assert_eq!((done.usage(), done.cost()), (251, Some(0.8)));
         let tool = r#"{"type":"tool","name":"Bash","summary":"ls"}"#;
         let expected = Event::Tool { name: "Bash".into(), summary: "ls".into() };
         assert_eq!(serde_json::from_str::<Event>(tool).unwrap(), expected);

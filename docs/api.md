@@ -20,7 +20,8 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
 **Message**: `{"id": 12, "role": "operator", "text": "...", "at": 1797112030}`.
 `role` is `operator`, `orchestrator`, `system` (the harness: answers to chat commands,
 failed turns) or `event` (queue news written for the orchestrator, such as
-`#4 "Add login" succeeded: https://...`).
+`#4 "Add login" succeeded: https://...`, worker helper registrations and messages to
+`orchestrator`).
 
 **Item**:
 
@@ -33,11 +34,11 @@ failed turns) or `event` (queue news written for the orchestrator, such as
 | `waiting` | Why a `queued` or `blocked` item is not running, e.g. `waiting for #3`, `agent cap reached (2 of 2)`, `heavy job #5 is running; one at a time`, `host load is above 8.0`, `dependency #3 failed`. |
 | `depends_on`, `stack_on`, `onto` | Ids that must succeed first, the item whose branch this one builds on, and the existing branch it works on. |
 | `onto_pr` | The selected pull request's `number`, `base` and `url`. Present for items queued with `--onto #N`, with the head branch in `onto`. |
-| `engine`, `model`, `effort`, `heavy` | How the worker runs. |
+| `engine`, `model`, `effort`, `heavy` | The three required worker choices and whether the item is heavy. Legacy items with no effort show `high`. |
 | `time_limit_secs`, `spend_limit_usd` | Limits of one run, `null` for none. |
 | `branch`, `base_ref`, `start_sha`, `worktree` | Where it works, once started. |
 | `session`, `pid`, `attempt` | The agent's session to resume, its process, and the run count. |
-| `activity`, `tokens`, `cost_usd` | What the agent is doing now, and its usage in this run (`cost_usd` is `null` for Codex). |
+| `activity`, `tokens`, `cost_usd` | What the agent is doing now, and its usage in this run. Final usage includes descendants and sums reported costs only (`null` if none). |
 | `commit_sha`, `pr_url`, `result`, `error` | The outcome: shipped commit, pull request, the worker's report, why it failed. |
 | `created_at`, `started_at`, `finished_at`, `merged_at`, `cancel_requested` | Lifecycle. |
 
@@ -141,6 +142,7 @@ never sees them.
 | --- | --- |
 | `{"type": "hello", "last_event_id": 88}` | First. |
 | `{"type": "agents", "agents": [...]}` | On connect and whenever the overview changed (checked every half second while agents run, `elapsed_secs` included). |
+| `{"type": "bus", "reset": true, "runs": [...], "messages": [...]}` | After `stream` on connect and on registry refresh. Replace both lists. With `reset: false`, upsert runs by id and append messages. |
 | `{"type": "log", "entry": Log entry}` | Every new log entry of any item, live only. |
 | `{"type": "stream", "parts": [Stream part, ...]}` | Whenever the parts of the orchestrator's turn changed, and always on connect (after `agents`). Empty `parts`: no turn is writing. |
 | `{"type": "event", "event": Event}` | Every stored event after `ID` (`after=0`: all of them), then live. Without `after`, live only. |
@@ -149,6 +151,23 @@ never sees them.
 
 The client may send `{"type": "chat", "text": "..."}`, which is `POST /api/chat`; the
 stored messages come back as `chat` events.
+
+### Agent tree and threads
+
+The bus frame joins Pneuma's registry to `agents` by id (`orchestrator` or `item-<id>`).
+Keep using `agents` for queue phases, activity and usage. The bus frame carries only
+run choices, status, parent links and message history. For example,
+
+```json
+{"type":"bus","reset":false,
+ "runs":[{"id":"review","parent":"item-4","engine":"codex","model":"gpt-6.2-sol","effort":"high","status":"running"}],
+ "messages":[{"from":"item-4","to":"review","text":"Check keyboard navigation","ts":1797112030.4}]}
+```
+
+Root runs have `parent: null`. Status is `pending`, `running`, `ok`, `failed`, `timed_out`,
+`cancelled` or `blocked`. A thread includes both sent and received messages, including
+helper completion reports. `ts` is Unix seconds. Bus frames have no Agora event id.
+Reconnect for a fresh snapshot after a disconnect or `resync`.
 
 ### Loading initial snapshots
 

@@ -1,6 +1,7 @@
 #!/bin/sh
 # A Pneuma stand-in for scripts/demo.sh: it calls no model and plays a file of steps
 # from $AGORA_DEMO_PLAYS instead, one step per line (the steps are in the loop below).
+[ "$1" = serve ] && exec python3 "$(dirname "$0")/../tests/fake/bus.py" "$3"
 [ "$1" = run ] || { echo "usage: demo-pneuma run ..." >&2; exit 2; }
 shift
 cwd=. resume= prompt=

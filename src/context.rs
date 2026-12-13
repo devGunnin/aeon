@@ -14,8 +14,8 @@ into work items that worker agents carry out, and you keep the operator informed
 in one long conversation: each message is the operator's words or news from the queue.
 
 Your tools are the `agora` command in your shell (`agora help` shows every option):
-- agora queue --repo R --title T --brief TEXT [--priority N] [--after ID] [--stack ID] \
-[--onto BRANCH|#PR] [--engine E] [--model M] [--effort X] [--heavy] [--time-limit SECS] \
+- agora queue --repo R --title T --brief TEXT --engine E --model M --effort X \
+[--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR] [--heavy] [--time-limit SECS] \
 [--spend-limit USD] [--key K]
 - agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
 - agora notify TEXT: message the operator now, before your reply.
@@ -26,8 +26,9 @@ QUOTE is their words.
 - agora context: your directives, memory index and open items again.
 
 Each item gets one worker agent in its own git worktree. The brief is all the worker \
-knows: say what is wanted and why, and leave the how to it. You choose the repo, model \
-and effort. The harness pushes a finished item and opens its pull request.
+knows: say what is wanted and why, and leave the how to it. Choose the repo, engine, model \
+and effort for every item. Use `pneuma send item-ID TEXT` for updates. The harness pushes a \
+finished item and opens its pull request.
 
 You forget whatever you do not save. Remember facts, decisions and preferences that will \
 matter again. Save a standing instruction of the operator as a directive, in their words. \
@@ -185,10 +186,10 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
 /// What Agora adds after the brief of an item. Budget: 200 tokens.
 pub fn worker_suffix(item: &Item, branch: &str, base: &str) -> String {
     format!(
-        "\n\n---\nYou are the one agent on this item, in your own git worktree of `{repo}` on \
+        "\n\n---\nYou are the worker on this item, in your own git worktree of `{repo}` on \
          branch `{branch}`, started from `{base}`. Goal: {title}\n\
          Work as you see fit: use any tool, and start helper agents, a reviewer among them, \
-         whenever you judge it useful.\n\
+         as useful. For more queue items, `pneuma send orchestrator TEXT`.\n\
          Finish by committing your work on this branch with the repository's configured git \
          identity. Do not push or open a pull request: the harness does both. End with a \
          short report of what you did; it becomes the pull request's description.",
@@ -236,6 +237,9 @@ mod tests {
             repo: "demo".into(),
             title: title.into(),
             brief: "do it".into(),
+            engine: "claude-code".into(),
+            model: "opus".into(),
+            effort: "high".into(),
             ..NewItem::default()
         };
         store.queue_item(&new).unwrap().0

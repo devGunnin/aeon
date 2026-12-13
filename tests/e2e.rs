@@ -12,11 +12,119 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+const QUEUE: &[&str] =
+    &["queue", "--engine=claude-code", "--model=opus", "--effort=high", "--repo", "demo"];
+
+#[tokio::test]
+async fn a_cli_worker_can_message_the_orchestrator_before_its_first_turn() {
+    first_worker_follow_up(World::new("first-worker-follow-up", Delivery::Local)).await;
+}
+
+#[test]
+fn startup_names_the_required_pneuma_revision_if_serve_exits() {
+    let world = World::new("pneuma-revision-required", Delivery::Local);
+    let (ok, error) = world.agora(&["serve", "--port", "0", "--pneuma", "/bin/false"]);
+    assert!(!ok, "startup requires a Pneuma URL");
+    assert!(error.contains("Pneuma R7 (main d53b46b or later)"), "{error}");
+    assert!(error.contains("serve --state"), "{error}");
+}
+
+async fn first_worker_follow_up(world: World) {
+    let brief = "RUN: pneuma send orchestrator 'please queue the follow-up'";
+    let (ok, output) =
+        world.agora(&[QUEUE, &["--title", "First worker", "--brief", brief]].concat());
+    assert!(ok, "{output}");
+    assert!(world.orchestrator_prompts().is_empty());
+    let daemon = world.start().await;
+    let prompt = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        wait_for("the first orchestrator turn", || world.orchestrator_prompts().first().cloned()),
+    )
+    .await;
+    daemon.stop().await.unwrap();
+    let prompt = prompt.expect("the worker's message started the first turn");
+    assert!(prompt.contains("[event] item-1: please queue the follow-up"), "{prompt}");
+}
+
+#[tokio::test]
+async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() {
+    let world = World::new("active-bus-token", Delivery::Pr);
+    let daemon = world.start().await;
+    let server = std::fs::read_to_string(world.home.join("bus.server")).unwrap();
+    let (_, url) = server.split_once(' ').unwrap();
+    let (base, token) = url.split_once("/#").unwrap();
+    let decorated = |value: &str| format!("_{value}_ *{value}* **{value}** `{value}` {value}_");
+    let report = decorated(url);
+    let masked_url = format!("{base}/#[redacted]");
+    let expected = decorated(&masked_url);
+    let result_chars = 8000;
+    let ending = format!("{base}/#[r…");
+    let padding = "x".repeat(result_chars - expected.len() - 1 - ending.chars().count());
+    let commit = commit_brief("report.txt");
+    let (command, _) = commit.split_once('\n').unwrap();
+    let brief = format!("{command}\nSAY: {report} {padding}{url}_ continue");
+    world.queue("Report with URLs", &brief, |_| {});
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    let body = world.gh_log();
+    daemon.stop().await.unwrap();
+    let result = item.result.unwrap();
+    assert!(result.starts_with(&expected), "the stored report should mask each decorated URL");
+    assert!(result.ends_with(&ending), "the clipped result should end in the mask");
+    assert!(!result.contains(token));
+    assert!(body.contains(&format!("--body {expected}")));
+    assert!(!body.contains(token));
+}
+
+fn queue_on_pr(world: &World, title: &str, brief: &str) -> (bool, String) {
+    let args = ["--title", title, "--brief", brief, "--onto", "#12"];
+    world.agora(&[QUEUE, &args].concat())
+}
+
+#[test]
+fn queue_requires_every_worker_choice() {
+    let world = World::new("worker-choices", Delivery::Local);
+    for missing in ["--engine", "--model", "--effort"] {
+        let mut args = [QUEUE, &["--title", "item", "--brief", "work"]].concat();
+        args.retain(|flag| !flag.starts_with(missing));
+        let (ok, error) = world.agora(&args);
+        assert!(!ok && error.contains(missing), "{error}");
+    }
+    assert!(world.store().items(true).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn worker_cannot_queue_and_usage_includes_helpers() {
+    let world = World::new("helper-totals", Delivery::Local);
+    let daemon = world.start().await;
+    let brief = "RUN: agora queue --engine codex --model sol --effort low --repo demo \
+                 --title child --brief task 2> \"$AGORA_HOME/refusal\"\n\
+                 COST: 0.15\nTOTAL_TOKENS: 452\nTOTAL_COST: 0.72";
+    world.queue("Parent", brief, |_| {});
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((item.tokens, item.cost_usd), (452, Some(0.72)));
+    let refusal = std::fs::read_to_string(world.home.join("refusal")).unwrap();
+    assert!(refusal.contains("pneuma send orchestrator"), "{refusal}");
+    assert_eq!(world.store().items(true).unwrap().len(), 1);
+    daemon.stop().await.unwrap();
+}
+
 /// The operator's message that makes the fake orchestrator queue an item whose worker
 /// commits `greeting.txt`.
 const QUEUE_BY_CHAT: &str = "RUN: printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
-&& git commit -q -m greeting\\nSAY: added the greeting\\n' | agora queue --repo demo \
+&& git commit -q -m greeting\\nSAY: added the greeting\\n' | agora queue --engine claude-code --model opus --effort high --repo demo \
 --title 'Add a greeting' --key greet-1 --brief -";
+
+fn assert_worker_stream(seen: &[Value]) {
+    let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
+    assert_eq!(kinds[..2], ["hello", "agents"]);
+    assert!(
+        seen.iter()
+            .any(|m| m["event"]["kind"] == "chat" && m["event"]["data"]["role"] == "operator")
+    );
+    let mut agents = seen.iter().flat_map(|m| m["agents"].as_array().cloned().unwrap_or_default());
+    let worker = agents.rfind(|agent| agent["kind"] == "worker").expect("a live worker");
+    assert_eq!((worker["item_id"].as_i64(), worker["model"].as_str()), (Some(1), Some("opus")));
+}
 
 async fn say(addr: std::net::SocketAddr, text: &str) -> Value {
     let (status, body) = http(addr, "POST", "/api/chat", Some(json!({ "text": text }))).await;
@@ -85,17 +193,14 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
 
+    let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
+    let bus = runs.lines().next().unwrap().split_once(' ').unwrap().1;
+    assert!(bus.starts_with("http://127.0.0.1:"));
+    assert_eq!(runs, format!("orchestrator {bus}\nitem-1 {bus}\norchestrator {bus}\n"));
+
     let mut seen = vec![serde_json::from_str::<Value>(&hello).unwrap()];
     seen.extend(stream_until_success(&mut socket).await);
-    let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
-    assert_eq!(kinds[..2], ["hello", "agents"]);
-    assert!(
-        seen.iter()
-            .any(|m| m["event"]["kind"] == "chat" && m["event"]["data"]["role"] == "operator")
-    );
-    let mut agents = seen.iter().flat_map(|m| m["agents"].as_array().cloned().unwrap_or_default());
-    let worker = agents.rfind(|agent| agent["kind"] == "worker").expect("a live worker");
-    assert_eq!((worker["item_id"].as_i64(), worker["model"].as_str()), (Some(1), Some("opus")));
+    assert_worker_stream(&seen);
 
     let (_, events) = http(daemon.addr, "GET", "/api/events?after=0", None).await;
     let whats: Vec<&str> = events["events"]
@@ -113,7 +218,7 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
 async fn queueing_the_same_key_twice_makes_one_item() {
     let world = World::new("idempotent", Delivery::Local);
     world.store().set_setting("max_agents", "0").unwrap();
-    let args = ["queue", "--repo", "demo", "--title", "Once", "--brief", "SAY: hi", "--key", "k1"];
+    let args = [QUEUE, &["--title", "Once", "--brief", "SAY: hi", "--key", "k1"]].concat();
     let (ok, first) = world.agora(&args);
     assert!(ok && first.starts_with("queued: #1 "), "{first}");
     let (ok, second) = world.agora(&args);
@@ -127,18 +232,10 @@ fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
     git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", false);
     let args = [
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend PR",
-        "--brief",
-        "Add tests",
-        "--onto",
-        "#12",
-        "--key",
-        "extend-pr-12",
-    ];
+        QUEUE,
+        &["--title", "Extend PR", "--brief", "Add tests", "--onto", "#12", "--key", "extend-pr-12"],
+    ]
+    .concat();
     let (ok, text) = world.agora(&args);
     assert!(ok, "{text}");
     let calls = world.gh_log();
@@ -344,8 +441,11 @@ async fn the_harness_starts_a_new_session_when_one_is_lost_or_long() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_cannot_run_is_reported_in_the_chat() {
     let mut world = World::new("no-pneuma", Delivery::Local);
-    world.pneuma = world.root.join("missing-pneuma");
+    let path = world.bin.join("missing-pneuma");
+    std::os::unix::fs::symlink(&world.pneuma, &path).unwrap();
+    world.pneuma = path;
     let daemon = world.start().await;
+    std::fs::remove_file(&world.pneuma).unwrap();
     say(daemon.addr, "hello?").await;
     let notice = wait_for("the notice", || chat_texts(&world, "system").first().cloned()).await;
     assert!(notice.starts_with("The orchestrator could not answer (could not start"), "{notice}");
@@ -521,6 +621,9 @@ fn cross_repo_ordering_is_allowed_but_cross_repo_stacking_is_refused() {
         brief: "Write another note".into(),
         stack_on: Some(parent.id),
         depends_on: vec![parent.id],
+        engine: "claude-code".into(),
+        model: "opus".into(),
+        effort: "high".into(),
         ..NewItem::default()
     };
     let error = store.queue_item(&new).expect_err("cannot stack across repositories");
@@ -569,17 +672,7 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
     git(&world.repo, &["commit", "--allow-empty", "-qm", "parent work"]);
     git(&world.repo, &["push", "-q", "origin", "parent", "parent:refs/heads/feature"]);
     world.selected_pr("parent", false);
-    let (ok, text) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend pull request 12",
-        "--brief",
-        &commit_brief("more.txt"),
-        "--onto",
-        "#12",
-    ]);
+    let (ok, text) = queue_on_pr(&world, "Extend pull request 12", &commit_brief("more.txt"));
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let done = world.wait_item(1, ItemState::Succeeded).await;
@@ -620,17 +713,8 @@ async fn onto_pr_fetches_the_selected_head_in_a_single_branch_checkout() {
         &["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"],
     );
     world.selected_pr("main", false);
-    let (ok, queued) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Continue a PR in a narrow clone",
-        "--brief",
-        &commit_brief("single.txt"),
-        "--onto",
-        "#12",
-    ]);
+    let (ok, queued) =
+        queue_on_pr(&world, "Continue a PR in a narrow clone", &commit_brief("single.txt"));
     assert!(ok, "{queued}");
 
     let daemon = world.start().await;
@@ -652,17 +736,7 @@ async fn onto_pr_refuses_delivery_if_the_base_changes_after_queueing() {
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
     let start = git(&world.remote, &["rev-parse", "feature"]);
     world.selected_pr("parent", false);
-    let (ok, text) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend pull request 12",
-        "--brief",
-        &commit_brief("more.txt"),
-        "--onto",
-        "#12",
-    ]);
+    let (ok, text) = queue_on_pr(&world, "Extend pull request 12", &commit_brief("more.txt"));
     assert!(ok, "{text}");
     world.selected_pr("main", false);
     let daemon = world.start().await;
@@ -684,17 +758,7 @@ fn onto_pr_rejects_a_fork_even_when_origin_has_the_same_branch() {
     let world = World::new("onto-fork", Delivery::Pr);
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", true);
-    let (ok, text) = world.agora(&[
-        "queue",
-        "--repo",
-        "demo",
-        "--title",
-        "Extend a fork",
-        "--brief",
-        "Make a change",
-        "--onto",
-        "#12",
-    ]);
+    let (ok, text) = queue_on_pr(&world, "Extend a fork", "Make a change");
     assert!(!ok && text.contains("fork"), "{text}");
     assert!(world.store().items(true).unwrap().is_empty());
 }
@@ -1084,8 +1148,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
     assert!(!ok && text.contains("no current memory m1"), "{text}");
     assert!(store.recall("").unwrap().is_empty(), "nothing was saved");
     let token_key = ["--brief", "b", "--key", "ghp_0123456789abcdefghijABCDEFGHIJ012345"];
-    let (ok, text) =
-        world.agora(&[&["queue", "--repo", "demo", "--title", "t"], &token_key[..]].concat());
+    let (ok, text) = world.agora(&[QUEUE, &["--title", "t"], &token_key].concat());
     assert!(!ok && text.contains("must not look like a credential"), "{text}");
     let escaping = agora::model::Repo { name: "../outside".into(), ..store.repo("demo").unwrap() };
     assert!(store.add_repo(&escaping).is_err(), "a repo name is no path");
@@ -1094,7 +1157,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
 /// The same flow through the real Pneuma and its Claude Code adapter, with a fake
 /// `claude`. Needs a built Pneuma: `AGORA_TEST_PNEUMA=/path/to/pneuma cargo test -- --ignored`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs AGORA_TEST_PNEUMA=/path/to/pneuma"]
+#[ignore = "needs AGORA_TEST_PNEUMA with R7 allowing repeated orchestrator names"]
 async fn the_flow_works_through_the_real_pneuma() {
     let pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set");
     let mut world = World::new("real-pneuma", Delivery::Pr);
@@ -1109,4 +1172,12 @@ async fn the_flow_works_through_the_real_pneuma() {
     assert!(item.tokens > 0 && item.cost_usd.is_some(), "usage is recorded");
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+async fn the_first_worker_follow_up_works_through_the_real_pneuma() {
+    let mut world = World::new("real-first-worker-follow-up", Delivery::Local);
+    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();
+    first_worker_follow_up(world).await;
 }

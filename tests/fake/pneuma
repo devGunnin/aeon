@@ -10,6 +10,8 @@
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
 # The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
+[ "$1" = serve ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
+[ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
 [ "$1" = run ] || { echo "usage: pneuma run ..." >&2; exit 2; }
 shift
 cwd=. resume= prompt= limit= system=no
@@ -25,6 +27,7 @@ while [ $# -gt 0 ]; do
     *) prompt=$1; shift ;;
   esac
 done
+printf '%s %s\n' "$PNEUMA_NAME" "$PNEUMA_BUS" >> "$AGORA_HOME/runs.log"
 cd "$cwd" || exit 2
 session=${resume:-fake-$$}
 log=$PWD.prompts.log
@@ -33,12 +36,14 @@ printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "
 
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 cost=$(directive COST | head -n 1)
+total_tokens=$(directive TOTAL_TOKENS | head -n 1)
+total_cost=$(directive TOTAL_COST | head -n 1)
 final_cost=$(directive FINAL_COST | head -n 1)
 # The result goes to the stream itself: a stop may arrive while stdout points at a file.
 exec 3>&1
 finish() {
-  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"seconds":0.1,"session":"%s"%s}\n' \
-    "$1" "$2" "${final_cost:-${cost:-null}}" "$session" "${3:+,\"error\":\"$3\"}" >&3
+  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s}\n' \
+    "$1" "$2" "${final_cost:-${cost:-null}}" "${total_tokens:-100}" "${total_cost:-null}" "$session" "${3:+,\"error\":\"$3\"}" >&3
 }
 
 # Like the real Pneuma, a stop at any moment still ends with a result.

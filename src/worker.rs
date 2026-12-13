@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -11,9 +12,8 @@ use crate::daemon::Ctx;
 use crate::items::{Live, Outcome, clip};
 use crate::log::{output_line, run_started};
 use crate::model::{Delivery, Item, ItemState, Repo};
-use crate::orchestrator::AGENT_ENV;
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
-use crate::redact::redact;
+use crate::redact::Redactor;
 use crate::shell::Shell;
 use crate::ship;
 
@@ -70,6 +70,9 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         Some(_) => worker_resume_prompt(&item),
         None => worker_prompt(&item, &workspace.branch, &workspace.base),
     };
+    let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
+        return Ok(());
+    };
     let spec = RunSpec {
         engine: item.engine.clone(),
         model: item.model.clone(),
@@ -78,11 +81,24 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         resume: resume.cloned(),
         time_limit_secs: item.time_limit_secs,
         prompt,
-        env: worker_env(ctx),
+        env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
     let done = run_agent(ctx, &item, &spec, cancel).await?;
     settle(ctx, &item, &repo, done, cancel.reason()).await
+}
+
+async fn wait_for_bus(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<Option<String>> {
+    loop {
+        if stop_preparing(ctx, id, cancel)? {
+            return Ok(None);
+        }
+        let url = ctx.bus.lock().unwrap().url().map(str::to_owned);
+        if let Ok(url) = url {
+            return Ok(Some(url));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
@@ -100,19 +116,10 @@ fn stop_preparing(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<bool> {
     Ok(false)
 }
 
-fn worker_env(ctx: &Ctx) -> Vec<(String, std::ffi::OsString)> {
-    let mut env = vec![
-        (AGENT_ENV.to_string(), "worker".into()),
-        ("AGORA_HOME".to_string(), ctx.home.clone().into_os_string()),
-    ];
-    env.extend(ctx.shell.path.iter().map(|path| ("PATH".to_string(), path.clone())));
-    env
-}
-
 /// What the agent does right now, for its row. Masked before the cut: the start of a
 /// token that the cut left behind would be too short to recognise afterwards.
-fn activity_line(text: &str) -> String {
-    clip(&redact(text), ACTIVITY_CHARS)
+fn activity_line(redactor: &Redactor, text: &str) -> String {
+    clip(&redactor.redact(text), ACTIVITY_CHARS)
 }
 
 /// Runs the agent, mirroring what it does into the item's row and log as it happens.
@@ -124,7 +131,7 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
         let line = output_line(event);
         if let Some((_, text)) = &line {
-            live.activity = Some(activity_line(text));
+            live.activity = Some(activity_line(&ctx.store.redactor, text));
         }
         match event {
             Event::Spawned { pid } => live.pid = Some(i64::from(*pid)),
@@ -156,8 +163,8 @@ async fn run_agent(ctx: &Ctx, item: &Item, spec: &RunSpec, cancel: &Cancel<Stop>
     if let Some(err) = write_error.or(stopped.err()).or(ended.err()) {
         return Err(err.context("could not record the agent's progress"));
     }
-    live.tokens = live.tokens.max(done.tokens.total());
-    live.cost_usd = done.cost_usd.or(live.cost_usd);
+    live.tokens = done.total_tokens.unwrap_or_else(|| live.tokens.max(done.tokens.total()));
+    live.cost_usd = done.cost().or(live.cost_usd);
     live.session = done.session.clone().or(live.session);
     ctx.store.set_live(item.id, &live)?;
     Ok(done)
@@ -197,7 +204,7 @@ fn check_spend(item: &Item, cost_usd: Option<f64>, cancel: &Cancel<Stop>) {
 async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<Stop>) -> Result<()> {
     let id = item.id;
     let failed = |error: String| Outcome { error: Some(error), ..Outcome::default() };
-    let limit = |what: &str| json!({ "limit": what, "tokens": done.tokens.total() });
+    let limit = |what: &str| json!({ "limit": what, "tokens": done.usage() });
     if done.status != "ok" {
         let (state, outcome) = match (done.status.as_str(), stop) {
             ("cancelled", Some(Stop::Shutdown)) => {
@@ -216,7 +223,7 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
             }
             _ => {
                 // A failed run that also went over its limit is still a trip on record.
-                if let Some(why) = over_spend(item, done.cost_usd) {
+                if let Some(why) = over_spend(item, done.cost()) {
                     ctx.store.log_event("limit", Some(id), limit(&why))?;
                 }
                 (ItemState::Failed, failed(done.error.unwrap_or_else(|| "the agent failed".into())))
@@ -227,13 +234,13 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
     // A run can end well in the moment it trips the limit, or report its cost only at the end.
     let over = match stop {
         Some(Stop::SpendLimit(why)) => Some(why),
-        _ => over_spend(item, done.cost_usd),
+        _ => over_spend(item, done.cost()),
     };
     if let Some(why) = over {
         ctx.store.log_event("limit", Some(id), limit(&why))?;
         return ctx.store.finish_item(id, ItemState::Failed, &failed(why)).map(|_| ());
     }
-    if item.spend_limit_usd.is_some() && done.cost_usd.is_none() {
+    if item.spend_limit_usd.is_some() && done.cost().is_none() {
         let unchecked = "spend limit not checked: the engine reported no cost";
         ctx.store.log_event("limit", Some(id), limit(unchecked))?;
     }
@@ -527,13 +534,13 @@ async fn onto_start(shell: &Shell, repo_dir: &Path, branch: &str, remote: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVITY_CHARS, activity_line, slug};
+    use super::{ACTIVITY_CHARS, Redactor, activity_line, slug};
 
     #[test]
     fn an_activity_line_is_masked_before_it_is_cut() {
         let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
         let line = format!("{} {token}", "x".repeat(ACTIVITY_CHARS - 16));
-        let shown = activity_line(&line);
+        let shown = activity_line(&Redactor::default(), &line);
         assert!(shown.chars().count() <= ACTIVITY_CHARS, "{shown}");
         assert!(!shown.contains("ghp_abc"), "{shown}");
     }

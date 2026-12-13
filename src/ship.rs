@@ -9,7 +9,6 @@ use serde::Deserialize;
 
 use crate::items::clip;
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
-use crate::redact::redact;
 use crate::shell::Shell;
 use crate::store::Store;
 
@@ -344,8 +343,8 @@ async fn pull_request(
     if let Some(url) = open_pull_request(shell, dir, &origin, base, branch).await? {
         return Ok(url);
     }
-    let body = if report.trim().is_empty() { item.title.clone() } else { redact(report) };
-    let body = clip(&body, PR_BODY_CHARS);
+    let report = if report.trim().is_empty() { &item.title } else { report };
+    let body = clip(&shell.redactor.redact(report), PR_BODY_CHARS);
     let args = [
         "pr",
         "create",

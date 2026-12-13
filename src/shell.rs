@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, Command};
 
-use crate::redact::redact;
+use crate::redact::Redactor;
 
 const STDERR_BYTES: usize = 16 * 1024;
 
@@ -33,9 +33,10 @@ pub struct Capped {
 }
 
 /// How child processes are started: `path` replaces their `PATH` when set.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Shell {
     pub path: Option<OsString>,
+    pub(crate) redactor: Redactor,
 }
 
 impl Shell {
@@ -47,7 +48,7 @@ impl Shell {
         let current = std::env::var_os("PATH").unwrap_or_default();
         let all = dirs.iter().cloned().chain(std::env::split_paths(&current));
         let path = std::env::join_paths(all).context("a PATH entry contains a separator")?;
-        Ok(Shell { path: Some(path) })
+        Ok(Shell { path: Some(path), ..Shell::default() })
     }
 
     fn command(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Command> {
@@ -112,7 +113,7 @@ impl Shell {
             }
             std::io::Result::Ok(cut)
         };
-        let (cut, stderr) = tokio::join!(read_stdout, read_stderr(stderr));
+        let (cut, stderr) = tokio::join!(read_stdout, read_stderr(stderr, &self.redactor));
         let cut = cut.context("could not read from `git`")?;
         let stderr = stderr.context("could not read the errors of `git`")?;
         let status = child.wait().await.context("could not wait for `git`")?;
@@ -142,7 +143,7 @@ impl Shell {
         let (ok, text) = self.output(program, dir, args, input).await?;
         if !ok {
             let shown = args.iter().take(3).copied().collect::<Vec<_>>().join(" ");
-            bail!("`{program} {shown}` failed: {}", redact(&text));
+            bail!("{}", self.redactor.redact(&format!("`{program} {shown}` failed: {text}")));
         }
         Ok(text)
     }
@@ -169,7 +170,7 @@ impl Shell {
 
 /// What a child wrote to its standard error, redacted: at most `STDERR_BYTES` of it, and
 /// the rest read and dropped, so the child is never stopped by a closed pipe.
-async fn read_stderr(mut stderr: ChildStderr) -> std::io::Result<String> {
+async fn read_stderr(mut stderr: ChildStderr, redactor: &Redactor) -> std::io::Result<String> {
     let mut text = Vec::new();
     (&mut stderr).take(STDERR_BYTES as u64 + 1).read_to_end(&mut text).await?;
     if text.len() > STDERR_BYTES {
@@ -177,7 +178,7 @@ async fn read_stderr(mut stderr: ChildStderr) -> std::io::Result<String> {
     }
     let kept = whole_lines(&text, STDERR_BYTES);
     assert!(kept.len() <= STDERR_BYTES, "the limit holds whatever the child wrote");
-    Ok(redact(String::from_utf8_lossy(kept).trim()))
+    Ok(redactor.redact(String::from_utf8_lossy(kept).trim()))
 }
 
 /// `text` when it fits in `max` bytes, else its lines that fit whole: the rest of a line

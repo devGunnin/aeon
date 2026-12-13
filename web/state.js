@@ -5,6 +5,10 @@ import { assert, toast } from "./dom.js";
 
 const CHAT_PAGE = 300;
 
+function emptyBus() {
+  return { runs: new Map(), children: new Map(), activeHelpers: new Set(), threads: new Map() };
+}
+
 export const state = {
   version: "",
   calm: false,
@@ -16,11 +20,12 @@ export const state = {
   /** Item id -> Item. */
   items: new Map(),
   agents: [],
+  bus: emptyBus(),
   /** What the orchestrator wrote and did so far in its running turn. */
   stream: [],
 };
 
-const TOPICS = ["chat", "items", "agents", "stream", "calm", "online", "memory", "directive", "log"];
+const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log"];
 const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));
 
 export function subscribe(topic, listener) {
@@ -89,6 +94,45 @@ let link = null;
 // the old connection is dropped: applying it would move the cursor past what was missed.
 let behind = false;
 
+const RUN_STATUSES = new Set(["pending", "running", "ok", "failed", "cancelled", "blocked", "timed_out"]);
+const isId = (id) => typeof id === "string" && id.length > 0;
+
+function applyBus({ reset, runs, messages }) {
+  assert(typeof reset === "boolean", "a bus frame says whether to reset");
+  assert(Array.isArray(runs) && Array.isArray(messages), "a bus frame has run and message lists");
+  for (const run of runs) {
+    assert(isId(run?.id) && (run.parent === null || isId(run.parent)), "a bus run has an id and a parent or null");
+    assert(run.parent !== run.id && RUN_STATUSES.has(run.status), "a bus run has a valid parent and status");
+    assert([run.engine, run.model, run.effort].every((value) => value == null || typeof value === "string"),
+      "bus run choices are text or null");
+  }
+  for (const message of messages) {
+    assert(isId(message?.from) && isId(message.to), "a bus message has a sender and recipient");
+    assert(typeof message.text === "string" && Number.isFinite(message.ts) && Math.abs(message.ts) <= 8.64e12,
+      "a bus message has text and a Unix timestamp");
+  }
+
+  if (reset) state.bus = emptyBus();
+  const registry = state.bus;
+  for (const run of runs) {
+    const previous = registry.runs.get(run.id);
+    if (previous?.parent && previous.parent !== run.parent) registry.children.get(previous.parent).delete(run.id);
+    registry.runs.set(run.id, run);
+    registry.activeHelpers.delete(run.id);
+    if (!run.parent) continue;
+    if (!registry.children.has(run.parent)) registry.children.set(run.parent, new Map());
+    registry.children.get(run.parent).set(run.id, run);
+    if (run.status === "running") registry.activeHelpers.add(run.id);
+  }
+  for (const message of messages) {
+    for (const id of new Set([message.from, message.to])) {
+      if (!state.bus.threads.has(id)) state.bus.threads.set(id, []);
+      state.bus.threads.get(id).push(message);
+    }
+  }
+  emit("bus");
+}
+
 function onMessage(message) {
   assert(typeof message?.type === "string", "a live message names its type");
   if (message.type === "hello") behind = false;
@@ -102,7 +146,8 @@ function onMessage(message) {
     assert(Array.isArray(message.parts), "the stream message carries a list");
     state.stream = message.parts;
     emit("stream");
-  } else if (message.type === "log") emit("log", message.entry);
+  } else if (message.type === "bus") applyBus(message);
+  else if (message.type === "log") emit("log", message.entry);
   else if (message.type === "resync") {
     // The new connection replays, in order, every event after the last one applied.
     assert(link !== null, "a resync notice comes over the live link");

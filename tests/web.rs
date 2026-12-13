@@ -140,7 +140,8 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     let mut child = Command::new(agora_bin())
         .arg("--home")
         .arg(&world.home)
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--pneuma"])
+        .arg(&world.pneuma)
         .args(flags)
         .env("AGORA_ALLOW_ORIGIN", env)
         .stdout(Stdio::piped())
@@ -613,4 +614,177 @@ fn no_link_leads_the_read_of_a_new_file_out_of_its_root() {
     std::fs::create_dir(&root).unwrap();
     assert!(!root.join("dir/inside").exists());
     assert_eq!(new_file(&pinned, "dir/inside", 4096, DiffKind::Auto).unwrap(), inside);
+}
+
+fn bus_server(world: &World) -> (i32, SocketAddr) {
+    let server = std::fs::read_to_string(world.home.join("bus.server")).unwrap();
+    let (pid, url) = server.split_once(' ').unwrap();
+    let addr = url.strip_prefix("http://").unwrap().split_once("/#").unwrap().0;
+    (pid.parse().unwrap(), addr.parse().unwrap())
+}
+
+#[tokio::test]
+async fn a_worker_prepared_during_a_bus_restart_waits_and_runs() {
+    let mut world = World::new("bus-drop-during-prep", Delivery::Local);
+    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake")).unwrap();
+    world.pneuma = world.bin.join("pneuma");
+    std::fs::write(
+        &world.pneuma,
+        r#"#!/bin/sh
+if [ "$1" = serve ] && [ -f "$AGORA_HOME/bus.server" ]; then
+    touch "$AGORA_HOME/bus-restarting"
+    for n in $(seq 1 100); do
+        [ -f "$AGORA_HOME/restart-bus" ] && break
+        sleep 0.05
+    done
+fi
+exec pneuma-fake "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&world.pneuma, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = world.start().await;
+    let prepared = timeout(EDGE_WAIT, async {
+        let prep = daemon.ctx.worktrees.lock().await;
+        let item = world.queue("Try after reconnect", &commit_brief("after.txt"), |_| {});
+        world.wait_item(item.id, ItemState::Running).await;
+        agora::pneuma::signal(bus_server(&world).0, libc::SIGKILL);
+        wait_for("the bus to start reconnecting", || {
+            world.home.join("bus-restarting").exists().then_some(())
+        })
+        .await;
+        drop(prep);
+        wait_for("the prepared worktree", || world.store().item(item.id).unwrap().worktree).await;
+        world.store().item(item.id).unwrap()
+    })
+    .await
+    .expect("worktree prepared during the bus outage");
+
+    std::fs::write(world.home.join("restart-bus"), "").unwrap();
+    let done = timeout(
+        EDGE_WAIT,
+        wait_for("the worker to finish", || {
+            let item = world.store().item(prepared.id).unwrap();
+            matches!(item.state, ItemState::Succeeded | ItemState::Failed).then_some(item)
+        }),
+    )
+    .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(prepared.state, ItemState::Running, "{prepared:?}");
+    let done = done.expect("worker finished after the bus returned");
+    assert_eq!(done.state, ItemState::Succeeded, "{done:?}");
+    assert_eq!(done.attempt, 1);
+}
+
+#[tokio::test]
+async fn bus_wakes_the_orchestrator_and_replays_threads_only_to_the_web() {
+    timeout(EDGE_WAIT, exercise_bus()).await.expect("bus restart and delivery");
+}
+
+async fn exercise_bus() {
+    let world = World::new("web-bus", Delivery::Local);
+    let daemon = world.start().await;
+    let (pid, addr) = bus_server(&world);
+    let mut socket = connect(daemon.addr).await;
+    read_until(&mut socket, |frame| frame["type"] == "bus").await;
+    let message =
+        json!({"from":"item-4","to":"orchestrator","text":"please queue tests","ts":42.0});
+    let headers = format!("Host: {addr}\r\nAuthorization: Bearer test-bus\r\n");
+    let sent = http_with(addr, "POST", "/send", &headers, Some(message.clone())).await;
+    assert_eq!(sent.0, 200);
+    let delivered = |frame: &Value| frame["type"] == "bus" && frame["messages"][0] == message;
+    let frames = read_until(&mut socket, delivered).await;
+    assert!(!frames.last().unwrap().to_string().contains("test-bus"));
+    wait_for("the answer", || {
+        let prompts = world.orchestrator_prompts();
+        (world.home.join("bus.consumed").exists()
+            && prompts.first()?.contains("[event] item-4: please queue tests"))
+        .then_some(())
+    })
+    .await;
+
+    agora::pneuma::signal(pid, libc::SIGKILL);
+    let restored =
+        read_until(&mut socket, |frame| frame["reset"] == true && delivered(frame)).await;
+    assert_eq!(restored.last().unwrap()["messages"], json!([message]));
+    let (new_pid, new_addr) = bus_server(&world);
+    assert_ne!(pid, new_pid);
+    assert_eq!(
+        world.store().chat(None, 20).unwrap().iter().filter(|m| m.role == "event").count(),
+        1
+    );
+    let (_, reply) =
+        http(daemon.addr, "POST", "/api/chat", Some(json!({"text":"SAY: again"}))).await;
+    assert_eq!(reply["messages"][0]["role"], "operator");
+    wait_for("another turn", || (world.orchestrator_prompts().len() == 2).then_some(())).await;
+    let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
+    assert!(runs.ends_with(&format!("orchestrator http://{new_addr}/#test-bus\n")));
+    daemon.stop().await.unwrap();
+    assert!(!agora::pneuma::is_alive(new_pid));
+}
+
+#[tokio::test]
+async fn registry_supplies_helper_status_without_exposing_prompts() {
+    let world = World::new("web-registry", Delivery::Local);
+    let job = json!({"id":"review","parent":"item-4","engine":"codex","model":"sol",
+        "effort":"medium","prompt":"private task"});
+    let registered = json!({"type":"register","job":job});
+    let peer = json!({"id":"review","parent":"item-4","engine":"codex","model":"sol",
+        "effort":"medium","status":"running","task":"private task"});
+    std::fs::write(world.home.join("bus.jsonl"), format!("{registered}\n")).unwrap();
+    std::fs::write(world.home.join("bus.peers"), json!([peer]).to_string()).unwrap();
+    let daemon = world.start().await;
+    let mut socket = connect(daemon.addr).await;
+    let frames = read_until(&mut socket, |frame| {
+        frame["runs"].as_array().is_some_and(|runs| {
+            runs.iter().any(|run| run["id"] == "review" && run["status"] == "running")
+        })
+    })
+    .await;
+    let frame = frames.last().unwrap();
+    assert!(!frame.to_string().contains("private task"));
+    let prompt = wait_for("helper notification", || world.orchestrator_prompts().pop()).await;
+    assert!(prompt.contains("[event] item-4 registered helper review (codex, sol, medium)"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_running_turn_keeps_its_helpers_inbox_report() {
+    timeout(EDGE_WAIT, helper_during_turn()).await.expect("helper delivery between turns");
+}
+
+async fn helper_during_turn() {
+    let world = World::new("web-inbox", Delivery::Local);
+    let gate = world.home.join("gate");
+    assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    let daemon = world.start().await;
+    let mut socket = connect(daemon.addr).await;
+    let prompt = r#"RUN: timeout 4 head -1 "$AGORA_HOME/gate""#;
+    daemon.ctx.store.post_chat("operator", prompt, false).unwrap();
+    agent_in(daemon.addr, "orchestrator", "tool").await;
+
+    // The helper's finished record delivers its report. Wake the stream with a second send.
+    let job =
+        json!({"id":"helper","parent":"orchestrator","engine":"codex","model":"m","effort":"high"});
+    let registered = json!({"type":"register","job":job});
+    let finished = json!({"type":"finished","id":"helper","ts":42,
+        "done":{"status":"ok","final_text":"reviewed"}});
+    let mut journal =
+        std::fs::OpenOptions::new().append(true).open(world.home.join("bus.jsonl")).unwrap();
+    std::io::Write::write_all(&mut journal, format!("{registered}\n{finished}\n").as_bytes())
+        .unwrap();
+    let (_, addr) = bus_server(&world);
+    let headers = format!("Host: {addr}\r\nAuthorization: Bearer test-bus\r\n");
+    let wake = json!({"from":"other","to":"item-1","text":"ping","ts":43});
+    assert_eq!(http_with(addr, "POST", "/send", &headers, Some(wake)).await.0, 200);
+    read_until(&mut socket, |frame| frame["event"]["data"]["role"] == "event").await;
+    assert!(!world.home.join("bus.consumed").exists(), "the running engine owns its inbox");
+    assert_eq!(world.orchestrator_prompts().len(), 1);
+
+    let mut release = std::fs::OpenOptions::new().read(true).write(true).open(gate).unwrap();
+    std::io::Write::write_all(&mut release, b"continue\n").unwrap();
+    let prompt = wait_for("next turn", || world.orchestrator_prompts().get(1).cloned()).await;
+    assert!(prompt.contains("helper finished (ok): reviewed"), "{prompt}");
+    assert!(world.home.join("bus.consumed").exists());
+    daemon.stop().await.unwrap();
 }

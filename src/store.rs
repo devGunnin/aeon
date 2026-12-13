@@ -11,8 +11,10 @@ use serde_json::{Value, json};
 
 use crate::model::{ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
+use crate::redact::Redactor;
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS bus_cursor (id INTEGER PRIMARY KEY, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (
   name TEXT PRIMARY KEY, path TEXT NOT NULL, base TEXT NOT NULL, delivery TEXT NOT NULL);
@@ -53,16 +55,13 @@ CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.
-pub const SETTINGS: [(&str, &str, &str); 13] = [
+pub const SETTINGS: [(&str, &str, &str); 10] = [
     ("max_agents", "2", "worker agents that may run at once"),
     ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
     ("orchestrator_engine", "claude-code", "claude-code or codex"),
     ("orchestrator_model", "opus", "model of the orchestrator"),
-    ("orchestrator_effort", "", "effort of the orchestrator (empty = the CLI's default)"),
-    ("worker_engine", "claude-code", "default engine of an item"),
-    ("worker_model", "opus", "default model of an item"),
-    ("worker_effort", "", "default effort of an item (empty = the CLI's default)"),
-    ("time_limit_secs", "14400", "default runaway guard per item run (0 = none)"),
+    ("orchestrator_effort", "high", "effort of the orchestrator"),
+    ("time_limit_secs", "0", "default runaway guard per item run (0 = none)"),
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
@@ -76,6 +75,7 @@ pub fn now() -> i64 {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    pub(crate) redactor: Redactor,
 }
 
 impl Store {
@@ -86,7 +86,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA).context("could not create the schema")?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), redactor: Redactor::default() })
     }
 
     pub(crate) fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -111,6 +111,8 @@ impl Store {
             let sql = "SELECT value FROM settings WHERE key = ?1";
             Ok(conn.query_row(sql, [key], |row| row.get(0)).optional()?)
         })?;
+        // Older homes used an empty effort to request the engine default.
+        let stored = stored.filter(|v| key != "orchestrator_effort" || !v.trim().is_empty());
         Ok(stored.unwrap_or_else(|| default.to_string()))
     }
 
@@ -125,6 +127,9 @@ impl Store {
             AllowedOrigin::parse_list(value).context("invalid allow_origin setting")?;
         }
         let range = match key {
+            "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
+                Some("nonempty")
+            }
             "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
             "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
                 Some("a finite nonnegative number")
@@ -210,7 +215,23 @@ impl Store {
             "bad role {role}"
         );
         ensure!(!text.trim().is_empty(), "a chat message needs text");
-        self.write(|tx| insert_chat(tx, role, text, delivered))
+        self.write(|tx| self.insert_chat(tx, role, text, delivered))
+    }
+
+    pub(crate) fn insert_chat(
+        &self,
+        tx: &Transaction,
+        role: &str,
+        text: &str,
+        delivered: bool,
+    ) -> Result<ChatMessage> {
+        let text = self.redactor.redact(text);
+        let at = now();
+        let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
+        tx.execute(sql, params![role, text, at, delivered])?;
+        let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
+        append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
+        Ok(message)
     }
 
     /// Operator and event messages the orchestrator has not read yet, oldest first.
@@ -227,7 +248,7 @@ impl Store {
         self.write(|tx| {
             tx.execute("UPDATE chat SET delivered = 1 WHERE id <= ?1", [up_to_id])?;
             if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
-                insert_chat(tx, role, text.trim(), true)?;
+                self.insert_chat(tx, role, text.trim(), true)?;
             }
             Ok(())
         })
@@ -327,21 +348,6 @@ impl Store {
     pub fn log_event(&self, kind: &str, item_id: Option<i64>, data: Value) -> Result<()> {
         self.write(|tx| append_event(tx, kind, item_id, data))
     }
-}
-
-pub(crate) fn insert_chat(
-    tx: &Transaction,
-    role: &str,
-    text: &str,
-    delivered: bool,
-) -> Result<ChatMessage> {
-    let text = crate::redact::redact(text);
-    let at = now();
-    let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
-    tx.execute(sql, params![role, text, at, delivered])?;
-    let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
-    append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
-    Ok(message)
 }
 
 pub(crate) fn append_event(

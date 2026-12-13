@@ -130,11 +130,11 @@ struct QueueArgs {
     onto: Option<String>,
     /// claude-code or codex
     #[arg(long)]
-    engine: Option<String>,
+    engine: String,
     #[arg(long)]
-    model: Option<String>,
+    model: String,
     #[arg(long)]
-    effort: Option<String>,
+    effort: String,
     /// A job that loads the machine: only one heavy item runs at a time
     #[arg(long)]
     heavy: bool,
@@ -201,16 +201,30 @@ fn parse_id(text: &str) -> Result<i64> {
     digits.parse().with_context(|| format!("`{text}` is not an id"))
 }
 
+// Pneuma launches the engines from its server and identifies the caller with PNEUMA_RUN.
+fn agent_role() -> Option<String> {
+    let caller = std::env::var(AGENT_ENV).ok();
+    if caller.as_deref() != Some("bus") {
+        return caller;
+    }
+    let root = std::env::var_os("PNEUMA_PARENT").is_none();
+    let orchestrator = root && std::env::var("PNEUMA_RUN").as_deref() == Ok("orchestrator");
+    Some(if orchestrator { "orchestrator" } else { "worker" }.into())
+}
+
 pub async fn run(cli: Cli) -> Result<()> {
     let home = home_dir(cli.home)?;
     if let Command::Serve { port, pneuma, web, allow_origin } = cli.command {
         return serve(home, port, pneuma, web, allow_origin).await;
     }
     let store = Store::open(&home.join("agora.db"))?;
-    let caller = std::env::var(AGENT_ENV).ok();
+    if let Ok(url) = std::env::var("PNEUMA_BUS") {
+        store.redactor.set_bus(&url);
+    }
+    let caller = agent_role();
     match cli.command {
         Command::Serve { .. } => unreachable!("handled above"),
-        Command::Queue(args) => queue(&store, args).await?,
+        Command::Queue(args) => queue(&store, args, caller.as_deref()).await?,
         Command::List { all } => {
             store.items(all)?.iter().for_each(|item| println!("{}", line(item)))
         }
@@ -311,7 +325,11 @@ fn brief_text(given: &str) -> Result<String> {
     Ok(text)
 }
 
-async fn queue(store: &Store, args: QueueArgs) -> Result<()> {
+async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<()> {
+    ensure!(
+        caller != Some("worker"),
+        "ask the orchestrator to queue work with `pneuma send orchestrator TEXT`"
+    );
     if let Some(item) = store.item_by_key(args.key.as_deref())? {
         println!("already queued under this key: {}", line(&item));
         return Ok(());

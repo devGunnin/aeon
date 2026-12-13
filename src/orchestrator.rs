@@ -13,7 +13,7 @@ use crate::items::clip;
 use crate::log::output_line;
 use crate::model::{AgentView, ChatMessage, StreamPart};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
-use crate::redact::redact;
+use crate::redact::Redactor;
 use crate::store::now;
 use crate::worker::Stop;
 
@@ -43,7 +43,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn view(&self, engine: String, model: String, effort: Option<String>) -> AgentView {
+    pub fn view(&self, engine: String, model: String, effort: String) -> AgentView {
         let busy = self.turn_started_at.is_some();
         let phase = match self.parts.last() {
             _ if !busy => "idle",
@@ -83,8 +83,8 @@ impl Session {
         self.activity = None;
     }
 
-    fn record(&mut self, kind: &'static str, line: &str) {
-        let line = redact(line);
+    fn record(&mut self, redactor: &Redactor, kind: &'static str, line: &str) {
+        let line = redactor.redact(line);
         self.activity = Some(clip(&line, ACTIVITY_CHARS));
         self.parts.push(StreamPart { kind, text: clip(&line, PART_CHARS) });
         if self.parts.len() > MAX_PARTS {
@@ -110,6 +110,7 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
 }
 
 async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    crate::bus::consume_before_turn(ctx).await?;
     let inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
@@ -130,7 +131,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
         let text = format!(
             "The orchestrator could not answer ({}). Your last message was not handled: \
              send it again once this is fixed.",
-            clip(&why, 400)
+            clip(&ctx.store.redactor.redact(&why), 400)
         );
         return ctx.store.answer_chat(last, "system", Some(&text));
     }
@@ -171,7 +172,7 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
         acted |= matches!(event, Event::Tool { .. });
         let mut session = ctx.session.lock().expect("session lock");
         if let Some((kind, line)) = output_line(event) {
-            session.record(kind, &line);
+            session.record(&ctx.store.redactor, kind, &line);
         }
         match event {
             Event::Spawned { pid } => {
@@ -188,8 +189,8 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     })
     .await;
     let mut session = ctx.session.lock().expect("session lock");
-    session.tokens = tokens_before + done.tokens.total();
-    session.cost_usd = total_cost(done.cost_usd);
+    session.tokens = tokens_before + done.usage();
+    session.cost_usd = total_cost(done.cost());
     Ok(Turn { done, resumed, acted })
 }
 
@@ -202,44 +203,46 @@ fn turn_spec(ctx: &Ctx, inbox: &[ChatMessage], resume: Option<String>) -> Result
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     // Codex has no system prompt: Pneuma puts this text in front of a session's first prompt.
     let needs_system = resume.is_none() || engine == "claude-code";
+    let url = ctx.bus.lock().unwrap().url()?.to_owned();
     Ok(RunSpec {
         engine,
         model: ctx.store.setting("orchestrator_model")?,
-        effort: Some(ctx.store.setting("orchestrator_effort")?).filter(|effort| !effort.is_empty()),
+        effort: ctx.store.setting("orchestrator_effort")?,
         cwd,
         resume,
         extra_system: needs_system.then(|| ORCHESTRATOR_PROMPT.to_string()),
         prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
-        env: vec![
-            ("AGORA_HOME".into(), ctx.home.clone().into_os_string()),
-            (AGENT_ENV.into(), "orchestrator".into()),
-            ("PATH".into(), orchestrator_path(ctx)?),
-        ],
+        env: ctx.agent_env("orchestrator".into(), url)?,
         ..RunSpec::default()
     })
 }
 
-/// The orchestrator's `PATH`: this very `agora` first, so its tool is always found.
-fn orchestrator_path(ctx: &Ctx) -> Result<OsString> {
+/// Engines inherit the server's PATH. Make both tools available to helpers too.
+pub(crate) fn agent_path(ctx: &Ctx) -> Result<OsString> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let base = ctx.shell.path.clone().unwrap_or(inherited);
-    let dirs = std::iter::once(ctx.agora_dir.clone()).chain(std::env::split_paths(&base));
+    let pneuma = ctx.pneuma.parent().filter(|p| p.is_absolute());
+    let dirs = std::iter::once(ctx.agora_dir.clone())
+        .chain(pneuma.map(std::path::Path::to_path_buf))
+        .chain(std::env::split_paths(&base));
     std::env::join_paths(dirs).context("a PATH entry contains a separator")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PARTS, PART_CHARS, Session};
+    use super::{MAX_PARTS, PART_CHARS, Redactor, Session};
 
     #[test]
     fn a_turn_keeps_its_latest_parts_redacted_and_clipped() {
         let mut session = Session { turn_started_at: Some(1), ..Session::default() };
+        let redactor = Redactor::default();
         for number in 0..MAX_PARTS + 3 {
-            session.record("tool", &format!("Bash: command {number}"));
+            session.record(&redactor, "tool", &format!("Bash: command {number}"));
         }
         assert_eq!(session.parts.len(), MAX_PARTS);
         assert_eq!(session.parts[0].text, "Bash: command 3");
-        session.record("text", &format!("ghp_{} {}", "a".repeat(30), "x".repeat(PART_CHARS)));
+        let line = format!("ghp_{} {}", "a".repeat(30), "x".repeat(PART_CHARS));
+        session.record(&redactor, "text", &line);
         let last = &session.parts[MAX_PARTS - 1];
         assert!(last.text.starts_with("[redacted] x"), "{}", last.text);
         assert_eq!(last.text.chars().count(), PART_CHARS);
