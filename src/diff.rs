@@ -1,13 +1,16 @@
 //! What an item changed since the commit it started from, as a unified diff.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::daemon::Ctx;
 use crate::model::Item;
-use crate::new_file::new_file;
+use crate::new_file::{DiffKind, new_file, open_worktree};
 use crate::redact::redact;
 use crate::shell::Shell;
 
@@ -27,10 +30,10 @@ pub struct Diff {
 pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     let item = ctx.store.item(id)?;
     let Some(from) = item.start_sha.clone() else { return Ok(Diff::default()) };
-    let worktree = item.worktree.as_deref().map(Path::new).filter(|dir| dir.is_dir());
-    if let Some(dir) = worktree {
-        let patch = git_diff(&ctx.shell, dir, &[&from]).await?;
-        let patch = with_new_files(&ctx.shell, dir, patch).await?;
+    if let Some(path) = item.worktree.as_deref()
+        && let Some(root) = open_worktree(Path::new(path))?
+    {
+        let patch = worktree_patch(&ctx.shell, root, &from).await?;
         return Ok(finished(patch, from, "worktree".into()));
     }
     let repo = ctx.store.repo(&item.repo)?;
@@ -75,25 +78,94 @@ async fn git_diff(shell: &Shell, dir: &Path, revs: &[&str]) -> Result<Patch> {
 
 /// The files the agent created and has not added yet, which `git diff` leaves out: at
 /// most `MAX_NEW_FILES` names, and whether the list goes on.
-async fn new_files(shell: &Shell, dir: &Path) -> Result<(Vec<Vec<u8>>, bool)> {
+async fn new_files(shell: &Shell, dir: &Path) -> Result<(Vec<String>, bool)> {
     let list = ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"];
     let read = shell.git_capped(dir, &list, MAX_BYTES).await?;
     ensure!(read.cut || read.code == Some(0), "`git ls-files` failed: {}", read.stderr);
     let mut names: Vec<&[u8]> = read.stdout.split(|byte| *byte == 0).collect();
     // What follows the last NUL is empty, or a name the limit cut in two.
     names.pop();
-    let more = read.cut || names.len() > MAX_NEW_FILES;
+    let count = names.len();
     names.truncate(MAX_NEW_FILES);
-    Ok((names.into_iter().map(<[u8]>::to_vec).collect(), more))
+    let names: Vec<String> = names
+        .into_iter()
+        .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned))
+        .collect();
+    let missing = read.cut || names.len() < count;
+    Ok((names, missing))
 }
 
-/// `patch` with the new files after it. They are read off the async threads: files block.
-async fn with_new_files(shell: &Shell, dir: &Path, mut patch: Patch) -> Result<Patch> {
-    let (names, more) = new_files(shell, dir).await?;
+async fn diff_kinds(shell: &Shell, dir: &Path, names: &[String]) -> Result<Vec<DiffKind>> {
+    assert!(!names.is_empty() && names.len() <= MAX_NEW_FILES);
+    let mut args = vec!["--no-optional-locks", "check-attr", "-z", "diff", "--"];
+    args.extend(names.iter().map(String::as_str));
+    let read = shell.git_capped(dir, &args, MAX_BYTES).await?;
+    ensure!(!read.cut && read.code == Some(0), "`git check-attr` failed: {}", read.stderr);
+    let output = read.stdout.strip_suffix(b"\0").context("incomplete `git check-attr` output")?;
+    let mut fields = output.split(|byte| *byte == 0);
+    let mut values = Vec::with_capacity(names.len());
+    for name in names {
+        ensure!(
+            fields.next() == Some(name.as_bytes()) && fields.next() == Some(b"diff"),
+            "unexpected field in `git check-attr` output"
+        );
+        values.push(fields.next().context("missing value in `git check-attr` output")?);
+    }
+    ensure!(fields.next().is_none(), "extra fields in `git check-attr` output");
+    let has_driver =
+        values.iter().any(|value| !matches!(*value, b"set" | b"unset" | b"unspecified"));
+    let drivers = if has_driver { diff_drivers(shell, dir).await? } else { HashMap::new() };
+    let kinds: Vec<_> = values
+        .into_iter()
+        .map(|value| match value {
+            b"set" => DiffKind::Text,
+            b"unset" => DiffKind::Binary,
+            b"unspecified" => DiffKind::Auto,
+            driver => drivers.get(driver).copied().unwrap_or(DiffKind::Auto),
+        })
+        .collect();
+    assert_eq!(kinds.len(), names.len(), "every new file has a diff kind");
+    Ok(kinds)
+}
+
+async fn diff_drivers(shell: &Shell, dir: &Path) -> Result<HashMap<Vec<u8>, DiffKind>> {
+    let args = ["config", "--type=bool", "--null", "--get-regexp", r"^diff\..*\.binary$"];
+    let read = shell.git_capped(dir, &args, MAX_BYTES).await?;
+    // Git exits 1 when no config keys match.
+    if read.code == Some(1) && read.stdout.is_empty() && read.stderr.is_empty() {
+        return Ok(HashMap::new());
+    }
+    ensure!(!read.cut && read.code == Some(0), "`git config` failed: {}", read.stderr);
+    let output = read.stdout.strip_suffix(b"\0").context("incomplete `git config` output")?;
+    let mut drivers = HashMap::new();
+    for entry in output.split(|byte| *byte == 0) {
+        let mut fields = entry.rsplitn(2, |byte| *byte == b'\n');
+        let kind = match fields.next() {
+            Some(b"true") => DiffKind::Binary,
+            Some(b"false") => DiffKind::Text,
+            _ => anyhow::bail!("expected a boolean diff driver setting from git"),
+        };
+        let driver = fields
+            .next()
+            .and_then(|key| key.strip_prefix(b"diff.")?.strip_suffix(b".binary"))
+            .context("expected a diff driver name from git")?;
+        drivers.insert(driver.to_vec(), kind);
+    }
+    Ok(drivers)
+}
+
+async fn worktree_patch(shell: &Shell, root: File, from: &str) -> Result<Patch> {
+    // Each Git child changes into this directory before exec closes the descriptor.
+    let dir = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
+    let mut patch = git_diff(shell, &dir, &[from]).await?;
+    let (names, more) = new_files(shell, &dir).await?;
     patch.incomplete |= more;
-    let dir = dir.to_path_buf();
+    if names.is_empty() {
+        return Ok(patch);
+    }
+    let kinds = diff_kinds(shell, &dir, &names).await?;
     let read = move || {
-        append_new_files(&dir, &names, &mut patch);
+        append_new_files(&root, &names, &kinds, &mut patch);
         patch
     };
     tokio::task::spawn_blocking(read).await.context("reading the new files stopped")
@@ -101,18 +173,17 @@ async fn with_new_files(shell: &Shell, dir: &Path, mut patch: Patch) -> Result<P
 
 /// Adds the new files to `patch` while there is room. One that cannot be shown marks the
 /// patch incomplete: a link, a nested repository, a name that is not UTF-8, an unreadable file.
-fn append_new_files(dir: &Path, names: &[Vec<u8>], patch: &mut Patch) {
-    assert!(names.len() <= MAX_NEW_FILES, "{} names passed the limit", names.len());
-    for name in names {
+fn append_new_files(root: &File, names: &[String], kinds: &[DiffKind], patch: &mut Patch) {
+    assert_eq!(names.len(), kinds.len(), "every name has a diff kind");
+    for (name, &kind) in names.iter().zip(kinds) {
         assert!(patch.text.len() <= MAX_BYTES, "every read was given only the room left");
         let room = MAX_BYTES - patch.text.len();
         if room == 0 {
             patch.incomplete = true;
             return;
         }
-        let read = std::str::from_utf8(name).ok().map(|name| new_file(dir, name, room));
         // Expected while an agent works in the tree: the diff then says it is not whole.
-        let Some(Ok(file)) = read else {
+        let Ok(file) = new_file(root, name, room, kind) else {
             patch.incomplete = true;
             continue;
         };

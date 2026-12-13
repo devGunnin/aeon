@@ -6,11 +6,12 @@ mod common;
 use std::ffi::OsStr;
 use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agora::model::{Delivery, ItemState};
-use agora::new_file::new_file;
+use agora::new_file::{DiffKind, new_file, open_worktree};
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -109,12 +110,109 @@ async fn a_web_directory_is_read_on_each_request_and_cannot_be_left() {
     std::os::unix::fs::symlink(world.root.join("secret.txt"), dir.join("link.txt")).unwrap();
     std::fs::create_dir(dir.join("folder")).unwrap();
     let outside = ["..%2Fsecret.txt", "%2E%2E%2Fsecret.txt", ".hidden", "..", "link.txt"];
-    for name in outside.into_iter().chain(["folder", "app.js"]) {
+    let long_name = format!("{}.js", "a".repeat(300));
+    for name in outside.into_iter().chain(["folder", "app.js", &long_name]) {
         let (status, _, body) = get(daemon.addr, &format!("/assets/{name}")).await;
         assert_eq!(status, 404, "{name}: {body}");
         assert!(!body.contains("outside") && !body.contains("hidden\""), "{name}: {body}");
+        assert!(!body.contains(dir.to_str().unwrap()), "{name}: {body}");
     }
     daemon.stop().await.unwrap();
+}
+
+fn item_worktree(world: &World) -> PathBuf {
+    let item = world.queue("Show a diff", "Show the retained worktree", |_| {});
+    let store = world.store();
+    assert_eq!(store.cancel_item(item.id).unwrap().state, ItemState::Cancelled);
+    let dir = world.home.join("worktrees/demo").join(item.id.to_string());
+    let start = git(&world.repo, &["rev-parse", "HEAD"]);
+    let path = dir.to_str().unwrap();
+    git(&world.repo, &["worktree", "add", "-q", "-b", "item", path, &start]);
+    store.set_workspace(item.id, "item", "main", &start, path).unwrap();
+    assert!(dir.join(".git").is_file(), "the fixture is a linked Git worktree");
+    dir
+}
+
+async fn item_diff(addr: SocketAddr) -> Value {
+    let request = http(addr, "GET", "/api/items/1/diff", None);
+    let (status, diff) = tokio::time::timeout(Duration::from_secs(5), request).await.unwrap();
+    assert_eq!(status, 200, "{diff}");
+    assert!(diff["diff"].is_string(), "{diff}");
+    diff
+}
+
+#[tokio::test]
+async fn an_item_directory_must_not_be_opened_through_a_link() {
+    let world = World::new("web-worktree-link", Delivery::Local);
+    let dir = item_worktree(&world);
+    let daemon = world.start().await;
+    let diff = item_diff(daemon.addr).await;
+    assert_eq!(diff["to"], "worktree");
+
+    let moved = dir.with_file_name("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &dir).unwrap();
+    let diff = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(diff["to"], "item", "use the branch when the worktree entry is a link");
+    assert_eq!(diff["diff"], "");
+}
+
+#[tokio::test]
+async fn a_new_file_marked_binary_uses_only_its_git_summary() {
+    let world = World::new("web-binary-attribute", Delivery::Local);
+    let dir = item_worktree(&world);
+    std::fs::write(dir.join(".gitattributes"), "*.dat -diff\n*.opaque diff=opaque\n").unwrap();
+    git(&dir, &["config", "diff.opaque.binary", "yes"]);
+    let payload = "ordinary example data\n".repeat(30_000);
+    std::fs::write(dir.join("large.dat"), payload).unwrap();
+    std::fs::write(dir.join("later.txt"), "still shown\n").unwrap();
+    std::fs::write(dir.join("named.opaque"), "opaque example data\n").unwrap();
+    let mut binary = vec![b'x'; 600_000];
+    binary[0] = 0;
+    std::fs::write(dir.join("probe.bin"), binary).unwrap();
+    git(&dir, &["add", "large.dat"]);
+    let git_patch = git(&dir, &["diff", "--cached", "--no-textconv", "--", "large.dat"]);
+    git(&dir, &["reset", "-q", "HEAD", "--", "large.dat"]);
+    let expected = git_patch.lines().last().unwrap();
+    assert_eq!(expected, "Binary files /dev/null and b/large.dat differ");
+
+    let daemon = world.start().await;
+    let diff = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains(expected), "the same binary summary as git diff");
+    assert!(!text.contains("ordinary example data"), "the file body is omitted");
+    assert!(text.contains("+still shown\n"), "the next file still fits");
+    assert!(text.contains("Binary files /dev/null and b/named.opaque differ"));
+    assert!(!text.contains("opaque example data"));
+    assert!(text.contains("Binary files /dev/null and b/probe.bin differ"));
+    assert_eq!(diff["truncated"], false);
+}
+
+#[tokio::test]
+async fn an_unreadable_new_file_does_not_hide_the_rest_of_the_diff() {
+    let world = World::new("web-unreadable-new-file", Delivery::Local);
+    let dir = item_worktree(&world);
+    let restricted = dir.join("restricted.txt");
+    std::fs::write(&restricted, "restricted contents\n").unwrap();
+    std::fs::write(dir.join("visible.txt"), "visible contents\n").unwrap();
+    std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can still read a mode-000 file.
+    let unreadable = match std::fs::File::open(&restricted) {
+        Ok(_) => false,
+        Err(err) => {
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            true
+        }
+    };
+    let daemon = world.start().await;
+    let diff = item_diff(daemon.addr).await;
+    daemon.stop().await.unwrap();
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains("+visible contents\n"), "{diff}");
+    assert_eq!(text.contains("restricted contents"), !unreadable, "{diff}");
+    assert_eq!(diff["truncated"], unreadable, "{diff}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -260,14 +358,20 @@ fn no_link_leads_the_read_of_a_new_file_out_of_its_root() {
     std::os::unix::fs::symlink(&outside, root.join("way-out")).unwrap();
     std::os::unix::fs::symlink(outside.join("secret"), root.join("dir/link")).unwrap();
 
-    let inside = new_file(&root, "dir/inside", 4096).unwrap();
+    let pinned = open_worktree(&root).unwrap().unwrap();
+    let inside = new_file(&pinned, "dir/inside", 4096, DiffKind::Auto).unwrap();
     assert!(!inside.cut && inside.patch.ends_with(b"@@ -0,0 +1 @@\n+inside\n"));
     let refused =
         ["way-out/secret", "dir/link", "../outside/secret", "dir", "gone", "/etc/hostname", ""];
     for name in refused {
-        assert!(new_file(&root, name, 4096).is_err(), "{name} must not be read");
+        assert!(new_file(&pinned, name, 4096, DiffKind::Auto).is_err(), "{name} must not be read");
     }
-    assert!(new_file(&root, "dir/in\nside", 4096).is_err());
-    let small = new_file(&root, "dir/inside", 16).unwrap();
+    assert!(new_file(&pinned, "dir/in\nside", 4096, DiffKind::Auto).is_err());
+    let small = new_file(&pinned, "dir/inside", 16, DiffKind::Auto).unwrap();
     assert!(small.cut && small.patch == b"diff --git a/dir");
+
+    std::fs::rename(&root, scratch.join("moved")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    assert!(!root.join("dir/inside").exists());
+    assert_eq!(new_file(&pinned, "dir/inside", 4096, DiffKind::Auto).unwrap(), inside);
 }

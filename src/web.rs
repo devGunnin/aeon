@@ -70,9 +70,12 @@ async fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     options.read(true).custom_flags(libc::O_NOFOLLOW);
     let mut file = match options.open(path).await {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
-        Err(err) => return Err(err).with_context(unreadable),
+        Err(err) => match err.raw_os_error() {
+            Some(libc::ENOENT | libc::ELOOP | libc::EISDIR | libc::ENAMETOOLONG) => {
+                return Ok(None);
+            }
+            _ => return Err(err).with_context(unreadable),
+        },
     };
     if !file.metadata().await.with_context(unreadable)?.is_file() {
         return Ok(None);
