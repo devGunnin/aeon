@@ -71,8 +71,8 @@ condense profiles above roughly 1500 tokens globally or 1000 per repo. Use direc
 instructions you expect to clear soon.
 
 When the orchestrator learns a durable preference, `agora profile suggest [--repo R] TEXT`
-posts a diff in chat and in Profile. Approve or reject it in Profile, or reply `yes`
-to a just-posted, sole pending suggestion.
+posts a diff in chat and in Profile at the end of the turn. Approve or reject it in Profile,
+or reply `yes` immediately after the diff when there is only one pending suggestion.
 `agora config profile_updates auto` applies future suggestions immediately and posts a
 short confirmation. The default is `ask`. The operator can save edits directly in Profile
 or with `agora profile set`. Profiles, approval mode and pending suggestions survive restarts.

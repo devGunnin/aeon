@@ -5,7 +5,7 @@ mod files;
 mod tests;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use serde_json::json;
 
@@ -20,6 +20,17 @@ pub struct Suggestion {
     pub id: i64,
     pub repo: Option<String>,
     pub diff: String,
+}
+
+struct Draft {
+    id: i64,
+    repo: Option<String>,
+    base: String,
+    text: String,
+}
+
+fn draft(row: &Row<'_>) -> rusqlite::Result<Draft> {
+    Ok(Draft { id: row.get(0)?, repo: row.get(1)?, base: row.get(2)?, text: row.get(3)? })
 }
 
 impl Store {
@@ -53,11 +64,11 @@ impl Store {
 
     pub fn profile_suggestions(&self) -> Result<Vec<Suggestion>> {
         self.read(|conn| {
-            let mut query =
-                conn.prepare("SELECT id, repo, base, text FROM profile_suggestions ORDER BY id")?;
+            let sql = "SELECT id, repo, base, text FROM profile_suggestions
+                       WHERE announcement IS NOT NULL ORDER BY id";
+            let mut query = conn.prepare(sql)?;
             let rows = query.query_map([], |row| {
-                let (id, repo, base, text): (i64, Option<String>, String, String) =
-                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                let Draft { id, repo, base, text } = draft(row)?;
                 let diff = files::diff(repo.as_deref(), &base, &text);
                 Ok(Suggestion { id, repo, diff })
             })?;
@@ -65,7 +76,12 @@ impl Store {
         })
     }
 
-    pub fn suggest_profile(&self, repo: Option<&str>, text: &str) -> Result<String> {
+    pub(crate) fn suggest_profile(
+        &self,
+        repo: Option<&str>,
+        text: &str,
+        announce_now: bool,
+    ) -> Result<String> {
         let text = self.redactor.redact(text);
         self.write(|tx| {
             registered(tx, repo)?;
@@ -79,35 +95,45 @@ impl Store {
                 self.insert_chat(tx, "system", &note, true)?;
                 return Ok(note);
             }
-            self.post_suggestion(tx, repo, &base, &text)
+            let sql = "INSERT INTO profile_suggestions (repo, base, text) VALUES (?1, ?2, ?3)";
+            tx.execute(sql, params![repo, base, text])?;
+            let id = tx.last_insert_rowid();
+            assert!(id > 0, "the pending suggestion has an id");
+            if announce_now {
+                let draft = Draft { id, repo: repo.map(str::to_owned), base, text };
+                self.announce_suggestion(tx, &draft)?;
+                return Ok(format!("Posted profile suggestion #{id} for approval."));
+            }
+            Ok(format!("Profile suggestion #{id} will be posted for approval after this turn."))
         })
     }
 
-    fn post_suggestion(
-        &self,
-        tx: &Transaction,
-        repo: Option<&str>,
-        base: &str,
-        text: &str,
-    ) -> Result<String> {
-        assert_ne!(base, text, "a suggestion needs a change");
-        let sql = "INSERT INTO profile_suggestions (repo, base, text) VALUES (?1, ?2, ?3)";
-        tx.execute(sql, params![repo, base, text])?;
-        let id = tx.last_insert_rowid();
-        assert!(id > 0, "the pending suggestion has an id");
-        let diff = files::diff(repo, base, text);
+    pub(crate) fn announce_profile_suggestions(&self, tx: &Transaction) -> Result<()> {
+        let sql = "SELECT id, repo, base, text FROM profile_suggestions
+                   WHERE announcement IS NULL ORDER BY id";
+        let mut query = tx.prepare(sql)?;
+        let drafts = query.query_map([], draft)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for draft in drafts {
+            self.announce_suggestion(tx, &draft)?;
+        }
+        Ok(())
+    }
+
+    fn announce_suggestion(&self, tx: &Transaction, draft: &Draft) -> Result<()> {
+        let id = draft.id;
+        let repo = draft.repo.as_deref();
+        let diff = files::diff(repo, &draft.base, &draft.text);
         let note = format!(
             "Profile suggestion #{id} for {}\n\n{diff}\nReply yes if this is the only pending suggestion, or review it in Profile.",
             name(repo)
         );
         let announcement = self.insert_chat(tx, "system", &note, true)?;
         let updated = tx.execute(
-            "UPDATE profile_suggestions SET announcement = ?2 WHERE id = ?1",
+            "UPDATE profile_suggestions SET announcement = ?2 WHERE id = ?1 AND announcement IS NULL",
             params![id, announcement.id],
         )?;
-        assert_eq!(updated, 1);
-        profile_event(tx, repo)?;
-        Ok(format!("Posted profile suggestion #{id} for approval."))
+        assert_eq!(updated, 1, "announce a suggestion just once");
+        profile_event(tx, repo)
     }
 
     pub fn resolve_profile(&self, id: i64, approve: bool) -> Result<()> {
@@ -116,9 +142,10 @@ impl Store {
     }
 
     fn decide_profile(&self, tx: &Transaction, id: i64, approve: bool) -> Result<ChatMessage> {
-        let sql = "SELECT repo, base, text FROM profile_suggestions WHERE id = ?1";
-        let (repo, base, text): (Option<String>, String, String) = tx
-            .query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        let sql = "SELECT id, repo, base, text FROM profile_suggestions
+                   WHERE id = ?1 AND announcement IS NOT NULL";
+        let Draft { repo, base, text, .. } = tx
+            .query_row(sql, [id], draft)
             .optional()?
             .with_context(|| format!("no pending profile suggestion #{id}"))?;
         let repo = repo.as_deref();
@@ -150,8 +177,8 @@ impl Store {
         }
         self.write(|tx| {
             let sql = "SELECT id FROM profile_suggestions
-                         WHERE announcement > COALESCE((SELECT MAX(id) FROM chat WHERE role = 'operator'), 0)
-                         AND (SELECT COUNT(*) FROM profile_suggestions) = 1";
+                         WHERE announcement = (SELECT MAX(id) FROM chat)
+                         AND (SELECT COUNT(*) FROM profile_suggestions WHERE announcement IS NOT NULL) = 1";
             let id = tx.query_row(sql, [], |row| row.get(0)).optional()?;
             let Some(id) = id else { return Ok(None) };
             let said = self.insert_profile_reply(tx, text)?;

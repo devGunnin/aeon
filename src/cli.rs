@@ -204,6 +204,7 @@ struct ProfileWrite {
     #[arg(long)]
     repo: Option<String>,
     /// Full Markdown to save. `-` reads it from stdin
+    #[arg(allow_hyphen_values = true)]
     text: String,
 }
 
@@ -434,17 +435,23 @@ fn profile(store: &Store, action: ProfileAction, caller: Option<&str>) -> Result
             print!("{text}");
             print_budget_note(repo.as_deref(), &text);
         }
-        ProfileAction::Set(document) => write_profile(store, document, caller.is_some())?,
-        ProfileAction::Suggest(document) => write_profile(store, document, true)?,
+        ProfileAction::Set(document) => write_profile(store, document, false, caller)?,
+        ProfileAction::Suggest(document) => write_profile(store, document, true, caller)?,
     }
     Ok(())
 }
 
-fn write_profile(store: &Store, document: ProfileWrite, suggest: bool) -> Result<()> {
+fn write_profile(
+    store: &Store,
+    document: ProfileWrite,
+    suggest: bool,
+    caller: Option<&str>,
+) -> Result<()> {
     let text = argument_text(&document.text, "profile")?;
     let repo = document.repo.as_deref();
-    if suggest {
-        println!("{}", store.suggest_profile(repo, &text)?);
+    if suggest || caller.is_some() {
+        let announce_now = caller != Some("orchestrator");
+        println!("{}", store.suggest_profile(repo, &text, announce_now)?);
     } else {
         store.set_profile(repo, &text, None)?;
         println!("Profile saved.");

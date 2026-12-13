@@ -269,7 +269,8 @@ impl Store {
             if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
                 self.insert_chat(tx, role, text.trim(), true)?;
             }
-            Ok(())
+            // Post approval requests last so a bare yes follows the diff.
+            self.announce_profile_suggestions(tx)
         })
     }
 

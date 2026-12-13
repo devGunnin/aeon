@@ -77,7 +77,10 @@ fn ask_mode_posts_a_diff_and_waits_for_the_operator() {
     add_repo(&store, "demo");
     assert_eq!(store.setting(MODE).unwrap(), "ask");
     let text = "Never merge.\nRun the tests before pushing.\n";
-    store.suggest_profile(Some("demo"), text).unwrap();
+    let request = store.post_chat("operator", "Save my repo preferences.", false).unwrap();
+    store.suggest_profile(Some("demo"), text, false).unwrap();
+    assert!(store.profile_suggestions().unwrap().is_empty());
+    store.answer_chat(request.id, "orchestrator", Some("I prepared a suggestion.")).unwrap();
     let [proposal]: [Suggestion; 1] = store.profile_suggestions().unwrap().try_into().unwrap();
     assert!(proposal.diff.contains("+Run the tests before pushing."));
     assert!(proposal.diff.contains("+Never merge."));
@@ -94,7 +97,7 @@ fn ask_mode_posts_a_diff_and_waits_for_the_operator() {
     assert!(store.profile_suggestions().unwrap().is_empty());
     assert!(store.undelivered_chat().unwrap().is_empty());
     assert!(
-        store.operator_words().unwrap().is_empty(),
+        !store.operator_words().unwrap().iter().any(|word| word == "yes"),
         "profile yes cannot also authorize a merge"
     );
 }
@@ -105,7 +108,7 @@ fn rejecting_a_suggestion_keeps_the_profile() {
     let store = home.open();
     add_repo(&store, "demo");
     store.set_profile(Some("demo"), "Existing text\n", None).unwrap();
-    store.suggest_profile(Some("demo"), "Replacement\n").unwrap();
+    store.suggest_profile(Some("demo"), "Replacement\n", true).unwrap();
     let id = store.profile_suggestions().unwrap()[0].id;
     store.resolve_profile(id, false).unwrap();
     assert_eq!(store.profile(Some("demo")).unwrap(), "Existing text\n");
@@ -122,7 +125,7 @@ fn auto_mode_survives_restart_and_updates_with_one_chat_line() {
     drop(store);
     let store = home.open();
     assert_eq!(store.setting(MODE).unwrap(), "auto");
-    store.suggest_profile(None, "Keep replies short.\n").unwrap();
+    store.suggest_profile(None, "Keep replies short.\n", false).unwrap();
     assert_eq!(
         fs::read_to_string(home.0.join("profile/global.md")).unwrap(),
         "Keep replies short.\n"
@@ -138,7 +141,7 @@ fn a_stale_suggestion_does_not_overwrite_a_manual_edit() {
     let home = Home::new();
     let store = home.open();
     store.set_profile(None, "Before\n", None).unwrap();
-    store.suggest_profile(None, "Suggested\n").unwrap();
+    store.suggest_profile(None, "Suggested\n", true).unwrap();
     let id = store.profile_suggestions().unwrap()[0].id;
     fs::write(home.0.join("profile/global.md"), "Manual edit\n").unwrap();
     assert!(store.set_profile(None, "Old web draft\n", Some("Before\n")).is_err());
@@ -151,13 +154,45 @@ fn a_stale_suggestion_does_not_overwrite_a_manual_edit() {
 fn a_yes_after_another_operator_message_needs_an_explicit_approval() {
     let home = Home::new();
     let store = home.open();
-    store.suggest_profile(None, "Persistent preference\n").unwrap();
+    store.suggest_profile(None, "Persistent preference\n", true).unwrap();
     let id = store.profile_suggestions().unwrap()[0].id;
     operator_says(&store, "Can you check the queue too?").unwrap();
     assert_eq!(operator_says(&store, "yes").unwrap().len(), 1);
     assert_eq!(store.profile(None).unwrap(), "");
     store.resolve_profile(id, true).unwrap();
     assert_eq!(store.profile(None).unwrap(), "Persistent preference\n");
+}
+
+#[test]
+fn a_yes_to_a_later_orchestrator_question_stays_in_chat() {
+    let home = Home::new();
+    let store = home.open();
+    store.suggest_profile(None, "Keep status replies short.\n", true).unwrap();
+    let event = store.post_chat("event", "#3 is ready", false).unwrap();
+    store.answer_chat(event.id, "orchestrator", Some("Item #3 is ready. Merge it?")).unwrap();
+
+    let said = operator_says(&store, "yes").unwrap();
+    assert_eq!(said.len(), 1);
+    assert_eq!(store.undelivered_chat().unwrap()[0].id, said[0].id);
+    assert_eq!(store.operator_words().unwrap(), ["yes"]);
+    assert_eq!(store.profile(None).unwrap(), "");
+    assert_eq!(store.profile_suggestions().unwrap().len(), 1);
+}
+
+#[test]
+fn a_suggestion_made_before_an_interrupted_turn_is_announced_once() {
+    let home = Home::new();
+    let store = home.open();
+    store.suggest_profile(None, "Remember the release notes.\n", false).unwrap();
+    assert!(store.chat(None, 10).unwrap().is_empty());
+    drop(store);
+
+    let store = home.open();
+    store.write(|tx| store.announce_profile_suggestions(tx)).unwrap();
+    store.write(|tx| store.announce_profile_suggestions(tx)).unwrap();
+    assert_eq!(store.chat(None, 10).unwrap().len(), 1);
+    assert_eq!(store.profile_suggestions().unwrap().len(), 1);
+    assert_eq!(operator_says(&store, "yes").unwrap().len(), 2);
 }
 
 fn message(role: &str, text: &str) -> ChatMessage {

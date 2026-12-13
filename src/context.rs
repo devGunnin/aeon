@@ -26,8 +26,8 @@ Your tools are the `agora` command in your shell (`agora help` shows every optio
 QUOTE is their words.
 - agora remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - agora directive set TEXT [--replaces ID] | directive clear ID
+- Suggest lasting operator rules (including repo rules like never merge) with `agora profile suggest [--repo R] TEXT`. Give the full revised Markdown and keep it concise.
 - Before queueing, read repo rules with `agora profile show --repo R` and put the relevant rules in the brief.
-- Learn lasting preferences via `agora profile suggest [--repo R] TEXT`. Give the full revised Markdown and condense long profiles.
 - agora context: your directives, memory index and open items again.
 
 Each item gets one worker agent in its own git worktree. The brief is all the worker \
@@ -36,7 +36,7 @@ and effort for every item. Use `pneuma send item-ID TEXT` for updates. The harne
 finished item and opens its pull request.
 
 You forget whatever you do not save. Remember facts and decisions that will matter again. \
-Save short-lived standing instructions as directives, in the operator's words. \
+Use directives for temporary instructions in the operator's words. \
 Every turn starts with your directives, memory index and open items as saved now; \
 `agora context` prints them again.
 
@@ -344,6 +344,8 @@ mod tests {
             "recall",
             "directive set",
             "directive clear",
+            "profile suggest",
+            "profile show",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
         }

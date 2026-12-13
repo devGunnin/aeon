@@ -67,7 +67,7 @@ async fn profile_http_edits_mode_and_approvals_survive_a_daemon_restart() {
     assert_eq!(status, 200);
     let read = http(addr, "GET", scope, None).await;
     assert_eq!(read, (200, json!({ "text":text })));
-    let proof = "Run make test before pushing.\n";
+    let proof = "- Run make test before pushing.\n";
     let (ok, output) = world.agora(&["profile", "suggest", "--repo", "demo", proof]);
     assert!(ok && output.contains("for approval"), "{output}");
     daemon.stop().await.unwrap();
@@ -79,7 +79,7 @@ async fn profile_http_edits_mode_and_approvals_survive_a_daemon_restart() {
     let [suggestion] = index["suggestions"].as_array().unwrap().as_slice() else {
         panic!("expected one pending suggestion: {index}");
     };
-    assert!(suggestion["diff"].as_str().unwrap().contains("+Run make test before pushing."));
+    assert!(suggestion["diff"].as_str().unwrap().contains("+- Run make test before pushing."));
     let id = suggestion["id"].as_i64().unwrap();
     let path = format!("/api/profile/suggestions/{id}");
     assert_eq!(http(addr, "POST", &path, Some(json!({"approve":true}))).await.0, 200);
