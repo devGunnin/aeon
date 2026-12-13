@@ -304,6 +304,12 @@ HTTP and WebSocket on 127.0.0.1: chat, items, their logs and diffs, live agents,
 directives, profiles, events. See [docs/api.md](docs/api.md). `/calm` and `/status` are chat
 commands the harness answers itself.
 
+## Release benchmark
+
+Before releasing Agora or Pneuma, [run the manual benchmark](bench/README.md) against the
+candidate builds. It compares Agora, Pneuma, Claude Code and Codex on the same 15 pinned
+Terminal-Bench tasks. No pull request or merge runs it.
+
 ## Development
 
 ```sh

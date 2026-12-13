@@ -1,0 +1,62 @@
+{
+  "session-window-debug": {
+    "task.toml": "3e43f0e412c6da7f7370fed1a5b914bcff98a0d14fc92b95e98d9c57d1fec19c",
+    "instruction.md": "65b05c866323a7b7195a5ab72ac9c4844d1d4e5f179ff24c15baf86a5a50e193"
+  },
+  "embedding-drift-monitor": {
+    "task.toml": "010580fcec89fe99809e3d0f022bff0f37627969746fe546ba2bd9a19f5b94d1",
+    "instruction.md": "948fec73b3457300d42d258c2c17ece57052bde4d343063604dff3cb5bf5c5a9"
+  },
+  "risk-scorer-replay": {
+    "task.toml": "64947894bec67d9c0a9d78672def4fb89fe59f3e3e9ca69f6c5820a5a16da1ad",
+    "instruction.md": "78cfe68f132a464ccfbec5097314e607487f5d90a418580b8066b18868bf3c6e"
+  },
+  "wal-recovery-ordering": {
+    "task.toml": "f204210f50cd9a0abaed3ce3ac7940c63d0c254be7f6c09c354fa052436ba5c4",
+    "instruction.md": "f8e44418b9cb1329b1ac226d88a03c8c9654c496e1a32950ce31d768139a4ad3"
+  },
+  "batched-eval-parity": {
+    "task.toml": "ca127202ccae65bca9e16b94ccd6923d540c33f7e0bf675f34cad83a0e081c5d",
+    "instruction.md": "5da93cdf030a3d4a10bcb463fe313c8b317d99568dae74c52ebb493ab63308dc"
+  },
+  "sound-change-cascade": {
+    "task.toml": "67b29d62d92abf060fe697a44e638a9120a2dc53b46221a37ea6c8390cde5eda",
+    "instruction.md": "3f4f415d6057a4b802ffdf2fdbb106b7865dd7a50aaf7ff2b6150a14bfc70b34"
+  },
+  "layout-config-recreation2": {
+    "task.toml": "c899650d6c233c8b795e09f7e61b53e4f4884ecc8304556e0dede609362fe8e5",
+    "instruction.md": "809d187271aafca2f018fca8d7ade560c580f6aa3174db62ea6170dff257fb07"
+  },
+  "cad-model": {
+    "task.toml": "dd802a27e5a6860165f77533070927c6ee2cd2390468de84688f7f9c7e72d1e3",
+    "instruction.md": "0e55907f7c75272b78231715f6a1ef551d3b0c24206813b6ec1ce7f55f08ea60"
+  },
+  "telecom-entity-resolution": {
+    "task.toml": "d78b5ef525d31864587d166c17f31996f35d65f22cf0b4cdda559f3d5d61c997",
+    "instruction.md": "cf9f15fac86f6699ccabbf3d3a1b09d11c463f5baf40e7280f271c36ab6591e8"
+  },
+  "photonic-waveguide-routing": {
+    "task.toml": "c6de3c38d487b686fd8442a0559a069dd168d79f23bc2670fd0c6b4c70b03439",
+    "instruction.md": "4e980c5b49b1ce91f92d59e73d1b1b71b526a471c35e0fa0ecfe95b839388cb9"
+  },
+  "retro-console-soc": {
+    "task.toml": "672f8db20dab3ce4d609ceecbb7006b0ccdec80c04fabea001abac95b8608a3b",
+    "instruction.md": "8a5e2393ae8b53b015ab27761016ea6475dcde5231a43570cfce6f7953892e5d"
+  },
+  "music-harmony": {
+    "task.toml": "d5db7b2fc23abfe90235dbf8cecf5d82273502045af2c011b5bfec37ebbfad3a",
+    "instruction.md": "b553e6bff2f67e9e537e836b9a8146e7aa2ac87b17d5da45e1f04b83067c9122"
+  },
+  "fin-saccr-rwa": {
+    "task.toml": "24d8325785549f4666ad4f33b71848dac369e4ed4c71293553e830d3f04ce367",
+    "instruction.md": "7b49f7e95dc8f991ef80ef18fb6f1431cb27cea7506f2e0327edacbf30d5b4ef"
+  },
+  "ks-solver-cpp": {
+    "task.toml": "78dd42337eb928824ac94551e818c56cc8aa4341d43aec7da66aeddc785ab20d",
+    "instruction.md": "5725992168af454e73174efb4b5f60eb99124f036ed2bd60eab70555869e0b75"
+  },
+  "hof-topology-interpenetration": {
+    "task.toml": "519e6c0d2ff64a995dd0b3fd579867de460e82d7e2b9d82895836ddc7c33454e",
+    "instruction.md": "1c16c9b3806341a28ff986e0ab32883a08efad07d553d455737320640e91ff87"
+  }
+}
