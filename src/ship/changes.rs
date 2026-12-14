@@ -27,16 +27,15 @@ const CACHE_DIRS: &[&str] = &[
     "CMakeFiles",
 ];
 const OUTPUT_SUFFIXES: &[&str] = &["pyc", "pyo", "class", "beam", "rlib", "o", "tsbuildinfo"];
+pub(crate) fn compiler_output(path: &Path) -> bool {
+    path.extension().and_then(OsStr::to_str).is_some_and(|ext| OUTPUT_SUFFIXES.contains(&ext))
+}
 
 fn generated(path: &Path) -> bool {
-    if let Some(ext) = path.extension().and_then(OsStr::to_str)
-        && OUTPUT_SUFFIXES.contains(&ext)
-    {
-        return true;
-    }
-    path.parent().is_some_and(|parent| {
-        parent.iter().filter_map(OsStr::to_str).any(|dir| CACHE_DIRS.contains(&dir))
-    })
+    compiler_output(path)
+        || path.parent().is_some_and(|parent| {
+            parent.iter().filter_map(OsStr::to_str).any(|dir| CACHE_DIRS.contains(&dir))
+        })
 }
 
 #[derive(Debug, Default)]

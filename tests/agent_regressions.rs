@@ -671,6 +671,20 @@ async fn cleanup_keeps_ignored_local_files_out_of_the_commit_and_on_disk() {
 }
 
 #[tokio::test]
+async fn cleanup_keeps_tracked_edits_hidden_by_the_index() {
+    let world = World::new("hidden-tracked-edits", Delivery::Local);
+    let brief = "RUN: git update-index --assume-unchanged README.md && echo draft > README.md";
+    let item = world.queue("Keep the draft", brief, |_| {});
+    let daemon = world.start().await;
+    let shipped = settled(&world, item.id, 1).await;
+    daemon.stop().await.unwrap();
+    let dir = Path::new(shipped.worktree.as_deref().unwrap());
+    assert_eq!(shipped.state, ItemState::Succeeded, "{:?}", shipped.error);
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "draft\n");
+}
+
+#[tokio::test]
 async fn an_unrecorded_worktree_cannot_reset_an_existing_branch() {
     let world = World::new("unrecorded-tree", Delivery::Local);
     let item = world.queue("Review", "SAY: done", |_| {});

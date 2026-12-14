@@ -17,8 +17,8 @@ use crate::model::{Delivery, Item, ItemState, Repo};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::shell::Shell;
-use crate::ship;
 use crate::usage::{Reading, Usage};
+use crate::{ship, worktree};
 
 const ACTIVITY_CHARS: usize = 200;
 
@@ -63,12 +63,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         if stop_preparing(ctx, id, cancel)? {
             return Ok(());
         }
-        if follow_up.is_some() {
-            ensure!(item.session.is_some() && !fresh, "follow-up needs its original session");
-            prepare_follow_up(&ctx.shell, &item, &repo, message.is_some()).await
-        } else {
-            prepare(ctx, &item, &repo, fresh).await
-        }
+        prepare_claimed(ctx, &item, &repo, follow_up.as_ref(), fresh).await
     };
     if stop_preparing(ctx, id, cancel)? {
         return Ok(());
@@ -106,14 +101,35 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
+async fn prepare_claimed(
+    ctx: &Ctx,
+    item: &Item,
+    repo: &Repo,
+    follow_up: Option<&FollowUp>,
+    fresh: bool,
+) -> Result<PathBuf> {
+    if let Some(branch) = &item.branch {
+        ensure!(branch != &repo.base, "{}", on_base(branch));
+        worktree::restore(ctx, item, Path::new(&repo.path)).await?;
+    }
+    if let Some(request) = follow_up {
+        ensure!(item.session.is_some() && !fresh, "follow-up needs its original session");
+        return prepare_follow_up(ctx, item, repo, request.message.is_some()).await;
+    }
+    prepare(ctx, item, repo, fresh).await
+}
+
 async fn release_unchanged_tree(ctx: &Ctx, item: &Item, checkout: &Path, dir: &Path) -> Result<()> {
     let _guard = ctx.worktrees.lock().await;
     let branch = item.branch.as_deref().context("the item has no branch")?;
-    ship::check_follow_up_tree(&ctx.shell, dir, checkout, branch, false).await?;
+    ship::check_attached_tree(&ctx.shell, dir, checkout, branch).await?;
     let head = ctx.shell.git(dir, &["rev-parse", "HEAD"]).await?;
     ensure!(Some(head.as_str()) == item.delivery_start(), "worktree HEAD moved to {head}");
-    let path = dir.to_str().context("the worktree path is not UTF-8")?;
-    remove_clean_worktree(&ctx.shell, checkout, path).await?;
+    ensure!(
+        worktree::remove_if_disposable(&ctx.shell, checkout, dir).await?,
+        "worktree {} contains local files or changes",
+        dir.display()
+    );
     Ok(())
 }
 
@@ -480,10 +496,7 @@ async fn remove_clean_worktree(shell: &Shell, checkout: &Path, dir: &str) -> Res
     let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
     let changes = shell.git(Path::new(dir), &status).await?;
     ensure!(changes.is_empty(), "worktree {dir} contains local files or changes");
-    // Git's final check must see untracked files created after the earlier status check.
-    let remove = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", dir];
-    shell.git(checkout, &remove).await?;
-    Ok(())
+    worktree::remove(shell, checkout, Path::new(dir)).await
 }
 
 pub(crate) fn default_branch(id: i64, title: &str) -> String {
@@ -500,11 +513,12 @@ fn slug(title: &str) -> String {
 
 /// Successful cleanup removes the worktree but leaves the item's branch intact.
 async fn prepare_follow_up(
-    shell: &Shell,
+    ctx: &Ctx,
     item: &Item,
     repo: &Repo,
     new_request: bool,
 ) -> Result<PathBuf> {
+    let shell = &ctx.shell;
     let branch = item.branch.as_deref().context("the item has no branch")?;
     ensure!(branch != repo.base, "{}", on_base(branch));
     let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
@@ -518,9 +532,11 @@ async fn prepare_follow_up(
             Some(tip.as_str()) == item.delivery_start(),
             "branch `{branch}` moved since delivery"
         );
+        worktree::make_available(ctx, item, checkout, branch).await?;
         shell.git(checkout, &["worktree", "add", path, branch]).await?;
     }
-    ship::check_follow_up_tree(shell, dir, checkout, branch, new_request || recreate).await?;
+    ship::check_attached_tree(shell, dir, checkout, branch).await?;
+    ship::check_request_changes(shell, dir, new_request || recreate).await?;
     if new_request || recreate {
         let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
         ensure!(
@@ -540,7 +556,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<Pat
         && Path::new(dir).join(".git").exists()
     {
         ensure!(*branch != repo.base, "{}", on_base(branch));
-        ship::check_follow_up_tree(&ctx.shell, Path::new(dir), repo_dir, branch, false).await?;
+        ship::check_attached_tree(&ctx.shell, Path::new(dir), repo_dir, branch).await?;
         return Ok(dir.into());
     }
     ensure!(repo_dir.join(".git").exists(), "{} is not a git repository", repo.path);
@@ -628,12 +644,12 @@ async fn prepare_onto_retry(
     let start = if fresh { start.with_context(refused)? } else { start? };
 
     if fresh {
-        fresh_onto_worktree(&ctx.shell, repo, branch, start, dir_text)
+        fresh_onto_worktree(ctx, item, repo, branch, start, dir_text)
             .await
             .with_context(refused)?;
     } else if dir.exists() {
         // Older retries could clear the recorded path while keeping this worktree.
-        ship::check_follow_up_tree(&ctx.shell, dir, Path::new(&repo.path), branch, false).await?;
+        ship::check_attached_tree(&ctx.shell, dir, Path::new(&repo.path), branch).await?;
     } else {
         return Ok(None);
     }
@@ -647,13 +663,15 @@ fn on_base(branch: &str) -> String {
 }
 
 async fn fresh_onto_worktree(
-    shell: &Shell,
+    ctx: &Ctx,
+    item: &Item,
     repo: &Repo,
     branch: &str,
     start: &str,
     dir: &str,
 ) -> Result<()> {
     let repo_dir = Path::new(&repo.path);
+    let shell = &ctx.shell;
     let local_ref = format!("refs/heads/{branch}");
     let local = shell.ask("git", repo_dir, &["rev-parse", "--verify", "-q", &local_ref]).await?;
     ensure!(
@@ -676,11 +694,12 @@ async fn fresh_onto_worktree(
 
     let worktree = Path::new(dir);
     if worktree.exists() {
-        ship::check_follow_up_tree(shell, worktree, repo_dir, branch, false).await?;
+        ship::check_attached_tree(shell, worktree, repo_dir, branch).await?;
         let status = ["status", "--porcelain", "--untracked-files=normal", "--ignored"];
         let changes = shell.git(worktree, &status).await?;
         ensure!(changes.is_empty(), "the saved worktree contains local files or changes");
     } else if local.is_some() {
+        worktree::make_available(ctx, item, repo_dir, branch).await?;
         shell.git(repo_dir, &["worktree", "add", dir, branch]).await?;
     } else {
         shell.git(repo_dir, &["worktree", "add", "-b", branch, dir, start]).await?;
@@ -705,7 +724,7 @@ async fn add_worktree(
     let path = Path::new(dir);
     let recorded = item.branch.as_deref() == Some(branch);
     if path.try_exists()? {
-        ship::check_follow_up_tree(shell, path, repo_dir, branch, false).await?;
+        ship::check_attached_tree(shell, path, repo_dir, branch).await?;
         if !fresh || !recorded {
             ensure!(item.attempt > 1, "worktree {dir} already exists");
             recover_checkout(shell, path, start).await?;
@@ -718,6 +737,9 @@ async fn add_worktree(
     }
     let verify = ["show-ref", "--verify", "--hash", &format!("refs/heads/{branch}")];
     let continuing = recorded && !fresh && shell.ask("git", repo_dir, &verify).await?.is_some();
+    if item.onto.is_some() || continuing {
+        worktree::make_available(ctx, item, repo_dir, branch).await?;
+    }
     let add = if start == branch || continuing {
         shell.git(repo_dir, &["worktree", "add", dir, branch]).await
     } else {

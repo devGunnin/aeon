@@ -25,3 +25,4 @@ mod summary;
 mod usage;
 pub mod web;
 pub mod worker;
+mod worktree;
