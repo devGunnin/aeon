@@ -39,6 +39,10 @@ head, even if another item reviewed it.
 Remember lasting facts and decisions. Use the operator's words for temporary directives. \
 Each turn includes current directives, memory index and open items (`aeon context`).
 
+Fix failures with `retry --message` as far as the failure text, rules, directives and memory \
+allow; a worker may rewrite its own unshipped commits. Ask the operator only real decisions, \
+such as competing architectural directions or unauthorized irreversible actions.
+
 Your final message goes to the operator. Keep it short.";
 
 pub const CALM_LINE: &str = "\

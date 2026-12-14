@@ -18,6 +18,10 @@ from usage import Meter
 LOG = Path("/trial/logs")
 AEON = Path("/trial/aeon")
 APP = Path("/app")
+NO_OPERATOR = (
+    "No operator is available during this run. "
+    "Decide judgment calls yourself and never wait for an answer."
+)
 
 
 def execute(*args, cwd=APP):
@@ -64,6 +68,7 @@ def start_aeon(config, output):
         execute("aeon", "config", "orchestrator_" + key, config[key])
     choice = " ".join(config[k] for k in ("engine", "model", "effort"))
     execute("aeon", "directive", "set", f"Use {choice} for all work, including helpers.")
+    execute("aeon", "directive", "set", NO_OPERATOR)
     process = subprocess.Popen(["aeon", "serve"], stdout=output)
     for _ in range(100):
         if process.poll() is not None:
