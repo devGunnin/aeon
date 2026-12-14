@@ -93,6 +93,35 @@ fn projects_the_pace_to_the_reset() {
 }
 
 #[test]
+fn colors_by_pace_and_share_left() {
+    let now = 1_000_000;
+    let status = |used, resets_in| {
+        let limit = window("5h", used, resets_in, 18_000, now);
+        verdict(&limit, now, pace(&limit, now))
+    };
+    assert_eq!(status(0.0, 9000), (Status::Unknown, "No usage yet".into()));
+    assert_eq!(
+        status(30.0, 9000),
+        (Status::OnPace, "On pace · resets in 2h 30m · ends near 60%".into())
+    );
+    // Half the window gone at 80%: 100% comes 2250s from now, 6750s before the reset.
+    let risk = "At risk · resets in 2h 30m · at this pace, runs out ~1h 52m before reset";
+    assert_eq!(status(80.0, 9000), (Status::AtRisk, risk.into()));
+    assert_eq!(status(92.0, 600).0, Status::NearlyOut);
+    assert_eq!(status(100.0, 600), (Status::Out, "Out · resets in 10m".into()));
+    assert_eq!(status(90.0, 9000).0, Status::NearlyOut);
+    assert_eq!(status(90.0, 17_900).0, Status::NearlyOut);
+    assert_eq!(status(8.0, 17_101).0, Status::Unknown);
+    assert_eq!(status(8.0, 17_100).0, Status::AtRisk);
+    assert_eq!(status((1.0 - 0.95) * 100.0, 17_100).0, Status::OnPace);
+    assert_eq!(status(50.0, 9000).0, Status::OnPace);
+    assert!(status(50.0, 9001).1.contains("~2s before reset"));
+    assert_eq!(bar(0.0), "░".repeat(20));
+    assert_eq!(bar(1.0), format!("█{}", "░".repeat(19)));
+    assert_eq!(bar(120.0), "█".repeat(20));
+}
+
+#[test]
 fn records_latest_per_provider_and_drops_old_checks() {
     let store = memory_store();
     let now = now();
@@ -133,11 +162,23 @@ fn history_keeps_each_hours_peak() {
 fn usage_text_shows_windows_pace_and_unavailable_providers() {
     let store = memory_store();
     assert_eq!(text(&store).unwrap(), "No subscription usage checked yet.");
-    let now = now();
+    let now = 1_000_000;
     let claude = Report {
         provider: "claude".into(),
         plan: Some("max".into()),
-        windows: vec![window("weekly", 80.0, 3 * 86_400, 7 * 86_400, now)],
+        windows: vec![
+            window("5h", 0.0, 18_000, 18_000, now),
+            window("weekly", 94.0, 86_400, 7 * 86_400, now),
+        ],
+        error: None,
+    };
+    let codex = Report {
+        provider: "codex".into(),
+        plan: Some("pro".into()),
+        windows: vec![
+            window("5h", 80.0, 9000, 18_000, now),
+            window("weekly", 30.0, 4 * 86_400, 7 * 86_400, now),
+        ],
         error: None,
     };
     let agy = Report {
@@ -146,9 +187,8 @@ fn usage_text_shows_windows_pace_and_unavailable_providers() {
         windows: vec![],
         error: Some("agy is not installed".into()),
     };
-    store.record_usage(now, &[claude, agy]).unwrap();
-    let text = text(&store).unwrap();
-    assert!(text.starts_with("Subscription usage, checked just now."), "{text}");
-    assert!(text.contains("Claude · max\n  weekly  80%, resets in 3d 0h, runs out in ~"), "{text}");
-    assert!(text.contains("agy: not available (agy is not installed)"), "{text}");
+    let reports = [claude, codex, agy];
+    let sample = include_str!("../../tests/usage-reply.txt").trim_end();
+    assert_eq!(reply(&reports, now, now), sample);
+    assert!(reply(&reports, now - 120, now).starts_with("Subscription usage, checked 2m ago."));
 }

@@ -1,0 +1,11 @@
+Subscription usage, checked just now.
+
+Claude · max
+  5h      ░░░░░░░░░░░░░░░░░░░░    0%  No usage yet
+  weekly  ███████████████████░   94%  Nearly out · resets in 1d 0h · at this pace, runs out ~14h 48m before reset
+
+Codex · pro
+  5h      ████████████████░░░░   80%  At risk · resets in 2h 30m · at this pace, runs out ~1h 52m before reset
+  weekly  ██████░░░░░░░░░░░░░░   30%  On pace · resets in 4d 0h · ends near 70%
+
+agy: not available (agy is not installed)

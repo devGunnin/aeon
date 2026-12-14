@@ -839,6 +839,8 @@ async fn usage_answers_from_a_fresh_check_without_asking_the_providers() {
         (Some("claude"), Some("max"))
     );
     assert!(claude["windows"][0]["pace"]["runs_out_at"].as_i64().unwrap() < now + 3 * 86_400);
+    assert_eq!(claude["windows"][0]["status"], "at_risk");
+    assert!(claude["windows"][0]["note"].as_str().unwrap().starts_with("At risk · resets in"));
     assert_eq!(usage["providers"][2]["error"], "agy is not installed");
     assert_eq!(usage["history"].as_array().unwrap().len(), 2);
 
@@ -847,7 +849,10 @@ async fn usage_answers_from_a_fresh_check_without_asking_the_providers() {
     assert_eq!(status, 200, "{chat}");
     let answer = chat["messages"][1]["text"].as_str().unwrap();
     assert_eq!(chat["messages"][1]["role"], "system");
-    assert!(answer.contains("Claude · max\n  weekly  80%"), "{answer}");
+    assert!(
+        answer.contains("Claude · max\n  weekly  ████████████████░░░░   80%  At risk"),
+        "{answer}"
+    );
     assert!(answer.contains("agy: not available (agy is not installed)"), "{answer}");
     assert!(
         world.store().undelivered_chat().unwrap().is_empty(),

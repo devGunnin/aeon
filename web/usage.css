@@ -1,3 +1,11 @@
+:root {
+  --good: #1f9d55; --warn: #f0a000; --bad: #e5372c;
+  --good-ink: #17803f; --warn-ink: #9a5b00; --bad-ink: #c4261c;
+}
+:root[data-theme="dark"] {
+  --good: #34c46f; --warn: #f5b731; --bad: #ff5b4f;
+  --good-ink: #4cd583; --warn-ink: #f5b731; --bad-ink: #ff7a70;
+}
 .usage-page {
   max-width: 1180px;
   --series-1: #257de0; --series-2: #00b894; --series-3: #6a4ce2; --series-4: #ee7fac;
@@ -22,16 +30,28 @@
 .reading strong {font-size: 28px; font-weight: 560; letter-spacing: -.045em; font-variant-numeric: tabular-nums; line-height: 1}
 .meter {position: relative; height: 6px; border-radius: 6px; background: var(--hover); overflow: hidden}
 .meter i {position: absolute; inset: 0 auto 0 0; border-radius: inherit}
-.meter .fill {background: var(--ink); transform-origin: left; animation: fill 700ms var(--ease) backwards 120ms}
-.meter .ahead {
-  border-radius: 0 6px 6px 0; opacity: .5;
-  background: repeating-linear-gradient(135deg, var(--muted) 0 2px, transparent 2px 5px);
-}
-.window.short .fill {background: var(--accent)}
-.window.short .ahead {background: repeating-linear-gradient(135deg, var(--accent) 0 2px, transparent 2px 5px)}
-.window.short small {color: var(--accent-ink); font-weight: 520}
+[data-status="unknown"] {--tone: var(--muted)}
+[data-status="on_pace"] {--tone: var(--good); --tone-ink: var(--good-ink)}
+[data-status="at_risk"] {--tone: var(--warn); --tone-ink: var(--warn-ink)}
+:is([data-status="nearly_out"], [data-status="out"]) {--tone: var(--bad); --tone-ink: var(--bad-ink)}
+.window small b {color: var(--tone-ink); font-weight: 560}
+.meter .fill {background: var(--tone); transform-origin: left; animation: fill 700ms var(--ease) backwards 120ms}
+.meter .ahead {background: var(--tone); opacity: .22; border-radius: 0 6px 6px 0; animation: fade 700ms var(--ease) backwards 520ms}
+@keyframes fade {from {opacity: 0}}
+.usage-key {display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 16px 2px 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted)}
+.usage-key li {display: inline-flex; align-items: center; gap: 6px}
+.usage-key li::before {content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tone)}
+.usage-key b {font-weight: 520; color: var(--ink)}
 @keyframes fill {from {transform: scaleX(0)}}
-.settled :is(.provider, .fill) {animation: none}
+.settled :is(.provider, .fill, .ahead) {animation: none}
+.usage-reply {display: grid; gap: 18px; font-family: Inter, sans-serif; white-space: normal}
+.usage-reply .providers {grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 24px 32px}
+.usage-reply .provider {gap: 16px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none}
+.usage-reply .provider h2 {font-size: 15px}
+.usage-reply .reading strong {font-size: 17px; letter-spacing: -.03em}
+.usage-reply .window {gap: 6px}
+.usage-reply small {line-height: 1.45}
+.turn[data-fresh="no"] .usage-reply :is(.provider, .fill, .ahead) {animation: none}
 .over-time {margin-top: 56px}
 .over-time > .between {padding-bottom: 16px; border-bottom: 1px solid var(--line)}
 .over-time .segmented {width: 200px}
