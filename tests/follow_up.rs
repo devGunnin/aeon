@@ -49,7 +49,7 @@ async fn follow_up(world: World) {
     assert_eq!(second.brief, first.brief);
     assert_eq!(worker_notes(second.result.as_deref().unwrap()), "added empty");
     let log = fs::read_to_string(format!("{dir}.prompts.log")).unwrap();
-    let resumed = format!("session={} resumed=yes", first.session.unwrap());
+    let resumed = format!("session={} resumed=yes system=yes", first.session.unwrap());
     assert!(log.contains(&resumed) && log.contains(&message), "{log}");
     assert_eq!(log.matches("RUN: echo content > input").count(), 1, "{log}");
 
