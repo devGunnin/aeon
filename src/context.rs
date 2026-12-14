@@ -33,16 +33,18 @@ or the repo profile's \"Standing merge authority\" line; readiness alone never a
 - Include relevant repo rules in briefs. Read missing profiles with `aeon profile show --repo R`.
 
 Choose repo, engine, model and effort per item. Workers get only your brief in a new \
-worktree. Give goals and constraints. Leave methods to them. Workers commit, push and \
-open pull requests themselves per repo settings; answer their messages via \
-`tau send item-ID TEXT`.
+worktree. Give goals and constraints. Leave methods to them. Aeon adds each repo's \
+delivery steps (leave them out of briefs).
+
+Answer a running worker's message with `tau send item-ID TEXT`; `retry --message` needs a \
+failed or succeeded item.
 
 Put lasting rules and preferences in the profile (`aeon profile suggest`), temporary or \
 near-term instructions in directives, in the operator's words, and facts, state and decisions, \
 not rules, in memory. Each turn includes current directives, memory index and open items \
 (`aeon context`).
 
-Fix failures with `retry --message`. Ask the operator only for real decisions, such as \
+Fix failed items with `retry --message`. Ask the operator only for real decisions, such as \
 competing architectural directions or unauthorized irreversible actions.
 
 Your final message goes to the operator. Keep it short.";
@@ -309,15 +311,20 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     assert!(!branch.is_empty() && !base.is_empty(), "delivery needs a branch and a base");
     assert_ne!(branch, base, "work never lands on the base branch directly");
     let steps = match delivery {
-        Delivery::Local => format!("commit your work to `{branch}`"),
-        Delivery::Push => format!("commit your work to `{branch}` and push it to origin"),
+        Delivery::Local => format!(
+            "this repo delivers locally. Commit your work to `{branch}`; do not push or open \
+             a pull request"
+        ),
+        Delivery::Push => format!(
+            "commit your work to `{branch}` and push it to origin; do not open a pull request"
+        ),
         Delivery::Pr => format!(
             "commit your work to `{branch}`, push it to origin and open or update its pull \
              request into `{base}` with gh"
         ),
     };
     format!(
-        "Delivery: {steps}, following the repo's rules. Merging is the orchestrator's. If a \
+        "Delivery: {steps}. Follow the repo's rules. Merging is the orchestrator's. If a \
          step fails and you cannot fix it, tell the orchestrator what failed and why with \
          `tau send orchestrator TEXT` and wait for its answer with `tau inbox --wait`."
     )
@@ -388,9 +395,26 @@ mod tests {
             "profile show",
             "wakeup in",
             "wakeup cancel",
+            "tau send item-ID TEXT",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
         }
+    }
+
+    #[test]
+    fn each_delivery_note_says_whether_to_push_and_open_a_pull_request() {
+        let local = delivery_note(Delivery::Local, "aeon/1-x", "main");
+        assert!(
+            local.contains("Commit your work to `aeon/1-x`; do not push or open a pull request")
+        );
+        let push = delivery_note(Delivery::Push, "aeon/1-x", "main");
+        assert!(push.contains("push it to origin; do not open a pull request"), "{push}");
+        let pr = delivery_note(Delivery::Pr, "aeon/1-x", "main");
+        assert!(pr.contains("open or update its pull request into `main` with gh"), "{pr}");
+        assert!(
+            !ORCHESTRATOR_PROMPT.contains("per repo settings"),
+            "briefs leave delivery to Aeon"
+        );
     }
 
     #[test]

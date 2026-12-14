@@ -320,9 +320,9 @@ async fn claude_gets_the_brief_and_its_delivery_steps() {
     let logged = std::fs::read_to_string(log).unwrap();
     let (header, prompt) = logged.split_once('\n').unwrap();
     assert!(header.ends_with("resumed= system=yes"), "{header}");
-    let delivery =
-        "Delivery: commit your work to `aeon/1-add-an-example-file` and push it to origin";
-    assert!(prompt.starts_with(&format!("{brief}\n\n{delivery}, following")), "{prompt}");
+    let delivery = "Delivery: commit your work to `aeon/1-add-an-example-file` and push it to \
+                    origin; do not open a pull request. Follow the repo's rules.";
+    assert!(prompt.starts_with(&format!("{brief}\n\n{delivery}")), "{prompt}");
     assert!(prompt.contains("`tau send orchestrator TEXT`"), "{prompt}");
     let branch = shipped.branch.as_deref().unwrap();
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
