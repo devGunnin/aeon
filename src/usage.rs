@@ -98,27 +98,26 @@ impl SessionUsage {
         let messages = if own.cost_usd.is_some() { streamed } else { 0 };
         ensure!(messages >= 0, "negative streamed usage");
         let repeated = match engine {
-            "codex" if cumulative => Some(prior.tokens.min(own.tokens)),
+            "codex" if cumulative => prior.tokens.min(own.tokens),
             "claude-code" if cumulative => self.claude_base(own.tokens, messages),
-            _ => None,
+            _ => 0,
         };
         let paid = if engine == "claude-code" {
             prior.cost_usd.unwrap_or_default().min(own.cost_usd.unwrap_or_default())
         } else {
             0.0
         };
-        let skipped = repeated.unwrap_or_default();
         let run =
-            Usage { tokens: tree.tokens - skipped, cost_usd: tree.cost_usd.map(|usd| usd - paid) };
+            Usage { tokens: tree.tokens - repeated, cost_usd: tree.cost_usd.map(|usd| usd - paid) };
         let counted = prior.plus(Usage {
-            tokens: own.tokens - skipped,
+            tokens: own.tokens - repeated,
             cost_usd: own.cost_usd.map(|usd| usd - paid),
         })?;
-        let unreported = match (engine, cumulative, repeated) {
-            ("claude-code", true, Some(_)) => counted.tokens - own.tokens,
+        let unreported = match (engine, cumulative) {
+            // Claude's report is its counter, the reference for the next resume.
+            ("claude-code", true) => counted.tokens - own.tokens,
             // A stopped run's streamed messages are not in the counter until a later result.
-            ("claude-code", false, _) => self.unreported + own.tokens,
-            // Codex saves every turn. A Claude report fitting neither base covers the whole count.
+            ("claude-code", false) => self.unreported + own.tokens,
             _ => 0,
         };
         Ok(Reading { run, session: Self::new(counted, unreported)? })
@@ -127,10 +126,10 @@ impl SessionUsage {
     /// The tokens a cumulative Claude report repeats from earlier invocations. Its counter
     /// covers either everything counted or only the runs that ended with a result. Either
     /// must leave at least this invocation's streamed messages, else the report is new.
-    fn claude_base(self, report: i64, messages: i64) -> Option<i64> {
+    fn claude_base(self, report: i64, messages: i64) -> i64 {
         let everything = self.counted.tokens;
         let with_results = everything - self.unreported;
-        [everything, with_results].into_iter().find(|&base| report - base >= messages)
+        [everything, with_results].into_iter().find(|&base| report - base >= messages).unwrap_or(0)
     }
 }
 
@@ -172,7 +171,19 @@ mod tests {
     fn a_restarted_counter_is_counted_whole_and_becomes_the_reference() {
         let (_, session) = run(SessionUsage::default(), &done("ok", 500, Some(0.5)), 500);
         let (fresh, session) = run(session, &done("ok", 80, Some(0.6)), 80);
-        assert_eq!((fresh, session.counted.tokens, session.unreported), (80, 580, 0));
+        assert_eq!((fresh, session.counted.tokens, session.unreported), (80, 580, 500));
+        let (next, session) = run(session, &done("ok", 120, Some(0.7)), 40);
+        assert_eq!((next, session.counted.tokens), (40, 620));
+    }
+
+    #[test]
+    fn an_old_database_session_follows_the_counter_after_one_report() {
+        // Before unreported tokens were saved, a stopped run's 900 tokens look reported.
+        let old = SessionUsage::new(Usage { tokens: 960, cost_usd: Some(0.25) }, 0).unwrap();
+        let (follow_up, session) = run(old, &done("ok", 100, Some(0.75)), 40);
+        assert_eq!((follow_up, session.counted.tokens), (100, 1060));
+        let (next, session) = run(session, &done("ok", 130, Some(0.8)), 30);
+        assert_eq!((next, session.counted.tokens), (30, 1090));
     }
 
     #[test]
