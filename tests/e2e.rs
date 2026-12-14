@@ -798,6 +798,16 @@ async fn onto_pr_keeps_the_workers_push_when_the_base_changes_after_queueing() {
     assert_eq!(done.state, ItemState::Succeeded, "{done:#?}");
     assert_eq!(done.commit_sha.unwrap(), git(&world.remote, &["rev-parse", "feature"]));
     assert_eq!(git(&world.remote, &["rev-parse", "feature^"]), start);
+    assert_eq!(done.pr_url.as_deref(), Some(SELECTED_PR_URL), "{:?}", done.result);
+
+    let asked = "Merge item #1";
+    world.store().post_chat("operator", asked, true).unwrap();
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        text,
+        format!("merged {SELECTED_PR_URL} into `main` (the item started from `parent`)")
+    );
 }
 
 #[test]
@@ -1026,7 +1036,7 @@ async fn a_merge_happens_only_on_the_operators_words() {
     assert!(!ok && refusal.contains("merge refused"), "{refusal}");
     assert!(!world.gh_log().contains("pr merge"), "nothing was merged");
 
-    say(daemon.addr, "please merge the first item").await;
+    say(daemon.addr, "Looks good, please merge the first item").await;
     let (ok, merged) = world.aeon(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
@@ -1058,7 +1068,7 @@ async fn a_local_merge_fast_forwards_the_base_checked_out_or_not() {
     let daemon = world.start().await;
     let second = world.wait_item(2, ItemState::Succeeded).await;
     let first = world.store().item(1).unwrap();
-    say(daemon.addr, "merge them into main").await;
+    say(daemon.addr, "Both look right: merge them into main").await;
 
     let (ok, merged) = world.aeon(&["merge", "1", "--asked", "merge them into main"]);
     assert!(ok, "{merged}");
@@ -1234,7 +1244,18 @@ async fn the_flow_works_through_the_real_tau() {
 /// once, answers with a message, and the same worker session carries on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stuck_worker_asks_the_orchestrator_and_continues_on_its_answer() {
-    let world = World::new("stuck-worker", Delivery::Push);
+    stuck_worker(World::new("stuck-worker", Delivery::Push)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
+async fn a_stuck_worker_asks_the_orchestrator_through_the_real_tau() {
+    let mut world = World::new("real-stuck-worker", Delivery::Push);
+    world.tau = std::env::var_os("AEON_TEST_TAU").expect("AEON_TEST_TAU is set").into();
+    stuck_worker(world).await;
+}
+
+async fn stuck_worker(world: World) {
     let hook = world.remote.join("hooks/pre-receive");
     fs::write(&hook, "#!/bin/sh\necho 'pushes are frozen' >&2\nexit 1\n").unwrap();
     fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

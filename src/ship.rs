@@ -12,6 +12,7 @@ use crate::shell::Shell;
 use crate::store::Store;
 
 const NOTE_CHARS: usize = 300;
+const MIN_QUOTE_CHARS: usize = 8;
 
 /// What the worker left when its run ended. Missing delivery steps are notes, not failures.
 #[derive(Debug, Default, PartialEq)]
@@ -183,7 +184,7 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item) -> Result<Shipped> {
         shipped.note(format!("The worktree is on {on}, not on the item's branch `{branch}`."));
     }
     shipped.commit = Some(head.clone());
-    let checked = match repo.delivery {
+    let checked = match delivery(repo, item) {
         Delivery::Local => Ok(()),
         Delivery::Push => check_pushed(shell, dir, branch, &head, &mut shipped).await,
         Delivery::Pr => find_pull_request(shell, dir, branch, &head, &mut shipped).await,
@@ -192,6 +193,11 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item) -> Result<Shipped> {
         shipped.note(format!("Could not check origin: {err:#}."));
     }
     Ok(shipped)
+}
+
+/// Work on a pull request is merged through it, so it delivers there whatever the repo says.
+pub(crate) fn delivery(repo: &Repo, item: &Item) -> Delivery {
+    if item.onto_pr.is_some() || item.pr_url.is_some() { Delivery::Pr } else { repo.delivery }
 }
 
 async fn check_pushed(
@@ -335,16 +341,19 @@ fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// True when `asked` is one of the operator's messages, word for word, that names no item
-/// or names this one.
+/// True when `asked` quotes the operator about item `id`: one of their messages, or a few
+/// words out of one, that names no item or names this one.
 pub fn operator_said(asked: &str, id: i64, operator_texts: &[String]) -> bool {
     let quote = normalized(asked);
     if quote.is_empty() {
         return false;
     }
+    let long_enough = quote.chars().count() >= MIN_QUOTE_CHARS;
     operator_texts.iter().any(|text| {
+        let said = normalized(text);
         let named = named_items(text);
-        normalized(text) == quote && (named.is_empty() || named.contains(&id))
+        let quoted = said == quote || (long_enough && said.contains(&quote));
+        quoted && (named.is_empty() || named.contains(&id))
     })
 }
 
@@ -363,14 +372,14 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
     };
     ensure!(
         operator_said(asked, id, &recent) || standing_ok()?,
-        "merge refused: --asked must be the operator's whole chat message asking for this \
-         merge, word for word, no older than the request item #{id} came from, or words of \
-         theirs that stand as a directive; a message that names other items does not count"
+        "merge refused: --asked must quote the operator asking for this merge, word for \
+         word, from a chat message no older than the request item #{id} came from, or from \
+         words of theirs that stand as a directive; words that name other items do not count"
     );
     let repo = store.repo(&item.repo)?;
     let merged = match &item.pr_url {
         Some(url) => merge_pr(store, shell, &item, url).await?,
-        None if item.onto_pr.is_some() || repo.delivery == Delivery::Pr => bail!(
+        None if delivery(&repo, &item) == Delivery::Pr => bail!(
             "item #{id} has no open pull request on record; have its worker push and open \
              one with `aeon retry {id} --message TEXT`, then merge"
         ),
@@ -511,8 +520,10 @@ mod tests {
     fn a_merge_needs_the_operators_own_words() {
         let said = vec!["Looks good.  Please MERGE item 4 now".to_string(), "ok".to_string()];
         assert!(operator_said("Looks good. Please merge item 4 now", 4, &said));
+        assert!(operator_said("please merge item 4", 4, &said), "a quote out of a message");
         assert!(operator_said("ok", 4, &said));
-        assert!(!operator_said("please merge item 4", 4, &said), "part of a message is no quote");
+        assert!(!operator_said("merge", 4, &said), "too short to quote out of a message");
+        assert!(!operator_said("please merge item 5", 4, &said));
         assert!(!operator_said("Looks good. Please merge item 4 now", 5, &said));
         assert!(!operator_said("", 4, &said));
         assert!(!operator_said("ok", 4, &[]));
@@ -521,8 +532,9 @@ mod tests {
     #[test]
     fn words_that_name_an_item_speak_for_that_item_only() {
         let said = vec!["Please merge only item #1 (Documentation).".to_string()];
-        assert!(operator_said("Please merge only item #1 (Documentation).", 1, &said));
-        assert!(!operator_said("Please merge only item #1 (Documentation).", 2, &said));
+        assert!(operator_said("Please merge only item #1", 1, &said));
+        assert!(!operator_said("Please merge only item #1", 2, &said));
+        assert!(!operator_said("Please merge", 2, &said), "a shorter quote changes nothing");
         assert_eq!(named_items("merge #3, item 4 and Items 12."), [3, 4, 12]);
         assert!(named_items("merge it, C# is fine, 2 of them").is_empty());
     }

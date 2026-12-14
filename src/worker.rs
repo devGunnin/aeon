@@ -112,7 +112,8 @@ fn fresh_prompt(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<String> {
     let branch = ready.branch.as_deref().context("the prepared item has no branch")?;
     let base = ready.base_ref.as_deref().unwrap_or(&repo.base);
     ensure!(ready.worktree.is_some(), "item #{} has no prepared worktree", item.id);
-    Ok(format!("{}\n\n{}", item.brief, delivery_note(repo.delivery, branch, base)))
+    let delivery = ship::delivery(repo, item);
+    Ok(format!("{}\n\n{}", item.brief, delivery_note(delivery, branch, base)))
 }
 
 async fn prepare_claimed(

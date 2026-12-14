@@ -58,7 +58,7 @@ shell:
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
-| `aeon merge ID --asked QUOTE` | Merge an item's recorded head. Refused unless `QUOTE` is one whole chat message of the operator's, word for word, no older than the request the item came from, or chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
+| `aeon merge ID --asked QUOTE` | Merge an item's recorded head. Refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, or chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `aeon profile show\|set\|suggest [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin. |
@@ -160,14 +160,15 @@ decides for each waiting item whether it starts, and otherwise records why not:
 
 A worker starts with its item brief as the user message in Tau, followed by one
 delivery line for the repo: commit to the item's branch, push it (`push`, `pr`) and
-open or update its pull request with `gh` (`pr`). Merging stays with the orchestrator.
+open or update its pull request with `gh` (`pr`, and any item on a pull request).
+Merging stays with the orchestrator.
 A worker that cannot fix a failed step tells the orchestrator with
 `tau send orchestrator TEXT` and waits for the answer with `tau inbox --wait`;
 the message starts an orchestrator turn at once.
 
 When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head
-(`pr`). A gap is a note in the outcome, never a failure: the work is kept and the note
+(`pr`, and any item on a pull request). A gap is a note in the outcome, never a failure: the work is kept and the note
 says what is missing and that `aeon retry ID --message TEXT` sends the fix. The
 outcome also counts files left uncommitted. The worker's report follows under
 “Worker report”. A follow-up with no new commit keeps the previous `commit_sha`.
@@ -265,9 +266,8 @@ Only these, and nothing else is policed:
   the daemon's environment is kept from every process it starts, so agents work on the
   subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it enters Aeon's chat or logs.
-- **Merge only on the operator's word.** `aeon merge` needs one whole chat message of
-  theirs, recent enough to be about that item, and merges only the recorded head; the
-  API has no merge.
+- **Merge only on the operator's word.** `aeon merge` needs their quoted words, recent
+  enough to be about that item, and merges only the recorded head; the API has no merge.
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.
