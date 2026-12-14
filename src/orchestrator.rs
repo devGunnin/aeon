@@ -17,17 +17,17 @@ use crate::daemon::Ctx;
 use crate::items::clip;
 use crate::log::output_line;
 use crate::model::{AgentView, ChatMessage, StreamPart};
-use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::store::now;
+use crate::tau::{self, Cancel, Done, Event, RunSpec};
 use crate::usage::{Reading, SessionUsage, Usage};
 use crate::worker::Stop;
 
 const ACTIVITY_CHARS: usize = 200;
 const PART_CHARS: usize = 4000;
 const MAX_PARTS: usize = 50;
-/// Set for every agent Agora starts: the `agora` command reads it to know who calls.
-pub const AGENT_ENV: &str = "AGORA_AGENT";
+/// Set for every agent Aeon starts: the `aeon` command reads it to know who calls.
+pub const AGENT_ENV: &str = "AEON_AGENT";
 /// Holds the pid of the orchestrator's run, so a restarted daemon can stop a stale one.
 pub const PID_FILE: &str = "orchestrator.pid";
 
@@ -137,7 +137,7 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
     let result = answer_inbox(&ctx, &cancel).await;
     ctx.session.lock().expect("session lock").end_turn();
     if let Err(err) = result {
-        eprintln!("agora: orchestrator turn failed: {err:#}");
+        eprintln!("aeon: orchestrator turn failed: {err:#}");
         let mut stopped = ctx.stopped.clone();
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -167,10 +167,10 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
     let turn = match attempt_turn(ctx, &inbox, cancel, has_events.then_some(last)).await {
         Ok(turn) => turn,
-        Err(err) => Turn { done: pneuma::failed(format!("{err:#}")), resumed: false, acted: false },
+        Err(err) => Turn { done: tau::failed(format!("{err:#}")), resumed: false, acted: false },
     };
     let done = turn.done;
-    // Interrupted engines can exit without a final result, which Pneuma reports as failed.
+    // Interrupted engines can exit without a final result, which Tau reports as failed.
     if done.status != "ok" {
         if cancel.reason() == Some(Stop::Shutdown) && !(has_events && turn.acted) {
             return Ok(());
@@ -257,7 +257,7 @@ async fn run_turn(
     let resumed = resume.is_some();
     let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
     let mut acted = false;
-    let mut done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
+    let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
             acted = true;
             if let Some(last) = event_batch {
@@ -271,7 +271,7 @@ async fn run_turn(
         match event {
             Event::Spawned { pid } => {
                 if let Err(err) = std::fs::write(ctx.home.join(PID_FILE), pid.to_string()) {
-                    eprintln!("agora: could not record the orchestrator's pid: {err}");
+                    eprintln!("aeon: could not record the orchestrator's pid: {err}");
                 }
             }
             Event::Session { id } if spec.resume.as_ref() != Some(id) => {
@@ -282,7 +282,7 @@ async fn run_turn(
                 let reading = prior.live(&spec.engine, *tokens, *cost_usd, streamed);
                 if let Err(err) = session.record_usage(before, reading) {
                     // Only a stale live figure: the final reading below replaces it.
-                    eprintln!("agora: could not reconcile live orchestrator usage: {err:#}");
+                    eprintln!("aeon: could not reconcile live orchestrator usage: {err:#}");
                 }
             }
             _ => {}
@@ -314,7 +314,7 @@ fn finish_usage(
         tell_operator(
             ctx,
             &format!(
-                "Agora could not count the orchestrator's usage for this turn ({err:#}), so its \
+                "Aeon could not count the orchestrator's usage for this turn ({err:#}), so its \
                  shown tokens and cost may be wrong. Its next run starts a fresh session."
             ),
         );
@@ -326,8 +326,8 @@ fn checkpoint_tool_use(ctx: &Ctx, last: i64) {
         tell_operator(
             ctx,
             &format!(
-                "Agora could not record that the orchestrator started using tools on pending \
-                 events ({err:#}). If Agora restarts before this turn ends, those events go to \
+                "Aeon could not record that the orchestrator started using tools on pending \
+                 events ({err:#}). If Aeon restarts before this turn ends, those events go to \
                  the orchestrator again and its actions may repeat."
             ),
         );
@@ -338,11 +338,11 @@ fn checkpoint_tool_use(ctx: &Ctx, last: i64) {
 fn tell_operator(ctx: &Ctx, text: &str) {
     if let Err(err) = ctx.store.post_chat("system", text, true) {
         let _ =
-            writeln!(std::io::stderr(), "agora: {text} Could not post this to the chat: {err:#}");
+            writeln!(std::io::stderr(), "aeon: {text} Could not post this to the chat: {err:#}");
     }
 }
 
-/// What Pneuma is asked to run for this turn; every turn starts from the saved state.
+/// What Tau is asked to run for this turn; every turn starts from the saved state.
 fn turn_spec(
     ctx: &Ctx,
     inbox: &[ChatMessage],
@@ -355,7 +355,7 @@ fn turn_spec(
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
-    // Codex and agy have no system prompt: Pneuma puts this text before a session's first prompt.
+    // Codex and agy have no system prompt: Tau puts this text before a session's first prompt.
     let needs_system = resume.is_none() || engine == "claude-code";
     let url = ctx.bus.lock().unwrap().url()?.to_owned();
     Ok(RunSpec {
@@ -375,9 +375,9 @@ fn turn_spec(
 pub(crate) fn agent_path(ctx: &Ctx) -> Result<OsString> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let base = ctx.shell.path.clone().unwrap_or(inherited);
-    let pneuma = ctx.pneuma.parent().filter(|p| p.is_absolute());
-    let dirs = std::iter::once(ctx.agora_dir.clone())
-        .chain(pneuma.map(std::path::Path::to_path_buf))
+    let tau = ctx.tau.parent().filter(|p| p.is_absolute());
+    let dirs = std::iter::once(ctx.aeon_dir.clone())
+        .chain(tau.map(std::path::Path::to_path_buf))
         .chain(std::env::split_paths(&base));
     std::env::join_paths(dirs).context("a PATH entry contains a separator")
 }

@@ -1,6 +1,6 @@
 mod common;
 
-use agora::model::{Delivery, ItemState};
+use aeon::model::{Delivery, ItemState};
 use common::{World, wait_for};
 
 #[tokio::test]
@@ -15,7 +15,7 @@ async fn resumed_claude_worker_only_spends_the_increment() {
     daemon.stop().await.unwrap();
 
     let follow_up = "OWN_TOKENS: 2004551\nCOST: 0.04138490\nSAY: updated";
-    let (ok, text) = world.agora(&["retry", "1", "--message", follow_up]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", follow_up]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let last = world.wait_item(1, ItemState::Succeeded).await;
@@ -39,12 +39,12 @@ async fn an_unsaved_interrupted_claude_run_is_counted_once_across_resumes() {
     });
     let timed_out = world.wait_item(1, ItemState::Failed).await;
     assert_eq!(timed_out.tokens, 26_303_338);
-    let (ok, text) = world.agora(&["retry", "1"]);
+    let (ok, text) = world.aeon(&["retry", "1"]);
     assert!(ok, "{text}");
     let retried = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(retried.tokens, 26_303_438, "the resumed counter restarts at 100");
     let follow_up = "OWN_TOKENS: 5834918\nCOST: 0.05";
-    let (ok, text) = world.agora(&["retry", "1", "--message", follow_up]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", follow_up]);
     assert!(ok, "{text}");
     let last = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
@@ -83,7 +83,7 @@ async fn an_older_item_uses_the_workers_last_bus_result_without_helpers() {
     world.queue("Review", "COST: 0.25\nTOTAL_TOKENS: 450\nTOTAL_COST: 0.75", |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch("DROP TABLE claude_session_usage").unwrap();
     let previous = serde_json::json!({
         "type": "done", "status": "ok", "session": first.session, "id": "item-1",
@@ -91,7 +91,7 @@ async fn an_older_item_uses_the_workers_last_bus_result_without_helpers() {
         "total_tokens": 450, "total_cost_usd": 0.75,
     });
     std::fs::write(world.home.join("bus.result"), previous.to_string()).unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 200\nCOST: 0.5"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 200\nCOST: 0.5"]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let last = world.wait_item(1, ItemState::Succeeded).await;
@@ -122,16 +122,16 @@ async fn a_turn_local_claude_token_fallback_still_has_cumulative_cost() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
 async fn claude_message_usage_exposes_a_missing_model_total_on_resume() {
     let mut world = World::new("claude-no-model-total", Delivery::Local);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
+    world.tau = std::env::var_os("AEON_TEST_TAU").unwrap().into();
     std::fs::write(world.home.join("omit-model-usage"), "").unwrap();
     let daemon = world.start().await;
     world.queue("Work", "SAY: first", |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!((first.tokens, first.cost_usd), (304, Some(0.0125)));
-    let (ok, text) = world.agora(&["retry", "1", "--message", "SAY: next"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: next"]);
     assert!(ok, "{text}");
     let next = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
@@ -148,14 +148,14 @@ async fn resumed_agy_worker_adds_each_runs_own_tokens() {
     daemon.stop().await.unwrap();
     assert_eq!((first.tokens, first.cost_usd), (120, None));
 
-    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 30"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 30"]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let last = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
     assert_eq!(last.session, first.session);
     assert_eq!((last.tokens, last.cost_usd), (150, None));
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let sql = "SELECT tokens FROM codex_session_usage WHERE item_id = 1";
     assert_eq!(db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(), 150);
 }

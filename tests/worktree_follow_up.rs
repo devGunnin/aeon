@@ -7,11 +7,11 @@ use std::{
     process::Command,
 };
 
-use agora::model::{Delivery, Item, ItemState};
+use aeon::model::{Delivery, Item, ItemState};
 use common::{PR_URL, SELECTED_PR_URL, World, commit_brief, git, wait_for};
 
 fn queue_on_pr(world: &World, pr: &str, title: &str, brief: &str) {
-    let (ok, output) = world.agora(&[
+    let (ok, output) = world.aeon(&[
         "queue",
         "--onto",
         pr,
@@ -48,7 +48,7 @@ async fn run_queued_item(world: &World, id: i64) -> Item {
 async fn run_follow_up(world: &World, pr: &str, task: &str) -> Item {
     let brief = format!(
         "RUN: status=$(git status --porcelain --ignored --untracked-files=all) \
-         && printf '%s' \"$status\" > \"$AGORA_HOME/follow-up-status\"\n{task}"
+         && printf '%s' \"$status\" > \"$AEON_HOME/follow-up-status\"\n{task}"
     );
     queue_on_pr(world, pr, "Follow up", &brief);
     run_queued_item(world, 2).await
@@ -90,7 +90,7 @@ async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
     git(&world.repo, &["push", "-q", "origin", "main"]);
     let brief = format!(
         "{}\nRUN: CARGO_TARGET_DIR=target cargo build --locked --offline --quiet \
-         && test -x target/debug/demo && git check-ignore target/debug/demo > \"$AGORA_HOME/ignored-artifact\"",
+         && test -x target/debug/demo && git check-ignore target/debug/demo > \"$AEON_HOME/ignored-artifact\"",
         commit_brief("initial.txt")
     );
     world.queue("Ship a change with build output", &brief, |_| {});
@@ -164,7 +164,7 @@ async fn cancel_first_item(world: &World) -> Item {
     let daemon = world.start().await;
     let store = world.store();
     wait_for("the first worker to start", || store.item(1).unwrap().session).await;
-    let (ok, output) = world.agora(&["cancel", "1"]);
+    let (ok, output) = world.aeon(&["cancel", "1"]);
     assert!(ok, "{output}");
     let cancelled = world.wait_item(1, ItemState::Cancelled).await;
     daemon.stop().await.unwrap();
@@ -187,20 +187,20 @@ async fn a_clean_cancelled_worktree_does_not_block_a_new_item_on_the_pr() {
 }
 
 fn fail_the_resumed_worker(world: &mut World) {
-    symlink(&world.pneuma, world.bin.join("pneuma-fixture")).unwrap();
-    world.pneuma = world.bin.join("pneuma-resume");
+    symlink(&world.tau, world.bin.join("tau-fixture")).unwrap();
+    world.tau = world.bin.join("tau-resume");
     fs::write(
-        &world.pneuma,
+        &world.tau,
         r#"#!/bin/sh
 set -eu
-fixture="$(dirname "$0")/pneuma-fixture"
-if [ "$1" = run ] && [ "$AGORA_AGENT" = worker ]; then
+fixture="$(dirname "$0")/tau-fixture"
+if [ "$1" = run ] && [ "$AEON_AGENT" = worker ]; then
     for arg do
         case "$arg" in
             --resume=*)
                 {
                     cat
-                    printf '\nRUN: { %s; } > "$AGORA_HOME/resumed-git-state"\n' \
+                    printf '\nRUN: { %s; } > "$AEON_HOME/resumed-git-state"\n' \
                         'git symbolic-ref HEAD && git rev-parse HEAD && git ls-files -u && git rev-parse --revs-only MERGE_HEAD'
                     printf 'FAIL: stopped after resume\n'
                 } | "$fixture" "$@"
@@ -212,7 +212,7 @@ exec "$fixture" "$@"
 "#,
     )
     .unwrap();
-    fs::set_permissions(&world.pneuma, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&world.tau, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 fn select_conflicting_pr(world: &World) -> (String, String) {
@@ -253,7 +253,7 @@ async fn a_new_item_releases_an_unmerged_worktree_and_retry_restores_it_for_the_
     let review = run_follow_up(
         &world,
         "#12",
-        "RUN: git rev-parse HEAD > \"$AGORA_HOME/review-head\"\nSAY: reviewed the pull request",
+        "RUN: git rev-parse HEAD > \"$AEON_HOME/review-head\"\nSAY: reviewed the pull request",
     )
     .await;
     assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
@@ -265,7 +265,7 @@ async fn a_new_item_releases_an_unmerged_worktree_and_retry_restores_it_for_the_
     assert_eq!(git(path, &["ls-files", "-u"]), stages);
     assert_eq!(git(path, &["rev-parse", "MERGE_HEAD"]), merge_head);
 
-    let (ok, output) = world.agora(&["retry", "1"]);
+    let (ok, output) = world.aeon(&["retry", "1"]);
     assert!(ok, "{output}");
     let retried = run_queued_item(&world, 1).await;
     assert_eq!(retried.state, ItemState::Failed);
@@ -349,7 +349,7 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
     assert_eq!(git(path, &["rev-parse", "HEAD"]), commit);
     assert_eq!(git(path, &["status", "--porcelain"]), "MM README.md");
 
-    let (ok, output) = world.agora(&["retry", "1"]);
+    let (ok, output) = world.aeon(&["retry", "1"]);
     assert!(ok, "{output}");
     let retried = run_queued_item(&world, 1).await;
     assert_eq!(retried.error.as_deref(), Some("stopped after resume"));
@@ -363,7 +363,7 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
 }
 
 #[tokio::test]
-async fn a_locked_agora_worktree_keeps_its_branch() {
+async fn a_locked_aeon_worktree_keeps_its_branch() {
     let world = World::new("onto-locked-worktree", Delivery::Pr);
     let commit = select_feature_pr(&world);
     let cancelled = cancel_first_item(&world).await;
@@ -400,7 +400,7 @@ async fn a_manually_created_worktree_keeps_its_branch_and_edits() {
 }
 
 #[tokio::test]
-async fn a_deleted_agora_worktree_does_not_block_a_new_item_on_the_pr() {
+async fn a_deleted_aeon_worktree_does_not_block_a_new_item_on_the_pr() {
     let world = World::new("onto-after-deleted-worktree", Delivery::Pr);
     let commit = select_feature_pr(&world);
     let cancelled = cancel_first_item(&world).await;

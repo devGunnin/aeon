@@ -1,4 +1,4 @@
-"""Pneuma's HTTP surface for the scripted demo and tests. No engines."""
+"""Tau's HTTP surface for the scripted demo and tests. No engines."""
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,8 +9,8 @@ from time import time
 from urllib.request import Request, urlopen
 
 if argv[1] == "send":
-    base, token = os.environ["PNEUMA_BUS"].split("/#")
-    sender = os.environ["PNEUMA_NAME"]
+    base, token = os.environ["TAU_BUS"].split("/#")
+    sender = os.environ["TAU_NAME"]
     to, text = argv[2:]
     message = json.dumps({"from": sender, "to": to, "text": text, "ts": time()})
     request = Request(base + "/send", message.encode(),

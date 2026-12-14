@@ -232,7 +232,7 @@ pub async fn sample(store: Arc<Store>, every: Duration, mut stopped: watch::Rece
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => return,
             result = refresh_if_stale(&store, max_age) => if let Err(err) = result {
-                eprintln!("agora: could not record subscription usage: {err:#}");
+                eprintln!("aeon: could not record subscription usage: {err:#}");
             },
         }
         tokio::select! {

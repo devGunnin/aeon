@@ -218,7 +218,7 @@ class BoundaryTests(unittest.TestCase):
             patch.object(agent, "execute") as git,
         ):
             git.side_effect = ["", shipped]
-            status, error, work = agent.collect(process, "Agora", "spend", "Stopped", base)
+            status, error, work = agent.collect(process, "Aeon", "spend", "Stopped", base)
         self.assertEqual(status, "spend")
         git.assert_any_call("git", "worktree", "add", "--detach", work, shipped)
         self.assertIn(shipped, error)
@@ -237,7 +237,7 @@ class BoundaryTests(unittest.TestCase):
         process.poll.return_value = None
         meter.sample.return_value = {"estimated_usd": 0.50}
         with patch.object(agent, "settled", side_effect=TimeoutError) as poll:
-            status, _ = agent.monitor(process, None, {"arm": "Agora", "spend": 0.50}, meter)
+            status, _ = agent.monitor(process, None, {"arm": "Aeon", "spend": 0.50}, meter)
         self.assertEqual(status, "spend")
         poll.assert_not_called()
 
@@ -250,10 +250,10 @@ class BoundaryTests(unittest.TestCase):
             patch.object(agent, "settled", side_effect=TimeoutError) as poll,
             self.assertRaises(TimeoutError),
         ):
-            agent.monitor(process, None, {"arm": "Agora", "spend": 0.05}, meter)
+            agent.monitor(process, None, {"arm": "Aeon", "spend": 0.05}, meter)
         poll.assert_called_once()
 
-    def test_pneuma_waits_for_helpers_and_keeps_metering(self):
+    def test_tau_waits_for_helpers_and_keeps_metering(self):
         process, bus, meter = Mock(), Mock(), Mock()
         process.poll.return_value = 0
         bus.poll.return_value = None
@@ -262,7 +262,7 @@ class BoundaryTests(unittest.TestCase):
             patch.object(agent, "bus_status", return_value=(True, [])) as status,
             patch.object(agent.time, "sleep"),
         ):
-            outcome, message = agent.monitor(process, bus, {"arm": "Pneuma", "spend": 0.05}, meter)
+            outcome, message = agent.monitor(process, bus, {"arm": "Tau", "spend": 0.05}, meter)
         self.assertEqual(outcome, "spend")
         self.assertIn("estimated spend", message)
         status.assert_called_once()
@@ -281,7 +281,7 @@ class BoundaryTests(unittest.TestCase):
             patch.object(agent, "bus_status", return_value=(True, [])),
             patch.object(agent, "execute", return_value="a" * 40),
         ):
-            status, error, work = agent.collect(process, "Agora", "spend", "Stopped", "b" * 40)
+            status, error, work = agent.collect(process, "Aeon", "spend", "Stopped", "b" * 40)
         self.assertEqual(status, "spend")
         self.assertIn("item 2 failed: branch already in use", error)
         self.assertEqual(work, Path("/trial/delivered"))
@@ -308,7 +308,7 @@ class BoundaryTests(unittest.TestCase):
             agent.delivery(items, "c" * 40)
         git.assert_called_once_with("git", "merge-base", "--independent", first, second)
 
-    def test_independent_tips_are_an_agora_error(self):
+    def test_independent_tips_are_an_aeon_error(self):
         first, second = "a" * 40, "b" * 40
         items = [
             {"id": 1, "state": "succeeded", "commit_sha": first, "error": None},
@@ -322,7 +322,7 @@ class BoundaryTests(unittest.TestCase):
             patch.object(agent, "bus_status", return_value=(False, [])),
             patch.object(agent, "execute", return_value=f"{first}\n{second}"),
         ):
-            status, error, work = agent.collect(process, "Agora", "finished", "", "c" * 40)
+            status, error, work = agent.collect(process, "Aeon", "finished", "", "c" * 40)
         self.assertIsNone(work)
         self.assertEqual(status, "error")
         self.assertIn("item 2 failed", error)
@@ -331,8 +331,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertIn(second, error)
 
     def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
-        config = {"arm": "Agora", "engine": "claude-code", "prompt": "test"}
-        row = {"id": "test", "arm": "Agora", "error": ""}
+        config = {"arm": "Aeon", "engine": "claude-code", "prompt": "test"}
+        row = {"id": "test", "arm": "Aeon", "error": ""}
         data = {
             "status": "error",
             "error": "Independent deliveries",
@@ -417,7 +417,7 @@ class BoundaryTests(unittest.TestCase):
                 self.assertEqual(files.getnames(), ["result/data"])
                 self.assertEqual(files.extractfile("result/data").read(), b"ok")
             with self.assertRaisesRegex(ValueError, "worktree"):
-                trial.transfer("fixture", "/trial/agora/worktrees/task/../../", ["/app"], stream)
+                trial.transfer("fixture", "/trial/aeon/worktrees/task/../../", ["/app"], stream)
 
     def test_error_is_retained_and_report_data_cannot_end_the_script(self):
         config = settings(options(), ["fixture"])

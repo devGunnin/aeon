@@ -315,7 +315,7 @@ async fn lock_worktree(
 ) -> Result<(Shell, PathBuf, PathBuf)> {
     let common = check_worktree(shell, dir, checkout).await?;
     let git_dir = shell.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
-    let locked = shell.with_git_lock(Path::new(&git_dir).join("agora-delivery.lock")).await?;
+    let locked = shell.with_git_lock(Path::new(&git_dir).join("aeon-delivery.lock")).await?;
     let current_git_dir = locked.git(dir, &["rev-parse", "--absolute-git-dir"]).await?;
     ensure!(current_git_dir == git_dir, "the worktree's Git directory changed");
     Ok((locked, git_dir.into(), common))
@@ -466,7 +466,7 @@ pub(crate) async fn check_follow_up(
         let tip = shell
             .git(checkout, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])
             .await?;
-        ensure!(tip == start, "branch `{branch}` moved, use `agora queue --onto`");
+        ensure!(tip == start, "branch `{branch}` moved, use `aeon queue --onto`");
     }
     let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
     let dir = Path::new(path);
@@ -493,7 +493,7 @@ async fn check_follow_up_pr(shell: &Shell, repo: &Repo, item: &Item, branch: &st
     let start = item.delivery_start().context("missing delivery start")?;
     check_pr_for_push(shell, checkout, item, branch, &remote, start, start)
         .await
-        .context("cannot resume this pull request, use `agora queue --onto` for a new target")?
+        .context("cannot resume this pull request, use `aeon queue --onto` for a new target")?
         .context("the item has no pull request")?;
     Ok(())
 }

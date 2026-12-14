@@ -1,4 +1,4 @@
-//! The `agora` command: the daemon (`serve`) and the orchestrator's tools. The tools
+//! The `aeon` command: the daemon (`serve`) and the orchestrator's tools. The tools
 //! work on the store directly, so they need no running daemon.
 
 use std::env::VarError;
@@ -22,9 +22,9 @@ use crate::{chat, ship};
 mod target;
 
 #[derive(Parser)]
-#[command(name = "agora", version, about = "One orchestrator, a work queue, long-term memory.")]
+#[command(name = "aeon", version, about = "One orchestrator, a work queue, long-term memory.")]
 pub struct Cli {
-    /// Where Agora keeps its database and worktrees [default: $AGORA_HOME or ~/.local/share/agora]
+    /// Where Aeon keeps its database and worktrees [default: $AEON_HOME or ~/.local/share/aeon]
     #[arg(long, global = true)]
     home: Option<PathBuf>,
     #[command(subcommand)]
@@ -37,14 +37,14 @@ enum Command {
     Serve {
         #[arg(long, default_value_t = 7420)]
         port: u16,
-        /// The pneuma binary [default: $AGORA_PNEUMA or `pneuma` on PATH]
+        /// The tau binary [default: $AEON_TAU or `tau` on PATH]
         #[arg(long)]
-        pneuma: Option<PathBuf>,
+        tau: Option<PathBuf>,
         /// Serve the web app from this directory instead of the built-in copy, for working
         /// on it
         #[arg(long, value_name = "DIR")]
         web: Option<PathBuf>,
-        /// Allow a reverse proxy origin (repeatable, overrides $AGORA_ALLOW_ORIGIN and allow_origin)
+        /// Allow a reverse proxy origin (repeatable, overrides $AEON_ALLOW_ORIGIN and allow_origin)
         #[arg(long, value_name = "ORIGIN", value_parser = AllowedOrigin::parse)]
         allow_origin: Vec<AllowedOrigin>,
         /// Minutes between subscription usage checks for the Usage tab (0 = off)
@@ -122,7 +122,7 @@ enum Command {
 
 #[derive(Args)]
 struct QueueArgs {
-    /// Name of a registered repo (see `agora repos`)
+    /// Name of a registered repo (see `aeon repos`)
     #[arg(long)]
     repo: String,
     #[arg(long)]
@@ -217,12 +217,12 @@ struct ProfileWrite {
 }
 
 pub fn home_dir(given: Option<PathBuf>) -> Result<PathBuf> {
-    let home = match given.or_else(|| std::env::var_os("AGORA_HOME").map(PathBuf::from)) {
+    let home = match given.or_else(|| std::env::var_os("AEON_HOME").map(PathBuf::from)) {
         Some(home) => home,
         None => {
             let user =
-                std::env::var_os("HOME").context("neither --home, AGORA_HOME nor HOME is set")?;
-            PathBuf::from(user).join(".local/share/agora")
+                std::env::var_os("HOME").context("neither --home, AEON_HOME nor HOME is set")?;
+            PathBuf::from(user).join(".local/share/aeon")
         }
     };
     std::fs::create_dir_all(&home)
@@ -236,25 +236,25 @@ fn parse_id(text: &str) -> Result<i64> {
     digits.parse().with_context(|| format!("`{text}` is not an id"))
 }
 
-// Pneuma launches the engines from its server and identifies the caller with PNEUMA_RUN.
+// Tau launches the engines from its server and identifies the caller with TAU_RUN.
 fn agent_role() -> Option<String> {
     let caller = std::env::var(AGENT_ENV).ok();
     if caller.as_deref() != Some("bus") {
         return caller;
     }
-    let root = std::env::var_os("PNEUMA_PARENT").is_none();
-    let orchestrator = root && std::env::var("PNEUMA_RUN").as_deref() == Ok("orchestrator");
+    let root = std::env::var_os("TAU_PARENT").is_none();
+    let orchestrator = root && std::env::var("TAU_RUN").as_deref() == Ok("orchestrator");
     Some(if orchestrator { "orchestrator" } else { "worker" }.into())
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
     let home = home_dir(cli.home)?;
-    if let Command::Serve { port, pneuma, web, allow_origin, usage_every } = cli.command {
+    if let Command::Serve { port, tau, web, allow_origin, usage_every } = cli.command {
         let usage_every = (usage_every > 0).then(|| Duration::from_secs(usage_every * 60));
-        return serve(home, port, pneuma, web, allow_origin, usage_every).await;
+        return serve(home, port, tau, web, allow_origin, usage_every).await;
     }
-    let store = Store::open(&home.join("agora.db"))?;
-    if let Ok(url) = std::env::var("PNEUMA_BUS") {
+    let store = Store::open(&home.join("aeon.db"))?;
+    if let Ok(url) = std::env::var("TAU_BUS") {
         store.redactor.set_bus(&url);
     }
     run_tool(cli.command, &home, store).await
@@ -360,10 +360,10 @@ async fn retry(
         "item #{id} is {}, --message requires a succeeded item",
         item.state.as_str()
     );
-    ensure!(item.merged_at.is_none(), "item #{id} is already merged, use `agora queue`");
+    ensure!(item.merged_at.is_none(), "item #{id} is already merged, use `aeon queue`");
     ensure!(
         item.session.as_deref().is_some_and(|id| !id.trim().is_empty()),
-        "item #{id} has no saved session to resume, use `agora queue --onto`"
+        "item #{id} has no saved session to resume, use `aeon queue --onto`"
     );
     let new_request = match message {
         Some(_) => true,
@@ -381,34 +381,34 @@ async fn retry(
 async fn serve(
     home: PathBuf,
     port: u16,
-    pneuma: Option<PathBuf>,
+    tau: Option<PathBuf>,
     web_dir: Option<PathBuf>,
     allow_origin: Vec<AllowedOrigin>,
     usage_every: Option<Duration>,
 ) -> Result<()> {
-    let from_env = std::env::var_os("AGORA_PNEUMA").map(PathBuf::from);
-    let pneuma = pneuma.or(from_env).unwrap_or_else(|| PathBuf::from("pneuma"));
-    let exe = std::env::current_exe().context("could not find the agora binary")?;
-    let agora_dir = exe.parent().context("the agora binary has no directory")?.to_path_buf();
+    let from_env = std::env::var_os("AEON_TAU").map(PathBuf::from);
+    let tau = tau.or(from_env).unwrap_or_else(|| PathBuf::from("tau"));
+    let exe = std::env::current_exe().context("could not find the aeon binary")?;
+    let aeon_dir = exe.parent().context("the aeon binary has no directory")?.to_path_buf();
     let config = Config {
         home: home.clone(),
         port,
-        pneuma,
+        tau,
         tick: Duration::from_millis(500),
         path_prefix: Vec::new(),
-        agora_dir,
+        aeon_dir,
         web_dir,
         allow_origins: serve_origins(allow_origin)?,
         usage_every,
     };
     let daemon = Daemon::start(config).await?;
-    println!("agora: serving http://{} (home {})", daemon.addr, home.display());
+    println!("aeon: serving http://{} (home {})", daemon.addr, home.display());
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result.context("could not wait for Ctrl-C")?,
         _ = terminate.recv() => {}
     }
-    println!("agora: stopping; running items go back to the queue");
+    println!("aeon: stopping; running items go back to the queue");
     daemon.stop().await
 }
 
@@ -416,12 +416,10 @@ fn serve_origins(flags: Vec<AllowedOrigin>) -> Result<Option<Vec<AllowedOrigin>>
     if !flags.is_empty() {
         return Ok(Some(flags));
     }
-    match std::env::var("AGORA_ALLOW_ORIGIN") {
-        Ok(list) => {
-            AllowedOrigin::parse_list(&list).map(Some).context("invalid AGORA_ALLOW_ORIGIN")
-        }
+    match std::env::var("AEON_ALLOW_ORIGIN") {
+        Ok(list) => AllowedOrigin::parse_list(&list).map(Some).context("invalid AEON_ALLOW_ORIGIN"),
         Err(VarError::NotPresent) => Ok(None),
-        Err(err) => Err(err).context("could not read AGORA_ALLOW_ORIGIN"),
+        Err(err) => Err(err).context("could not read AEON_ALLOW_ORIGIN"),
     }
 }
 
@@ -439,7 +437,7 @@ fn argument_text(given: &str, what: &str) -> Result<String> {
 async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<()> {
     ensure!(
         caller != Some("worker"),
-        "ask the orchestrator to queue work with `pneuma send orchestrator TEXT`"
+        "ask the orchestrator to queue work with `tau send orchestrator TEXT`"
     );
     if let Some(item) = store.item_by_key(args.key.as_deref())? {
         println!("already queued under this key: {}", line(&item));

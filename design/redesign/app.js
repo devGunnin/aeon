@@ -44,7 +44,7 @@ function renderRoute() {
     current.animate([{transform: `translateY(${distance}px)`}, {transform: "none"}],
       {pseudoElement: "::after", duration: 260, easing: "cubic-bezier(.2,.75,.2,1)"});
   }
-  document.title = section[0].toUpperCase() + section.slice(1) + " · Agora";
+  document.title = section[0].toUpperCase() + section.slice(1) + " · Aeon";
 }
 
 function refreshWork() {
@@ -83,7 +83,7 @@ function start() {
   if (scenario === "offline") {
     nav.hidden = true;
     calmButton.hidden = true;
-    view.innerHTML = `<div class="page">${pageTitle("The daemon didn’t answer.","","Check that agora serve is running.")}
+    view.innerHTML = `<div class="page">${pageTitle("The daemon didn’t answer.","","Check that aeon serve is running.")}
       <a class="button" href="index.html">Reload</a></div>`;
     return;
   }

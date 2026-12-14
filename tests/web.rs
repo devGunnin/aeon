@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use agora::model::{Delivery, ItemState};
-use agora::new_file::{DiffKind, new_file, open_worktree};
+use aeon::model::{Delivery, ItemState};
+use aeon::new_file::{DiffKind, new_file, open_worktree};
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -21,8 +21,8 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
 
-const PROXY_HOST: &str = "agora.example.ts.net";
-const PROXY_ORIGIN: &str = "https://agora.example.ts.net";
+const PROXY_HOST: &str = "aeon.example.ts.net";
+const PROXY_ORIGIN: &str = "https://aeon.example.ts.net";
 const EDGE_WAIT: Duration = Duration::from_secs(5);
 
 type Socket =
@@ -99,9 +99,9 @@ async fn proxy_access_is_opt_in_and_exact_across_routes() {
     let store = world.store();
     for invalid in [
         "https://*.example.ts.net",
-        "https://agora.example.ts.net/",
-        "https://user@agora.example.ts.net",
-        "https://agora.example.ts.net:65536",
+        "https://aeon.example.ts.net/",
+        "https://user@aeon.example.ts.net",
+        "https://aeon.example.ts.net:65536",
     ] {
         assert!(store.set_setting("allow_origin", invalid).is_err(), "{invalid}");
         assert!(store.setting("allow_origin").unwrap().is_empty());
@@ -109,26 +109,26 @@ async fn proxy_access_is_opt_in_and_exact_across_routes() {
     store.set_setting("allow_origin", PROXY_ORIGIN).unwrap();
     let daemon = world.start().await;
     assert!(daemon.addr.ip().is_loopback());
-    assert_edge_status(daemon.addr, "AGORA.example.ts.net", "https://AGORA.example.ts.net", 200)
+    assert_edge_status(daemon.addr, "AEON.example.ts.net", "https://AEON.example.ts.net", 200)
         .await;
     assert_edge_status(daemon.addr, "localhost", "http://localhost:5173", 200).await;
     for origin in [
         "https://foreign.example",
-        "https://agora.example.ts.net.foreign.example",
-        "http://agora.example.ts.net",
-        "https://agora.example.ts.net:8443",
+        "https://aeon.example.ts.net.foreign.example",
+        "http://aeon.example.ts.net",
+        "https://aeon.example.ts.net:8443",
     ] {
         assert_edge_status(daemon.addr, PROXY_HOST, origin, 403).await;
     }
-    for host in ["agora.example.ts.net.foreign.example", "agora.example.ts.net:8443"] {
+    for host in ["aeon.example.ts.net.foreign.example", "aeon.example.ts.net:8443"] {
         assert_edge_status(daemon.addr, host, PROXY_ORIGIN, 403).await;
     }
 
-    let headers = "Host: agora.example.ts.net\r\n";
+    let headers = "Host: aeon.example.ts.net\r\n";
     let (status, head, body) =
         timeout(EDGE_WAIT, exchange(daemon.addr, "GET", "/", headers, None)).await.unwrap();
     assert_eq!(status, 200, "navigation without an Origin: {body}");
-    assert!(head.contains(" wss://agora.example.ts.net;"), "{head}");
+    assert!(head.contains(" wss://aeon.example.ts.net;"), "{head}");
     let duplicate =
         format!("{headers}Origin: {PROXY_ORIGIN}\r\nOrigin: https://foreign.example\r\n");
     let request = http_with(daemon.addr, "GET", "/api/status", &duplicate, None);
@@ -137,13 +137,13 @@ async fn proxy_access_is_opt_in_and_exact_across_routes() {
 }
 
 async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAddr) {
-    let mut child = Command::new(agora_bin())
+    let mut child = Command::new(aeon_bin())
         .arg("--home")
         .arg(&world.home)
-        .args(["serve", "--port", "0", "--pneuma"])
-        .arg(&world.pneuma)
+        .args(["serve", "--port", "0", "--tau"])
+        .arg(&world.tau)
         .args(flags)
-        .env("AGORA_ALLOW_ORIGIN", env)
+        .env("AEON_ALLOW_ORIGIN", env)
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -151,7 +151,7 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut startup = String::new();
     timeout(EDGE_WAIT, stdout.read_line(&mut startup)).await.unwrap().unwrap();
-    assert!(startup.starts_with("agora: serving http://"), "{startup:?}");
+    assert!(startup.starts_with("aeon: serving http://"), "{startup:?}");
     let addr: SocketAddr = startup.split_whitespace().nth(2).unwrap()[7..].parse().unwrap();
     assert!(addr.ip().is_loopback(), "{addr}");
     (child, addr)
@@ -160,7 +160,7 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
 #[tokio::test]
 async fn serve_flags_and_environment_override_saved_origins() {
     let world = World::new("web-proxy-cli", Delivery::Local);
-    let (ok, output) = world.agora(&["config", "allow_origin", PROXY_ORIGIN]);
+    let (ok, output) = world.aeon(&["config", "allow_origin", PROXY_ORIGIN]);
     assert!(ok, "{output}");
     let first = "https://first.example.ts.net";
     let second = "https://second.example.ts.net:8443";
@@ -288,7 +288,7 @@ async fn a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree() {
     assert_eq!(before["to"], "worktree");
     assert!(before["diff"].as_str().unwrap().contains("+changed\n"), "{before}");
 
-    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, message) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{message}");
     let store = world.store();
     let refused = wait_for("the retry to be refused", || {
@@ -308,7 +308,7 @@ async fn a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree() {
 
 /// Leaves the item as an older fresh `--onto` retry did: its worktree on disk, unrecorded.
 fn forget_worktree(world: &World, id: i64) {
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.busy_timeout(Duration::from_secs(10)).unwrap();
     let changed = db.execute("UPDATE items SET worktree = NULL WHERE id = ?1", [id]).unwrap();
     assert_eq!(changed, 1, "item #{id} is in the store");
@@ -330,7 +330,7 @@ async fn a_worktree_being_made_again_is_not_shown_as_the_items_changes() {
     let (paused, resume) = (world.root.join("paused"), world.root.join("resume"));
     pause_worktree_add(&world, &dir, &paused, &resume);
 
-    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, message) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{message}");
     wait_for("the checkout to pause", || paused.exists().then_some(())).await;
     let during = item_diff(daemon.addr).await;
@@ -628,29 +628,29 @@ fn bus_server(world: &World) -> (i32, SocketAddr) {
 #[tokio::test]
 async fn a_worker_prepared_during_a_bus_restart_waits_and_runs() {
     let mut world = World::new("bus-drop-during-prep", Delivery::Local);
-    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake")).unwrap();
-    world.pneuma = world.bin.join("pneuma");
+    std::os::unix::fs::symlink(&world.tau, world.bin.join("tau-fake")).unwrap();
+    world.tau = world.bin.join("tau");
     std::fs::write(
-        &world.pneuma,
+        &world.tau,
         r#"#!/bin/sh
-if [ "$1" = serve ] && [ -f "$AGORA_HOME/bus.server" ]; then
-    touch "$AGORA_HOME/bus-restarting"
+if [ "$1" = serve ] && [ -f "$AEON_HOME/bus.server" ]; then
+    touch "$AEON_HOME/bus-restarting"
     for n in $(seq 1 100); do
-        [ -f "$AGORA_HOME/restart-bus" ] && break
+        [ -f "$AEON_HOME/restart-bus" ] && break
         sleep 0.05
     done
 fi
-exec pneuma-fake "$@"
+exec tau-fake "$@"
 "#,
     )
     .unwrap();
-    std::fs::set_permissions(&world.pneuma, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&world.tau, std::fs::Permissions::from_mode(0o755)).unwrap();
     let daemon = world.start().await;
     let prepared = timeout(EDGE_WAIT, async {
         let prep = daemon.ctx.worktrees.lock().await;
         let item = world.queue("Try after reconnect", &commit_brief("after.txt"), |_| {});
         world.wait_item(item.id, ItemState::Running).await;
-        agora::pneuma::signal(bus_server(&world).0, libc::SIGKILL);
+        aeon::tau::signal(bus_server(&world).0, libc::SIGKILL);
         wait_for("the bus to start reconnecting", || {
             world.home.join("bus-restarting").exists().then_some(())
         })
@@ -707,7 +707,7 @@ async fn exercise_bus() {
     })
     .await;
 
-    agora::pneuma::signal(pid, libc::SIGKILL);
+    aeon::tau::signal(pid, libc::SIGKILL);
     let restored =
         read_until(&mut socket, |frame| frame["reset"] == true && delivered(frame)).await;
     assert_eq!(restored.last().unwrap()["messages"], json!([message]));
@@ -724,7 +724,7 @@ async fn exercise_bus() {
     let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
     assert!(runs.ends_with(&format!("orchestrator http://{new_addr}/#test-bus\n")));
     daemon.stop().await.unwrap();
-    assert!(!agora::pneuma::is_alive(new_pid));
+    assert!(!aeon::tau::is_alive(new_pid));
 }
 
 #[tokio::test]
@@ -753,7 +753,7 @@ async fn registry_supplies_helper_status_without_exposing_prompts() {
     let prompt = wait_for("outcome", || world.orchestrator_prompts().first().cloned()).await;
     assert!(prompt.contains("[event] #1 \"Review\" succeeded"), "{prompt}");
     assert!(!prompt.contains("registered helper"));
-    let (ok, shown) = world.agora(&["show", "1"]);
+    let (ok, shown) = world.aeon(&["show", "1"]);
     assert!(ok && shown.contains("registered helper review (codex, sol, medium)"), "{shown}");
     assert!(!shown.contains("private task"));
     daemon.stop().await.unwrap();
@@ -770,7 +770,7 @@ async fn helper_during_turn() {
     assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
     let daemon = world.start().await;
     let mut socket = connect(daemon.addr).await;
-    let prompt = r#"RUN: timeout 4 head -1 "$AGORA_HOME/gate""#;
+    let prompt = r#"RUN: timeout 4 head -1 "$AEON_HOME/gate""#;
     daemon.ctx.store.post_chat("operator", prompt, false).unwrap();
     agent_in(daemon.addr, "orchestrator", "tool").await;
 
@@ -809,10 +809,10 @@ async fn helper_during_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_answers_from_a_fresh_check_without_asking_the_providers() {
-    use agora::quota::{Report, Window};
+    use aeon::quota::{Report, Window};
     let world = World::new("web-usage", Delivery::Local);
     let daemon = world.start().await;
-    let now = agora::store::now();
+    let now = aeon::store::now();
     let window = Window {
         label: "weekly".into(),
         used: 80.0,

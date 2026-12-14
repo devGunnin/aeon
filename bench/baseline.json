@@ -63,7 +63,7 @@
     {
       "id": "session-window-debug-agora-1",
       "task": "session-window-debug",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -83,7 +83,7 @@
     {
       "id": "session-window-debug-pneuma-1",
       "task": "session-window-debug",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -143,7 +143,7 @@
     {
       "id": "embedding-drift-monitor-pneuma-1",
       "task": "embedding-drift-monitor",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -203,7 +203,7 @@
     {
       "id": "embedding-drift-monitor-agora-1",
       "task": "embedding-drift-monitor",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -263,7 +263,7 @@
     {
       "id": "risk-scorer-replay-agora-1",
       "task": "risk-scorer-replay",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -284,7 +284,7 @@
     {
       "id": "risk-scorer-replay-pneuma-1",
       "task": "risk-scorer-replay",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -324,7 +324,7 @@
     {
       "id": "wal-recovery-ordering-agora-1",
       "task": "wal-recovery-ordering",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -344,7 +344,7 @@
     {
       "id": "wal-recovery-ordering-pneuma-1",
       "task": "wal-recovery-ordering",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -384,7 +384,7 @@
     {
       "id": "batched-eval-parity-agora-1",
       "task": "batched-eval-parity",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -405,7 +405,7 @@
     {
       "id": "batched-eval-parity-pneuma-1",
       "task": "batched-eval-parity",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -466,7 +466,7 @@
     {
       "id": "sound-change-cascade-pneuma-1",
       "task": "sound-change-cascade",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -526,7 +526,7 @@
     {
       "id": "sound-change-cascade-agora-1",
       "task": "sound-change-cascade",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -586,7 +586,7 @@
     {
       "id": "layout-config-recreation2-agora-1",
       "task": "layout-config-recreation2",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -607,7 +607,7 @@
     {
       "id": "layout-config-recreation2-pneuma-1",
       "task": "layout-config-recreation2",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -647,7 +647,7 @@
     {
       "id": "cad-model-agora-1",
       "task": "cad-model",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -667,7 +667,7 @@
     {
       "id": "cad-model-pneuma-1",
       "task": "cad-model",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -707,7 +707,7 @@
     {
       "id": "telecom-entity-resolution-agora-1",
       "task": "telecom-entity-resolution",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -727,7 +727,7 @@
     {
       "id": "telecom-entity-resolution-pneuma-1",
       "task": "telecom-entity-resolution",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -787,7 +787,7 @@
     {
       "id": "photonic-waveguide-routing-pneuma-1",
       "task": "photonic-waveguide-routing",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -847,7 +847,7 @@
     {
       "id": "photonic-waveguide-routing-agora-1",
       "task": "photonic-waveguide-routing",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -907,7 +907,7 @@
     {
       "id": "retro-console-soc-agora-1",
       "task": "retro-console-soc",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -928,7 +928,7 @@
     {
       "id": "retro-console-soc-pneuma-1",
       "task": "retro-console-soc",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -968,7 +968,7 @@
     {
       "id": "music-harmony-agora-1",
       "task": "music-harmony",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -988,7 +988,7 @@
     {
       "id": "music-harmony-pneuma-1",
       "task": "music-harmony",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1028,7 +1028,7 @@
     {
       "id": "fin-saccr-rwa-agora-1",
       "task": "fin-saccr-rwa",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1048,7 +1048,7 @@
     {
       "id": "fin-saccr-rwa-pneuma-1",
       "task": "fin-saccr-rwa",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1108,7 +1108,7 @@
     {
       "id": "ks-solver-cpp-pneuma-1",
       "task": "ks-solver-cpp",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1168,7 +1168,7 @@
     {
       "id": "ks-solver-cpp-agora-1",
       "task": "ks-solver-cpp",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1228,7 +1228,7 @@
     {
       "id": "hof-topology-interpenetration-agora-1",
       "task": "hof-topology-interpenetration",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1248,7 +1248,7 @@
     {
       "id": "hof-topology-interpenetration-pneuma-1",
       "task": "hof-topology-interpenetration",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 1,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1268,7 +1268,7 @@
     {
       "id": "session-window-debug-pneuma-2",
       "task": "session-window-debug",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1328,7 +1328,7 @@
     {
       "id": "session-window-debug-agora-2",
       "task": "session-window-debug",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1388,7 +1388,7 @@
     {
       "id": "embedding-drift-monitor-agora-2",
       "task": "embedding-drift-monitor",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1408,7 +1408,7 @@
     {
       "id": "embedding-drift-monitor-pneuma-2",
       "task": "embedding-drift-monitor",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1448,7 +1448,7 @@
     {
       "id": "risk-scorer-replay-agora-2",
       "task": "risk-scorer-replay",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1468,7 +1468,7 @@
     {
       "id": "risk-scorer-replay-pneuma-2",
       "task": "risk-scorer-replay",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1508,7 +1508,7 @@
     {
       "id": "wal-recovery-ordering-agora-2",
       "task": "wal-recovery-ordering",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1528,7 +1528,7 @@
     {
       "id": "wal-recovery-ordering-pneuma-2",
       "task": "wal-recovery-ordering",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1588,7 +1588,7 @@
     {
       "id": "batched-eval-parity-pneuma-2",
       "task": "batched-eval-parity",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1649,7 +1649,7 @@
     {
       "id": "batched-eval-parity-agora-2",
       "task": "batched-eval-parity",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1709,7 +1709,7 @@
     {
       "id": "sound-change-cascade-agora-2",
       "task": "sound-change-cascade",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1729,7 +1729,7 @@
     {
       "id": "sound-change-cascade-pneuma-2",
       "task": "sound-change-cascade",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1770,7 +1770,7 @@
     {
       "id": "layout-config-recreation2-agora-2",
       "task": "layout-config-recreation2",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1790,7 +1790,7 @@
     {
       "id": "layout-config-recreation2-pneuma-2",
       "task": "layout-config-recreation2",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1830,7 +1830,7 @@
     {
       "id": "cad-model-agora-2",
       "task": "cad-model",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1851,7 +1851,7 @@
     {
       "id": "cad-model-pneuma-2",
       "task": "cad-model",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1911,7 +1911,7 @@
     {
       "id": "telecom-entity-resolution-pneuma-2",
       "task": "telecom-entity-resolution",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -1971,7 +1971,7 @@
     {
       "id": "telecom-entity-resolution-agora-2",
       "task": "telecom-entity-resolution",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2031,7 +2031,7 @@
     {
       "id": "photonic-waveguide-routing-agora-2",
       "task": "photonic-waveguide-routing",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2052,7 +2052,7 @@
     {
       "id": "photonic-waveguide-routing-pneuma-2",
       "task": "photonic-waveguide-routing",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2092,7 +2092,7 @@
     {
       "id": "retro-console-soc-agora-2",
       "task": "retro-console-soc",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2113,7 +2113,7 @@
     {
       "id": "retro-console-soc-pneuma-2",
       "task": "retro-console-soc",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2153,7 +2153,7 @@
     {
       "id": "music-harmony-agora-2-retry-2",
       "task": "music-harmony",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2173,7 +2173,7 @@
     {
       "id": "music-harmony-pneuma-2",
       "task": "music-harmony",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2233,7 +2233,7 @@
     {
       "id": "fin-saccr-rwa-pneuma-2",
       "task": "fin-saccr-rwa",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2293,7 +2293,7 @@
     {
       "id": "fin-saccr-rwa-agora-2",
       "task": "fin-saccr-rwa",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2353,7 +2353,7 @@
     {
       "id": "ks-solver-cpp-agora-2",
       "task": "ks-solver-cpp",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2373,7 +2373,7 @@
     {
       "id": "ks-solver-cpp-pneuma-2",
       "task": "ks-solver-cpp",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2413,7 +2413,7 @@
     {
       "id": "hof-topology-interpenetration-agora-2",
       "task": "hof-topology-interpenetration",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2433,7 +2433,7 @@
     {
       "id": "hof-topology-interpenetration-pneuma-2",
       "task": "hof-topology-interpenetration",
-      "arm": "Pneuma",
+      "arm": "Tau",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2477,7 +2477,7 @@
     {
       "id": "music-harmony-agora-2",
       "task": "music-harmony",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",
@@ -2492,7 +2492,7 @@
     {
       "id": "music-harmony-agora-2-retry-1",
       "task": "music-harmony",
-      "arm": "Agora",
+      "arm": "Aeon",
       "rep": 2,
       "engine": "claude-code",
       "model": "claude-haiku-5-5",

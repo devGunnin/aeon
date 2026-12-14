@@ -1,6 +1,6 @@
-# Agora API
+# Aeon API
 
-The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default port
+The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default port
 7420). The web app uses nothing else. Bodies are JSON; times are Unix seconds.
 
 - By default, a request's `Host` and its `Origin`, if present, must name a loopback
@@ -8,7 +8,7 @@ The daemon (`agora serve`) serves HTTP and one WebSocket on `127.0.0.1` (default
   [reverse proxy origin](../README.md#open-it-from-another-device-tailnet) also allows
   its exact scheme, host and port for `Origin` and its exact host and port for `Host`.
   The same checks apply to the page, API and WebSocket. Refusals return `403`.
-  Anyone who can reach Agora through the loopback port or an allowed proxy has
+  Anyone who can reach Aeon through the loopback port or an allowed proxy has
   operator access.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive,
   pending profile suggestion, web file or path and `400` for everything else, a body or
@@ -128,7 +128,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /` | The web app's `index.html`, with a `Content-Security-Policy` that keeps it to this daemon. |
 | `GET /assets/{name}` | Another file of the web app, by its flat name. |
 
-The web app's files are built into `agora`; `agora serve --web DIR` reads them from `DIR` on
+The web app's files are built into `aeon`; `aeon serve --web DIR` reads them from `DIR` on
 each request instead (names of letters, digits, `.`, `_` and `-`, not starting with `.`).
 Every file is served with `Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`.
 
@@ -164,7 +164,7 @@ stored messages come back as `chat` events.
 
 ### Agent tree and threads
 
-The bus frame joins Pneuma's registry to `agents` by id (`orchestrator` or `item-<id>`).
+The bus frame joins Tau's registry to `agents` by id (`orchestrator` or `item-<id>`).
 Keep using `agents` for queue phases, activity and usage. The bus frame carries only
 run choices, status, parent links and message history. For example,
 
@@ -176,7 +176,7 @@ run choices, status, parent links and message history. For example,
 
 Root runs have `parent: null`. Status is `pending`, `running`, `ok`, `failed`, `timed_out`,
 `cancelled` or `blocked`. A thread includes both sent and received messages, including
-helper completion reports. `ts` is Unix seconds. Bus frames have no Agora event id.
+helper completion reports. `ts` is Unix seconds. Bus frames have no Aeon event id.
 Reconnect for a fresh snapshot after a disconnect or `resync`.
 
 ### Loading initial snapshots

@@ -24,7 +24,7 @@ from trial import trial
 TASKS = HERE / "tasks.json"
 BASELINE = HERE / "release.json"
 DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
-ARMS = ("Agora", "Pneuma", "Claude", "Codex")
+ARMS = ("Aeon", "Tau", "Claude", "Codex")
 # Keep the historical tasks selectable. See tasks.md for the untouched controls.
 EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
 
@@ -35,15 +35,15 @@ def arguments():
         "--dataset", type=Path, required=True, help="Harbor's terminal-bench folder"
     )
     parser.add_argument("--out", type=Path, default=HERE / "runs" / time.strftime("%Y%m%d-%H%M%S"))
-    parser.add_argument("--pneuma", default="pneuma")
-    parser.add_argument("--agora", default="target/release/agora")
-    parser.add_argument("--agora-revision", help="Source revision of the supplied Agora binary")
-    parser.add_argument("--pneuma-revision", help="Source revision of the supplied Pneuma binary")
+    parser.add_argument("--tau", default="tau")
+    parser.add_argument("--aeon", default="target/release/aeon")
+    parser.add_argument("--aeon-revision", help="Source revision of the supplied Aeon binary")
+    parser.add_argument("--tau-revision", help="Source revision of the supplied Tau binary")
     parser.add_argument(
         "--engine",
         choices=DEFAULT_MODELS,
         default="claude-code",
-        help="Engine for both Agora and Pneuma",
+        help="Engine for both Aeon and Tau",
     )
     for engine, option in (("claude-code", "claude"), ("codex", "codex")):
         parser.add_argument(f"--{option}-model", default=DEFAULT_MODELS[engine])
@@ -273,8 +273,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tools = Path(tmp) / "tools"
         tools.mkdir()
-        versions = stage(tools, args.agora, args.pneuma)
-        for name, revision in (("agora", args.agora_revision), ("pneuma", args.pneuma_revision)):
+        versions = stage(tools, args.aeon, args.tau)
+        for name, revision in (("aeon", args.aeon_revision), ("tau", args.tau_revision)):
             if revision:
                 versions[name + " revision"] = revision
         versions["task manifest SHA256"] = fingerprint(TASKS)

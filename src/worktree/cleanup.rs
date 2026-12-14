@@ -103,7 +103,7 @@ fn status_retention_reason(dir: &Path, status: &[u8]) -> Result<Option<&'static 
         if !disposable_ignored(&root, path, directory.is_some())
             .with_context(|| format!("could not classify ignored path {}", path.display()))?
         {
-            return Ok(Some("contains ignored files that Agora preserves"));
+            return Ok(Some("contains ignored files that Aeon preserves"));
         }
     }
     Ok(None)
@@ -196,7 +196,7 @@ mod tests {
         async fn new(shell: &Shell, excludes: &str) -> Result<Self> {
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
             let dir =
-                std::env::temp_dir().join(format!("agora-status-{}-{stamp}", std::process::id()));
+                std::env::temp_dir().join(format!("aeon-status-{}-{stamp}", std::process::id()));
             fs::create_dir(&dir)?;
             let fixture = Self(dir);
             shell.git(&fixture.0, &["init", "-q", "--template="]).await?;

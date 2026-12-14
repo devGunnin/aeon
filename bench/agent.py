@@ -16,7 +16,7 @@ sys.path.insert(0, "/tools")
 from usage import Meter
 
 LOG = Path("/trial/logs")
-AGORA = Path("/trial/agora")
+AEON = Path("/trial/aeon")
 APP = Path("/app")
 
 
@@ -31,7 +31,7 @@ def save(name, data):
 def api(path):
     with urllib.request.urlopen("http://127.0.0.1:7420/api/" + path, timeout=15) as response:
         if response.status != 200:
-            raise RuntimeError(f"Agora API {path}: {response.status}")
+            raise RuntimeError(f"Aeon API {path}: {response.status}")
         return json.load(response)
 
 
@@ -58,37 +58,37 @@ def snapshot():
     return chat, items
 
 
-def start_agora(config, output):
-    execute("agora", "repo", "add", "task", "/app", "--base", "main", "--delivery", "local")
+def start_aeon(config, output):
+    execute("aeon", "repo", "add", "task", "/app", "--base", "main", "--delivery", "local")
     for key in ("model", "engine", "effort"):
-        execute("agora", "config", "orchestrator_" + key, config[key])
+        execute("aeon", "config", "orchestrator_" + key, config[key])
     choice = " ".join(config[k] for k in ("engine", "model", "effort"))
-    execute("agora", "directive", "set", f"Use {choice} for all work, including helpers.")
-    process = subprocess.Popen(["agora", "serve"], stdout=output)
+    execute("aeon", "directive", "set", f"Use {choice} for all work, including helpers.")
+    process = subprocess.Popen(["aeon", "serve"], stdout=output)
     for _ in range(100):
         if process.poll() is not None:
-            raise RuntimeError("agora serve exited before receiving chat")
+            raise RuntimeError("aeon serve exited before receiving chat")
         try:
             api("status")
-            execute("agora", "chat", config["prompt"])
+            execute("aeon", "chat", config["prompt"])
             return process
         except urllib.error.URLError as exc:
             if not isinstance(exc.reason, ConnectionRefusedError):
                 raise
             time.sleep(0.05)
-    raise TimeoutError("agora serve did not become ready")
+    raise TimeoutError("aeon serve did not become ready")
 
 
 def start_bus():
     bus = subprocess.Popen(
-        ["pneuma", "serve", "--state", LOG / "bus.jsonl"], stdout=subprocess.PIPE, text=True
+        ["tau", "serve", "--state", LOG / "bus.jsonl"], stdout=subprocess.PIPE, text=True
     )
     if not select.select([bus.stdout], [], [], 15)[0]:
-        raise TimeoutError("Pneuma bus did not announce its address")
+        raise TimeoutError("Tau bus did not announce its address")
     address = bus.stdout.readline().strip()
     if not address.startswith("http://127.0.0.1:"):
-        raise RuntimeError("pneuma serve did not return its loopback address")
-    os.environ["PNEUMA_BUS"] = address
+        raise RuntimeError("tau serve did not return its loopback address")
+    os.environ["TAU_BUS"] = address
     return bus
 
 
@@ -98,13 +98,13 @@ def launch(config, output):
     os.environ["TRIAL_MODEL"] = config["model"]
     os.environ["TRIAL_EFFORT"] = config["effort"]
     model, effort = config["model"], config["effort"]
-    if arm == "Agora":
-        return start_agora(config, output), None
+    if arm == "Aeon":
+        return start_aeon(config, output), None
     bus = None
-    if arm == "Pneuma":
+    if arm == "Tau":
         bus = start_bus()
         args = [
-            "pneuma",
+            "tau",
             "run",
             "--engine",
             config["engine"],
@@ -158,7 +158,7 @@ def bus_status(journal):
             event = json.loads(line)
             if event["type"] == "register":
                 job = event["job"]
-                # Agora reserves the inbox with a deliberately expired placeholder.
+                # Aeon reserves the inbox with a deliberately expired placeholder.
                 if (
                     job["id"] == "orchestrator"
                     and job["prompt"] == "Reserve the orchestrator inbox."
@@ -179,7 +179,7 @@ def settled():
         return False
     if api("agents")["agents"][0]["state"] != "idle":
         return False
-    if bus_status(AGORA / "bus.jsonl")[0]:
+    if bus_status(AEON / "bus.jsonl")[0]:
         return False
     messages = api("chat")["messages"]
     return messages and messages[-1]["role"] in ("orchestrator", "system")
@@ -196,22 +196,22 @@ def spend_stop(meter, limit):
 
 def monitor(process, bus, config, meter):
     idle_since = None
-    agora = config["arm"] == "Agora"
+    aeon = config["arm"] == "Aeon"
     limit = config["spend"]
-    assert config["arm"] in ("Agora", "Pneuma", "Claude", "Codex")
-    assert bus is None or config["arm"] == "Pneuma"
+    assert config["arm"] in ("Aeon", "Tau", "Claude", "Codex")
+    assert bus is None or config["arm"] == "Tau"
     while True:
         if (LOG / "mismatch.txt").exists():
             return "error", "Worker requested a different engine, model or effort"
         if bus is not None and bus.poll() is not None:
-            return "error", f"Pneuma bus exited with code {bus.returncode}"
+            return "error", f"Tau bus exited with code {bus.returncode}"
         code = process.poll()
-        if code is not None and (code != 0 or agora):
+        if code is not None and (code != 0 or aeon):
             return "error", f"Agent process exited with code {code}"
         stop = spend_stop(meter, limit)
         if stop:
             return stop
-        if agora:
+        if aeon:
             if settled():
                 idle_since = idle_since or time.monotonic()
             else:
@@ -242,11 +242,11 @@ def stop_agents(keep):
 
 
 class IndependentDeliveries(RuntimeError):
-    """Agora shipped multiple tips and no commit contains them all."""
+    """Aeon shipped multiple tips and no commit contains them all."""
 
 
 def delivery(items, base):
-    # Agora records commit_sha on shipment and retains it through later attempts.
+    # Aeon records commit_sha on shipment and retains it through later attempts.
     commits = [i["commit_sha"] for i in items if i["commit_sha"]]
     tip = commits[0] if commits else base
     if len(commits) > 1:
@@ -266,7 +266,7 @@ def delivery(items, base):
     return work, tip
 
 
-def agora_failures(chat, items):
+def aeon_failures(chat, items):
     failures = [f"turn {m['id']} failed" for m in chat if m["role"] == "system"]
     for item in items:
         if item["error"] or item["state"] in ("failed", "cancelled", "blocked"):
@@ -278,19 +278,19 @@ def agora_failures(chat, items):
 
 def collect(process, arm, status, error, base):
     assert status in ("finished", "spend", "error", "timeout")
-    assert arm != "Agora" or base
+    assert arm != "Aeon" or base
     items = []
     if status != "finished":
-        stop_agents(process.pid if arm == "Agora" else None)
-    if arm == "Agora" and process.poll() is None:
+        stop_agents(process.pid if arm == "Aeon" else None)
+    if arm == "Aeon" and process.poll() is None:
         chat, items = snapshot()
-        failures = agora_failures(chat, items)
+        failures = aeon_failures(chat, items)
         if failures:
-            error += " Agora: " + " | ".join(failures)
+            error += " Aeon: " + " | ".join(failures)
             if status == "finished":
                 status = "error"
-    if arm == "Agora" and process.poll() is not None and status == "finished":
-        status, error = "error", "Agora exited before delivery collection"
+    if arm == "Aeon" and process.poll() is not None and status == "finished":
+        status, error = "error", "Aeon exited before delivery collection"
     if process.poll() is None:
         if status != "finished":
             process.kill()
@@ -302,8 +302,8 @@ def collect(process, arm, status, error, base):
             process.kill()
             process.wait()
             raise RuntimeError(f"{error} Agent shutdown required SIGKILL") from exc
-    journal = AGORA / "bus.jsonl" if arm == "Agora" else LOG / "bus.jsonl"
-    if arm in ("Pneuma", "Agora"):
+    journal = AEON / "bus.jsonl" if arm == "Aeon" else LOG / "bus.jsonl"
+    if arm in ("Tau", "Aeon"):
         pending, failures = bus_status(journal)
         if failures:
             error += " Bus failures: " + ", ".join(failures)
@@ -312,7 +312,7 @@ def collect(process, arm, status, error, base):
         if status == "finished" and (pending or not journal.is_file()):
             raise RuntimeError("Incomplete bus journal")
     work = APP
-    if arm == "Agora":
+    if arm == "Aeon":
         try:
             work, tip = delivery(items, base)
         except IndependentDeliveries as exc:
@@ -342,8 +342,8 @@ def run(config):
             seconds = time.monotonic() - start
             status, error, work = collect(process, config["arm"], status, error, base)
         finally:
-            journal = AGORA / "bus.jsonl"
-            if config["arm"] == "Agora" and journal.exists():
+            journal = AEON / "bus.jsonl"
+            if config["arm"] == "Aeon" and journal.exists():
                 shutil.copyfile(journal, LOG / "bus.jsonl")
     usage = meter.sample(final=status == "finished")
     if status != "finished":

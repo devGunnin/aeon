@@ -3,14 +3,14 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use agora::model::{Delivery, Item, ItemState};
+use aeon::model::{Delivery, Item, ItemState};
 use common::{World, commit_brief, git, wait_for};
 
 async fn failed_commit(world: &World) -> Item {
     world.queue("Parent", &commit_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     let request = format!("{}\nFAIL: tests failed", commit_brief("partial"));
-    let (ok, text) = world.agora(&["retry", "1", "--message", &request]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &request]);
     assert!(ok, "{text}");
     let failed = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(first.commit_sha, failed.commit_sha);
@@ -39,7 +39,7 @@ async fn local_merge_only_merges_the_last_success() {
     daemon.stop().await.unwrap();
     let asked = "Merge item #1 now";
     world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(ok, "{text}");
     assert_eq!(git(&world.repo, &["rev-parse", "main"]), parent.commit_sha.unwrap());
     assert!(!world.repo.join("partial").exists());
@@ -52,12 +52,12 @@ async fn a_missing_session_does_not_block_a_new_worker_on_the_pr() {
     let daemon = world.start().await;
     world.queue("Parent", &commit_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
-    let (ok, text) = world.agora(&["retry", "1", "--message", "FAIL_RESUMED: no session"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "FAIL_RESUMED: no session"]);
     assert!(ok, "{text}");
     let failed = world.wait_item(1, ItemState::Succeeded).await;
     assert!(failed.error.unwrap().contains("no session"));
     let brief = commit_brief("replacement");
-    let (ok, text) = world.agora(&[
+    let (ok, text) = world.aeon(&[
         "queue",
         "--onto",
         "#7",
@@ -94,7 +94,7 @@ async fn report_only_follow_up_cannot_replace_the_report_after_merge() {
     world.queue("Parent", &commit_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", "SAY: all good"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: all good"]);
     assert!(ok, "{text}");
     let status = world.root.join("gh-status.json");
     let open = fs::read_to_string(&status).unwrap();
@@ -117,7 +117,7 @@ async fn resumed_codex_lifetime_usage_excludes_prior_worker_but_keeps_helpers() 
     daemon.stop().await.unwrap();
     assert_eq!((first.tokens, first.cost_usd), (350, Some(0.5)));
     let message = "SESSION_TOTAL\nTOTAL_TOKENS: 150\nTOTAL_COST: 0.25";
-    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let last = world.wait_item(1, ItemState::Succeeded).await;
@@ -134,7 +134,7 @@ async fn restart_continues_an_acknowledged_request_once() {
     world.queue("Parent", &commit_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     let message = format!("{}\nOWN_TOKENS: 200\nCOST: 0.5\nSLEEP: 60", commit_brief("second"));
-    let (ok, text) = world.agora(&["retry", "1", "--message", &message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &message]);
     assert!(ok, "{text}");
     let branch = first.branch.as_deref().unwrap();
     let tip = wait_for("the follow-up commit", || {
@@ -162,7 +162,7 @@ async fn a_report_only_selected_pr_still_checks_the_head_before_resuming() {
     let world = World::new("follow-up-selected-head", Delivery::Pr);
     git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", false);
-    let (ok, text) = world.agora(&[
+    let (ok, text) = world.aeon(&[
         "queue",
         "--onto",
         "#12",
@@ -186,13 +186,13 @@ async fn a_report_only_selected_pr_still_checks_the_head_before_resuming() {
     assert_eq!(first.commit_sha, None);
     git(&world.repo, &["commit", "--allow-empty", "-qm", "new work"]);
     git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
-    let (ok, text) = world.agora(&["retry", "1", "--message", "Update it"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "Update it"]);
     assert!(!ok && text.contains("moved"), "{text}");
     assert_eq!(world.store().item(1).unwrap().state, ItemState::Succeeded);
 }
 
 #[tokio::test]
-async fn final_helper_usage_is_durable_before_pneuma_exits() {
+async fn final_helper_usage_is_durable_before_tau_exits() {
     use std::time::Duration;
 
     let world = World::new("follow-up-delayed-exit", Delivery::Local);
@@ -201,7 +201,7 @@ async fn final_helper_usage_is_durable_before_pneuma_exits() {
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
     let message = "TOTAL_TOKENS: 500\nTOTAL_COST: 1.5\nHOLD_AFTER_DONE";
-    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     wait_for("result", || world.home.join("done").exists().then_some(())).await;
@@ -228,7 +228,7 @@ async fn restart_after_push_finishes_shipping_without_another_worker() {
     world.queue("Parent", &commit_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", "Amend the change"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "Amend the change"]);
     assert!(ok, "{text}");
     let store = world.store();
     assert!(store.start_item(1).unwrap());
@@ -241,8 +241,8 @@ async fn restart_after_push_finishes_shipping_without_another_worker() {
     let pushed = git(&world.remote, &["rev-parse", branch]);
     let shipping = store.item(1).unwrap();
     assert_eq!(shipping.state, ItemState::Shipping);
-    assert!(!world.agora(&["cancel", "1"]).0);
-    assert!(!world.agora(&["retry", "1", "--fresh"]).0);
+    assert!(!world.aeon(&["cancel", "1"]).0);
+    assert!(!world.aeon(&["retry", "1", "--fresh"]).0);
 
     let daemon = world.start().await;
     let last = world.wait_item(1, ItemState::Succeeded).await;

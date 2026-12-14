@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fake Pneuma for Agora's tests: it speaks Pneuma's command line and JSON lines, and
+# Fake Tau for Aeon's tests: it speaks Tau's command line and JSON lines, and
 # instead of calling a model it obeys directive lines in the prompt:
 #   RUN: <command>     run it in the working directory (also after "[operator] ")
 #   SAY: <text>        the final text (default: done)
@@ -11,13 +11,13 @@
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
 #   UNSAVED            a stopped Claude run leaves the session counter unchanged
-# The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
+# The orchestrator's prompts go to $AEON_HOME/fake-tau.log, a worker's beside its directory.
 if [ "$1" = serve ]; then
   [ "$4 $5" = "--cleanup tree" ] || { echo "missing tree cleanup" >&2; exit 2; }
   exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
 fi
 [ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
-[ "$1" = run ] || { echo "usage: pneuma run ..." >&2; exit 2; }
+[ "$1" = run ] || { echo "usage: tau run ..." >&2; exit 2; }
 shift
 cwd=. resume= prompt= limit= system=no
 while [ $# -gt 0 ]; do
@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
     --extra-system=*) system=yes; shift ;;
     --effort=*) shift ;;
     -)
-      if [ "$AGORA_AGENT" = worker ]; then
+      if [ "$AEON_AGENT" = worker ]; then
         # Preserve the brief's trailing newlines for the launch test.
         prompt=$(cat; printf .)
         prompt=${prompt%.}
@@ -41,12 +41,12 @@ while [ $# -gt 0 ]; do
     *) prompt=$1; shift ;;
   esac
 done
-printf '%s %s\n' "$PNEUMA_NAME" "$PNEUMA_BUS" >> "$AGORA_HOME/runs.log"
+printf '%s %s\n' "$TAU_NAME" "$TAU_BUS" >> "$AEON_HOME/runs.log"
 cd "$cwd" || exit 2
 session=${resume:-fake-$$}
-if [ -n "$resume" ] && [ -f "$AGORA_HOME/rotate-session" ]; then session=rotated-$$; fi
+if [ -n "$resume" ] && [ -f "$AEON_HOME/rotate-session" ]; then session=rotated-$$; fi
 log=$PWD.prompts.log
-[ "$AGORA_AGENT" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
+[ "$AEON_AGENT" = orchestrator ] && log=$AEON_HOME/fake-tau.log
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"
 
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
@@ -75,7 +75,7 @@ finish() {
     "$1" "$2" "$own" "${final_cost:-${cost:-null}}" "${total_tokens:-$own}" "${total_cost:-null}" "$session" "$warning" "${3:+,\"error\":\"$3\"}" >&3
 }
 
-# Like the real Pneuma, a stop at any moment still ends with a result.
+# Like the real Tau, a stop at any moment still ends with a result.
 napping=
 trap '[ -n "$napping" ] && kill "$napping"; finish cancelled stopped; exit 130' TERM INT
 printf '{"type":"session","id":"%s"}\n' "$session"
@@ -88,7 +88,7 @@ live=$own
 if [ -z "$cost" ]; then live=$((own - prior)); fi
 printf '{"type":"usage","input":%s,"cost_usd":%s}\n' "$live" "${cost:-null}"
 [ "$lost" = yes ] && exit 3
-if [ "$AGORA_AGENT" = orchestrator ] && [ -f "$AGORA_HOME/auth-failure" ]; then
+if [ "$AEON_AGENT" = orchestrator ] && [ -f "$AEON_HOME/auth-failure" ]; then
   finish failed "" "authentication failed"
   exit 1
 fi
@@ -124,9 +124,9 @@ said=$(directive SAY | head -n 1 | tr -d '"\\')
 printf '{"type":"text","text":"%s"}\n' "${said:-done}"
 finish ok "${said:-done}"
 if printf '%s\n' "$prompt" | grep -q '^HOLD_AFTER_DONE$'; then
-  touch "$AGORA_HOME/done"
+  touch "$AEON_HOME/done"
   for i in $(seq 1 100); do
-    [ -f "$AGORA_HOME/release" ] && break
+    [ -f "$AEON_HOME/release" ] && break
     sleep 0.05
   done
 fi

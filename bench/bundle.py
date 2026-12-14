@@ -53,10 +53,10 @@ def portable_copy(source, directory, name):
     )
 
 
-def stage(directory, agora, pneuma):
+def stage(directory, aeon, tau):
     programs = {
-        "agora": agora,
-        "pneuma": pneuma,
+        "aeon": aeon,
+        "tau": tau,
         "git": "git",
         "claude": "claude",
         "codex": "codex",

@@ -1,4 +1,4 @@
-//! The plain data Agora stores and serves.
+//! The plain data Aeon stores and serves.
 
 use serde::{Deserialize, Serialize};
 

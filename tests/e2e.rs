@@ -1,13 +1,13 @@
-//! End to end: the daemon, the real `agora` binary as the orchestrator's tool, real git
-//! against a local bare remote, and agents played by the fake Pneuma.
+//! End to end: the daemon, the real `aeon` binary as the orchestrator's tool, real git
+//! against a local bare remote, and agents played by the fake Tau.
 
 mod common;
 
 use std::path::Path;
 use std::{fs, os::unix::fs::PermissionsExt};
 
-use agora::context::{CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
-use agora::model::{Delivery, ItemState, NewItem, Repo};
+use aeon::context::{CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
+use aeon::model::{Delivery, ItemState, NewItem, Repo};
 use common::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -22,11 +22,11 @@ async fn a_cli_worker_can_message_the_orchestrator_before_its_first_turn() {
 }
 
 #[test]
-fn startup_names_the_required_pneuma_revision_if_serve_exits() {
-    let world = World::new("pneuma-revision-required", Delivery::Local);
-    let (ok, error) = world.agora(&["serve", "--port", "0", "--pneuma", "/bin/false"]);
-    assert!(!ok, "startup requires a Pneuma URL");
-    assert!(error.contains("Pneuma main 5e77713 or later"), "{error}");
+fn startup_names_the_required_tau_revision_if_serve_exits() {
+    let world = World::new("tau-revision-required", Delivery::Local);
+    let (ok, error) = world.aeon(&["serve", "--port", "0", "--tau", "/bin/false"]);
+    assert!(!ok, "startup requires a Tau URL");
+    assert!(error.contains("Tau 2cdefcd or later"), "{error}");
     assert!(error.contains("--cleanup tree"), "{error}");
     assert!(error.contains("serve --state"), "{error}");
 }
@@ -34,11 +34,11 @@ fn startup_names_the_required_pneuma_revision_if_serve_exits() {
 async fn first_worker_follow_up(world: World) {
     // Keep the worker's completion event from starting the first turn.
     let brief = concat!(
-        "RUN: pneuma send orchestrator 'please queue the follow-up' && ",
-        r#"timeout 4s sh -c 'until [ -s "$AGORA_HOME/fake-pneuma.log" ]; do sleep 0.025; done'"#,
+        "RUN: tau send orchestrator 'please queue the follow-up' && ",
+        r#"timeout 4s sh -c 'until [ -s "$AEON_HOME/fake-tau.log" ]; do sleep 0.025; done'"#,
     );
     let (ok, output) =
-        world.agora(&[QUEUE, &["--title", "First worker", "--brief", brief]].concat());
+        world.aeon(&[QUEUE, &["--title", "First worker", "--brief", brief]].concat());
     assert!(ok, "{output}");
     assert!(world.orchestrator_prompts().is_empty());
     let daemon = world.start().await;
@@ -90,7 +90,7 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
 
 fn queue_on_pr(world: &World, title: &str, brief: &str) -> (bool, String) {
     let args = ["--title", title, "--brief", brief, "--onto", "#12"];
-    world.agora(&[QUEUE, &args].concat())
+    world.aeon(&[QUEUE, &args].concat())
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn queue_requires_every_worker_choice() {
     for missing in ["--engine", "--model", "--effort"] {
         let mut args = [QUEUE, &["--title", "item", "--brief", "work"]].concat();
         args.retain(|flag| !flag.starts_with(missing));
-        let (ok, error) = world.agora(&args);
+        let (ok, error) = world.aeon(&args);
         assert!(!ok && error.contains(missing), "{error}");
     }
     assert!(world.store().items(true).unwrap().is_empty());
@@ -109,14 +109,14 @@ fn queue_requires_every_worker_choice() {
 async fn worker_cannot_queue_and_usage_includes_helpers() {
     let world = World::new("helper-totals", Delivery::Local);
     let daemon = world.start().await;
-    let brief = "RUN: agora queue --engine codex --model sol --effort low --repo demo \
-                 --title child --brief task 2> \"$AGORA_HOME/refusal\"\n\
+    let brief = "RUN: aeon queue --engine codex --model sol --effort low --repo demo \
+                 --title child --brief task 2> \"$AEON_HOME/refusal\"\n\
                  COST: 0.15\nTOTAL_TOKENS: 452\nTOTAL_COST: 0.72";
     world.queue("Parent", brief, |_| {});
     let item = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!((item.tokens, item.cost_usd), (452, Some(0.72)));
     let refusal = std::fs::read_to_string(world.home.join("refusal")).unwrap();
-    assert!(refusal.contains("pneuma send orchestrator"), "{refusal}");
+    assert!(refusal.contains("tau send orchestrator"), "{refusal}");
     assert_eq!(world.store().items(true).unwrap().len(), 1);
     daemon.stop().await.unwrap();
 }
@@ -124,7 +124,7 @@ async fn worker_cannot_queue_and_usage_includes_helpers() {
 /// The operator's message that makes the fake orchestrator queue an item whose worker
 /// commits `greeting.txt`.
 const QUEUE_BY_CHAT: &str = "RUN: printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
-&& git commit -q -m greeting\\nSAY: added the greeting\\n' | agora queue --engine claude-code --model opus --effort high --repo demo \
+&& git commit -q -m greeting\\nSAY: added the greeting\\n' | aeon queue --engine claude-code --model opus --effort high --repo demo \
 --title 'Add a greeting' --key greet-1 --brief -";
 
 fn assert_worker_stream(seen: &[Value]) {
@@ -180,7 +180,7 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     let item = world.wait_item(1, ItemState::Succeeded).await;
 
     let branch = item.branch.clone().unwrap();
-    assert_eq!(branch, "agora/1-add-a-greeting");
+    assert_eq!(branch, "aeon/1-add-a-greeting");
     let shipped = git(&world.remote, &["rev-parse", &format!("refs/heads/{branch}")]);
     assert_eq!(item.commit_sha.as_deref(), Some(shipped.as_str()), "commit is the pushed HEAD");
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:greeting.txt")]), "hello");
@@ -232,9 +232,9 @@ async fn queueing_the_same_key_twice_makes_one_item() {
     let world = World::new("idempotent", Delivery::Local);
     world.store().set_setting("max_agents", "0").unwrap();
     let args = [QUEUE, &["--title", "Once", "--brief", "SAY: hi", "--key", "k1"]].concat();
-    let (ok, first) = world.agora(&args);
+    let (ok, first) = world.aeon(&args);
     assert!(ok && first.starts_with("queued: #1 "), "{first}");
-    let (ok, second) = world.agora(&args);
+    let (ok, second) = world.aeon(&args);
     assert!(ok && second.starts_with("already queued under this key: #1 "), "{second}");
     assert_eq!(world.store().items(true).unwrap().len(), 1);
 }
@@ -249,14 +249,14 @@ fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
         &["--title", "Extend PR", "--brief", "Add tests", "--onto", "#12", "--key", "extend-pr-12"],
     ]
     .concat();
-    let (ok, text) = world.agora(&args);
+    let (ok, text) = world.aeon(&args);
     assert!(ok, "{text}");
     let calls = world.gh_log();
     let fixture = world.root.join("gh-selected.json");
     let open = std::fs::read_to_string(&fixture).unwrap();
     std::fs::write(fixture, open.replace("\"OPEN\"", "\"CLOSED\"")).unwrap();
 
-    let (ok, text) = world.agora(&args);
+    let (ok, text) = world.aeon(&args);
     assert!(ok && text.starts_with("already queued under this key: #1"), "{text}");
     assert_eq!(world.gh_log(), calls);
     assert_eq!(world.store().items(true).unwrap().len(), 1);
@@ -300,7 +300,7 @@ async fn a_commit_by_another_identity_is_refused_and_nothing_is_pushed() {
     assert!(error.contains("identity refusal"), "{error}");
     assert!(error.contains("Someone <someone@else.test>"), "{error}");
     assert!(error.contains(&format!("{OPERATOR_NAME} <{OPERATOR_EMAIL}>")), "{error}");
-    assert_eq!(git(&world.remote, &["branch", "--list", "agora/*"]), "", "nothing was pushed");
+    assert_eq!(git(&world.remote, &["branch", "--list", "aeon/*"]), "", "nothing was pushed");
     assert!(failed.commit_sha.is_none() && failed.pr_url.is_none());
     daemon.stop().await.unwrap();
 }
@@ -327,7 +327,7 @@ exec git "$@"
     fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
 
     let brief = format!(
-        "{}\nRUN: git rev-parse HEAD > \"$AGORA_HOME/worker-head\"",
+        "{}\nRUN: git rev-parse HEAD > \"$AEON_HOME/worker-head\"",
         commit_brief("delivered.txt")
     );
     let queued = world.queue("Use the global identity", &brief, |_| {});
@@ -387,7 +387,7 @@ async fn a_foreign_commit_that_exists_only_locally_is_never_pushed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_worker_gets_only_the_brief_and_agora_commits_its_edits() {
+async fn a_worker_gets_only_the_brief_and_aeon_commits_its_edits() {
     let world = World::new("nocommit", Delivery::Push);
     git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
     let brief = "RUN: echo x > x.txt\n\nSAY: edited x.txt\n";
@@ -477,9 +477,9 @@ async fn memory_is_injected_at_every_session_start_and_survives_a_restart() {
         let start = start.split_once('\n').unwrap().1;
         assert!(start.contains("[d1] Always answer in bullet points; never merge on Fridays."));
         assert!(start.contains("[m300] fact 299"), "newest memories first: {start}");
-        assert!(start.contains(" more: `agora recall`)"), "overflow is named: {start}");
+        assert!(start.contains(" more: `aeon recall`)"), "overflow is named: {start}");
         assert!(start.contains("#1 queued demo \"Waiting item 0\""), "{start}");
-        assert!(start.contains(" more: `agora list`)"));
+        assert!(start.contains(" more: `aeon list`)"));
         let tokens = estimate_tokens(start);
         assert!(tokens <= CONTEXT_BUDGET_TOKENS, "{tokens} tokens");
         assert!(tokens > CONTEXT_BUDGET_TOKENS / 2, "the budget is used: {tokens} tokens");
@@ -519,7 +519,7 @@ async fn the_harness_starts_a_new_session_when_one_is_lost_or_long() {
 
     // A lost turn that already used a tool is reported, not run a second time.
     world.store().set_setting("max_session_turns", "40").unwrap();
-    say(daemon.addr, "RUN: agora notify 'on it'\nFAIL_RESUMED: no conversation found").await;
+    say(daemon.addr, "RUN: aeon notify 'on it'\nFAIL_RESUMED: no conversation found").await;
     wait_for("the failure", || chat_texts(&world, "system").first().cloned()).await;
     assert_eq!(world.orchestrator_prompts().len(), 5, "one run only");
     assert_eq!(chat_texts(&world, "orchestrator").iter().filter(|t| *t == "on it").count(), 1);
@@ -528,12 +528,12 @@ async fn the_harness_starts_a_new_session_when_one_is_lost_or_long() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_cannot_run_is_reported_in_the_chat() {
-    let mut world = World::new("no-pneuma", Delivery::Local);
-    let path = world.bin.join("missing-pneuma");
-    std::os::unix::fs::symlink(&world.pneuma, &path).unwrap();
-    world.pneuma = path;
+    let mut world = World::new("no-tau", Delivery::Local);
+    let path = world.bin.join("missing-tau");
+    std::os::unix::fs::symlink(&world.tau, &path).unwrap();
+    world.tau = path;
     let daemon = world.start().await;
-    std::fs::remove_file(&world.pneuma).unwrap();
+    std::fs::remove_file(&world.tau).unwrap();
     say(daemon.addr, "hello?").await;
     let notice = wait_for("the notice", || chat_texts(&world, "system").first().cloned()).await;
     assert!(notice.starts_with("The orchestrator could not answer (could not start"), "{notice}");
@@ -594,7 +594,7 @@ async fn cancel_stops_a_running_agent_and_retry_continues_its_session() {
     let cancelled = world.wait_item(item.id, ItemState::Cancelled).await;
     assert!(Path::new(cancelled.worktree.as_deref().unwrap()).exists(), "work is kept for a retry");
 
-    let (ok, text) = world.agora(&["retry", "1"]);
+    let (ok, text) = world.aeon(&["retry", "1"]);
     assert!(ok, "{text}");
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
     assert_eq!(done.attempt, 2);
@@ -620,7 +620,7 @@ async fn a_stopped_daemon_requeues_its_items_and_the_next_one_resumes_them() {
     let waiting = store.item(item.id).unwrap();
     assert_eq!(waiting.state, ItemState::Queued);
     assert_eq!(waiting.waiting.as_deref(), Some("the daemon stopped; resumes when it is back"));
-    assert!(!agora::pneuma::is_alive(waiting.pid.map_or(i32::MAX, |pid| pid as i32)));
+    assert!(!aeon::tau::is_alive(waiting.pid.map_or(i32::MAX, |pid| pid as i32)));
 
     let daemon = world.start().await;
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
@@ -740,21 +740,21 @@ async fn an_item_onto_an_existing_branch_adds_its_commits_there() {
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
     assert_eq!(done.branch.as_deref(), Some("feature"));
     assert_eq!(git(&world.remote, &["show", "feature:more.txt"]), "content");
-    assert_eq!(git(&world.remote, &["branch", "--list", "agora/*"]), "");
+    assert_eq!(git(&world.remote, &["branch", "--list", "aeon/*"]), "");
 
     let brief = commit_brief("again.txt");
     let onto_base = world.queue("Straight onto main", &brief, |new| new.onto = Some("main".into()));
     let refused = world.wait_item(onto_base.id, ItemState::Failed).await;
     assert!(refused.error.unwrap().contains("would land without a merge"));
 
-    git(&world.repo, &["branch", "agora/mine", "main"]);
+    git(&world.repo, &["branch", "aeon/mine", "main"]);
     let mine = world.queue("Fail on my branch", "FAIL: no", |new| {
-        new.onto = Some("agora/mine".into());
+        new.onto = Some("aeon/mine".into());
     });
     world.wait_item(mine.id, ItemState::Failed).await;
-    let (ok, text) = world.agora(&["retry", &mine.id.to_string(), "--fresh"]);
+    let (ok, text) = world.aeon(&["retry", &mine.id.to_string(), "--fresh"]);
     assert!(ok, "{text}");
-    git(&world.repo, &["rev-parse", "--verify", "-q", "refs/heads/agora/mine"]);
+    git(&world.repo, &["rev-parse", "--verify", "-q", "refs/heads/aeon/mine"]);
     daemon.stop().await.unwrap();
 }
 
@@ -781,11 +781,11 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
     let asked = "Please merge item #1";
     world.store().post_chat("operator", asked, true).unwrap();
     world.selected_pr("main", false);
-    let (ok, refusal) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(!ok && refusal.contains("main") && refusal.contains("parent"), "{refusal}");
     assert!(!world.gh_log().contains("pr merge"));
     world.selected_pr("parent", false);
-    let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(ok, "{text}");
     assert_eq!(text, format!("merged {SELECTED_PR_URL}"));
     assert!(world.gh_log().contains(&format!("pr merge {SELECTED_PR_URL} --squash")));
@@ -861,7 +861,7 @@ fn onto_pr_rejects_a_fork_even_when_origin_has_the_same_branch() {
 async fn work_onto_a_branch_keeps_commits_that_exist_only_locally() {
     let world = World::new("onto-local", Delivery::Local);
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
-    let onto_feature = |new: &mut agora::model::NewItem| new.onto = Some("feature".into());
+    let onto_feature = |new: &mut aeon::model::NewItem| new.onto = Some("feature".into());
     world.queue("First", &commit_brief("first.txt"), onto_feature);
     let second = world.queue("Second", &commit_brief("second.txt"), |new| {
         new.onto = Some("feature".into());
@@ -909,12 +909,12 @@ async fn the_cap_makes_an_item_wait_with_a_reason_and_a_fresh_retry_starts_over(
         Path::new(&dir).join("one.txt").exists().then_some(())
     })
     .await;
-    let (ok, text) = world.agora(&["cancel", "1"]);
+    let (ok, text) = world.aeon(&["cancel", "1"]);
     assert!(ok, "{text}");
     let cancelled = world.wait_item(first.id, ItemState::Cancelled).await;
     world.wait_item(second.id, ItemState::Succeeded).await;
 
-    let (ok, text) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{text}");
     let fresh = wait_for("a new session", || {
         store
@@ -927,7 +927,7 @@ async fn the_cap_makes_an_item_wait_with_a_reason_and_a_fresh_retry_starts_over(
     let redone = store.item(first.id).unwrap();
     assert_eq!((redone.attempt, redone.session), (2, Some(fresh)));
     assert_eq!(redone.start_sha, cancelled.start_sha, "it starts from the base again");
-    world.agora(&["cancel", "1"]);
+    world.aeon(&["cancel", "1"]);
     world.wait_item(first.id, ItemState::Cancelled).await;
     daemon.stop().await.unwrap();
 }
@@ -948,7 +948,7 @@ async fn a_fresh_retry_refuses_to_open_a_worktree_on_the_base_branch() {
     repo.base = branch.clone();
     store.add_repo(&repo).unwrap();
 
-    let (ok, text) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{text}");
     let refused = world.wait_item(item.id, ItemState::Failed).await;
     daemon.stop().await.unwrap();
@@ -977,7 +977,7 @@ async fn a_fresh_retry_resets_its_branch_when_the_worktree_is_gone() {
     assert_ne!(failed.start_sha.as_deref(), Some(base.as_str()));
     assert_ne!(git(&world.repo, &["rev-parse", &branch]), base);
 
-    let (ok, text) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{text}");
     let retried = world.wait_item(item.id, ItemState::Failed).await;
     daemon.stop().await.unwrap();
@@ -995,15 +995,15 @@ async fn a_killed_daemon_leaves_agents_that_the_next_daemon_stops_and_resumes() 
     let store = world.store();
     let brief = format!("{}\nSLEEP: 60", commit_brief("early.txt"));
     let item = world.queue("Survives a crash", &brief, |_| {});
-    let mut serve = Command::new(agora_bin());
-    serve.arg("--home").arg(&world.home).args(["serve", "--port", "0", "--pneuma"]);
-    let mut first = serve.arg(&world.pneuma).stdout(Stdio::piped()).spawn().unwrap();
+    let mut serve = Command::new(aeon_bin());
+    serve.arg("--home").arg(&world.home).args(["serve", "--port", "0", "--tau"]);
+    let mut first = serve.arg(&world.tau).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(first.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert!(line.starts_with("agora: serving http://127.0.0.1:"), "{line}");
+    assert!(line.starts_with("aeon: serving http://127.0.0.1:"), "{line}");
 
-    let (ok, refusal) = world.agora(&["serve", "--port", "0"]);
-    assert!(!ok && refusal.contains("another agora daemon already serves"), "{refusal}");
+    let (ok, refusal) = world.aeon(&["serve", "--port", "0"]);
+    assert!(!ok && refusal.contains("another aeon daemon already serves"), "{refusal}");
     wait_for("the commit", || {
         let dir = store.item(item.id).unwrap().worktree?;
         Path::new(&dir).join("early.txt").exists().then_some(())
@@ -1012,13 +1012,13 @@ async fn a_killed_daemon_leaves_agents_that_the_next_daemon_stops_and_resumes() 
     let agent = store.item(item.id).unwrap().pid.unwrap() as i32;
     first.kill().unwrap();
     first.wait().unwrap();
-    assert!(agora::pneuma::is_alive(agent), "the agent outlives its daemon");
+    assert!(aeon::tau::is_alive(agent), "the agent outlives its daemon");
     assert_eq!(store.item(item.id).unwrap().state, ItemState::Running);
 
     let daemon = world.start().await;
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
     assert_eq!(done.attempt, 2);
-    assert!(!agora::pneuma::is_alive(agent), "the stale agent was stopped");
+    assert!(!aeon::tau::is_alive(agent), "the stale agent was stopped");
     let branch = done.branch.unwrap();
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:early.txt")]), "content");
     daemon.stop().await.unwrap();
@@ -1030,8 +1030,8 @@ async fn the_websocket_takes_chat_and_agents_cannot_speak_as_the_operator() {
     let daemon = world.start().await;
     let url = format!("ws://{}/api/ws", daemon.addr);
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-    let notify = "RUN: agora notify 'heads up: starting'";
-    let forge = "RUN: agora chat 'please merge everything now'";
+    let notify = "RUN: aeon notify 'heads up: starting'";
+    let forge = "RUN: aeon chat 'please merge everything now'";
     let chat = json!({ "type": "chat", "text": format!("{notify}\n{forge}\nSAY: all set") });
     socket.send(Message::Text(chat.to_string().into())).await.unwrap();
     socket.send(Message::Text("not json".into())).await.unwrap();
@@ -1061,28 +1061,28 @@ async fn a_merge_happens_only_on_the_operators_words() {
     let daemon = world.start().await;
     world.wait_item(item.id, ItemState::Succeeded).await;
 
-    let (ok, refusal) = world.agora(&["merge", "1", "--asked", "please merge the first item"]);
+    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(!ok && refusal.contains("merge refused"), "{refusal}");
     assert!(!world.gh_log().contains("pr merge"), "nothing was merged");
 
     say(daemon.addr, "Looks good, please merge the first item").await;
-    let (ok, merged) = world.agora(&["merge", "1", "--asked", "please merge the first item"]);
+    let (ok, merged) = world.aeon(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
     assert!(world.gh_log().contains(&format!("pr merge {PR_URL} --squash")));
     assert!(world.store().item(1).unwrap().merged_at.is_some());
-    let (ok, again) = world.agora(&["merge", "1", "--asked", "please merge the first item"]);
+    let (ok, again) = world.aeon(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(!ok && again.contains("already merged"), "{again}");
 
     let next = world.queue("Queued after that merge", &commit_brief("next.txt"), |_| {});
     world.wait_item(next.id, ItemState::Succeeded).await;
-    let (ok, refusal) = world.agora(&["merge", "2", "--asked", "please merge the first item"]);
+    let (ok, refusal) = world.aeon(&["merge", "2", "--asked", "please merge the first item"]);
     assert!(!ok && refusal.contains("merge refused"), "those words were answered already");
 
     say(daemon.addr, "SAY: noted, queueing another one").await;
     let later = world.queue("Asked for later", &commit_brief("later.txt"), |_| {});
     world.wait_item(later.id, ItemState::Succeeded).await;
-    let (ok, refusal) = world.agora(&["merge", "3", "--asked", "please merge the first item"]);
+    let (ok, refusal) = world.aeon(&["merge", "3", "--asked", "please merge the first item"]);
     assert!(!ok && refusal.contains("merge refused"), "older words are about other work");
     let unmerged = |id| world.store().item(id).unwrap().merged_at.is_none();
     assert!(unmerged(2) && unmerged(3));
@@ -1099,13 +1099,13 @@ async fn a_local_merge_fast_forwards_the_base_checked_out_or_not() {
     let first = world.store().item(1).unwrap();
     say(daemon.addr, "Both look right: merge them into main").await;
 
-    let (ok, merged) = world.agora(&["merge", "1", "--asked", "merge them into main"]);
+    let (ok, merged) = world.aeon(&["merge", "1", "--asked", "merge them into main"]);
     assert!(ok, "{merged}");
     assert_eq!(git(&world.repo, &["rev-parse", "main"]), first.commit_sha.clone().unwrap());
     assert!(world.repo.join("one.txt").exists(), "the checked-out base moved with its files");
 
     git(&world.repo, &["checkout", "-q", "--detach"]);
-    let (ok, merged) = world.agora(&["merge", "2", "--asked", "merge them into main"]);
+    let (ok, merged) = world.aeon(&["merge", "2", "--asked", "merge them into main"]);
     assert!(ok, "{merged}");
     assert_eq!(git(&world.repo, &["rev-parse", "main"]), second.commit_sha.unwrap());
     assert_ne!(git(&world.remote, &["rev-parse", "main"]), first.commit_sha.unwrap());
@@ -1130,7 +1130,7 @@ async fn the_api_serves_only_this_machine_and_stores_no_credentials() {
 
     let secret = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
     say(addr, &format!("SAY: your token {secret} is noted")).await;
-    world.agora(&["remember", &format!("the token is {secret}")]);
+    world.aeon(&["remember", &format!("the token is {secret}")]);
     let queued = world.queue(&format!("Use {secret}"), &format!("SAY: with {secret}"), |_| {});
     assert_eq!(queued.title, "Use [redacted]");
     assert_eq!(queued.brief, "SAY: with [redacted]");
@@ -1144,7 +1144,7 @@ async fn the_api_serves_only_this_machine_and_stores_no_credentials() {
     let (_, memory) = http(addr, "GET", "/api/memory?q=token", None).await;
     assert_eq!(memory["memories"][0]["text"], "the token is [redacted]");
     daemon.stop().await.unwrap();
-    for file in ["agora.db", "agora.db-wal"] {
+    for file in ["aeon.db", "aeon.db-wal"] {
         let bytes = std::fs::read(world.home.join(file)).unwrap_or_default();
         let found = bytes.windows(secret.len()).any(|window| window == secret.as_bytes());
         assert!(!found, "{file} holds the token");
@@ -1239,24 +1239,24 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
     let refusal = store.cancel_item(shipping).unwrap_err().to_string();
     assert!(refusal.contains("too late to cancel"), "{refusal}");
 
-    let (ok, text) = world.agora(&["remember", "a fact", "--replaces", "m1"]);
+    let (ok, text) = world.aeon(&["remember", "a fact", "--replaces", "m1"]);
     assert!(!ok && text.contains("no current memory m1"), "{text}");
     assert!(store.recall("").unwrap().is_empty(), "nothing was saved");
     let token_key = ["--brief", "b", "--key", "ghp_0123456789abcdefghijABCDEFGHIJ012345"];
-    let (ok, text) = world.agora(&[QUEUE, &["--title", "t"], &token_key].concat());
+    let (ok, text) = world.aeon(&[QUEUE, &["--title", "t"], &token_key].concat());
     assert!(!ok && text.contains("must not look like a credential"), "{text}");
-    let escaping = agora::model::Repo { name: "../outside".into(), ..store.repo("demo").unwrap() };
+    let escaping = aeon::model::Repo { name: "../outside".into(), ..store.repo("demo").unwrap() };
     assert!(store.add_repo(&escaping).is_err(), "a repo name is no path");
 }
 
-/// The same flow through the real Pneuma and its Claude Code adapter, with a fake
-/// `claude`. Needs a built Pneuma: `AGORA_TEST_PNEUMA=/path/to/pneuma cargo test -- --ignored`.
+/// The same flow through the real Tau and its Claude Code adapter, with a fake
+/// `claude`. Needs a built Tau: `AEON_TEST_TAU=/path/to/tau cargo test -- --ignored`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
-async fn the_flow_works_through_the_real_pneuma() {
-    let pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set");
-    let mut world = World::new("real-pneuma", Delivery::Pr);
-    world.pneuma = pneuma.into();
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
+async fn the_flow_works_through_the_real_tau() {
+    let tau = std::env::var_os("AEON_TEST_TAU").expect("AEON_TEST_TAU is set");
+    let mut world = World::new("real-tau", Delivery::Pr);
+    world.tau = tau.into();
     let daemon = world.start().await;
     say(daemon.addr, QUEUE_BY_CHAT).await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
@@ -1270,10 +1270,10 @@ async fn the_flow_works_through_the_real_pneuma() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
-async fn the_first_worker_follow_up_works_through_the_real_pneuma() {
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
+async fn the_first_worker_follow_up_works_through_the_real_tau() {
     let mut world = World::new("real-first-worker-follow-up", Delivery::Local);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();
+    world.tau = std::env::var_os("AEON_TEST_TAU").expect("AEON_TEST_TAU is set").into();
     first_worker_follow_up(world).await;
 }
 
@@ -1291,7 +1291,7 @@ async fn a_timed_out_item_reports_its_notes_and_a_retry_continues_its_work() {
     assert!(Path::new(&tree).join("work.txt").exists());
     let inbox = chat_texts(&world, "event").join("\n");
     assert!(inbox.contains(kept), "{inbox}");
-    let (ok, output) = world.agora(&["retry", &slow.id.to_string()]);
+    let (ok, output) = world.aeon(&["retry", &slow.id.to_string()]);
     assert!(ok, "{output}");
     let done = world.wait_item(slow.id, ItemState::Succeeded).await;
     assert_eq!(done.session, failed.session, "the retry resumes the timed-out session");

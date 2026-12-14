@@ -4,11 +4,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use agora::diff::item_diff;
-use agora::items::Outcome;
-use agora::model::{Delivery, Item, ItemState};
-use agora::shell::Shell;
-use agora::ship;
+use aeon::diff::item_diff;
+use aeon::items::Outcome;
+use aeon::model::{Delivery, Item, ItemState};
+use aeon::shell::Shell;
+use aeon::ship;
 use serde_json::{Value, json};
 
 use common::{PR_URL, World, git};
@@ -167,7 +167,7 @@ async fn identity_walk_accepts_published_history_when_the_remote_tip_advances() 
 }
 
 #[tokio::test]
-async fn agora_commits_untracked_work_once_and_honors_git_ignore() {
+async fn aeon_commits_untracked_work_once_and_honors_git_ignore() {
     let world = World::new("shipping-untracked-only", Delivery::Local);
     let exclude = world.repo.join(".git/info/exclude");
     fs::write(exclude, "ignored.txt\n").unwrap();
@@ -187,7 +187,7 @@ async fn agora_commits_untracked_work_once_and_honors_git_ignore() {
 }
 
 #[tokio::test]
-async fn agora_commits_the_staged_version_and_preserves_other_edits() {
+async fn aeon_commits_the_staged_version_and_preserves_other_edits() {
     let world = World::new("shipping-staged-version", Delivery::Local);
     let item = work(&world, "main");
     let staged = world.repo.join("staged.txt");
@@ -279,7 +279,7 @@ async fn a_new_files_mode_matches_git_when_only_the_group_can_execute_it() {
 }
 
 #[tokio::test]
-async fn agora_refuses_an_unrelated_clone_at_the_saved_worktree_path() {
+async fn aeon_refuses_an_unrelated_clone_at_the_saved_worktree_path() {
     let world = World::new("shipping-replaced-worktree", Delivery::Push);
     let mut item = work(&world, "main");
     git(&world.root, &["clone", "-q", "remote.git", "replacement"]);
@@ -303,7 +303,7 @@ async fn agora_refuses_an_unrelated_clone_at_the_saved_worktree_path() {
 }
 
 #[tokio::test]
-async fn switching_to_the_base_cannot_redirect_agoras_commit() {
+async fn switching_to_the_base_cannot_redirect_aeons_commit() {
     let world = World::new("shipping-switched-branch", Delivery::Local);
     let item = work(&world, "main");
     let wrapper = world.bin.join("git");
@@ -338,7 +338,7 @@ async fn recovery_waits_for_commit_publication_before_reading_status() {
     let tree = git(&world.repo, &["write-tree"]);
     let start = item.start_sha.as_deref().unwrap();
     let pending = git(&world.repo, &["commit-tree", &tree, "-p", start, "-m", "pending delivery"]);
-    let lock = fs::File::create(world.repo.join(".git/agora-delivery.lock")).unwrap();
+    let lock = fs::File::create(world.repo.join(".git/aeon-delivery.lock")).unwrap();
     lock.lock().unwrap();
 
     let wrapper = world.bin.join("git");
@@ -361,7 +361,7 @@ async fn recovery_waits_for_commit_publication_before_reading_status() {
 }
 
 #[tokio::test]
-async fn agora_leaves_edits_when_detaching_would_skip_branch_hooks() {
+async fn aeon_leaves_edits_when_detaching_would_skip_branch_hooks() {
     let world = World::new("shipping-branch-hooks", Delivery::Push);
     let item = work(&world, "main");
     let hooks = world.root.join("branch-hooks");
@@ -407,7 +407,7 @@ async fn a_failed_commit_hook_preserves_the_work_and_prevents_push() {
 }
 
 #[tokio::test]
-async fn agora_leaves_a_merge_in_progress_for_the_worker_to_resolve() {
+async fn aeon_leaves_a_merge_in_progress_for_the_worker_to_resolve() {
     let world = World::new("shipping-in-progress", Delivery::Local);
     git(&world.repo, &["checkout", "-qb", "other"]);
     fs::write(world.repo.join("other.txt"), "other branch").unwrap();

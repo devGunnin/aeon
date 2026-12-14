@@ -3,8 +3,8 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agora::items::outcome_line;
-use agora::model::{Delivery, ItemState};
+use aeon::items::outcome_line;
+use aeon::model::{Delivery, ItemState};
 use common::{World, http, wait_for};
 use futures_util::StreamExt;
 use serde_json::json;
@@ -85,7 +85,7 @@ async fn agy_orchestrator_resumes_without_the_system_prompt_and_adds_each_turn()
 fn invalid_limits_cannot_silently_disable_the_guard() {
     let world = World::new("invalid-guards", Delivery::Local);
     for limit in ["--spend-limit=NaN", "--spend-limit=inf", "--spend-limit=-1", "--time-limit=-1"] {
-        let (ok, msg) = world.agora(&[
+        let (ok, msg) = world.aeon(&[
             "queue", "--repo", "demo", "--title", "work", "--brief", "go", "--engine", "codex",
             "--model", "m", "--effort", "low", limit,
         ]);
@@ -104,7 +104,7 @@ fn outcome_uses_a_bounded_single_line_title_and_leaves_details_in_show() {
     let line = outcome_line(&item);
     assert_eq!(item.title, title);
     assert!(line.chars().count() < 250 && line.lines().count() == 1);
-    assert!(line.ends_with("cancelled (agora show 1)"));
+    assert!(line.ends_with("cancelled (aeon show 1)"));
 }
 
 #[tokio::test]
@@ -148,7 +148,7 @@ async fn replay_skips_old_writes_but_records_new_helper_registrations() {
     wait_for("first note", || store.item_log(1, None, 5).unwrap().pop()).await;
     daemon.stop().await.unwrap();
 
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch(
         "CREATE TABLE writes (pos INTEGER);
         CREATE TRIGGER track_cursor BEFORE INSERT ON bus_cursor

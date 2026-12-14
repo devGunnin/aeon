@@ -5,7 +5,7 @@ from pathlib import Path
 from gate import require_signal, summarize
 
 
-def trial(task, status, *, arm="agora", rep=0, cost=None, tokens=None):
+def trial(task, status, *, arm="aeon", rep=0, cost=None, tokens=None):
     return {
         "id": f"{arm}/{task}/{rep}",
         "task": task,
@@ -24,7 +24,7 @@ def trial(task, status, *, arm="agora", rep=0, cost=None, tokens=None):
 
 def run(trials, baseline=()):
     return {
-        "versions": {"agora": "example"},
+        "versions": {"aeon": "example"},
         "config": {},
         "seconds": 12.5,
         "trials": trials,
@@ -44,7 +44,7 @@ class GateTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertIn("wall time: 12.50s", report)
-        self.assertIn("agora: pass 1/3 (33.3%), fail 0, timeout 1, spend 1", report)
+        self.assertIn("aeon: pass 1/3 (33.3%), fail 0, timeout 1, spend 1", report)
         self.assertIn("cost $0.125000 known, 1 unknown", report)
         self.assertIn("tokens 1,500 known, 1 unknown", report)
         self.assertIn("direct: pass 0/1 (0.0%), fail 1", report)
@@ -57,7 +57,7 @@ class GateTests(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertIn("6 worse, 0 better, 0 tied tasks (adjusted p=0.046875)", report)
-        self.assertIn("Regressions at 5%: agora", report)
+        self.assertIn("Regressions at 5%: aeon", report)
 
     def test_repeated_trials_give_each_task_one_vote(self):
         baseline = [trial("a", "pass", rep=i) for i in range(12)]
@@ -132,7 +132,7 @@ class GateTests(unittest.TestCase):
             rows = [dict(row, seconds=seconds) for row in baseline]
             report, code = summarize(run(rows, baseline))
             self.assertEqual(code, expected)
-            self.assertEqual("agora time" in report, bool(expected))
+            self.assertEqual("aeon time" in report, bool(expected))
 
     def test_extra_time_for_better_outcomes_is_not_a_slowdown(self):
         baseline = [trial(str(i), "fail") for i in range(10)]
@@ -202,6 +202,6 @@ class GateTests(unittest.TestCase):
         ]
         report, code = summarize(run(rows, baseline))
         self.assertEqual(code, 1)
-        for arm in ("Agora", "Claude", "Codex", "Pneuma"):
+        for arm in ("Aeon", "Claude", "Codex", "Tau"):
             self.assertIn(arm + " verifier checks", report)
             self.assertNotIn(arm + " pass rate", report)

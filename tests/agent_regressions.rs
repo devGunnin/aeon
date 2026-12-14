@@ -5,10 +5,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use agora::items::Outcome;
-use agora::model::{Delivery, Item, ItemState};
-use agora::pneuma::{self, Cancel, RunSpec};
-use agora::shell::Shell;
+use aeon::items::Outcome;
+use aeon::model::{Delivery, Item, ItemState};
+use aeon::shell::Shell;
+use aeon::tau::{self, Cancel, RunSpec};
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -18,11 +18,11 @@ async fn a_run_without_done_counts_its_last_usage_once() {
     let world = World::new("lost-usage", Delivery::Local);
     let spec = RunSpec {
         cwd: world.repo.clone(),
-        env: vec![("AGORA_HOME".into(), world.home.clone().into())],
+        env: vec![("AEON_HOME".into(), world.home.clone().into())],
         prompt: "COST: 1.25\nEXIT".into(),
         ..RunSpec::default()
     };
-    let done = pneuma::run(&world.pneuma, &spec, &Cancel::<()>::default(), |_| {}).await;
+    let done = tau::run(&world.tau, &spec, &Cancel::<()>::default(), |_| {}).await;
     assert_eq!(done.status, "failed");
     assert!(done.error.as_deref().unwrap().contains("ended without a result"));
     assert_eq!((done.usage(), done.cost()), (100, Some(1.25)));
@@ -40,15 +40,15 @@ async fn both_live_agent_endpoints_mask_secrets_in_worker_text_and_tools() {
 
 async fn assert_redacted_activity(kind: &str) {
     let mut world = World::new(&format!("live-{kind}-redaction"), Delivery::Local);
-    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake-serve")).unwrap();
-    world.pneuma = world.bin.join("pneuma");
+    std::os::unix::fs::symlink(&world.tau, world.bin.join("tau-fake-serve")).unwrap();
+    world.tau = world.bin.join("tau");
     let text = "t".repeat(188);
     let tool = "s".repeat(182);
     let secret = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
     let text_event = json!({ "type": "text", "text": format!("{text} {secret}") });
     let tool_event =
         json!({ "type": "tool", "name": "Bash", "summary": format!("{tool} {secret}") });
-    script(&world.pneuma, &activity_script(&text_event, &tool_event));
+    script(&world.tau, &activity_script(&text_event, &tool_event));
     let daemon = world.start().await;
     let addr = daemon.addr;
     let agent = if kind == "orchestrator" {
@@ -92,14 +92,14 @@ async fn assert_redacted_activity(kind: &str) {
 
 fn activity_script(text_event: &Value, tool_event: &Value) -> String {
     format!(
-        "#!/bin/sh\n[ \"$1\" = serve ] && exec pneuma-fake-serve \"$@\"\ncat >/dev/null\ntrap 'exit 0' TERM\n\
+        "#!/bin/sh\n[ \"$1\" = serve ] && exec tau-fake-serve \"$@\"\ncat >/dev/null\ntrap 'exit 0' TERM\n\
          for phase in text tool; do\n\
            case $phase in\n\
              text) printf '%s\\n' '{text_event}' ;;\n\
              tool) printf '%s\\n' '{tool_event}' ;;\n\
            esac\n\
            for n in $(seq 1 100); do\n\
-             [ -f \"$AGORA_HOME/$phase\" ] && break\n\
+             [ -f \"$AEON_HOME/$phase\" ] && break\n\
              sleep 0.05\n\
            done\n\
          done\n\
@@ -137,7 +137,7 @@ async fn a_fresh_onto_retry_preserves_work_from_a_rejected_push() {
     assert_ne!(first, original);
 
     fs::remove_file(hook).unwrap();
-    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, message) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{message}");
     let retry = settled(&world, item.id, 2).await;
     daemon.stop().await.unwrap();
@@ -164,13 +164,13 @@ async fn an_ordinary_retry_resumes_after_a_fresh_onto_retry_is_refused() {
     assert_eq!(failed.error.as_deref(), Some("deliberate failure"));
     assert_eq!(git(dir, &["status", "--porcelain", "--ignored"]), "!! target/");
 
-    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, message) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{message}");
     let refused = settled(&world, item.id, 2).await;
     assert!(refused.error.as_deref().unwrap().contains("contains local files or changes"));
     assert_eq!(fs::read_to_string(dir.join("target/build")).unwrap(), "cache\n");
 
-    let (ok, message) = world.agora(&["retry", "1"]);
+    let (ok, message) = world.aeon(&["retry", "1"]);
     assert!(ok, "{message}");
     let resumed = settled(&world, item.id, 3).await;
     daemon.stop().await.unwrap();
@@ -197,7 +197,7 @@ async fn an_accepted_fresh_onto_retry_starts_a_new_session() {
     let failed = settled(&world, item.id, 1).await;
     assert!(failed.session.is_some());
 
-    let (ok, message) = world.agora(&["retry", "1", "--fresh"]);
+    let (ok, message) = world.aeon(&["retry", "1", "--fresh"]);
     assert!(ok, "{message}");
     let retried = settled(&world, item.id, 2).await;
     daemon.stop().await.unwrap();
@@ -329,12 +329,12 @@ PATH=${{PATH#*:}} exec git "$@"
         ),
     );
     let path = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap().path.unwrap();
-    let mut daemon = tokio::process::Command::new(agora_bin());
+    let mut daemon = tokio::process::Command::new(aeon_bin());
     let mut child = daemon
         .arg("--home")
         .arg(&world.home)
-        .args(["serve", "--port", "0", "--pneuma"])
-        .arg(&world.pneuma)
+        .args(["serve", "--port", "0", "--tau"])
+        .arg(&world.tau)
         .env("PATH", path)
         .kill_on_drop(true)
         .spawn()
@@ -369,13 +369,13 @@ async fn an_operator_cancel_during_preparation_prevents_agent_start() {
 }
 
 #[tokio::test]
-async fn shutdown_requeues_a_worker_when_pneuma_exits_without_a_result() {
+async fn shutdown_requeues_a_worker_when_tau_exits_without_a_result() {
     let mut world = World::new("shutdown-without-result", Delivery::Local);
-    std::os::unix::fs::symlink(&world.pneuma, world.bin.join("pneuma-fake-serve")).unwrap();
-    world.pneuma = world.bin.join("pneuma");
+    std::os::unix::fs::symlink(&world.tau, world.bin.join("tau-fake-serve")).unwrap();
+    world.tau = world.bin.join("tau");
     script(
-        &world.pneuma,
-        "#!/bin/sh\n[ \"$1\" = serve ] && exec pneuma-fake-serve \"$@\"\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"id\":\"no-result\"}'\nexec sleep 4\n",
+        &world.tau,
+        "#!/bin/sh\n[ \"$1\" = serve ] && exec tau-fake-serve \"$@\"\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"id\":\"no-result\"}'\nexec sleep 4\n",
     );
     let item = world.queue("Stop a silent agent", "Wait for shutdown", |_| {});
     let daemon = world.start().await;
@@ -387,7 +387,7 @@ async fn shutdown_requeues_a_worker_when_pneuma_exits_without_a_result() {
     assert_eq!(stopped.state, ItemState::Queued, "{:?}", stopped.error);
     assert_eq!(stopped.waiting.as_deref(), Some("the daemon stopped; resumes when it is back"));
     assert_eq!(stopped.session.as_deref(), Some(session.as_str()));
-    // The log closes as the item settled: a stop, not the failure Pneuma had to make up.
+    // The log closes as the item settled: a stop, not the failure Tau had to make up.
     let closing = store.item_log(item.id, None, 1).unwrap().pop().expect("a closing note");
     assert_eq!((closing.kind.as_str(), closing.text.as_str()), ("note", "cancelled"));
 }
@@ -400,7 +400,7 @@ async fn a_resumed_worker_gets_the_previous_failure_reason() {
     let failed = world.wait_item(item.id, ItemState::Failed).await;
     assert_eq!(failed.error.as_deref(), Some("the local build failed"));
     let worktree = failed.worktree.as_deref().unwrap();
-    let (ok, message) = world.agora(&["retry", "1"]);
+    let (ok, message) = world.aeon(&["retry", "1"]);
     assert!(ok, "{message}");
     let done = settled(&world, item.id, 2).await;
     daemon.stop().await.unwrap();
@@ -434,14 +434,14 @@ fn script(path: &Path, body: &str) {
 #[tokio::test]
 async fn shutdown_without_a_result_replays_the_inbox_in_order() {
     let mut world = World::new("shutdown-inbox", Delivery::Local);
-    let real = world.pneuma.clone();
-    world.pneuma = world.bin.join("silent");
+    let real = world.tau.clone();
+    world.tau = world.bin.join("silent");
     script(
-        &world.pneuma,
+        &world.tau,
         r#"#!/bin/sh
-[ "$1" = serve ] && exec pneuma "$@"
-cat > "$AGORA_HOME/first-prompt"
-touch "$AGORA_HOME/started"
+[ "$1" = serve ] && exec tau "$@"
+cat > "$AEON_HOME/first-prompt"
+touch "$AEON_HOME/started"
 exec sleep 10
 "#,
     );
@@ -459,7 +459,7 @@ exec sleep 10
     let pending: Vec<_> = store.undelivered_chat().unwrap().into_iter().map(|m| m.text).collect();
     assert_eq!(pending, ["first", "item-1: need help", "during"]);
 
-    world.pneuma = real;
+    world.tau = real;
     let daemon = world.start().await;
     wait_for("replay", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
     daemon.stop().await.unwrap();
@@ -471,8 +471,8 @@ exec sleep 10
 
 #[tokio::test]
 async fn a_large_prompt_and_engine_output_can_cross_in_flight() {
-    let world = World::new("pneuma-pipe-pressure", Delivery::Local);
-    let bin = world.bin.join("pneuma");
+    let world = World::new("tau-pipe-pressure", Delivery::Local);
+    let bin = world.bin.join("tau");
     script(
         &bin,
         "#!/bin/sh\nset -eu\nhead -c 2097152 /dev/zero >&2\nwc -c > \"$0.count\"\necho '{\"type\":\"done\",\"status\":\"ok\"}'\n",
@@ -481,7 +481,7 @@ async fn a_large_prompt_and_engine_output_can_cross_in_flight() {
         RunSpec { cwd: world.repo.clone(), prompt: "x".repeat(2097152), ..Default::default() };
     let done = tokio::time::timeout(
         Duration::from_secs(3),
-        pneuma::run(&bin, &spec, &Cancel::<()>::default(), |_| {}),
+        tau::run(&bin, &spec, &Cancel::<()>::default(), |_| {}),
     )
     .await
     .expect("both pipes should make progress");
@@ -495,7 +495,7 @@ async fn a_large_prompt_and_engine_output_can_cross_in_flight() {
 #[tokio::test]
 async fn a_stop_after_done_still_reaps_the_engine() {
     let world = World::new("stop-after-done", Delivery::Local);
-    let bin = world.bin.join("pneuma");
+    let bin = world.bin.join("tau");
     script(
         &bin,
         "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"done\",\"status\":\"ok\"}'\nexec sleep 5\n",
@@ -505,22 +505,22 @@ async fn a_stop_after_done_still_reaps_the_engine() {
     let mut pid = None;
     let done = tokio::time::timeout(
         Duration::from_secs(3),
-        pneuma::run(&bin, &spec, &cancel, |event| match event {
-            pneuma::Event::Spawned { pid: child } => pid = Some(*child),
-            pneuma::Event::Done(_) => cancel.cancel(()),
+        tau::run(&bin, &spec, &cancel, |event| match event {
+            tau::Event::Spawned { pid: child } => pid = Some(*child),
+            tau::Event::Done(_) => cancel.cancel(()),
             _ => {}
         }),
     )
     .await
     .expect("shutdown should reach the process after its last event");
     assert_eq!(done.status, "ok");
-    assert!(!pneuma::is_alive(pid.unwrap() as i32));
+    assert!(!tau::is_alive(pid.unwrap() as i32));
 }
 
 #[tokio::test]
 async fn an_inherited_stdout_cannot_hide_engine_exit() {
     let world = World::new("lost-engine-open-stdout", Delivery::Local);
-    let bin = world.bin.join("pneuma");
+    let bin = world.bin.join("tau");
     script(
         &bin,
         "#!/bin/sh\ncat >/dev/null\nexec 4>\"$0.lock\"\nflock 4\nsleep 5 2>/dev/null &\necho '{\"type\":\"usage\",\"input\":13}'\nexit 3\n",
@@ -528,7 +528,7 @@ async fn an_inherited_stdout_cannot_hide_engine_exit() {
     let spec = RunSpec { cwd: world.repo.clone(), prompt: "go".into(), ..Default::default() };
     let done = tokio::time::timeout(
         Duration::from_secs(3),
-        pneuma::run(&bin, &spec, &Cancel::<()>::default(), |_| {}),
+        tau::run(&bin, &spec, &Cancel::<()>::default(), |_| {}),
     )
     .await
     .expect("inherited stdout should have a drain deadline");
@@ -547,7 +547,7 @@ async fn an_ordinary_retry_checks_the_saved_branch_before_starting_the_worker() 
     git(dir, &["switch", "-qc", "unrelated"]);
     let log = format!("{}.prompts.log", dir.display());
     let first_prompt = fs::read_to_string(&log).unwrap();
-    let (ok, text) = world.agora(&["retry", "1"]);
+    let (ok, text) = world.aeon(&["retry", "1"]);
     assert!(ok, "{text}");
     let retry = settled(&world, item.id, 2).await;
     daemon.stop().await.unwrap();
@@ -558,11 +558,11 @@ async fn an_ordinary_retry_checks_the_saved_branch_before_starting_the_worker() 
 
 #[test]
 fn a_new_worker_reserves_its_destination_branch_before_preparation() {
-    use agora::planner::{PlanInput, PlanItem, plan, starts};
+    use aeon::planner::{PlanInput, PlanItem, plan, starts};
     let world = World::new("initial-branch-lock", Delivery::Local);
     let first = world.queue("New Work", "go", |_| {});
     let second = world.queue("Use same branch", "go", |new| {
-        new.onto = Some(format!("agora/{}-new-work", first.id))
+        new.onto = Some(format!("aeon/{}-new-work", first.id))
     });
     let items = vec![PlanItem::of(&first), PlanItem::of(&second)];
     assert_eq!(first.branch, None);
@@ -582,7 +582,7 @@ async fn failed_follow_up_cleanup_keeps_files_created_during_removal() {
     wait_for("initial cleanup", || (!dir.exists()).then_some(())).await;
     git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
     create_file_during_removal(&world);
-    let (ok, text) = world.agora(&["retry", "1", "--message", "FAIL_RESUMED: session unavailable"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "FAIL_RESUMED: session unavailable"]);
     assert!(ok, "{text}");
     let retried = settled(&world, item.id, 2).await;
     daemon.stop().await.unwrap();
@@ -594,7 +594,7 @@ async fn failed_follow_up_cleanup_keeps_files_created_during_removal() {
 #[tokio::test]
 async fn cancelled_leader_cannot_leave_a_writer_behind() {
     let world = World::new("cancel-lingering-writer", Delivery::Local);
-    let bin = world.bin.join("pneuma");
+    let bin = world.bin.join("tau");
     script(
         &bin,
         r#"#!/bin/sh
@@ -610,8 +610,8 @@ wait
     );
     let spec = RunSpec { cwd: world.repo.clone(), prompt: "go".into(), ..Default::default() };
     let cancel = Cancel::default();
-    let result = pneuma::run(&bin, &spec, &cancel, |event| {
-        if matches!(event, pneuma::Event::Usage { .. }) {
+    let result = tau::run(&bin, &spec, &cancel, |event| {
+        if matches!(event, tau::Event::Usage { .. }) {
             cancel.cancel(());
         }
     });
@@ -688,16 +688,16 @@ async fn cleanup_keeps_tracked_edits_hidden_by_the_index() {
 async fn an_unrecorded_worktree_cannot_reset_an_existing_branch() {
     let world = World::new("unrecorded-tree", Delivery::Local);
     let item = world.queue("Review", "SAY: done", |_| {});
-    let dir = agora::worker::worktree_dir(&world.home, "demo", item.id);
+    let dir = aeon::worker::worktree_dir(&world.home, "demo", item.id);
     git(&world.repo, &["worktree", "add", "-b", "unrelated", dir.to_str().unwrap()]);
-    git(&world.repo, &["branch", "agora/1-review"]);
+    git(&world.repo, &["branch", "aeon/1-review"]);
     git(&world.repo, &["commit", "-qm", "advance the base", "--allow-empty"]);
     git(&world.repo, &["push", "-q", "origin", "main"]);
-    let before = git(&world.repo, &["rev-parse", "agora/1-review"]);
+    let before = git(&world.repo, &["rev-parse", "aeon/1-review"]);
     let daemon = world.start().await;
     let result = settled(&world, item.id, 1).await;
     daemon.stop().await.unwrap();
-    assert_eq!(git(&world.repo, &["rev-parse", "agora/1-review"]), before);
+    assert_eq!(git(&world.repo, &["rev-parse", "aeon/1-review"]), before);
     assert_eq!(result.state, ItemState::Failed);
     assert_eq!(git(&dir, &["branch", "--show-current"]), "unrelated");
 }
@@ -724,12 +724,12 @@ async fn restart_does_not_remove_a_repurposed_worktree() {
 async fn a_legacy_fresh_retry_does_not_continue_discarded_work() {
     let world = World::new("legacy-fresh", Delivery::Local);
     let item = world.queue("Legacy", "SAY: done", |_| {});
-    let branch = "agora/1-legacy";
+    let branch = "aeon/1-legacy";
     let base = git(&world.repo, &["rev-parse", "main"]);
     git(&world.repo, &["switch", "-qc", branch]);
     git(&world.repo, &["commit", "-qm", "discard me", "--allow-empty"]);
     git(&world.repo, &["switch", "main"]);
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let sql = "UPDATE items SET attempt = 1, branch = ?1 WHERE id = ?2";
     assert_eq!(db.execute(sql, rusqlite::params![branch, item.id]).unwrap(), 1);
 
@@ -773,8 +773,8 @@ async fn restart_can_finish_an_unrecorded_checkout_after_the_base_advances() {
     let world = World::new("unrecorded-older-base", Delivery::Local);
     let item = world.queue("Work", "SAY: done", |_| {});
     assert!(world.store().start_item(item.id).unwrap());
-    let dir = agora::worker::worktree_dir(&world.home, "demo", item.id);
-    git(&world.repo, &["worktree", "add", "-b", "agora/1-work", dir.to_str().unwrap()]);
+    let dir = aeon::worker::worktree_dir(&world.home, "demo", item.id);
+    git(&world.repo, &["worktree", "add", "-b", "aeon/1-work", dir.to_str().unwrap()]);
     git(&world.repo, &["commit", "-qm", "advance", "--allow-empty"]);
     git(&world.repo, &["push", "-q", "origin", "main"]);
     let base = git(&world.repo, &["rev-parse", "main"]);

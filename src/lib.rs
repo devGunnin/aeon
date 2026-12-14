@@ -1,4 +1,4 @@
-//! Agora: one orchestrator the operator talks to, a work queue, long-term memory.
+//! Aeon: one orchestrator the operator talks to, a work queue, long-term memory.
 
 pub mod api;
 mod bus;
@@ -15,7 +15,6 @@ pub mod new_file;
 pub mod orchestrator;
 pub mod origin;
 pub mod planner;
-pub mod pneuma;
 pub mod profile;
 pub mod quota;
 pub mod redact;
@@ -23,6 +22,7 @@ pub mod shell;
 pub mod ship;
 pub mod store;
 mod summary;
+pub mod tau;
 mod usage;
 pub mod web;
 pub mod worker;

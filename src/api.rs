@@ -58,7 +58,7 @@ pub async fn serve(listener: TcpListener, ctx: Arc<Ctx>, mut stopped: watch::Rec
         let _ = stopped.wait_for(|stop| *stop).await;
     };
     if let Err(err) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
-        eprintln!("agora: the API server stopped: {err}");
+        eprintln!("aeon: the API server stopped: {err}");
     }
 }
 
@@ -354,7 +354,7 @@ async fn ws(State(ctx): Shared, Query(since): Query<Since>, upgrade: WebSocketUp
             _ = stopped.wait_for(|stop| *stop) => {}
             result = stream(socket, ctx, since.after) => {
                 if let Err(err) = result {
-                    eprintln!("agora: a WebSocket client was dropped: {err:#}");
+                    eprintln!("aeon: a WebSocket client was dropped: {err:#}");
                 }
             }
         }

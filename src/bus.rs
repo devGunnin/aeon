@@ -1,4 +1,4 @@
-//! Pneuma owns the bus. Its event stream wakes us and its matching JSONL journal
+//! Tau owns the bus. Its event stream wakes us and its matching JSONL journal
 //! supplies the same changes without gaps or duplicates across reconnects.
 
 use std::collections::HashMap;
@@ -26,9 +26,9 @@ use tokio::sync::oneshot;
 use crate::daemon::Ctx;
 use crate::model::Item;
 use crate::orchestrator::{AGENT_ENV, agent_path};
-use crate::pneuma::{Done, signal};
 use crate::redact::bus_credential;
 use crate::shell::without_provider_keys;
+use crate::tau::{Done, signal};
 use crate::usage::SessionUsage;
 
 // R7 can take up to three seconds to kill engine groups and two more to drain output.
@@ -89,7 +89,7 @@ enum Change {
 
 impl Bus {
     pub fn url(&self) -> Result<&str> {
-        self.url.as_deref().context("Pneuma bus is restarting")
+        self.url.as_deref().context("Tau bus is restarting")
     }
 
     pub fn snapshot(&self) -> String {
@@ -115,7 +115,7 @@ impl Bus {
             Change::Finished { id, done, ts } => {
                 let run = self.runs.get_mut(&id).context("finish without a registered run")?;
                 run.status = done.status;
-                // Pneuma delivers this to the parent as part of finished, with no separate send.
+                // Tau delivers this to the parent as part of finished, with no separate send.
                 if let Some(to) = &run.parent {
                     let summary = done.error.unwrap_or(done.final_text);
                     let text = format!("{id} finished ({}): {summary}", run.status);
@@ -170,7 +170,7 @@ fn record_registration(ctx: &Ctx, offset: i64, job: &Run) -> Result<()> {
     record_once(ctx, offset, |tx| ctx.store.insert_log(tx, id, "note", &text))
 }
 
-// Commit the event and its journal position together before draining Pneuma's inbox.
+// Commit the event and its journal position together before draining Tau's inbox.
 fn record_once(
     ctx: &Ctx,
     offset: i64,
@@ -204,7 +204,7 @@ pub(crate) async fn consume_before_turn(ctx: &Ctx) -> Result<()> {
 }
 
 async fn request(url: &str, route: &str, body: Option<Value>) -> Result<hyper::body::Incoming> {
-    let (base, token) = url.split_once("/#").context("invalid Pneuma URL")?;
+    let (base, token) = url.split_once("/#").context("invalid Tau URL")?;
     let addr: SocketAddr = base.strip_prefix("http://").context("expected HTTP")?.parse()?;
     ensure!(addr.ip().is_loopback() && !token.is_empty(), "expected a private local bus");
     let stream = tokio::net::TcpStream::connect(addr).await?;
@@ -212,7 +212,7 @@ async fn request(url: &str, route: &str, body: Option<Value>) -> Result<hyper::b
         hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(async move {
         if let Err(err) = connection.await {
-            eprintln!("agora: bus connection: {err}");
+            eprintln!("aeon: bus connection: {err}");
         }
     });
     let request = Request::builder()
@@ -238,16 +238,16 @@ pub(crate) async fn completed_run(url: &str, id: &str, session: &str) -> Result<
     let read = async {
         let body = request(url, "/wait", Some(query)).await?.collect().await?;
         let [record]: [Value; 1] = serde_json::from_slice(&body.to_bytes())?;
-        ensure!(record["id"] == id && record["type"] == "done", "unexpected Pneuma result");
+        ensure!(record["id"] == id && record["type"] == "done", "unexpected Tau result");
         let done: Done = serde_json::from_value(record)?;
-        ensure!(done.session.as_deref() == Some(session), "Pneuma session changed");
+        ensure!(done.session.as_deref() == Some(session), "Tau session changed");
         ensure!(
             done.total_tokens.is_some() && done.usage() >= done.tokens.total(),
-            "missing or invalid Pneuma run totals"
+            "missing or invalid Tau run totals"
         );
         Ok(done)
     };
-    tokio::time::timeout(STOP_GRACE, read).await.context("recovering Pneuma usage timed out")?
+    tokio::time::timeout(STOP_GRACE, read).await.context("recovering Tau usage timed out")?
 }
 
 /// Reconstruct a missing legacy checkpoint from a bounded snapshot of the journal.
@@ -257,7 +257,7 @@ pub(crate) async fn session_history(
     session: &str,
     exclude_current: bool,
 ) -> Result<SessionUsage> {
-    let file = tokio::fs::File::open(home.join(JOURNAL)).await.context("opening Pneuma journal")?;
+    let file = tokio::fs::File::open(home.join(JOURNAL)).await.context("opening Tau journal")?;
     let length = file.metadata().await?.len();
     let mut reader = BufReader::new(file.take(length));
     let id = format!("item-{}", item.id);
@@ -270,7 +270,7 @@ pub(crate) async fn session_history(
         if !line.ends_with(b"\n") {
             break;
         }
-        let event = serde_json::from_slice(&line).context("invalid Pneuma journal entry")?;
+        let event = serde_json::from_slice(&line).context("invalid Tau journal entry")?;
         if let Change::Finished { id: worker, done, .. } = event
             && worker == id
             && done.session.as_deref() == Some(session)
@@ -290,7 +290,7 @@ pub(crate) async fn session_history(
 
 async fn peers(url: &str) -> Result<Vec<Run>> {
     let body = request(url, "/peers", None).await?.collect().await?.to_bytes();
-    serde_json::from_slice(&body).context("invalid Pneuma peers")
+    serde_json::from_slice(&body).context("invalid Tau peers")
 }
 
 async fn register_orchestrator(url: &str) -> Result<()> {
@@ -303,15 +303,14 @@ async fn register_orchestrator(url: &str) -> Result<()> {
         "prompt": "Reserve the orchestrator inbox.", "time_limit": {"secs": 0, "nanos": 1},
     });
     let body = request(url, "/run", Some(job)).await?.collect().await?.to_bytes();
-    let done: Value =
-        serde_json::from_slice(&body).context("invalid Pneuma registration result")?;
+    let done: Value = serde_json::from_slice(&body).context("invalid Tau registration result")?;
     ensure!(
         done["type"] == "done" && done["id"] == "orchestrator",
-        "Pneuma did not finish the orchestrator registration"
+        "Tau did not finish the orchestrator registration"
     );
     ensure!(
         matches!(done["status"].as_str(), Some("timed_out" | "failed")),
-        "Pneuma ran the orchestrator placeholder past its login check"
+        "Tau ran the orchestrator placeholder past its login check"
     );
     Ok(())
 }
@@ -336,7 +335,7 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
                 break;
             }
             offset += line.len() as i64;
-            let change = serde_json::from_slice(&line).context("invalid Pneuma event")?;
+            let change = serde_json::from_slice(&line).context("invalid Tau event")?;
             refresh |= matches!(change, Change::Cancel);
             line.clear();
             let new_offset = (offset > recorded).then_some(offset);
@@ -360,7 +359,7 @@ async fn follow(ctx: &Ctx, url: &str) -> Result<()> {
             }
             initial = false;
         }
-        events.frame().await.context("Pneuma event stream closed")??;
+        events.frame().await.context("Tau event stream closed")??;
     }
 }
 
@@ -368,9 +367,9 @@ pub(crate) async fn wait_for_journal(home: &Path) -> Result<()> {
     let file = match File::open(home.join(JOURNAL)) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err).context("could not open the Pneuma journal"),
+        Err(err) => return Err(err).context("could not open the Tau journal"),
     };
-    // Pneuma holds this lock through shutdown, including engine cleanup.
+    // Tau holds this lock through shutdown, including engine cleanup.
     tokio::time::timeout(STOP_GRACE, async {
         loop {
             // SAFETY: the file owns the descriptor for the lifetime of the lock.
@@ -379,17 +378,17 @@ pub(crate) async fn wait_for_journal(home: &Path) -> Result<()> {
             }
             let err = std::io::Error::last_os_error();
             if err.kind() != ErrorKind::WouldBlock {
-                return Err(err).context("could not lock the Pneuma journal");
+                return Err(err).context("could not lock the Tau journal");
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .context("the previous Pneuma server still holds the journal")?
+    .context("the previous Tau server still holds the journal")?
 }
 
 pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
-    let mut command = Command::new(&ctx.pneuma);
+    let mut command = Command::new(&ctx.tau);
     without_provider_keys(&mut command);
     command
         .arg("serve")
@@ -397,7 +396,7 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .arg(ctx.home.join(JOURNAL))
         // The server owns the actual engine processes, including detached helpers.
         .args(["--cleanup", "tree"])
-        .env("AGORA_HOME", &ctx.home)
+        .env("AEON_HOME", &ctx.home)
         .env(AGENT_ENV, "bus")
         .env("PATH", agent_path(ctx)?)
         .stdin(Stdio::null())
@@ -417,14 +416,14 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
             Ok(())
         });
     }
-    let mut child = command.spawn().context("could not start pneuma serve")?;
+    let mut child = command.spawn().context("could not start tau serve")?;
     let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
     let url = lines.next_line().await?.context(
-        "pneuma serve exited without a URL; Agora requires Pneuma main 5e77713 or later for `serve --state FILE --cleanup tree`",
+        "tau serve exited without a URL; Aeon requires Tau 2cdefcd or later for `serve --state FILE --cleanup tree`",
     )?;
     ensure!(
         url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
-        "invalid Pneuma URL"
+        "invalid Tau URL"
     );
     ctx.store.redactor.set_bus(&url);
     register_orchestrator(&url).await.context("could not register the orchestrator inbox")?;
@@ -446,22 +445,22 @@ pub(crate) async fn supervise(
                 let status = match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                     Ok(status) => status?,
                     Err(_) => {
-                        child.kill().await.context("could not kill pneuma serve")?;
-                        bail!("pneuma serve did not shut down after SIGTERM");
+                        child.kill().await.context("could not kill tau serve")?;
+                        bail!("tau serve did not shut down after SIGTERM");
                     }
                 };
                 if !status.success() && status.code().is_some() {
-                    bail!("pneuma serve stopped with {status}");
+                    bail!("tau serve stopped with {status}");
                 }
                 return Ok(());
             }
             status = child.wait() => {
-                eprintln!("agora: pneuma serve exited ({}), restarting", status?);
+                eprintln!("aeon: tau serve exited ({}), restarting", status?);
                 ctx.bus.lock().unwrap().url = None;
             }
             Err(err) = follow(&ctx, &url) => {
                 ctx.bus.lock().unwrap().url = None;
-                eprintln!("agora: bus subscription failed: {err:#}");
+                eprintln!("aeon: bus subscription failed: {err:#}");
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue;
             }
@@ -474,7 +473,7 @@ pub(crate) async fn supervise(
                         (child, url) = restarted;
                         break;
                     }
-                    Err(err) => eprintln!("agora: bus restart failed: {err:#}"),
+                    Err(err) => eprintln!("aeon: bus restart failed: {err:#}"),
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;

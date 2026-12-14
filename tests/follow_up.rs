@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use agora::model::{Delivery, Item, ItemState};
+use aeon::model::{Delivery, Item, ItemState};
 use common::{PR_URL, World, commit_brief, git, wait_for, worker_notes};
 
 async fn delivered(world: &World) -> Item {
@@ -21,10 +21,10 @@ async fn message_resumes_the_worker_and_pushes_to_the_same_pr() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
-async fn real_pneuma_resumes_the_same_claude_session() {
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
+async fn real_tau_resumes_the_same_claude_session() {
     let mut world = World::new("real-follow-up", Delivery::Pr);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();
+    world.tau = std::env::var_os("AEON_TEST_TAU").expect("AEON_TEST_TAU is set").into();
     follow_up(world).await;
 }
 
@@ -35,7 +35,7 @@ async fn follow_up(world: World) {
     wait_for("successful cleanup", || (!Path::new(dir).exists()).then_some(())).await;
 
     let message = format!("Also handle the empty case\n{}", commit_brief("empty"));
-    let (ok, text) = world.agora(&["retry", "1", "--message", &message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &message]);
     assert!(ok, "{text}");
     let second = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
@@ -69,7 +69,7 @@ async fn follow_up_during_cleanup_auto_commits_from_the_last_delivery() {
     world.delay_worktree_removal();
     let daemon = world.start().await;
     let first = delivered(&world).await;
-    let (ok, text) = world.agora(&["retry", "1", "--message", "RUN: echo fix > fix"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "RUN: echo fix > fix"]);
     assert!(ok, "{text}");
     let second = world.wait_item(1, ItemState::Succeeded).await;
     assert_ne!(second.commit_sha, first.commit_sha);
@@ -89,15 +89,15 @@ async fn refuses_invalid_requests_and_closed_or_merged_prs_without_requeueing() 
         vec!["retry", "1", "--message", "  "],
         vec!["retry", "1", "--message", "more", "--fresh"],
     ] {
-        let (ok, text) = world.agora(&args);
+        let (ok, text) = world.aeon(&args);
         assert!(!ok && text.contains("--message"), "{args:?}: {text}");
     }
     let status = world.root.join("gh-status.json");
     let open = fs::read_to_string(&status).unwrap();
     for state in ["CLOSED", "MERGED"] {
         fs::write(&status, open.replace("OPEN", state)).unwrap();
-        let (ok, text) = world.agora(&["retry", "1", "--message", "more"]);
-        assert!(!ok && text.contains(state) && text.contains("agora queue --onto"), "{text}");
+        let (ok, text) = world.aeon(&["retry", "1", "--message", "more"]);
+        assert!(!ok && text.contains(state) && text.contains("aeon queue --onto"), "{text}");
     }
     let item = world.store().item(1).unwrap();
     assert_eq!(item.state, ItemState::Succeeded);
@@ -112,7 +112,7 @@ async fn a_lost_session_fails_without_pushing_or_starting_a_fresh_worker() {
     let daemon = world.start().await;
     let first = delivered(&world).await;
     let message = "RUN: echo partial > partial\nFAIL_RESUMED: session not found";
-    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let failed = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(failed.error.as_deref(), Some("follow-up failed: session not found"));
@@ -122,7 +122,7 @@ async fn a_lost_session_fails_without_pushing_or_starting_a_fresh_worker() {
     assert!(event.text.starts_with("#1 \"Handle input\" follow-up failed"), "{}", event.text);
     assert_eq!(failed.session, first.session);
     assert_eq!(failed.attempt, 2);
-    assert!(!world.agora(&["retry", "1", "--fresh"]).0);
+    assert!(!world.aeon(&["retry", "1", "--fresh"]).0);
     assert_eq!(
         git(&world.remote, &["rev-parse", &first.branch.unwrap()]),
         first.commit_sha.unwrap()
@@ -136,13 +136,13 @@ fn a_follow_up_requires_success_and_a_saved_session() {
     let item = world.queue("No session", "Report", |_| {});
     let store = world.store();
     let args = ["retry", "1", "--message", "more"];
-    let (ok, text) = world.agora(&args);
+    let (ok, text) = world.aeon(&args);
     assert!(!ok && text.contains("requires a succeeded item"), "{text}");
 
     assert!(store.start_item(item.id).unwrap());
     store.finish_item(item.id, ItemState::Succeeded, &Default::default()).unwrap();
-    let (ok, text) = world.agora(&args);
-    assert!(!ok && text.contains("no saved session") && text.contains("agora queue"), "{text}");
+    let (ok, text) = world.aeon(&args);
+    assert!(!ok && text.contains("no saved session") && text.contains("aeon queue"), "{text}");
     assert_eq!(store.item(item.id).unwrap().state, ItemState::Succeeded);
 }
 
@@ -153,9 +153,9 @@ async fn a_pr_closed_after_queueing_stops_the_push_and_a_retry_keeps_the_commit(
     let first = delivered(&world).await;
     daemon.stop().await.unwrap();
     let message = commit_brief("second");
-    let (ok, text) = world.agora(&["retry", "1", "--message", &message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &message]);
     assert!(ok, "{text}");
-    assert!(!world.agora(&["retry", "1", "--message", "replace request"]).0);
+    assert!(!world.aeon(&["retry", "1", "--message", "replace request"]).0);
     let status = world.root.join("gh-status.json");
     let open = fs::read_to_string(&status).unwrap();
     fs::write(&status, open.replace("OPEN", "CLOSED")).unwrap();
@@ -170,7 +170,7 @@ async fn a_pr_closed_after_queueing_stops_the_push_and_a_retry_keeps_the_commit(
     assert_eq!(git(&world.repo, &["show", &format!("{tip}:second")]), "content");
 
     fs::write(&status, open).unwrap();
-    let (ok, text) = world.agora(&["retry", "1"]);
+    let (ok, text) = world.aeon(&["retry", "1"]);
     assert!(ok, "{text}");
     let retried = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(retried.attempt, 3);
@@ -191,16 +191,16 @@ async fn a_previous_merge_request_does_not_authorize_a_later_follow_up() {
     store.post_chat("operator", original, true).unwrap();
     delivered(&world).await;
     store.post_chat("operator", "Also handle the empty case", true).unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", &commit_brief("empty")]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &commit_brief("empty")]);
     assert!(ok, "{text}");
     world.wait_item(1, ItemState::Succeeded).await;
-    let (ok, text) = world.agora(&["merge", "1", "--asked", original]);
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", original]);
     assert!(!ok && text.contains("merge refused"), "{text}");
     let asked = "Please merge item #1 now";
     store.post_chat("operator", asked, true).unwrap();
-    let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(ok, "{text}");
-    let (ok, text) = world.agora(&["retry", "1", "--message", "more"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "more"]);
     assert!(!ok && text.contains("already merged"), "{text}");
     daemon.stop().await.unwrap();
 }
@@ -210,7 +210,7 @@ async fn a_failed_follow_up_keeps_the_delivered_pr_mergeable() {
     let world = World::new("follow-up-merge-after-failure", Delivery::Pr);
     let daemon = world.start().await;
     let first = delivered(&world).await;
-    let (ok, text) = world.agora(&["retry", "1", "--message", "FAIL_RESUMED: session not found"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "FAIL_RESUMED: session not found"]);
     assert!(ok, "{text}");
     let store = world.store();
     let item = wait_for("follow-up settlement", || {
@@ -221,13 +221,13 @@ async fn a_failed_follow_up_keeps_the_delivered_pr_mergeable() {
     daemon.stop().await.unwrap();
     let asked = "Please merge item #1 now";
     store.post_chat("operator", asked, true).unwrap();
-    let (merged, message) = world.agora(&["merge", "1", "--asked", asked]);
+    let (merged, message) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(merged, "{message}");
     assert_eq!(item.state, ItemState::Succeeded);
     assert_eq!(item.error.as_deref(), Some("follow-up failed: session not found"));
     assert_eq!(item.result, first.result);
     assert_eq!(item.commit_sha, first.commit_sha);
-    assert!(!world.agora(&["retry", "1"]).0);
+    assert!(!world.aeon(&["retry", "1"]).0);
 }
 
 #[tokio::test]
@@ -238,7 +238,7 @@ async fn a_dirty_delivery_refuses_a_message_before_queueing() {
     world.queue("Handle input", &brief, |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", "more"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "more"]);
     assert!(!ok && text.contains("resolve leftover changes"), "{text}");
     let item = world.store().item(1).unwrap();
     assert_eq!(item.state, ItemState::Succeeded);
@@ -256,7 +256,7 @@ async fn cancelled_follow_ups_can_be_replaced_or_retried() {
     let store = world.store();
     for running in [false, true] {
         let before = store.undelivered_chat().unwrap().len();
-        let (ok, text) = world.agora(&["retry", "1", "--message", "never sent"]);
+        let (ok, text) = world.aeon(&["retry", "1", "--message", "never sent"]);
         assert!(ok, "{text}");
         assert_eq!(store.item(1).unwrap().result, first.result);
         if running {
@@ -275,7 +275,7 @@ async fn cancelled_follow_ups_can_be_replaced_or_retried() {
         assert!(line.starts_with("#1 \"Handle input\" follow-up cancelled"), "{line}");
         assert_eq!(item.result, first.result);
     }
-    let (ok, text) = world.agora(&["retry", "1", "--message", &commit_brief("replacement")]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &commit_brief("replacement")]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
@@ -296,13 +296,13 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     assert_eq!((first.tokens, first.cost_usd), (450, Some(0.75)));
     // Each priced Claude snapshot includes earlier worker turns. Helper totals restart each run.
     let lost_run = "OWN_TOKENS: 200\nCOST: 0.75\nEXIT";
-    let (ok, text) = world.agora(&["retry", "1", "--message", lost_run]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", lost_run]);
     assert!(ok, "{text}");
     let lost = world.wait_item(1, ItemState::Succeeded).await;
     assert!(lost.error.unwrap().contains("without a result"));
     assert_eq!((lost.tokens, lost.cost_usd), (550, Some(1.25)));
     let message = "OWN_TOKENS: 300\nCOST: 1.0\nTOTAL_TOKENS: 400\nTOTAL_COST: 1.25\nSAY: checked";
-    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let item = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!((item.tokens, item.cost_usd), (750, Some(1.75)));
@@ -311,7 +311,7 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     assert!(result.starts_with("No new commit shipped."));
     assert_eq!(worker_notes(result), "checked");
     assert_eq!(item.error, None);
-    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 400\nFINAL_COST: 2.5"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 400\nFINAL_COST: 2.5"]);
     assert!(ok, "{text}");
     let limited = world.wait_item(1, ItemState::Succeeded).await;
     assert!(limited.error.unwrap().contains("spend limit"));
@@ -327,12 +327,12 @@ async fn a_changed_session_is_accepted_only_for_an_ordinary_retry() {
     world.queue("Resume", "RUN: echo file > input\nFAIL: rotate session", |_| {});
     let first = world.wait_item(1, ItemState::Failed).await;
     fs::write(world.home.join("rotate-session"), "yes").unwrap();
-    let (ok, text) = world.agora(&["retry", "1"]);
+    let (ok, text) = world.aeon(&["retry", "1"]);
     assert!(ok, "{text}");
     let delivered = world.wait_item(1, ItemState::Succeeded).await;
     assert_ne!(delivered.session, first.session);
     assert_eq!(delivered.pr_url.as_deref(), Some(PR_URL));
-    let (ok, text) = world.agora(&["retry", "1", "--message", "SAY: wrong session"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: wrong session"]);
     assert!(ok, "{text}");
     let refused = world.wait_item(1, ItemState::Succeeded).await;
     assert!(refused.error.unwrap().contains("different session"));

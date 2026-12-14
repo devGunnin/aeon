@@ -1,8 +1,8 @@
-//! Convert Pneuma snapshots into usage since launch and the agent's own session counters.
+//! Convert Tau snapshots into usage since launch and the agent's own session counters.
 
 use anyhow::{Context, Result, ensure};
 
-use crate::pneuma::{Done, Tokens};
+use crate::tau::{Done, Tokens};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Usage {
@@ -10,7 +10,7 @@ pub(crate) struct Usage {
     pub cost_usd: Option<f64>,
 }
 
-/// What Agora counted for one agent session. Claude's own counter persists only invocations
+/// What Aeon counted for one agent session. Claude's own counter persists only invocations
 /// that ended with a result, so it can omit `unreported` tokens counted from stopped runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SessionUsage {

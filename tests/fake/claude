@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fake Claude Code CLI, for running Agora's end-to-end test through the real Pneuma.
-# It answers the login check, then obeys the same directive lines as tests/fake/pneuma
+# Fake Claude Code CLI, for running Aeon's end-to-end test through the real Tau.
+# It answers the login check, then obeys the same directive lines as tests/fake/tau
 # (RUN and SAY) and prints Claude Code's stream-json.
 if [ "$1 $2" = "auth status" ]; then
   echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}'
@@ -16,7 +16,7 @@ for arg in "$@"; do
 done
 prompt=$(cat)
 log=$PWD.prompts.log
-[ "$PNEUMA_RUN" = orchestrator ] && log=$AGORA_HOME/fake-pneuma.log
+[ "$TAU_RUN" = orchestrator ] && log=$AEON_HOME/fake-tau.log
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "$resumed" "$system" "$prompt" >> "$log"
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 
@@ -30,12 +30,12 @@ if printf '%s\n' "$prompt" | grep -qx EXIT; then exit 3; fi
 said=$(directive SAY | head -n 1 | tr -d '"\\')
 printf '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":3}},"session_id":"%s"}\n' "${said:-done}" "$session"
 # Model totals and cost accumulate across completed turns, while usage is per invocation.
-counter=$log.$PNEUMA_RUN.turns
+counter=$log.$TAU_RUN.turns
 turns=1
 if [ "$resumed" = yes ] && [ -f "$counter" ]; then turns=$(($(cat "$counter") + 1)); fi
 echo "$turns" > "$counter"
 cost=$(awk -v n="$turns" 'BEGIN {print n * 0.0125}')
-if [ "$resumed" = yes ] && [ -f "$AGORA_HOME/omit-model-usage" ]; then
+if [ "$resumed" = yes ] && [ -f "$AEON_HOME/omit-model-usage" ]; then
   printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","total_cost_usd":%s,"usage":{"input_tokens":4,"cache_creation_input_tokens":20,"cache_read_input_tokens":200,"output_tokens":80}}\n' "$session" "$cost"
   exit 0
 fi

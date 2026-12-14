@@ -1,7 +1,7 @@
 // Set the palette before first paint. A URL override lasts until the next explicit choice.
 (function () {
   "use strict";
-  const key = "agora.theme";
+  const key = "aeon.theme";
   const choices = ["light", "auto", "dark"];
   const system = window.matchMedia("(prefers-color-scheme: dark)");
   const asked = new URLSearchParams(window.location.search).get("theme");
@@ -18,7 +18,7 @@
   }
 
   function choose(next) {
-    if (!choices.includes(next)) throw new Error(`Agora: unknown theme ${next}`);
+    if (!choices.includes(next)) throw new Error(`Aeon: unknown theme ${next}`);
     window.localStorage.setItem(key, next);
     choice = next;
     apply();
@@ -26,7 +26,7 @@
 
   system.addEventListener("change", apply);
   apply();
-  window.agoraTheme = { choose, current: () => choice, choices };
+  window.aeonTheme = { choose, current: () => choice, choices };
 })();
 
 // The embedded daemon has a fixed asset list and allows only same-origin font URLs.

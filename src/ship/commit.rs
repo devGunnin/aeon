@@ -96,7 +96,7 @@ async fn detached_shell(
     start: &str,
 ) -> Result<Shell> {
     assert!(git_dir.is_absolute() && common.is_absolute(), "Git paths must be absolute");
-    let private = git_dir.join("agora-delivery");
+    let private = git_dir.join("aeon-delivery");
     fs::create_dir_all(&private).context("could not prepare a detached commit directory")?;
     fs::write(private.join("HEAD"), format!("{start}\n"))?;
     let common = common.to_str().context("the common Git directory path is not UTF-8")?;

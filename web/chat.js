@@ -58,11 +58,11 @@ function turn(message, fresh) {
     case "orchestrator":
       return h("article.turn.reply", { dataset }, replyHeader(time), h("div.said.prose", {}, markdown(text)));
     case "system":
-      return h("article.turn.system", { dataset, "aria-label": "Agora" }, usageReply(text) ?? h("div.said", {}, text));
+      return h("article.turn.system", { dataset, "aria-label": "Aeon" }, usageReply(text) ?? h("div.said", {}, text));
     case "event": {
       const [symbol, tone] = noticeOutcome(text) ?? ["queue", "plain"];
       return h("article.turn.event", { dataset: { ...dataset, tone } },
-        icon(symbol, 16), h("span.said", {}, inline(text.replace(/ \(agora show \d+\)$/, ""))), time);
+        icon(symbol, 16), h("span.said", {}, inline(text.replace(/ \(aeon show \d+\)$/, ""))), time);
     }
   }
 }

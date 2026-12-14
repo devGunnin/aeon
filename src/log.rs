@@ -7,8 +7,8 @@ use rusqlite::{Connection, Transaction, params};
 
 use crate::items::clip;
 use crate::model::LogEntry;
-use crate::pneuma::Event;
 use crate::store::{Store, now};
+use crate::tau::Event;
 
 const TEXT_CHARS: usize = 8000;
 

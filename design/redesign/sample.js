@@ -66,7 +66,7 @@ const canRetry = item => ["failed", "cancelled", "blocked"].includes(item.state)
 const worker = item => item.model === "Sonnet" ? "Claude Code" : "Codex";
 const hasHelper = () => findItem(3)?.state === "running" && !findItem(3).stopping;
 const working = () => items.filter(active).length + Number(hasHelper()) + Number(chat.busy);
-const branch = item => "agora/" + item.id + "-" + item.title.toLowerCase().replaceAll(" ", "-");
+const branch = item => "aeon/" + item.id + "-" + item.title.toLowerCase().replaceAll(" ", "-");
 const quiet = item => item.state === "running" && item.quiet >= 300;
 const outcome = item => item.pr ? "Pull request open" : "Committed on " + branch(item);
 

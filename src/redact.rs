@@ -179,7 +179,7 @@ mod tests {
     fn leaves_ordinary_text_alone() {
         for text in [
             "fix the task-runner; ask-me later",
-            "commit 4f2a9c1 on agora/12-add-login",
+            "commit 4f2a9c1 on aeon/12-add-login",
             "sk-short",
             "the bearer of news",
             "naïve café ☕ ghp_",

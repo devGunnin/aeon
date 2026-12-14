@@ -1,5 +1,5 @@
 //! The one SQLite file: settings, repos, chat and the event log. Items and memory have
-//! their own modules. The daemon and the `agora` CLI both open it; WAL lets them share.
+//! their own modules. The daemon and the `aeon` CLI both open it; WAL lets them share.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS subscription_usage (
 CREATE INDEX IF NOT EXISTS subscription_usage_by_time ON subscription_usage (at);
 ";
 
-/// Settings with their defaults; `agora config` lists and changes them.
+/// Settings with their defaults; `aeon config` lists and changes them.
 pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("max_agents", "2", "worker agents that may run at once"),
     ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
@@ -246,7 +246,7 @@ impl Store {
 
     pub fn repo(&self, name: &str) -> Result<Repo> {
         let found = self.repos()?.into_iter().find(|repo| repo.name == name);
-        found.with_context(|| format!("no repo named `{name}`; see `agora repos`"))
+        found.with_context(|| format!("no repo named `{name}`; see `aeon repos`"))
     }
 
     /// Adds a chat message. Operator and event messages wait for the orchestrator unless

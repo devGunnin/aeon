@@ -1,5 +1,5 @@
 //! The daemon: a loop that plans the queue, starts workers and orchestrator turns,
-//! and feeds the API's live stream. Pneuma owns the bus journal.
+//! and feeds the API's live stream. Tau owns the bus journal.
 
 mod snapshot;
 
@@ -22,9 +22,9 @@ use crate::model::{AgentView, Item, ItemState};
 use crate::orchestrator::{self, Session, stream_message};
 use crate::origin::{self, AllowedOrigin};
 use crate::planner::{self, Decision, PlanInput};
-use crate::pneuma::{self, Cancel};
 use crate::shell::Shell;
 use crate::store::{Store, now};
+use crate::tau::{self, Cancel};
 use crate::worker::{self, Stop};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
@@ -34,16 +34,16 @@ const LOCK_RETRY: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Holds `agora.db`, the worktrees and the orchestrator's working directory.
+    /// Holds `aeon.db`, the worktrees and the orchestrator's working directory.
     pub home: PathBuf,
     /// 0 picks a free port; `Daemon::addr` tells which.
     pub port: u16,
-    pub pneuma: PathBuf,
+    pub tau: PathBuf,
     pub tick: Duration,
     /// Directories put in front of `PATH` for everything the daemon starts.
     pub path_prefix: Vec<PathBuf>,
-    /// Directory of the `agora` binary the orchestrator calls.
-    pub agora_dir: PathBuf,
+    /// Directory of the `aeon` binary the orchestrator calls.
+    pub aeon_dir: PathBuf,
     /// Serve the web app from this directory instead of the built-in copy.
     pub web_dir: Option<PathBuf>,
     /// When omitted, use the allow_origin setting in this home's database.
@@ -56,9 +56,9 @@ pub struct Config {
 pub struct Ctx {
     pub store: Arc<Store>,
     pub home: PathBuf,
-    pub pneuma: PathBuf,
+    pub tau: PathBuf,
     pub shell: Shell,
-    pub agora_dir: PathBuf,
+    pub aeon_dir: PathBuf,
     pub web_dir: Option<PathBuf>,
     pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub session: Mutex<Session>,
@@ -89,10 +89,10 @@ impl Ctx {
     ) -> Result<Vec<(String, std::ffi::OsString)>> {
         let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
         Ok(vec![
-            ("PNEUMA_BUS".into(), url.into()),
-            ("PNEUMA_NAME".into(), name.into()),
+            ("TAU_BUS".into(), url.into()),
+            ("TAU_NAME".into(), name.into()),
             (orchestrator::AGENT_ENV.into(), role.into()),
-            ("AGORA_HOME".into(), self.home.clone().into_os_string()),
+            ("AEON_HOME".into(), self.home.clone().into_os_string()),
             ("PATH".into(), orchestrator::agent_path(self)?),
         ])
     }
@@ -105,7 +105,7 @@ impl Ctx {
         let mut orchestrator =
             self.session.lock().expect("session lock").view(engine, model, effort);
         if self.bus.lock().unwrap().url().is_err() {
-            orchestrator.activity = Some("Waiting for the Pneuma bus to reconnect.".into());
+            orchestrator.activity = Some("Waiting for the Tau bus to reconnect.".into());
         }
         let mut agents = vec![orchestrator];
         let active = self.store.active_items()?.into_iter();
@@ -137,7 +137,7 @@ async fn lock_home(home: &std::path::Path) -> Result<std::fs::File> {
             tokio::time::sleep(LOCK_RETRY).await;
         }
     }
-    bail!("another agora daemon already serves {}", home.display())
+    bail!("another aeon daemon already serves {}", home.display())
 }
 
 fn worker_view(item: &Item, last: Option<&LastOutput>) -> AgentView {
@@ -191,7 +191,7 @@ impl Daemon {
             ensure!(dir.is_dir(), "the web directory {} is not a directory", dir.display());
         }
         let lock = lock_home(&config.home).await?;
-        let store = Arc::new(Store::open(&config.home.join("agora.db"))?);
+        let store = Arc::new(Store::open(&config.home.join("aeon.db"))?);
         store.write(|tx| store.announce_profile_suggestions(tx))?;
         let allow_origins = match config.allow_origins {
             Some(origins) => origins,
@@ -204,9 +204,9 @@ impl Daemon {
         let ctx = Arc::new(Ctx {
             store,
             home: config.home.clone(),
-            pneuma: config.pneuma.clone(),
+            tau: config.tau.clone(),
             shell,
-            agora_dir: config.agora_dir.clone(),
+            aeon_dir: config.aeon_dir.clone(),
             web_dir: config.web_dir.clone(),
             allow_origins,
             session: Mutex::new(Session::default()),
@@ -276,7 +276,7 @@ impl Queue {
         recovery_url: String,
     ) {
         if let Err(err) = self.recover(&recovery_url).await {
-            eprintln!("agora: recovery after restart failed: {err:#}");
+            eprintln!("aeon: recovery after restart failed: {err:#}");
         }
         loop {
             tokio::select! {
@@ -284,7 +284,7 @@ impl Queue {
                 _ = tokio::time::sleep(tick) => {}
             }
             if let Err(err) = self.tick().await {
-                eprintln!("agora: queue tick failed: {err:#}");
+                eprintln!("aeon: queue tick failed: {err:#}");
             }
         }
         self.shut_down().await;
@@ -300,7 +300,7 @@ impl Queue {
         stop_stale_agent(pid, &orchestrator_dir.to_string_lossy()).await;
         for (id, repo_path, dir) in self.ctx.store.pending_worktree_cleanup()? {
             if let Err(err) = worker::clean_worktree(&self.ctx, id, &repo_path, &dir).await {
-                eprintln!("agora: item #{id} could not finish worktree cleanup: {err:#}");
+                eprintln!("aeon: item #{id} could not finish worktree cleanup: {err:#}");
             }
         }
         for item in self.ctx.store.active_items()? {
@@ -381,7 +381,7 @@ impl Queue {
                 let error = Some(format!("internal error: {panic}"));
                 let outcome = Outcome { error, ..Outcome::default() };
                 if let Err(err) = ctx.store.finish_item(id, ItemState::Failed, &outcome) {
-                    eprintln!("agora: item #{id} could not be failed: {err:#}");
+                    eprintln!("aeon: item #{id} could not be failed: {err:#}");
                 }
             }
         });
@@ -463,7 +463,7 @@ impl Queue {
             }
         };
         if tokio::time::timeout(SHUTDOWN_GRACE, all).await.is_err() {
-            eprintln!("agora: agents did not stop in time; they are recovered at the next start");
+            eprintln!("aeon: agents did not stop in time; they are recovered at the next start");
         }
     }
 }
@@ -486,23 +486,23 @@ fn max_load(store: &Store) -> Result<f64> {
 }
 
 /// Stops an agent a previous daemon left running, if `pid` still is that process: a
-/// `pneuma` working in `dir`.
+/// `tau` working in `dir`.
 async fn stop_stale_agent(pid: Option<i64>, dir: &str) {
     let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 1) else {
         return;
     };
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-    // Its `--cwd DIR` names a directory only Agora's own agents work in.
+    // Its `--cwd DIR` names a directory only Aeon's own agents work in.
     if dir.is_empty() || !cmdline.contains(&format!("--cwd {dir} ")) {
         return;
     }
-    pneuma::signal(pid, libc::SIGTERM);
+    tau::signal(pid, libc::SIGTERM);
     let deadline = tokio::time::Instant::now() + STALE_STOP_GRACE;
-    while pneuma::is_alive(pid) && tokio::time::Instant::now() < deadline {
+    while tau::is_alive(pid) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if pneuma::is_alive(pid) {
-        pneuma::signal(-pid, libc::SIGKILL);
+    if tau::is_alive(pid) {
+        tau::signal(-pid, libc::SIGKILL);
     }
 }
