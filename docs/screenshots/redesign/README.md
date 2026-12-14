@@ -1,6 +1,6 @@
-# Agora web UI
+# Aeon web UI
 
-Chromium loaded main at `9cededc` through `agora serve --web` and the redesign
+Chromium loaded main at `9cededc` through `aeon serve --web` and the redesign
 from the rebuilt binary. Both used the same browser-supplied HTTP and WebSocket
 fixtures adapted from [the reviewed mockup](../../../design/redesign/).
 The desktop viewport is 1440 × 960 and the narrow viewport is 390 × 844.

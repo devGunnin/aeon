@@ -1,8 +1,8 @@
 #!/bin/sh
-# A Pneuma stand-in for scripts/demo.sh: it calls no model and plays a file of steps
-# from $AGORA_DEMO_PLAYS instead, one step per line (the steps are in the loop below).
+# A Tau stand-in for scripts/demo.sh: it calls no model and plays a file of steps
+# from $AEON_DEMO_PLAYS instead, one step per line (the steps are in the loop below).
 [ "$1" = serve ] && exec python3 "$(dirname "$0")/../tests/fake/bus.py" "$3"
-[ "$1" = run ] || { echo "usage: demo-pneuma run ..." >&2; exit 2; }
+[ "$1" = run ] || { echo "usage: demo-tau run ..." >&2; exit 2; }
 shift
 cwd=. resume= prompt=
 while [ $# -gt 0 ]; do
@@ -16,7 +16,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 cd "$cwd" || exit 2
-plays=${AGORA_DEMO_PLAYS:?set AGORA_DEMO_PLAYS to the directory of plays}
+plays=${AEON_DEMO_PLAYS:?set AEON_DEMO_PLAYS to the directory of plays}
 session=${resume:-demo-$$}
 tokens=$((8000 + $$ % 3000))
 said=done
@@ -42,13 +42,13 @@ trap '[ -n "$napping" ] && kill "$napping"; finish cancelled stopped; exit 130' 
 # A worker plays the file its brief names (`PLAY: name`); the orchestrator the first
 # `when-<word>` whose word the operator just said, else it repeats the queue's news.
 told=$(printf '%s\n' "$prompt" | grep '^\[\(operator\|event\)\] ')
-if [ "$AGORA_AGENT" = orchestrator ]; then
+if [ "$AEON_AGENT" = orchestrator ]; then
   play=
   for candidate in "$plays"/when-*; do
     word=${candidate##*/when-}
     if printf '%s\n' "$told" | grep -q '^\[operator\] .*'"$word"; then play=$candidate; break; fi
   done
-  news=$(printf '%s\n' "$told" | sed -n 's/^\[event\] \(.*\) (agora show [0-9]*)$/- \1/p')
+  news=$(printf '%s\n' "$told" | sed -n 's/^\[event\] \(.*\) (aeon show [0-9]*)$/- \1/p')
   said=$(json "Noted.~~$news" | tr '\n' '~')
 else
   name=$(printf '%s\n' "$prompt" | sed -n 's/^PLAY: //p' | head -n 1)
@@ -67,7 +67,7 @@ while IFS= read -r step; do
       printf '{"type":"tool","name":"%s","summary":"%s"}\n' "${what%%: *}" "${what#*: }"; usage ;;
     TEXT) nap "${rest%% *}"; printf '{"type":"text","text":"%s"}\n' "$(json "${rest#* }")"; usage ;;
     # RUN <command> in the working directory; HOLD <secs> keeps working that long.
-    RUN) sh -c "$rest" > /dev/null 2>&1 || echo "demo-pneuma: failed: $rest" >&2 ;;
+    RUN) sh -c "$rest" > /dev/null 2>&1 || echo "demo-tau: failed: $rest" >&2 ;;
     HOLD) nap "$rest" ;;
     # FAIL <message> ends as failed; SAY <text> sets the final text (`~` is a new line).
     FAIL) finish failed "" "$(json "$rest")"; exit 1 ;;

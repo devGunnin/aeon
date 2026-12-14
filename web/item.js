@@ -108,7 +108,7 @@ function itemView(id) {
     status.hidden = true;
     header.hidden = false;
     title.textContent = item.title;
-    document.title = `#${id} ${item.title} · Agora`;
+    document.title = `#${id} ${item.title} · Aeon`;
     if (previous?.state !== item.state || previous.cancel_requested !== item.cancel_requested) {
       const focused = tools.contains(document.activeElement) && document.activeElement.dataset.action;
       tools.replaceChildren(actions(item));

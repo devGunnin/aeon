@@ -43,10 +43,10 @@ async function forget(rest) {
 }
 
 function theme(rest) {
-  const choices = window.agoraTheme.choices;
+  const choices = window.aeonTheme.choices;
   const asked = rest.trim() || (document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   if (!choices.includes(asked)) throw new Error(`The theme is one of ${choices.join(", ")}.`);
-  window.agoraTheme.choose(asked);
+  window.aeonTheme.choose(asked);
   addNote(`Theme: ${asked}.`);
 }
 

@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Agora browser tests</title>
+<title>Aeon browser tests</title>
 <link rel="stylesheet" href="../web/base.css">
 <link rel="stylesheet" href="../web/agents.css">
 <link rel="stylesheet" href="../web/board.css">
@@ -197,7 +197,7 @@
       tab.focus();
       tab.click();
       await until(() => view.querySelector(".changes"), "the diff loaded");
-      assert(document.title === `#${item.id} ${item.title} · Agora`, "the browser tab identifies the item");
+      assert(document.title === `#${item.id} ${item.title} · Aeon`, "the browser tab identifies the item");
       assert(view.querySelector(".diff-range").textContent.startsWith("1234567890 to the worktree as it is now"),
         "the diff describes the current worktree");
       const files = [...view.querySelectorAll(".diff header")].map((header) => header.textContent);
@@ -529,7 +529,7 @@
         [multiline, "failed", "bad"],
       ];
       for (const [index, [target, outcome, tone, title = target.title]] of notices.entries()) {
-        const text = `#${target.id} "${title}" ${outcome} (agora show ${target.id})`;
+        const text = `#${target.id} "${title}" ${outcome} (aeon show ${target.id})`;
         frame({ type: "event", event: { id: index + 1, kind: "chat",
           data: { id: index + 10, role: "event", at: now, text } } });
         const actual = view.querySelector(".dialogue").lastElementChild.dataset.tone;
@@ -548,7 +548,7 @@
       const live = view.querySelector(".conversation > aside.live");
       const scroll = view.querySelector(".chat-scroll");
       const model = view.querySelector(".chat-model");
-      const tool = { kind: "tool", text: "Bash: agora list" };
+      const tool = { kind: "tool", text: "Bash: aeon list" };
       try {
         await document.fonts.ready;
         assert(scroll.scrollHeight > scroll.clientHeight, "the narrow dialogue has overflow");
@@ -767,7 +767,7 @@
         title: "Orchestrator", phase: "thinking", quiet_secs: 0 };
       frame({ type: "agents", agents: [orchestrator, worker] });
       bus(true, [rootRun, { ...helperRun, status: "running" }]);
-      frame({ type: "stream", parts: [{ kind: "text", text: "Checking #1." }, { kind: "tool", text: "agora show 1" }] });
+      frame({ type: "stream", parts: [{ kind: "text", text: "Checking #1." }, { kind: "tool", text: "aeon show 1" }] });
       const chat = document.createElement("section");
       const agents = document.createElement("section");
       view.replaceChildren(chat, agents);

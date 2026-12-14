@@ -3,18 +3,18 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use agora::model::{Delivery, ItemState};
-use agora::pneuma;
-use agora::shell::Shell;
-use common::{World, agora_bin, fake_dir, wait_for};
+use aeon::model::{Delivery, ItemState};
+use aeon::shell::Shell;
+use aeon::tau;
+use common::{World, aeon_bin, fake_dir, wait_for};
 use serde_json::json;
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
 async fn a_lost_proxy_recovers_the_completed_helpers_usage_once() {
     let mut world = World::new("lost-proxy-usage", Delivery::Local);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
-    let brief = "RUN: pneuma run --engine claude-code --model opus --effort low 'SAY: done' \
+    world.tau = std::env::var_os("AEON_TEST_TAU").unwrap().into();
+    let brief = "RUN: tau run --engine claude-code --model opus --effort low 'SAY: done' \
                  && touch helper-done && sleep 20";
     let item = world.queue("Recover", brief, |new| new.spend_limit_usd = Some(0.01));
     let store = world.store();
@@ -25,7 +25,7 @@ async fn a_lost_proxy_recovers_the_completed_helpers_usage_once() {
         (dir.join("helper-done").exists() && running.session.is_some()).then_some(running.pid?)
     })
     .await;
-    pneuma::signal(proxy as i32, libc::SIGKILL);
+    tau::signal(proxy as i32, libc::SIGKILL);
     let failed = world.wait_item(item.id, ItemState::Failed).await;
     daemon.stop().await.unwrap();
     assert_eq!((failed.tokens, failed.cost_usd), (304, Some(0.0125)));
@@ -35,20 +35,20 @@ async fn a_lost_proxy_recovers_the_completed_helpers_usage_once() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
 async fn restart_recovers_the_completed_helpers_usage_before_resuming() {
     let mut world = World::new("lost-daemon-usage", Delivery::Local);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
-    let brief = "RUN: pneuma run --engine claude-code --model opus --effort low 'SAY: done' \
+    world.tau = std::env::var_os("AEON_TEST_TAU").unwrap().into();
+    let brief = "RUN: tau run --engine claude-code --model opus --effort low 'SAY: done' \
                  && touch helper-done && sleep 20";
     let item = world.queue("Resume", brief, |_| {});
     let store = world.store();
     let path = Shell::with_path_prefix(&[fake_dir()]).unwrap().path.unwrap();
-    let mut first = tokio::process::Command::new(agora_bin())
+    let mut first = tokio::process::Command::new(aeon_bin())
         .arg("--home")
         .arg(&world.home)
-        .args(["serve", "--port", "0", "--pneuma"])
-        .arg(&world.pneuma)
+        .args(["serve", "--port", "0", "--tau"])
+        .arg(&world.tau)
         .env("PATH", path)
         .kill_on_drop(true)
         .spawn()
@@ -74,7 +74,7 @@ fn interrupted_run(name: &str, cost: Option<f64>) -> World {
     store.set_setting("max_agents", "0").unwrap();
     let item = world.queue("Reconcile", "go", |new| new.spend_limit_usd = Some(0.2));
     assert!(store.start_item(item.id).unwrap());
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch(
         "UPDATE items SET session = 'session', tokens = 125, cost_usd = 1.25 WHERE id = 1;
          INSERT INTO running_usage VALUES (1, 1, 100, 1.0, 0);",
@@ -119,7 +119,7 @@ async fn cancellation_during_recovery_keeps_the_totals_and_wakes_once() {
 #[tokio::test]
 async fn a_partial_lifetime_reading_cannot_lower_the_codex_baseline() {
     let world = interrupted_run("partial-codex-usage", Some(0.25));
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch(
         "UPDATE items SET engine = 'codex' WHERE id = 1;
          UPDATE running_usage SET session_tokens = 100 WHERE item_id = 1;",
@@ -141,7 +141,7 @@ async fn a_partial_lifetime_reading_cannot_lower_the_codex_baseline() {
 #[tokio::test]
 async fn recovering_a_priced_claude_result_uses_the_pre_run_session_checkpoint() {
     let world = interrupted_run("interrupted-claude", Some(0.6875));
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     // At launch the item included 20 helper tokens and $0.50 of helper costs.
     db.execute_batch(
         "UPDATE running_usage SET session_tokens = 80 WHERE item_id = 1;
@@ -165,7 +165,7 @@ async fn recovering_a_priced_claude_result_uses_the_pre_run_session_checkpoint()
 #[tokio::test]
 async fn recovery_keeps_the_tokens_missing_from_the_claude_counter() {
     let world = interrupted_run("interrupted-unreported", Some(0.6875));
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     // 60 of the 80 session tokens at launch came from a stopped run Claude never saved.
     db.execute_batch(
         "UPDATE running_usage SET session_tokens = 80 WHERE item_id = 1;
@@ -219,7 +219,7 @@ async fn interrupted_upgrade_replays_only_prior_own_session_usage() {
     let item = world.store().item(1).unwrap();
     assert_eq!((item.tokens, item.cost_usd), (125, Some(1.1875)));
     assert_eq!(item.state, ItemState::Queued);
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let sql = "SELECT tokens, cost_usd, prior_cost_usd FROM claude_session_usage WHERE item_id=1";
     let saved: (i64, f64, f64) =
         db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
@@ -240,7 +240,7 @@ async fn missing_legacy_history_charges_the_result_and_seeds_an_own_checkpoint()
     assert_eq!((item.tokens, item.cost_usd), (145, Some(1.375)));
     assert_eq!(item.state, ItemState::Failed);
     assert!(item.error.unwrap().contains("spend limit"));
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let sql = "SELECT tokens, cost_usd FROM claude_session_usage WHERE item_id=1";
     let saved: (i64, f64) = db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!(saved, (40, 0.25));
@@ -257,14 +257,14 @@ async fn legacy_follow_up_recovers_earlier_spend_after_an_unpriced_stop() {
     daemon.stop().await.unwrap();
 
     let session = first.session.unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch("DELETE FROM claude_session_usage").unwrap();
     append_result(&world, "item-1", &worker_result(&session, "ok", 80, Some(0.125)));
     let last = worker_result(&session, "cancelled", 20, None);
     append_result(&world, "item-1", &last);
     fs::write(world.home.join("bus.result"), last.to_string()).unwrap();
 
-    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 120\nCOST: 0.1875"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 120\nCOST: 0.1875"]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
@@ -282,7 +282,7 @@ async fn several_legacy_runs_can_end_with_a_priced_turn_local_token_report() {
     daemon.stop().await.unwrap();
 
     let session = first.session.unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch(
         "DELETE FROM claude_session_usage;
          UPDATE items SET attempt=2, tokens=275, cost_usd=0.375 WHERE id=1;",
@@ -293,7 +293,7 @@ async fn several_legacy_runs_can_end_with_a_priced_turn_local_token_report() {
     append_result(&world, "item-1", &last);
     fs::write(world.home.join("bus.result"), last.to_string()).unwrap();
 
-    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 150\nCOST: 0.5"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 150\nCOST: 0.5"]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
@@ -311,7 +311,7 @@ async fn legacy_codex_checkpoint_combines_turns_and_flagged_cumulative_reports()
     daemon.stop().await.unwrap();
 
     let session = first.session.unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch("DELETE FROM codex_session_usage").unwrap();
     append_result(&world, "item-1", &worker_result(&session, "ok", 80, None));
     let mut cumulative = worker_result(&session, "ok", 90, None);
@@ -321,7 +321,7 @@ async fn legacy_codex_checkpoint_combines_turns_and_flagged_cumulative_reports()
     append_result(&world, "item-1", &worker_result(&session, "ok", 10, None));
 
     let message = "SESSION_TOTAL\nOWN_TOKENS: 125\nTOTAL_TOKENS: 140";
-    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let daemon = world.start().await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
@@ -335,7 +335,7 @@ async fn legacy_codex_checkpoint_combines_turns_and_flagged_cumulative_reports()
 async fn an_unavailable_bus_result_does_not_erase_a_live_limit_trip() {
     let world = interrupted_run("lost-limit", None);
     fs::remove_file(world.home.join("bus.result")).unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch(
         "UPDATE running_usage SET session_tokens = 100;
          INSERT INTO claude_session_usage VALUES (1, 'session', 125, 1.25, 1.0);",
@@ -352,7 +352,7 @@ async fn an_unavailable_bus_result_does_not_erase_a_live_limit_trip() {
 #[tokio::test]
 async fn a_resumed_run_that_exactly_reaches_the_spend_limit_is_stopped() {
     let world = interrupted_run("resumed-exact-limit", Some(0.3));
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute_batch(
         "UPDATE running_usage SET cost_usd = 0.2, session_tokens = 100;
          UPDATE items SET cost_usd = 0.3, spend_limit_usd = 0.1;

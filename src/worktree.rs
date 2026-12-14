@@ -16,7 +16,7 @@ use crate::{ship, worker};
 mod cleanup;
 pub(crate) use cleanup::{check_operation, remove, remove_if_disposable};
 
-/// Only the recorded worktree of an inactive item in this Agora home can be released.
+/// Only the recorded worktree of an inactive item in this Aeon home can be released.
 pub(crate) async fn make_available(
     ctx: &Ctx,
     item: &Item,
@@ -127,10 +127,10 @@ fn holder<'a>(list: &'a [u8], branch: &str) -> Result<Option<(&'a Path, bool)>> 
 }
 
 fn released_ref(branch: &str) -> String {
-    format!("refs/worktree/agora-released/{branch}")
+    format!("refs/worktree/aeon-released/{branch}")
 }
 
-/// A detached checkout is resumable only when Agora released it and both tips still agree.
+/// A detached checkout is resumable only when Aeon released it and both tips still agree.
 pub(crate) async fn is_released(
     shell: &Shell,
     dir: &Path,

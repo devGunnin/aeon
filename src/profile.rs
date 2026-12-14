@@ -199,7 +199,7 @@ fn registered(conn: &Connection, repo: Option<&str>) -> Result<()> {
         let sql = "SELECT 1 FROM repos WHERE name = ?1";
         conn.query_row(sql, [repo], |_| Ok(()))
             .optional()?
-            .with_context(|| format!("no repo named `{repo}`; see `agora repos`"))?;
+            .with_context(|| format!("no repo named `{repo}`; see `aeon repos`"))?;
     }
     Ok(())
 }

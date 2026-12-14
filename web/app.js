@@ -31,7 +31,7 @@ function selectSection(nav, section) {
   const previous = nav.querySelector("[aria-current]");
   const current = nav.querySelector(`[data-route="${section}"]`);
   assert(current && Object.hasOwn(ROUTES, section), "the current section has a navigation link");
-  document.title = `${current.dataset.label} · Agora`;
+  document.title = `${current.dataset.label} · Aeon`;
   if (current === previous) return;
   previous?.removeAttribute("aria-current");
   current.setAttribute("aria-current", "page");
@@ -108,7 +108,7 @@ function wireNavigation(nav) {
 
 function wireTheme(group) {
   assert(group, "the rail has appearance controls");
-  const theme = window.agoraTheme;
+  const theme = window.aeonTheme;
   assert(theme.choices.includes(theme.current()), "the active appearance is available");
   for (const choice of theme.choices) {
     const label = choice === "auto" ? "Follow system" : `${choice} theme`;
@@ -132,7 +132,7 @@ async function boot() {
   } catch (err) {
     calm.hidden = true;
     nav.hidden = true;
-    const advice = `${err.message}. Check that agora serve is running.`;
+    const advice = `${err.message}. Check that aeon serve is running.`;
     view.replaceChildren(h("div.page", {}, pageTitle("The daemon didn’t answer.", null, advice),
       h("button.button", { onclick: () => window.location.reload() }, "Reload")));
     return;

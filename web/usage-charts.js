@@ -125,7 +125,7 @@ export function lineChart(all, from, to) {
   // Colors repeat past four limits; the legend names each line.
   const series = all.map((line, index) => ({ ...line, slot: (index % SERIES) + 1,
     points: line.points.filter(([at]) => at >= from && at <= to) })).filter((line) => line.points.length);
-  if (!series.length) return h("p.muted.empty", {}, "History builds up as Agora checks usage in the background.");
+  if (!series.length) return h("p.muted.empty", {}, "History builds up as Aeon checks usage in the background.");
   const height = 200;
   const chart = plot("lines", height, (width, tip) => {
     const base = height - PAD.bottom;

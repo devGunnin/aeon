@@ -1,0 +1,45 @@
+$ aeon --help
+One orchestrator, a work queue, long-term memory.
+
+Usage: aeon [OPTIONS] <COMMAND>
+
+Commands:
+  serve      Run the daemon: the queue, the orchestrator and the API on 127.0.0.1
+  queue      Delegate a review, tests, investigation or coding without waiting for the worker
+  list       List open items, one line each
+  show       Show everything about one item
+  cancel     Cancel an item; a running agent is stopped
+  retry      Retry failed, cancelled or blocked work, or resume a succeeded worker with --message
+  merge      Merge a shipped item. Only when the operator asked for it in chat
+  notify     Send the operator a message right now
+  remember   Save a memory for later sessions
+  forget     Delete a memory
+  recall     Print memories in full: by id, by words, or all
+  directive  Standing directives: the operator's lasting instructions, in their words
+  profile    Show, edit or suggest an update to the operator profile
+  context    Print the session start: directives, memory index, open items
+  repos      List the repos items can be queued for
+  repo       Add, change or remove a repo
+  config     Show all settings, or one, or change one
+  status     The queue at a glance
+  chat       Say something to the orchestrator as the operator (also `/calm`, `/status`, `/usage`)
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <HOME>  Where Aeon keeps its database and worktrees [default: $AEON_HOME or ~/.local/share/aeon]
+  -h, --help         Print help
+  -V, --version      Print version
+
+$ aeon serve --help
+Run the daemon: the queue, the orchestrator and the API on 127.0.0.1
+
+Usage: aeon serve [OPTIONS]
+
+Options:
+      --home <HOME>            Where Aeon keeps its database and worktrees [default: $AEON_HOME or ~/.local/share/aeon]
+      --port <PORT>            [default: 7420]
+      --tau <TAU>              The tau binary [default: $AEON_TAU or `tau` on PATH]
+      --web <DIR>              Serve the web app from this directory instead of the built-in copy, for working on it
+      --allow-origin <ORIGIN>  Allow a reverse proxy origin (repeatable, overrides $AEON_ALLOW_ORIGIN and allow_origin)
+      --usage-every <MINUTES>  Minutes between subscription usage checks for the Usage tab (0 = off) [default: 15]
+  -h, --help                   Print help

@@ -1,5 +1,5 @@
-//! Runs one agent through the `pneuma` CLI and reads its JSON lines. The CLI is the
-//! whole contract: Agora knows nothing about Claude Code or Codex beyond the engine name.
+//! Runs one agent through the `tau` CLI and reads its JSON lines. The CLI is the
+//! whole contract: Aeon knows nothing about Claude Code or Codex beyond the engine name.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use crate::redact::{bus_credential, redact_with};
 use crate::shell::without_provider_keys;
 
-/// How long a stopped `pneuma` gets to print `done` before its group is killed.
+/// How long a stopped `tau` gets to print `done` before its group is killed.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 const STDERR_TAIL_BYTES: usize = 2000;
 const PIPE_DRAIN_WAIT: Duration = Duration::from_secs(1);
@@ -89,7 +89,7 @@ impl Done {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// Not a Pneuma line: the process was started with this pid.
+    /// Not a Tau line: the process was started with this pid.
     #[serde(skip)]
     Spawned {
         pid: u32,
@@ -158,7 +158,7 @@ pub(crate) fn failed(error: String) -> Done {
 fn command(bin: &Path, spec: &RunSpec) -> Command {
     let mut command = Command::new(bin);
     without_provider_keys(&mut command);
-    command.env_remove("PNEUMA_RUN").env_remove("PNEUMA_PARENT").env_remove("PNEUMA_DEPTH");
+    command.env_remove("TAU_RUN").env_remove("TAU_PARENT").env_remove("TAU_DEPTH");
     command.arg("run").args(["--engine", &spec.engine, "--model", &spec.model]);
     command.arg("--cwd").arg(&spec.cwd);
     command.arg(format!("--effort={}", spec.effort));
@@ -172,7 +172,7 @@ fn command(bin: &Path, spec: &RunSpec) -> Command {
             command.arg(format!("{flag}={value}"));
         }
     }
-    // `-` makes Pneuma read the prompt from stdin: no length limit, nothing in `ps`.
+    // `-` makes Tau read the prompt from stdin: no length limit, nothing in `ps`.
     command.arg("-").envs(spec.env.iter().map(|(key, value)| (key, value)));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Its own process group: a Ctrl-C at the daemon's terminal does not reach it.
@@ -180,7 +180,7 @@ fn command(bin: &Path, spec: &RunSpec) -> Command {
     command
 }
 
-/// Returns Pneuma's result, recovering a lost orchestrator reply from the bus.
+/// Returns Tau's result, recovering a lost orchestrator reply from the bus.
 /// Without a verified result the run fails with the last available usage.
 pub async fn run<R: Clone + Send + Sync + 'static>(
     bin: &Path,
@@ -197,7 +197,7 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
     let pid = child.id().expect("a child that was just spawned has a pid");
     on_event(&Event::Spawned { pid });
     let env = |name: &str| spec.env.iter().find(|(key, _)| key == name)?.1.to_str();
-    let bus = env("PNEUMA_BUS");
+    let bus = env("TAU_BUS");
     let credential = bus.and_then(bus_credential).map(str::to_owned);
     let stderr = read_tail(child.stderr.take().expect("stderr is piped"), credential);
     tokio::pin!(stderr);
@@ -231,7 +231,7 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
     };
     let stderr = tail.unwrap_or_else(|err| format!("could not drain stderr: {err}"));
     let why = format!("{error:#}: {}", stderr.trim());
-    recover_result(bus, env("PNEUMA_NAME"), last, why).await
+    recover_result(bus, env("TAU_NAME"), last, why).await
 }
 
 async fn recover_result(
@@ -264,7 +264,7 @@ async fn exchange<R: Clone + Send + Sync + 'static>(
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let input = async move {
-        stdin.write_all(prompt.as_bytes()).await.context("could not hand the prompt to pneuma")
+        stdin.write_all(prompt.as_bytes()).await.context("could not hand the prompt to tau")
     };
     let pipes = async { tokio::try_join!(input, read_events(stdout, observe)) };
     let exit = wait_for_exit(pid, cancel);
@@ -280,15 +280,15 @@ async fn exchange<R: Clone + Send + Sync + 'static>(
             stopped?;
             // A descendant can inherit stdout even after the CLI has exited.
             tokio::time::timeout(PIPE_DRAIN_WAIT, pipes).await
-                .context("pneuma ended without a result before its pipe drain deadline")
+                .context("tau ended without a result before its pipe drain deadline")
                 .and_then(|result| result)
         }
     };
     // Keep the leader unreaped until the last group signal so its ID cannot be recycled.
     signal(-(pid as i32), libc::SIGKILL);
-    let status = child.wait().await.context("could not reap pneuma")?;
+    let status = child.wait().await.context("could not reap tau")?;
     let (_, done) = result?;
-    done.with_context(|| format!("pneuma ended without a result ({status})"))
+    done.with_context(|| format!("tau ended without a result ({status})"))
 }
 
 async fn wait_for_exit<R: Clone + Send + Sync + 'static>(
@@ -313,7 +313,7 @@ async fn wait_for_exit<R: Clone + Send + Sync + 'static>(
 async fn observe_exit(pid: u32) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let mut changes = signal(SignalKind::child()).context("could not monitor pneuma")?;
+    let mut changes = signal(SignalKind::child()).context("could not monitor tau")?;
     while !has_exited(pid)? {
         changes.recv().await.context("lost the child signal stream")?;
     }
@@ -331,7 +331,7 @@ fn has_exited(pid: u32) -> Result<bool> {
             if err.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
-            return Err(err).context("could not check whether pneuma exited");
+            return Err(err).context("could not check whether tau exited");
         }
         // SAFETY: on success the initialized field identifies the exited child, or zero.
         let exited = unsafe { info.si_pid() };
@@ -345,7 +345,7 @@ async fn read_events(
     observe: &mut impl FnMut(&Event),
 ) -> Result<Option<Done>> {
     let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines.next_line().await.context("could not read pneuma stdout")? {
+    while let Some(line) = lines.next_line().await.context("could not read tau stdout")? {
         let Ok(event) = serde_json::from_str::<Event>(&line) else { continue };
         observe(&event);
         if let Event::Done(done) = event {
@@ -457,9 +457,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_successful_client_leaves_no_background_writer() {
-        let dir = std::env::temp_dir().join(format!("agora-stderr-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aeon-stderr-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("pneuma");
+        let bin = dir.join("tau");
         let script = r#"#!/bin/sh
 set -eu
 cat >/dev/null

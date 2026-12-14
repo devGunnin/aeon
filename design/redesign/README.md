@@ -1,4 +1,4 @@
-# Agora · conversation and live work
+# Aeon · conversation and live work
 
 Run `lavish-axi design/redesign/index.html` and switch to Explore, or open [index.html](index.html) directly. No build, network or daemon needed. Reload to reset edits and appearance.
 
@@ -21,7 +21,7 @@ The operator gives one orchestrator a goal and lets agents work independently. C
 
 ## Implementation map
 
-Adapted from [Agora’s demo](../../scripts/demo.sh). Replies, delivery, PR links and usage are local simulations. Replace `sample.js` and the review-only Play button with the existing snapshots and WebSocket events in `web/api.js` and `web/state.js`. No [API](../../docs/api.md) or Rust changes needed.
+Adapted from [Aeon’s demo](../../scripts/demo.sh). Replies, delivery, PR links and usage are local simulations. Replace `sample.js` and the review-only Play button with the existing snapshots and WebSocket events in `web/api.js` and `web/state.js`. No [API](../../docs/api.md) or Rust changes needed.
 
 | Surface | Current files under `web/` |
 | --- | --- |
@@ -32,4 +32,4 @@ Adapted from [Agora’s demo](../../scripts/demo.sh). Replies, delivery, PR link
 | Memory and Directives | `notes.js`, `board.css` |
 | Scoped editor, updates and suggestions | `profile.js`, `profile.css` |
 
-[Before](screenshots/before/) and [after](screenshots/) use matching fixtures at 1440 × 960 and 390 × 844. Chrome loaded unmodified `web/` from a throwaway Agora home with browser-supplied HTTP and WebSocket samples.
+[Before](screenshots/before/) and [after](screenshots/) use matching fixtures at 1440 × 960 and 390 × 844. Chrome loaded unmodified `web/` from a throwaway Aeon home with browser-supplied HTTP and WebSocket samples.

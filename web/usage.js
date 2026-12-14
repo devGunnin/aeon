@@ -140,14 +140,14 @@ function trends(data, days, now) {
   const weekly = data.history.filter((series) => / weekly$|^weekly$/.test(series.label));
   return [
     h("div.stats", {},
-      stat("Agora spend", priced ? cost(total) : "no figure", `${count} item${count === 1 ? "" : "s"} finished`),
+      stat("Aeon spend", priced ? cost(total) : "no figure", `${count} item${count === 1 ? "" : "s"} finished`),
       stat("Per day", priced ? cost(total / days) : "no figure", `today ${today.priced ? cost(today.cost) : "none"}`),
       stat("Tokens", tokens(used), "across all engines")),
     h("figure.chart", {}, h("figcaption", {}, h("h3", {}, "Spend per day"),
-      h("small", {}, "Engine-reported cost of Agora's items, by the day they finished.")),
+      h("small", {}, "Engine-reported cost of Aeon's items, by the day they finished.")),
       spendChart(buckets)),
     h("figure.chart", {}, h("figcaption", {}, h("h3", {}, "Weekly limits"),
-      h("small", {}, "Share of each weekly limit used, checked every 15 minutes while Agora runs.")),
+      h("small", {}, "Share of each weekly limit used, checked every 15 minutes while Aeon runs.")),
       lineChart(weekly.map((series) => ({ ...series, name: seriesName(series) })), now - days * DAY, now)),
   ];
 }

@@ -10,7 +10,7 @@ if ! id -nu 1000 >/dev/null 2>&1; then
     echo 'runner:x:1000:1000::/trial:/bin/bash' >> /etc/passwd
 fi
 python3 -I /tools/egress.py &
-export PATH="/tools:$PATH" HOME=/trial AGORA_HOME=/trial/agora
+export PATH="/tools:$PATH" HOME=/trial AEON_HOME=/trial/aeon
 export HTTPS_PROXY=http://127.0.0.1:8090 NO_PROXY=localhost,127.0.0.1
 export SSL_CERT_FILE=/tools/ca.pem NODE_EXTRA_CA_CERTS=/tools/ca.pem
 export GIT_EXEC_PATH=/tools GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR=/trial/empty

@@ -1,4 +1,4 @@
-//! Reconcile a stopped run before a new attempt reuses its Pneuma name.
+//! Reconcile a stopped run before a new attempt reuses its Tau name.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};

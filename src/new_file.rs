@@ -1,5 +1,5 @@
 //! A file an agent created and has not added, as the patch `git diff` prints for a new
-//! file. Agora reads it itself, so that no link can lead the read out of the worktree.
+//! file. Aeon reads it itself, so that no link can lead the read out of the worktree.
 
 use std::ffi::{CString, OsStr};
 use std::fs::{File, OpenOptions};

@@ -90,9 +90,8 @@ async fn codex() -> Result<(Option<String>, Vec<Window>)> {
     else {
         bail!("Codex is not signed in with a ChatGPT subscription");
     };
-    let headers = format!(
-        "Authorization: Bearer {token}\nChatGPT-Account-Id: {account}\nUser-Agent: agora\n"
-    );
+    let headers =
+        format!("Authorization: Bearer {token}\nChatGPT-Account-Id: {account}\nUser-Agent: aeon\n");
     let body = fetch(CODEX_URL, &headers, "codex").await?;
     let plan = body["plan_type"].as_str().map(str::to_string);
     Ok((plan, codex_windows(&body)?))

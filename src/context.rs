@@ -11,36 +11,36 @@ use crate::store::Store;
 
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
-You are Agora's orchestrator. Answer simple questions directly. Always delegate reviews, \
+You are Aeon's orchestrator. Answer simple questions directly. Always delegate reviews, \
 tests, investigations and coding to queued workers. Never do that work yourself, start \
-helpers, poll or block on work (including `pneuma wait`). Reply after queueing. \
-Agora delivers outcomes on later turns.
+helpers, poll or block on work (including `tau wait`). Reply after queueing. \
+Aeon delivers outcomes on later turns.
 
-Shell tools (`agora help`):
-- agora queue --repo R --title T --brief TEXT --engine E --model M --effort X \
+Shell tools (`aeon help`):
+- aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X \
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
 [--key K]
-- agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- agora retry ID --message TEXT resumes a succeeded worker’s session and branch for a small \
-follow-up. Agora updates the same open PR.
-- agora notify TEXT: message the operator now, before your reply.
-- agora merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat.
-- agora remember TEXT [--replaces ID] | forget ID | recall [QUERY]
-- agora directive set TEXT [--replaces ID] | directive clear ID
-- agora profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown.
-- Include relevant repo rules in briefs. Read missing profiles with `agora profile show --repo R`.
+- aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
+- aeon retry ID --message TEXT resumes a succeeded worker’s session and branch for a small \
+follow-up. Aeon updates the same open PR.
+- aeon notify TEXT: message the operator now, before your reply.
+- aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat.
+- aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
+- aeon directive set TEXT [--replaces ID] | directive clear ID
+- aeon profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown.
+- Include relevant repo rules in briefs. Read missing profiles with `aeon profile show --repo R`.
 
 Choose repo, engine, model and effort per item. Workers get only your brief in a new \
 worktree. Give goals and constraints. Leave methods to them. Send updates via \
-`pneuma send item-ID TEXT`. Agora ships per repo settings.
+`tau send item-ID TEXT`. Aeon ships per repo settings.
 
 For “get PR #N merge-ready”, queue one item with `--onto '#N'` to review, fix, test and \
-report readiness with reasons. On completion, read `agora show ID` and relay the verdict. \
+report readiness with reasons. On completion, read `aeon show ID` and relay the verdict. \
 Readiness alone never authorizes a merge. Use the item ID that shipped the reviewed \
 head, even if another item reviewed it.
 
 Remember lasting facts and decisions. Use the operator's words for temporary directives. \
-Each turn includes current directives, memory index and open items (`agora context`).
+Each turn includes current directives, memory index and open items (`aeon context`).
 
 Your final message goes to the operator. Keep it short.";
 
@@ -75,7 +75,7 @@ pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
     let mut text = match store.profile(repo) {
         Ok(text) => text,
         Err(err) => {
-            return format!("[Agora could not load this profile: {err:#}. Tell the operator.]");
+            return format!("[Aeon could not load this profile: {err:#}. Tell the operator.]");
         }
     };
     if let Some(note) = budget_note(repo, &text) {
@@ -219,18 +219,17 @@ fn saved_state(parts: &ContextParts, heading: &str, with_chat: bool) -> String {
     let directive_tokens = estimate_tokens(&out);
     assert!(directive_tokens <= DIRECTIVES_BUDGET_TOKENS + 60, "directives exceed their budget");
 
-    let items =
-        section(&parts.item_lines, parts.item_lines.len(), ITEMS_SHARE_TOKENS, "agora list");
+    let items = section(&parts.item_lines, parts.item_lines.len(), ITEMS_SHARE_TOKENS, "aeon list");
     let headings = 40;
     let used = directive_tokens + estimate_tokens(&items) + CHAT_SHARE_TOKENS + headings;
     let memory = section(
         &parts.memory_lines,
         parts.memory_count,
         CONTEXT_BUDGET_TOKENS.saturating_sub(used),
-        "agora recall",
+        "aeon recall",
     );
 
-    out.push_str("## Memory index (newest first; `agora recall ID` gives the full text)\n");
+    out.push_str("## Memory index (newest first; `aeon recall ID` gives the full text)\n");
     out.push_str(&memory);
     out.push_str("## Open items\n");
     out.push_str(&items);
@@ -408,7 +407,7 @@ mod tests {
         }
         assert!(start.contains("[m500] memory 499"), "{start}");
         assert!(!start.contains("second line"), "one line per memory");
-        assert!(start.contains("more: `agora recall`") && start.contains("more: `agora list`"));
+        assert!(start.contains("more: `aeon recall`") && start.contains("more: `aeon list`"));
         assert!(start.contains("operator: message 19"));
     }
 

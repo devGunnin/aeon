@@ -3,15 +3,15 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use agora::model::{Delivery, ItemState};
-use agora::pneuma::is_alive;
+use aeon::model::{Delivery, ItemState};
+use aeon::tau::is_alive;
 use common::{World, wait_for};
 
 // Both grandchildren outlive the shell. One also starts a new session with a clean environment.
 fn install_probes(world: &World) {
     let script = r#"#!/bin/sh
 set -eu
-file=$AGORA_HOME/$1
+file=$AEON_HOME/$1
 sleep 30 </dev/null >/dev/null 2>&1 &
 echo "$!" > "$file.group"
 setsid env -i sh -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 30' sh "$file.session" </dev/null >/dev/null 2>&1 &
@@ -47,17 +47,17 @@ fn live(world: &World, name: &str) -> Vec<i32> {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
 async fn a_finished_helper_and_item_leave_no_processes_in_a_live_bus() {
     let mut world = World::new("bus-processes", Delivery::Local);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
+    world.tau = std::env::var_os("AEON_TEST_TAU").unwrap().into();
     install_probes(&world);
     let store = world.store();
     // The sibling must start while the parent runs, even on a busy test host.
     store.set_setting("max_load", "10000").unwrap();
     let brief = concat!(
-        "RUN: probe parent && id=$(pneuma run --detach --engine codex --model m --effort low go)",
-        " && pneuma wait \"$id\" && touch \"$AGORA_HOME/ready\" && sleep 30"
+        "RUN: probe parent && id=$(tau run --detach --engine codex --model m --effort low go)",
+        " && tau wait \"$id\" && touch \"$AEON_HOME/ready\" && sleep 30"
     );
     let parent = world.queue("Parent", brief, |_| {});
     let daemon = world.start().await;
@@ -81,10 +81,10 @@ async fn a_finished_helper_and_item_leave_no_processes_in_a_live_bus() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
+#[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
 async fn failure_and_live_spend_stop_drain_descendants() {
     let mut world = World::new("bus-failed-processes", Delivery::Local);
-    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
+    world.tau = std::env::var_os("AEON_TEST_TAU").unwrap().into();
     install_probes(&world);
     let crash = world.queue("Crash", "RUN: probe crash\nEXIT", |_| {});
     let spend = world.queue("Spend", "RUN: probe spend\nHOLD_AFTER_PRICE", |new| {

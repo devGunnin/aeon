@@ -1,6 +1,6 @@
 mod common;
 
-use agora::model::{Delivery, ItemState};
+use aeon::model::{Delivery, ItemState};
 use common::{World, git};
 
 fn queue(world: &World, target: &str) -> (bool, String) {
@@ -8,7 +8,7 @@ fn queue(world: &World, target: &str) -> (bool, String) {
 }
 
 fn queue_with_key(world: &World, target: &str, key: &str) -> (bool, String) {
-    world.agora(&[
+    world.aeon(&[
         "queue",
         "--repo",
         "demo",
@@ -52,7 +52,7 @@ async fn an_invalid_target_leaves_the_queue_and_key_available_for_a_corrected_co
     git(&world.repo, &["commit", "--allow-empty", "-qm", "advance the base"]);
     git(&world.repo, &["push", "-q", "origin", "main"]);
     let base = git(&world.repo, &["rev-parse", "HEAD"]);
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let column: String =
         db.query_row("SELECT onto FROM items WHERE id = 1", [], |row| row.get(0)).unwrap();
     assert_eq!(column, commit, "an older daemon must fail the item, not start it at the base");
@@ -66,8 +66,8 @@ async fn an_invalid_target_leaves_the_queue_and_key_available_for_a_corrected_co
     let error = unchecked.error.unwrap();
     assert!(error.contains(&format!("there is no branch `{commit}`")), "{error}");
     assert_eq!(item.start_sha.as_deref(), Some(commit.as_str()));
-    assert_eq!(item.branch.as_deref(), Some("agora/1-verify"));
-    assert_eq!(git(&world.repo, &["rev-parse", "agora/1-verify^"]), commit);
+    assert_eq!(item.branch.as_deref(), Some("aeon/1-verify"));
+    assert_eq!(git(&world.repo, &["rev-parse", "aeon/1-verify^"]), commit);
     assert_eq!(git(&world.repo, &["rev-parse", "main"]), base);
 }
 
@@ -78,7 +78,7 @@ fn local_targets_queue_without_contacting_origin_and_branches_take_precedence() 
     let hex_branch = &commit[..10];
     git(&world.repo, &["branch", hex_branch]);
     git(&world.repo, &["update-ref", "refs/remotes/origin/topic/review", &commit]);
-    git(&world.repo, &["remote", "set-url", "origin", "/no-such-agora-origin"]);
+    git(&world.repo, &["remote", "set-url", "origin", "/no-such-aeon-origin"]);
     for (index, target) in [hex_branch, "topic/review", &commit].into_iter().enumerate() {
         let (ok, output) = queue_with_key(&world, target, target);
         assert!(ok, "{output}");
@@ -115,8 +115,8 @@ async fn a_new_origin_branch_can_queue_before_it_has_been_fetched() {
 fn a_follow_up_can_name_a_queued_items_reserved_branch() {
     let world = World::new("queue-reserved-branch", Delivery::Local);
     let parent = world.queue("New Work", "go", |_| {});
-    let (ok, output) = queue(&world, "agora/1-new-work");
+    let (ok, output) = queue(&world, "aeon/1-new-work");
     assert_eq!(parent.branch, None);
     assert!(ok, "{output}");
-    assert_eq!(world.store().item(2).unwrap().onto.as_deref(), Some("agora/1-new-work"));
+    assert_eq!(world.store().item(2).unwrap().onto.as_deref(), Some("aeon/1-new-work"));
 }

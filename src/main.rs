@@ -2,9 +2,9 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() {
-    let cli = agora::cli::Cli::parse();
-    if let Err(err) = agora::cli::run(cli).await {
-        eprintln!("agora: {err:#}");
+    let cli = aeon::cli::Cli::parse();
+    if let Err(err) = aeon::cli::run(cli).await {
+        eprintln!("aeon: {err:#}");
         std::process::exit(1);
     }
 }

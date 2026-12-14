@@ -54,7 +54,7 @@ function updateLog(force = false) {
   for (const turn of chat.messages.slice(log.children.length)) log.insertAdjacentHTML("beforeend",messageMarkup(turn));
   if (chat.busy) {
     log.insertAdjacentHTML("beforeend",`<article class="reply draft">
-      <header><img width="20" height="20" src="mark.svg" alt="">Orchestrator</header><div class="tool-call">${icon("terminal",16)} agora list</div>
+      <header><img width="20" height="20" src="mark.svg" alt="">Orchestrator</header><div class="tool-call">${icon("terminal",16)} aeon list</div>
       <p>${escapeText(chat.partial)}</p></article>`);
   }
   if (follow) log.scrollTop = log.scrollHeight;

@@ -14,9 +14,9 @@ use crate::daemon::Ctx;
 use crate::items::{FollowUp, Live, Outcome, clip};
 use crate::log::{output_line, run_started};
 use crate::model::{Delivery, Item, ItemState, Repo};
-use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::shell::Shell;
+use crate::tau::{self, Cancel, Done, Event, RunSpec};
 use crate::usage::{Reading, SessionUsage};
 use crate::{ship, worktree};
 
@@ -37,7 +37,7 @@ pub async fn run_item(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>) {
         Err(err) => fail(&ctx, id, format!("{err:#}")),
     };
     if let Err(err) = settled {
-        eprintln!("agora: item #{id} could not be settled: {err:#}");
+        eprintln!("aeon: item #{id} could not be settled: {err:#}");
     }
 }
 
@@ -72,7 +72,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let resume = item.session.as_ref().filter(|_| !fresh);
     let prompt = match (resume, message) {
         (Some(_), Some(message)) => format!("Follow-up on this item:\n{message}"),
-        (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `agora queue --onto`"),
+        (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `aeon queue --onto`"),
         (Some(_), None) => worker_resume_prompt(&item),
         (None, None) => item.brief.clone(),
     };
@@ -187,7 +187,7 @@ async fn run_agent(
     }
     ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
     let mut write_error = None;
-    let mut done = pneuma::run(&ctx.pneuma, spec, cancel, |event| {
+    let mut done = tau::run(&ctx.tau, spec, cancel, |event| {
         if let Err(err) = run.observe(ctx, item, cancel, event) {
             write_error.get_or_insert(err);
         }
@@ -329,13 +329,13 @@ fn check_session(done: &mut Done, expected: &str, changed: bool) {
     done.session = Some(expected.to_owned());
     if done.status == "ok" {
         done.status = "failed".into();
-        done.error = Some("Pneuma started a different session, refusing delivery".into());
+        done.error = Some("Tau started a different session, refusing delivery".into());
     }
 }
 
 /// A stop can race a lost result. Check SQLite too, in case the queue has yet to signal it.
 fn check_stop(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, done: &mut Done) -> Result<()> {
-    debug_assert_eq!(done.status, "failed", "Pneuma synthesizes a failure without a result");
+    debug_assert_eq!(done.status, "failed", "Tau synthesizes a failure without a result");
     if cancel.reason().is_some() || ctx.store.item(id)?.cancel_requested {
         done.status = "cancelled".into();
     }
@@ -472,7 +472,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
     }
     if let Err(err) = clean_worktree(ctx, id, &repo.path, dir).await {
-        eprintln!("agora: item #{id} could not finish worktree cleanup: {err:#}");
+        eprintln!("aeon: item #{id} could not finish worktree cleanup: {err:#}");
     }
     Ok(())
 }
@@ -502,7 +502,7 @@ async fn remove_clean_worktree(shell: &Shell, checkout: &Path, dir: &str) -> Res
 }
 
 pub(crate) fn default_branch(id: i64, title: &str) -> String {
-    format!("agora/{id}-{}", slug(title))
+    format!("aeon/{id}-{}", slug(title))
 }
 
 fn slug(title: &str) -> String {

@@ -2,10 +2,10 @@ mod common;
 
 use std::process::Command;
 
-use agora::model::Delivery;
+use aeon::model::Delivery;
 use serde_json::json;
 
-use common::{World, agora_bin, http};
+use common::{World, aeon_bin, http};
 
 #[test]
 fn queue_prints_repo_rules_and_the_worker_only_gets_the_authored_brief() {
@@ -16,11 +16,11 @@ fn queue_prints_repo_rules_and_the_worker_only_gets_the_authored_brief() {
     store.set_profile(None, global, None).unwrap();
     store.set_profile(Some("demo"), rules, None).unwrap();
     let cli = |role: &str, args: &[&str]| {
-        let command = Command::new(agora_bin())
+        let command = Command::new(aeon_bin())
             .arg("--home")
             .arg(&world.home)
             .args(args)
-            .env("AGORA_AGENT", role)
+            .env("AEON_AGENT", role)
             .output()
             .unwrap();
         let stdout = String::from_utf8(command.stdout).unwrap();
@@ -68,7 +68,7 @@ async fn profile_http_edits_mode_and_approvals_survive_a_daemon_restart() {
     let read = http(addr, "GET", scope, None).await;
     assert_eq!(read, (200, json!({ "text":text })));
     let proof = "- Run make test before pushing.\n";
-    let (ok, output) = world.agora(&["profile", "suggest", "--repo", "demo", proof]);
+    let (ok, output) = world.aeon(&["profile", "suggest", "--repo", "demo", proof]);
     assert!(ok && output.contains("for approval"), "{output}");
     daemon.stop().await.unwrap();
 

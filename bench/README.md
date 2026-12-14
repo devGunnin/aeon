@@ -1,19 +1,21 @@
 # Release benchmark
 
-Run this manually before releasing **either** Agora or Pneuma. There is no CI
+Run this manually before releasing **either** Aeon or Tau. There is no CI
 trigger. The runner also refuses GitHub pull request, merge queue and push
 events. The default panel runs 12 tasks twice in each of four arms, with ten
 trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
-The [latest release run](release.json) recorded all 96 trials on Agora
-`7f87c70` and Pneuma `36f4a27`. **Preflight rejects this reference.**
+The [latest release run](release.json) recorded all 96 trials on Aeon
+`7f87c70` and Tau `36f4a27`. **Preflight rejects this reference.**
 Two errors and three verifier failures left five trials unscored. Start a
 new full series with `--reference` before using the release gate.
 [Results and screenshots](evidence/release/README.md) cover the release
 panel and all 24 exploratory trials. [baseline.json](baseline.json) keeps
-the original 120 trials unchanged. See [earlier review evidence](evidence/README.md)
+the original 120 trials. Both comparison files use the current arm names
+and preserve recorded trial IDs, binary metadata and measurements.
+See [earlier review evidence](evidence/README.md)
 for the regression controls.
 
 ## Run
@@ -25,22 +27,22 @@ logins for the two CLIs. Confirm them with `claude auth status` and
 `codex login status`. The adapter expects their file-based logins at
 `~/.claude/.credentials.json` and `~/.codex/auth.json`.
 
-From the Agora checkout, with the desired Pneuma checkout alongside it, run
+From the Aeon checkout, with the desired Tau checkout alongside it, run
 
 ```sh
 cargo build --release --locked
-cargo build --release --locked --manifest-path ../pneuma/Cargo.toml
+cargo build --release --locked --manifest-path ../tau/Cargo.toml
 
 # Download once, outside the checkout.
 uvx --from harbor==0.28.0 harbor datasets download terminal-bench/terminal-bench@4.1.0 \
-  --output-dir "$HOME/.cache/agora-bench"
-dataset="$HOME/.cache/agora-bench/terminal-bench"
+  --output-dir "$HOME/.cache/aeon-bench"
+dataset="$HOME/.cache/aeon-bench/terminal-bench"
 python3 bench/run.py --dataset "$dataset" --plan
 
 # For the first run of a new series only. Omit --reference for a release gate.
 python3 bench/run.py --dataset "$dataset" --reference \
-  --agora target/release/agora --agora-revision "$(git rev-parse HEAD)" \
-  --pneuma ../pneuma/target/release/pneuma --pneuma-revision "$(git -C ../pneuma rev-parse HEAD)"
+  --aeon target/release/aeon --aeon-revision "$(git rev-parse HEAD)" \
+  --tau ../tau/target/release/tau --tau-revision "$(git -C ../tau rev-parse HEAD)"
 ```
 
 Review the new reference and store its results as `bench/release.json` or
@@ -50,9 +52,9 @@ specific reference without running agents.
 
 The executable paths select the builds. Revisions are optional labels, so supply
 them only for clean builds of those commits. The report also records versions
-and SHA-256 hashes of the original binaries. To measure a Pneuma release
-candidate, pass its binary to `--pneuma`. Both the private Agora server and the
-direct Pneuma arm use it. The default is the Pneuma on PATH.
+and SHA-256 hashes of the original binaries. To measure a Tau release
+candidate, pass its binary to `--tau`. Both the private Aeon server and the
+direct Tau arm use it. The default is the Tau on PATH.
 
 The default engine for both wrappers is Claude Code. Use `--engine codex` for
 the second comparison. Claude arms use `claude-haiku-5-5`, Codex arms use
@@ -96,17 +98,17 @@ policy. This is a short release comparison, not a leaderboard submission.
   A local CONNECT proxy allows provider HTTPS only. **Treat trial code as trusted
   with that subscription**. The CLI and its tools run as the same non-root user
   and can read that login. Use only the locked dataset and trusted builds.
-* Agora gets a new `agora serve`, a local-delivery repo named `task`, and an
-  operator message via `agora chat`. We wait for the reply, queue, workers and
+* Aeon gets a new `aeon serve`, a local-delivery repo named `task`, and an
+  operator message via `aeon chat`. We wait for the reply, queue, workers and
   bus to settle. A single delivered branch tip or the top of a stack is graded
   in a fresh detached worktree, even if the orchestrator also wrote to /app.
   A stop during a follow-up uses the last shipped commit for diagnostics,
   even while the item is running again. Independent tips with no single
-  delivery leave the trial ungraded. The report records an Agora error,
+  delivery leave the trial ungraded. The report records an Aeon error,
   the competing commits, elapsed time and observed usage.
   A trial with no shipped commit submits a clean copy of the starting commit. Changes
   in the original checkout or an unfinished worker tree cannot substitute for
-  delivery. Pneuma runs on a fresh journaled bus. We wait for its detached
+  delivery. Tau runs on a fresh journaled bus. We wait for its detached
   helpers as well as the foreground process. Native runs call `claude -p` and `codex exec`.
 * The agent clock starts after repository setup and includes server startup,
   orchestration and delivery. Agent seconds, whole-trial wall time and run
@@ -141,7 +143,7 @@ remain unknown, with observed counts kept separately. This guard depends on
 usage events. Missing or delayed counters and in-flight calls can overshoot.
 
 The default is ten times the old threshold and over twenty times the planned
-per-trial estimate. The [post-sweep run](https://github.com/devGunnin/agora/pull/21)
+per-trial estimate. The [post-sweep run](https://github.com/devGunnin/aeon/pull/21)
 stopped 46 of 96 trials at $0.05. Those interrupted runs give lower bounds
 on the work required. The [new run](evidence/release/README.md) used the
 shared guard and recorded one release spend stop.
@@ -196,13 +198,13 @@ A sparse binary pass rate alone cannot establish stability.
 
 ## First reference
 
-The [stored measurements](baseline.json) are a pre-fix reference from Agora
-`29f4491` and Pneuma `d53b46b`. See the [task grid](evidence/overview.png)
+The [stored measurements](baseline.json) are a pre-fix reference from Aeon
+`29f4491` and Tau `d53b46b`. See the [task grid](evidence/overview.png)
 and [one trial](evidence/trial.png) as originally rendered. Too few tasks passed for the pass-rate
 test to trigger against this reference. We added the separate check-count
 comparison after observing this floor, using the original verifier records.
 
-The first attempt at Agora's second music-harmony trial delivered a branch.
+The first attempt at Aeon's second music-harmony trial delivered a branch.
 The orchestrator also copied the committed file into the original repository.
 The adapter tried to switch branches there and Git refused to overwrite
 `harmony.mxl`. The container had already been removed when we diagnosed it.

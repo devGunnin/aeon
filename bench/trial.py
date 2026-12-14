@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 @contextlib.contextmanager
 def container(environment):
-    name = "agora-bench-" + uuid.uuid4().hex
+    name = "aeon-bench-" + uuid.uuid4().hex
     image = environment["docker_image"]
     assert "@sha256:" in image and environment.get("gpus", 0) == 0
     assert environment["memory_mb"] > 0 and environment["cpus"] > 0
@@ -165,8 +165,8 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
         row.update(data)
         row["agent_status"] = data["status"]
         if data["work"] is None:
-            if config["arm"] != "Agora" or data["status"] != "error" or not data["error"]:
-                raise ValueError("Missing trial submission without an Agora delivery error")
+            if config["arm"] != "Aeon" or data["status"] != "error" or not data["error"]:
+                raise ValueError("Missing trial submission without an Aeon delivery error")
             return False
         transfer(name, data["work"], spec["artifacts"], submission)
         return True

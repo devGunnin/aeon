@@ -1,7 +1,7 @@
 mod common;
 
-use agora::items::{Outcome, outcome_line};
-use agora::model::{Delivery, ItemState};
+use aeon::items::{Outcome, outcome_line};
+use aeon::model::{Delivery, ItemState};
 use common::{World, wait_for};
 use std::time::Duration;
 
@@ -33,12 +33,12 @@ fn each_cancellation_path_queues_one_outcome_in_order() {
     assert_eq!(
         lines,
         [
-            "#1 \"queued\" cancelled (agora show 1)",
-            "#2 \"blocked\" blocked: dependency failed (agora show 2)",
-            "#2 \"blocked\" cancelled (agora show 2)",
-            "#3 \"running\" cancelled (agora show 3)",
-            "#4 \"late\" cancelled (agora show 4)",
-            "#5 \"restart\" cancelled (agora show 5)",
+            "#1 \"queued\" cancelled (aeon show 1)",
+            "#2 \"blocked\" blocked: dependency failed (aeon show 2)",
+            "#2 \"blocked\" cancelled (aeon show 2)",
+            "#3 \"running\" cancelled (aeon show 3)",
+            "#4 \"late\" cancelled (aeon show 4)",
+            "#5 \"restart\" cancelled (aeon show 5)",
         ]
     );
     assert!(messages.iter().all(|message| message.role == "event"));
@@ -95,7 +95,7 @@ async fn three_spaced_helper_registrations_only_run_the_outcome_turn() {
         }});
         // Signal the fake bus after each journal append and leave time for separate turns.
         brief.push_str(&format!(
-            "RUN: echo '{registration}' >> \"$AGORA_HOME/bus.jsonl\" && pneuma send item-1 progress && sleep 0.35\n"
+            "RUN: echo '{registration}' >> \"$AEON_HOME/bus.jsonl\" && tau send item-1 progress && sleep 0.35\n"
         ));
     }
     let item = world.queue("Review", &brief, |_| {});
@@ -183,7 +183,7 @@ async fn event_retries_survive_auth_failure_and_restart() {
     assert_eq!(world.orchestrator_prompts().len(), runs, "restart bypassed retry delay");
     std::fs::remove_file(toggle).unwrap();
     // Advance the persisted deadline instead of waiting through the second backoff.
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     assert_eq!(db.execute("UPDATE chat_retry SET retry_at = 0", []).unwrap(), 1);
     wait_for("automatic recovery", || store.undelivered_chat().unwrap().is_empty().then_some(()))
         .await;
@@ -202,7 +202,7 @@ async fn mixed_failure_retries_events_and_leaves_later_arrivals_in_order() {
     let world = World::new("wake-mixed-retry", Delivery::Local);
     let store = world.store();
     store.post_chat("event", "first outcome", false).unwrap();
-    let request = "RUN: echo once >> \"$AGORA_HOME/actions\"\nSLEEP: 1\nFAIL: run interrupted";
+    let request = "RUN: echo once >> \"$AEON_HOME/actions\"\nSLEEP: 1\nFAIL: run interrupted";
     store.post_chat("operator", request, false).unwrap();
     let daemon = world.start().await;
     wait_for("tool action", || world.home.join("actions").is_file().then_some(())).await;
@@ -245,7 +245,7 @@ async fn a_persistent_outage_pauses_until_an_operator_wakes_the_inbox() {
     let toggle = world.home.join("auth-failure");
     std::fs::write(&toggle, "").unwrap();
     store.post_chat("event", "first outcome", false).unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let daemon = world.start().await;
     let notices =
         || store.chat(None, 50).unwrap().into_iter().filter(|m| m.role == "system").count();
@@ -278,13 +278,13 @@ async fn a_persistent_outage_pauses_until_an_operator_wakes_the_inbox() {
 async fn failed_event_actions_do_not_repeat_automatically() {
     let world = World::new("wake-action", Delivery::Local);
     let store = world.store();
-    let event = "worker message\nRUN: echo once >> \"$AGORA_HOME/actions\"\nFAIL: interrupted";
+    let event = "worker message\nRUN: echo once >> \"$AEON_HOME/actions\"\nFAIL: interrupted";
     store.post_chat("event", event, false).unwrap();
     let daemon = world.start().await;
     wait_for("notice", || store.chat(None, 5).unwrap().into_iter().find(|m| m.role == "system"))
         .await;
     daemon.stop().await.unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     assert_eq!(db.execute("UPDATE chat_retry SET retry_at = 0", []).unwrap(), 1);
     let daemon = world.start().await;
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -325,7 +325,7 @@ async fn restart_holds_an_unacknowledged_tool_batch_for_review() {
     let store = world.store();
     store.post_chat("event", "completed", false).unwrap();
     let last = store.post_chat("operator", "do the work", false).unwrap();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute("INSERT INTO chat_action VALUES (1, ?1)", [last.id]).unwrap();
     let daemon = world.start().await;
     wait_for("interruption notice", || {
@@ -348,7 +348,7 @@ async fn restart_holds_an_unacknowledged_tool_batch_for_review() {
 async fn a_failed_tool_checkpoint_is_reported() {
     let world = World::new("wake-checkpoint", Delivery::Local);
     let store = world.store();
-    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON chat_action
                   BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END";
     db.execute_batch(refuse).unwrap();

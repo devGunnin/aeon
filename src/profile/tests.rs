@@ -19,7 +19,7 @@ impl Home {
         let temp = std::env::temp_dir();
         loop {
             let seq = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-            let path = temp.join(format!("agora-profile-{}-{seq}", std::process::id()));
+            let path = temp.join(format!("aeon-profile-{}-{seq}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -29,7 +29,7 @@ impl Home {
     }
 
     fn open(&self) -> Store {
-        Store::open(&self.0.join("agora.db")).unwrap()
+        Store::open(&self.0.join("aeon.db")).unwrap()
     }
 }
 

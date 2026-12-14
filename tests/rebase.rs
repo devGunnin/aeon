@@ -1,10 +1,10 @@
 mod common;
 
-use agora::model::{Delivery, Item, ItemState};
+use aeon::model::{Delivery, Item, ItemState};
 use common::{PR_URL, World, commit_brief, git, wait_for};
 
 fn queue_review(world: &World, target: &str, brief: &str) {
-    let (ok, output) = world.agora(&[
+    let (ok, output) = world.aeon(&[
         "queue", "--repo", "demo", "--title", "Review", "--onto", target, "--brief", brief,
         "--engine", "codex", "--model", "sol", "--effort", "medium",
     ]);
@@ -61,7 +61,7 @@ async fn check_pushed_review(test: &str, commands: &str) {
     let world = World::new(test, Delivery::Pr);
     let brief = format!(
         "RUN: {commands} && git push --force-with-lease origin HEAD && \
-         git rev-parse HEAD > \"$AGORA_HOME/reviewed-head\"\nSAY: MERGE-READY"
+         git rev-parse HEAD > \"$AEON_HOME/reviewed-head\"\nSAY: MERGE-READY"
     );
     let (original, review) = review(&world, &brief).await;
     assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
@@ -82,13 +82,13 @@ async fn check_pushed_review(test: &str, commands: &str) {
 
     let asked = "Please merge item #1";
     world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, stale) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, stale) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(!ok && stale.contains("moved since the item shipped"), "{stale}");
     assert!(!world.gh_log().contains("pr merge"));
 
     let asked = "Please merge item #2";
     world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, merged) = world.agora(&["merge", "2", "--asked", asked]);
+    let (ok, merged) = world.aeon(&["merge", "2", "--asked", asked]);
     assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
     let log = world.gh_log();
@@ -112,7 +112,7 @@ async fn an_unpublished_rebase_ships_but_a_later_push_blocks_merge() {
     git(&world.repo, &["push", "origin", branch]);
     let asked = "Please merge item #2";
     world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, error) = world.agora(&["merge", "2", "--asked", asked]);
+    let (ok, error) = world.aeon(&["merge", "2", "--asked", asked]);
     assert!(!ok && error.contains("moved since the item shipped"), "{error}");
     assert!(!world.gh_log().contains("pr merge"));
 }
@@ -239,7 +239,7 @@ async fn interrupted_rebase(world: &World) -> (Item, String) {
     daemon.stop().await.unwrap();
     git(&world.repo, &["commit", "--allow-empty", "-qm", "advance"]);
     git(&world.repo, &["push", "origin", "main"]);
-    let (ok, text) = world.agora(&["retry", "1", "--message", "Update the PR"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "Update the PR"]);
     assert!(ok, "{text}");
     let store = world.store();
     assert!(store.start_item(1).unwrap());
@@ -252,10 +252,10 @@ async fn interrupted_rebase(world: &World) -> (Item, String) {
     assert!(store.set_shipping_at(1, "Reviewed", Some(&head)).unwrap());
 
     // Stop after the push, before the worker records success.
-    let shell = agora::shell::Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
+    let shell = aeon::shell::Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
     let repo = store.repo("demo").unwrap();
     let item = store.item(1).unwrap();
-    agora::ship::ship(&store, &shell, &repo, &item, "Reviewed").await.unwrap();
+    aeon::ship::ship(&store, &shell, &repo, &item, "Reviewed").await.unwrap();
     assert_eq!(git(&world.remote, &["rev-parse", branch]), head);
     (item, head)
 }
@@ -277,7 +277,7 @@ async fn a_restart_cannot_adopt_a_later_push_even_if_the_checkout_matches() {
     assert!(recovered.error.unwrap().contains("moved after review"));
     let asked = "Please merge item #1";
     world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(!ok && text.contains("moved since the item shipped"), "{text}");
     assert!(!world.gh_log().contains("pr merge"));
 }
@@ -307,7 +307,7 @@ async fn a_stack_cannot_publish_a_superseded_parent() {
     daemon.stop().await.unwrap();
     assert_eq!(child.state, ItemState::Failed, "shipped {:?}", child.commit_sha);
     assert!(child.error.unwrap().contains("stack parent"));
-    assert!(git(&world.remote, &["branch", "--list", "agora/3-*"]).is_empty());
+    assert!(git(&world.remote, &["branch", "--list", "aeon/3-*"]).is_empty());
 }
 
 #[tokio::test]
@@ -391,7 +391,7 @@ async fn restoring_the_old_remote_head_does_not_revive_an_older_delivery() {
     git(&world.repo, &["push", "--force", "origin", &format!("{old}:refs/heads/{branch}")]);
     let asked = "Please merge item #1";
     world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(!ok && text.contains("moved since the item shipped"), "{text}");
     assert!(!world.gh_log().contains("pr merge"));
 }

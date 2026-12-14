@@ -1,4 +1,4 @@
-//! Runs `git` and `gh`. Agora passes no credentials: both use their own login.
+//! Runs `git` and `gh`. Aeon passes no credentials: both use their own login.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -275,7 +275,7 @@ mod tests {
     #[tokio::test]
     async fn a_live_git_process_keeps_the_lock_when_its_parent_drops_it() {
         let dir = std::env::temp_dir();
-        let lock = dir.join(format!("agora-git-inherited-{}.lock", std::process::id()));
+        let lock = dir.join(format!("aeon-git-inherited-{}.lock", std::process::id()));
         OpenOptions::new().write(true).create_new(true).open(&lock).unwrap();
         let shell = Shell::default().with_git_lock(lock.clone()).await.unwrap();
         let mut child = shell

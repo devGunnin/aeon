@@ -1,5 +1,5 @@
 //! A small world for the end-to-end tests: a bare "remote", the operator's checkout of
-//! it, a fake `gh`, and a daemon that runs agents through the fake Pneuma.
+//! it, a fake `gh`, and a daemon that runs agents through the fake Tau.
 #![allow(dead_code)]
 
 use std::fs;
@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use agora::daemon::{Config, Daemon};
-use agora::model::{Delivery, Item, ItemState, NewItem, Repo};
-use agora::store::Store;
+use aeon::daemon::{Config, Daemon};
+use aeon::model::{Delivery, Item, ItemState, NewItem, Repo};
+use aeon::store::Store;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -32,8 +32,8 @@ pub fn fake_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake")
 }
 
-pub fn agora_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_agora"))
+pub fn aeon_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_aeon"))
 }
 
 /// Runs git and returns its trimmed stdout; a failure fails the test.
@@ -50,7 +50,7 @@ pub struct World {
     pub repo: PathBuf,
     pub remote: PathBuf,
     pub bin: PathBuf,
-    pub pneuma: PathBuf,
+    pub tau: PathBuf,
 }
 
 impl World {
@@ -65,7 +65,7 @@ impl World {
             repo: root.join("checkout"),
             remote: root.join("remote.git"),
             bin: root.join("bin"),
-            pneuma: fake_dir().join("pneuma"),
+            tau: fake_dir().join("tau"),
             root,
         };
         for dir in [&world.home, &world.bin, &world.remote] {
@@ -172,14 +172,14 @@ exec git "$@"
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// What the fake Pneuma was sent as the orchestrator, one entry per run.
+    /// What the fake Tau was sent as the orchestrator, one entry per run.
     pub fn orchestrator_prompts(&self) -> Vec<String> {
-        let log = fs::read_to_string(self.home.join("fake-pneuma.log")).unwrap_or_default();
+        let log = fs::read_to_string(self.home.join("fake-tau.log")).unwrap_or_default();
         log.split("=== session=").skip(1).map(str::to_string).collect()
     }
 
     pub fn store(&self) -> Store {
-        Store::open(&self.home.join("agora.db")).unwrap()
+        Store::open(&self.home.join("aeon.db")).unwrap()
     }
 
     pub async fn start(&self) -> Daemon {
@@ -190,10 +190,10 @@ exec git "$@"
         let config = Config {
             home: self.home.clone(),
             port: 0,
-            pneuma: self.pneuma.clone(),
+            tau: self.tau.clone(),
             tick: Duration::from_millis(30),
             path_prefix: vec![self.bin.clone(), fake_dir()],
-            agora_dir: agora_bin().parent().unwrap().to_path_buf(),
+            aeon_dir: aeon_bin().parent().unwrap().to_path_buf(),
             web_dir,
             allow_origins: None,
             usage_every: None,
@@ -216,24 +216,24 @@ exec git "$@"
         self.store().queue_item(&new).unwrap().0
     }
 
-    /// Runs the real `agora` binary against this world's home, with the fake `gh`.
-    pub fn agora(&self, args: &[&str]) -> (bool, String) {
+    /// Runs the real `aeon` binary against this world's home, with the fake `gh`.
+    pub fn aeon(&self, args: &[&str]) -> (bool, String) {
         let path = std::env::join_paths(
             std::iter::once(self.bin.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         );
-        // Act as the operator even when the suite itself runs inside an Agora agent.
-        let output = Command::new(agora_bin())
+        // Act as the operator even when the suite itself runs inside an Aeon agent.
+        let output = Command::new(aeon_bin())
             .arg("--home")
             .arg(&self.home)
             .args(args)
             .env("PATH", path.unwrap())
-            .env_remove("AGORA_AGENT")
-            .env_remove("PNEUMA_BUS")
-            .env_remove("PNEUMA_RUN")
-            .env_remove("PNEUMA_PARENT")
+            .env_remove("AEON_AGENT")
+            .env_remove("TAU_BUS")
+            .env_remove("TAU_RUN")
+            .env_remove("TAU_PARENT")
             .output()
-            .expect("agora runs");
+            .expect("aeon runs");
         let text = [output.stdout, output.stderr].concat();
         (output.status.success(), String::from_utf8_lossy(&text).trim().to_string())
     }

@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use agora::model::{Delivery, ItemState};
+use aeon::model::{Delivery, ItemState};
 use common::{World, git, wait_for};
 use serde_json::Value;
 
@@ -22,7 +22,7 @@ async fn delivery_supersedes_the_workers_earlier_git_status() {
     let head = git(&world.remote, &["rev-parse", branch]);
     assert_eq!(item.commit_sha.as_deref(), Some(head.as_str()));
     assert_eq!(git(&world.remote, &["show", &format!("{head}:source.txt")]), "fixed");
-    let (ok, show) = world.agora(&["show", "1"]);
+    let (ok, show) = world.aeon(&["show", "1"]);
     assert!(ok, "{show}");
     let shown: Value = serde_json::from_str(&show).unwrap();
     let result = shown["result"].as_str().unwrap();
@@ -108,7 +108,7 @@ RUN: echo one > first && touch fixture.pyc && git add -f first fixture.pyc && gi
     let result = first.result.as_deref().unwrap();
     println!("first delivery: {result}");
     let retry = ["retry", "1", "--message", "RUN: echo two > second"];
-    let (ok, text) = world.agora(&retry);
+    let (ok, text) = world.aeon(&retry);
     assert!(ok, "{text}");
     let second = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
@@ -130,11 +130,11 @@ RUN: echo one > first && touch fixture.pyc && git add -f first fixture.pyc && gi
     assert!(dir.join("pkg/__pycache__/a.pyc").exists());
 
     fs::write(dir.join("draft"), "work").unwrap();
-    let (ok, error) = world.agora(&retry);
+    let (ok, error) = world.aeon(&retry);
     assert!(!ok && error.contains("resolve leftover changes"), "{error}");
     fs::remove_file(dir.join("draft")).unwrap();
     git(dir, &["add", "-f", "pkg/__pycache__/a.pyc"]);
-    let (ok, error) = world.agora(&retry);
+    let (ok, error) = world.aeon(&retry);
     assert!(!ok && error.contains("resolve leftover changes"), "{error}");
 }
 
@@ -168,7 +168,7 @@ RUN: touch assets/model.obj assets/protein.pdb gradle/wrapper/gradle-wrapper.jar
     assert_eq!(git(dir, &["status", "--porcelain"]), "?? cache.pyc");
 
     fs::write(dir.join("src/build/next.rs"), "new work").unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", "more"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "more"]);
     assert!(!ok && text.contains("resolve leftover changes"), "{text}");
 }
 
@@ -196,7 +196,7 @@ exec git "$@"
     )
     .unwrap();
     fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let (ok, text) = world.agora(&["retry", "1", "--message", "RUN: touch second"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "RUN: touch second"]);
     assert!(ok, "{text}");
     let second = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
@@ -251,7 +251,7 @@ async fn queued_follow_up_rechecks_the_worktree_and_the_local_head() {
     daemon.stop().await.unwrap();
     let dir = Path::new(first.worktree.as_deref().unwrap());
     let retry = ["retry", "1", "--message", "RUN: touch resumed"];
-    let (ok, text) = world.agora(&retry);
+    let (ok, text) = world.aeon(&retry);
     assert!(ok, "{text}");
     fs::write(dir.join("first"), "local edit").unwrap();
     let daemon = world.start().await;
@@ -262,7 +262,7 @@ async fn queued_follow_up_rechecks_the_worktree_and_the_local_head() {
     assert!(!dir.join("resumed").exists());
 
     git(dir, &["restore", "first"]);
-    let (ok, text) = world.agora(&retry);
+    let (ok, text) = world.aeon(&retry);
     assert!(ok, "{text}");
     git(dir, &["commit", "--allow-empty", "-qm", "independent work"]);
     let tip = git(dir, &["rev-parse", "HEAD"]);

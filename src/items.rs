@@ -168,8 +168,7 @@ impl Store {
     }
 
     pub(crate) fn reserves_generated_branch(&self, repo: &str, branch: &str) -> Result<bool> {
-        let Some((number, _)) = branch.strip_prefix("agora/").and_then(|s| s.split_once('-'))
-        else {
+        let Some((number, _)) = branch.strip_prefix("aeon/").and_then(|s| s.split_once('-')) else {
             return Ok(false);
         };
         let Ok(id) = number.parse::<i64>() else { return Ok(false) };
@@ -666,7 +665,7 @@ impl Store {
             if fresh {
                 ensure!(
                     load_follow_up(tx, id)?.is_none(),
-                    "cannot reset a follow-up, use `agora queue --onto` for a new worker"
+                    "cannot reset a follow-up, use `aeon queue --onto` for a new worker"
                 );
             }
             let sql = "UPDATE items SET state = 'queued', waiting = NULL, finished_at = NULL
@@ -801,7 +800,7 @@ pub fn outcome_line(item: &Item) -> String {
     if let Some(detail) = detail {
         line.push_str(&format!(": {}", clip(&detail, 300)));
     }
-    line.push_str(&format!(" (agora show {})", item.id));
+    line.push_str(&format!(" (aeon show {})", item.id));
     line
 }
 
