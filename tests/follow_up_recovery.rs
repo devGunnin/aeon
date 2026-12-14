@@ -118,8 +118,9 @@ async fn restart_continues_an_acknowledged_request_once() {
     let (ok, text) = world.aeon(&["retry", "1", "--message", &message]);
     assert!(ok, "{text}");
     let branch = first.branch.as_deref().unwrap();
-    let tip = wait_for("the follow-up commit", || {
-        let head = git(&world.repo, &["rev-parse", branch]);
+    // Stop only after the push: a stop right after the commit would leave origin behind.
+    let tip = wait_for("the follow-up push", || {
+        let head = git(&world.remote, &["rev-parse", branch]);
         (Some(&head) != first.commit_sha.as_ref()).then_some(head)
     })
     .await;

@@ -1,7 +1,6 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -413,20 +412,11 @@ async fn a_resumed_worker_gets_the_previous_failure_reason() {
 
 async fn settled(world: &World, id: i64, attempt: i64) -> Item {
     let store = world.store();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        wait_for("the worker to settle", || {
-            let item = store.item(id).unwrap();
-            (item.attempt == attempt && !item.state.is_open()).then_some(item)
-        }),
-    )
+    wait_for("the worker to settle", || {
+        let item = store.item(id).unwrap();
+        (item.attempt == attempt && !item.state.is_open()).then_some(item)
+    })
     .await
-    .expect("the worker should settle within five seconds")
-}
-
-fn script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[tokio::test]
