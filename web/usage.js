@@ -24,38 +24,30 @@ function windowName(label) {
   return name[0].toUpperCase() + name.slice(1);
 }
 
-function paceNote(window, now) {
-  const parts = [];
-  if (window.used > 0 && window.resets_at > now) parts.push(`Resets in ${span(window.resets_at - now)}`);
-  const pace = window.pace;
-  if (pace?.runs_out_at != null && pace.runs_out_at <= now) return ["Limit reached", true];
-  if (pace?.runs_out_at != null) {
-    parts.push(`runs out in ~${span(pace.runs_out_at - now)} at this pace`);
-    return [parts.join(", "), true];
-  }
-  if (pace) parts.push(`on pace for ${Math.round(pace.projected)}%`);
-  return [parts.join(", ") || "No usage in this window", false];
-}
+const STATUSES = { "On pace": "on_pace", "At risk": "at_risk", "Nearly out": "nearly_out", "Out": "out" };
 
-function windowRow(window, now) {
+/** A limit as a bar colored by its status, with the note the daemon wrote for it. */
+function windowRow(window) {
   assert(typeof window.label === "string" && Number.isFinite(window.used), "a window has a label and a percentage");
+  assert(Object.values(STATUSES).includes(window.status), `unknown window status ${window.status}`);
   const used = Math.min(100, Math.max(0, window.used));
   const projected = Math.min(100, Math.max(used, window.pace?.projected ?? used));
-  const [note, short] = paceNote(window, now);
   const fill = h("i.fill");
   fill.style.width = `${used}%`;
   const ahead = h("i.ahead");
   ahead.style.left = `${used}%`;
   ahead.style.width = `${projected - used}%`;
   const name = windowName(window.label);
-  return h(`div.window${short ? ".short" : ""}`, {},
+  const [lead, ...rest] = window.note.split(" · ");
+  const note = Object.hasOwn(STATUSES, lead) ? [h("b", {}, lead), ...rest.map((part) => ` · ${part}`)] : [window.note];
+  return h("div.window", { dataset: { status: window.status } },
     h("div.reading", {}, h("span", {}, name), h("strong", {}, `${Math.round(used)}%`)),
     h("div.meter", { role: "meter", "aria-label": `${name} used`, "aria-valuemin": 0,
       "aria-valuemax": 100, "aria-valuenow": Math.round(used) }, fill, ahead),
-    h("small", {}, note));
+    h("small", {}, ...note));
 }
 
-function providerCard(report, now) {
+function providerCard(report) {
   assert(Object.hasOwn(NAMES, report.provider), `unknown provider ${report.provider}`);
   assert(Array.isArray(report.windows), "a provider report lists its windows");
   const head = h("header", {}, h("h2", {}, NAMES[report.provider]), report.plan && h("span.plan", {}, report.plan));
@@ -63,7 +55,42 @@ function providerCard(report, now) {
     return h("article.provider.unavailable", {}, head,
       h("p", {}, h("strong", {}, "Not available"), h("small", {}, report.error)));
   }
-  return h("article.provider", {}, head, ...report.windows.map((window) => windowRow(window, now)));
+  return h("article.provider", {}, head, ...report.windows.map(windowRow));
+}
+
+const WINDOW_LINE = /^ {2}(.+?) {2,}[█░]+ +(\d+)% {2}(.+)$/;
+
+/** A `/usage` window line back into a window: "  weekly  ████░░  80%  At risk · …". */
+function parsedWindow(line) {
+  const [, label, used, note] = line.match(WINDOW_LINE) ?? [];
+  if (!label) return null;
+  const status = STATUSES[note.split(" · ")[0]] ?? "on_pace";
+  const endsNear = note.match(/ends near (\d+)%/);
+  const projected = status === "at_risk" ? 100 : Number(endsNear?.[1] ?? used);
+  return { label, used: Number(used), status, note, pace: { projected } };
+}
+
+/** One `/usage` provider block back into a report, or null when it is not one. */
+function parsedReport(block) {
+  const [title, ...lines] = block.split("\n");
+  const [, name, error] = title.match(/^(.+): not available \((.*)\)$/) ?? [];
+  const [shown, plan = null] = (name ?? title).split(" · ");
+  const provider = Object.keys(NAMES).find((key) => NAMES[key] === shown);
+  if (!provider) return null;
+  if (name) return { provider, plan, error, windows: [] };
+  const windows = lines.map(parsedWindow);
+  return windows.every(Boolean) ? { provider, plan, error: null, windows } : null;
+}
+
+/** The `/usage` chat answer drawn as the Usage tab's bars, or null for any other text. */
+export function usageReply(text) {
+  assert(typeof text === "string", "a chat answer is text");
+  if (!text.startsWith("Subscription usage, checked")) return null;
+  const [heading, ...blocks] = text.split("\n\n");
+  const reports = blocks.map(parsedReport);
+  // An answer this version cannot read, such as an older one, stays plain text.
+  if (!reports.length || !reports.every(Boolean)) return null;
+  return h("div.usage-reply", {}, h("p", {}, heading), h("div.providers", {}, ...reports.map(providerCard)));
 }
 
 /** Local days ending today, oldest first, each `{ start, label, cost, tokens, items, priced }`. */
@@ -127,12 +154,16 @@ export function mountUsage(root) {
   let data = null;
   let latest = 0;
   const note = h("p", {}, "Subscription limits as Claude, Codex and agy report them.");
+  const legend = h("ul.usage-key", {},
+    h("li", { dataset: { status: "on_pace" } }, h("b", {}, "On pace"), " stays under the limit until the reset"),
+    h("li", { dataset: { status: "at_risk" } }, h("b", {}, "At risk"), " used ahead of time gone, runs out before the reset"),
+    h("li", { dataset: { status: "out" } }, h("b", {}, "Nearly out"), " 90% or more used"));
   const cards = h("div.providers", { "aria-busy": "true" }, h("p.muted", {}, "Checking each provider…"));
   const body = h("div.trends");
   const toggle = h("div.segmented", { role: "group", "aria-label": "Period" });
   const reload = h("button.button.quiet", { type: "button", onclick: () => load() }, "Refresh");
   const header = h("header.page-title", {}, h("div", {}, h("h1", {}, "Usage"), note), reload);
-  root.replaceChildren(h("div.page.usage-page", {}, header, cards,
+  root.replaceChildren(h("div.page.usage-page", {}, header, cards, legend,
     h("section.over-time", {}, h("div.between", {}, h("h2", {}, "Over time"), toggle), body)));
 
   for (const [key, label] of RANGES) {
@@ -158,7 +189,7 @@ export function mountUsage(root) {
       note.textContent = `Subscription limits as Claude, Codex and agy report them. Checked ${age < 60 ? "just now" : `${span(age)} ago`}.`;
       // Motion only for the first reading; later ones update in place.
       if (cards.childElementCount && !cards.hasAttribute("aria-busy")) cards.classList.add("settled");
-      cards.replaceChildren(...answer.providers.map((report) => providerCard(report, now)));
+      cards.replaceChildren(...answer.providers.map(providerCard));
       cards.removeAttribute("aria-busy");
       paint();
     } catch (err) {

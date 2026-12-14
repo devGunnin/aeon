@@ -5,6 +5,7 @@ import { createComposer } from "./composer.js";
 import { assert, clock, h, icon, still, toast } from "./dom.js";
 import { inline, markdown } from "./markdown.js";
 import { addMessages, state, subscribe } from "./state.js";
+import { usageReply } from "./usage.js";
 
 const ROLES = ["operator", "orchestrator", "system", "event"];
 const NEAR_BOTTOM_PX = 80;
@@ -57,7 +58,7 @@ function turn(message, fresh) {
     case "orchestrator":
       return h("article.turn.reply", { dataset }, replyHeader(time), h("div.said.prose", {}, markdown(text)));
     case "system":
-      return h("article.turn.system", { dataset, "aria-label": "Agora" }, h("div.said", {}, text));
+      return h("article.turn.system", { dataset, "aria-label": "Agora" }, usageReply(text) ?? h("div.said", {}, text));
     case "event": {
       const [symbol, tone] = noticeOutcome(text) ?? ["queue", "plain"];
       return h("article.turn.event", { dataset: { ...dataset, tone } },

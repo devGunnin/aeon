@@ -24,6 +24,9 @@ pub const FRESH_SECS: i64 = 5 * 60;
 const KEEP_SECS: i64 = 35 * 86_400;
 const HISTORY_SECS: i64 = 31 * 86_400;
 const HOUR: i64 = 3600;
+/// From this share used, a window shows as nearly out whatever its pace.
+const NEARLY_OUT: f64 = 90.0;
+const BAR_CELLS: usize = 20;
 
 /// One rate-limit window as the provider reports it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +77,67 @@ pub fn pace(window: &Window, now: i64) -> Option<Pace> {
     assert!(projected >= window.used, "a pace never goes backwards");
     assert!(runs_out_at.is_none_or(|at| at <= resets_at), "running out is before the reset");
     Some(Pace { projected, runs_out_at })
+}
+
+/// How a window is doing. At risk: the share used is ahead of the share of the window gone,
+/// so the pace runs out before the reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    OnPace,
+    AtRisk,
+    NearlyOut,
+    Out,
+}
+
+impl Status {
+    pub fn of(window: &Window, pace: Option<Pace>) -> Status {
+        if window.used >= 100.0 {
+            Status::Out
+        } else if window.used >= NEARLY_OUT {
+            Status::NearlyOut
+        } else if pace.is_some_and(|pace| pace.runs_out_at.is_some()) {
+            Status::AtRisk
+        } else {
+            Status::OnPace
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Status::OnPace => "On pace",
+            Status::AtRisk => "At risk",
+            Status::NearlyOut => "Nearly out",
+            Status::Out => "Out",
+        }
+    }
+}
+
+/// The window's status and its one-line note, shared by `/usage` and the Usage tab:
+/// "At risk · resets in 1d 21h · at this pace, runs out ~1d 6h before reset".
+pub fn verdict(window: &Window, now: i64) -> (Status, String) {
+    let pace = pace(window, now);
+    let status = Status::of(window, pace);
+    // An idle window's reset time moves with the clock, so it says nothing.
+    if window.used <= 0.0 {
+        return (status, "No usage yet".into());
+    }
+    let mut parts = vec![status.words().to_string()];
+    if let Some(resets_at) = window.resets_at.filter(|at| *at > now) {
+        parts.push(format!("resets in {}", span(resets_at - now)));
+    }
+    match pace {
+        Some(Pace { runs_out_at: Some(at), .. }) if at > now => {
+            let resets_at = window.resets_at.expect("a pace needs the reset time");
+            parts.push(format!("at this pace, runs out ~{} before reset", span(resets_at - at)));
+        }
+        Some(Pace { projected, runs_out_at: None }) => {
+            parts.push(format!("ends near {projected:.0}%"));
+        }
+        _ => {}
+    }
+    assert!(parts[0] == status.words(), "the note leads with the status");
+    (status, parts.join(" · "))
 }
 
 impl Store {
@@ -179,8 +243,10 @@ pub fn overview(store: &Store, checked_at: i64, reports: &[Report]) -> Result<Va
         .iter()
         .map(|report| {
             let windows: Vec<Value> = report.windows.iter().map(|window| {
+            let (status, note) = verdict(window, now);
             json!({ "label": window.label, "used": window.used, "resets_at": window.resets_at,
-                    "window_secs": window.window_secs, "pace": pace(window, now) })
+                    "window_secs": window.window_secs, "pace": pace(window, now),
+                    "status": status, "note": note })
         }).collect();
             json!({ "provider": report.provider, "plan": report.plan,
                 "error": report.error, "windows": windows })
@@ -239,24 +305,22 @@ fn report_lines(report: &Report, now: i64) -> Vec<String> {
     if let Some(error) = &report.error {
         return vec![format!("{name}: not available ({error})")];
     }
+    let width = report.windows.iter().map(|w| w.label.chars().count()).max().unwrap_or(0);
     let mut lines = vec![title];
     for window in &report.windows {
-        let mut line = format!("  {}  {:.0}%", window.label, window.used);
-        // An idle window's reset time moves with the clock, so it says nothing.
-        if let Some(resets_at) = window.resets_at.filter(|at| *at > now && window.used > 0.0) {
-            line.push_str(&format!(", resets in {}", span(resets_at - now)));
-        }
-        match pace(window, now) {
-            Some(Pace { runs_out_at: Some(at), .. }) if at <= now => line.push_str(", used up"),
-            Some(Pace { runs_out_at: Some(at), .. }) => {
-                line.push_str(&format!(", runs out in ~{} at this pace", span(at - now)));
-            }
-            Some(pace) => line.push_str(&format!(", on pace for {:.0}%", pace.projected)),
-            None => {}
-        }
-        lines.push(line);
+        let (_, note) = verdict(window, now);
+        let (label, bar) = (&window.label, bar(window.used));
+        lines.push(format!("  {label:<width$}  {bar}  {:>3.0}%  {note}", window.used));
     }
     lines
+}
+
+/// "██████░░░░░░░░░░░░░░" for 30%: any use shows at least one cell.
+fn bar(used: f64) -> String {
+    let share = used.clamp(0.0, 100.0) / 100.0;
+    let filled = ((share * BAR_CELLS as f64).round() as usize).max(usize::from(used > 0.0));
+    assert!(filled <= BAR_CELLS, "a bar never overflows");
+    "█".repeat(filled) + &"░".repeat(BAR_CELLS - filled)
 }
 
 fn display_name(provider: &str) -> &str {
