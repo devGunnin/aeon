@@ -130,7 +130,10 @@ def grade(spec, submission, directory):
     return float(reward)
 
 
-def agent(row, config, tools, spec, directory, submission):
+def agent(row, config, tools, spec, directory, submission) -> bool:
+    """Record the adapter result and return whether there is a submission to grade."""
+    assert directory.is_dir()
+    assert submission.tell() == 0
     login = ".codex/auth.json" if config["engine"] == "codex" else ".claude/.credentials.json"
     with container(spec["environment"]) as (name, command, image):
         args = [
@@ -161,7 +164,12 @@ def agent(row, config, tools, spec, directory, submission):
             raise ValueError("Unknown adapter result")
         row.update(data)
         row["agent_status"] = data["status"]
+        if data["work"] is None:
+            if config["arm"] != "Agora" or data["status"] != "error" or not data["error"]:
+                raise ValueError("Missing trial submission without an Agora delivery error")
+            return False
         transfer(name, data["work"], spec["artifacts"], submission)
+        return True
 
 
 def trial(row, spec, config, tools, root):
@@ -177,13 +185,14 @@ def trial(row, spec, config, tools, root):
     try:
         (directory / "prompt.txt").write_text(config["prompt"])
         with tempfile.TemporaryFile() as submission:
-            agent(row, config, tools, spec, directory, submission)
-            row["reward"] = grade(spec, submission, directory)
-            row.update(verifier_checks(directory))
-            if row["reward"] and row["checks_passed"] != row["checks_total"]:
-                raise ValueError("Positive reward with failed verifier checks")
-            if row["status"] == "finished":
-                row["status"] = "pass" if row["reward"] else "fail"
+            submitted = agent(row, config, tools, spec, directory, submission)
+            if submitted:
+                row["reward"] = grade(spec, submission, directory)
+                row.update(verifier_checks(directory))
+                if row["reward"] and row["checks_passed"] != row["checks_total"]:
+                    raise ValueError("Positive reward with failed verifier checks")
+                if row["status"] == "finished":
+                    row["status"] = "pass" if row["reward"] else "fail"
     except Exception as exc:  # noqa: BLE001 — each job must return its own failure and traceback.
         trace = traceback.format_exc()
         row.update(status="infra", error=f"{row['error']} {type(exc).__name__}: {exc}".strip())

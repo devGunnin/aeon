@@ -44,21 +44,32 @@ class UsageTests(unittest.TestCase):
         return self.meter.sample(self.home, final=final)
 
     def test_identical_usage_has_identical_estimate_without_reported_dollars(self):
+        rates = [0.1, 0.5, 0.01, 0.2]
         claude = self.logs / "claude.first.jsonl"
-        append(claude, result("s", 100000, 0.001))
-        reported = self.sample(final=True)
+        event = result("s", 1_000_000, 0.001)
+        event["modelUsage"]["main"].update(
+            outputTokens=600_000, cacheReadInputTokens=2_000_000, cacheCreationInputTokens=400_000
+        )
+        append(claude, event)
+        reported = Meter(rates).sample(self.home, final=True)
         self.assertEqual(reported["cost"], 0.001)
         codex_home = self.home / "codex"
         sessions = codex_home / ".codex/sessions"
         sessions.mkdir(parents=True)
-        usage = {"input_tokens": 100000, "output_tokens": 0}
+        usage = {
+            "input_tokens": 3_400_000,
+            "output_tokens": 600_000,
+            "cached_input_tokens": 2_000_000,
+            "cache_write_input_tokens": 400_000,
+        }
         append(
             sessions / "rollout-a.jsonl",
             {"payload": {"type": "token_count", "info": {"total_token_usage": usage}}},
         )
-        unpriced = Meter(self.meter.rates).sample(codex_home)
+        unpriced = Meter(rates).sample(codex_home)
         self.assertIsNone(unpriced["cost"])
-        self.assertEqual(unpriced["estimated_usd"], 0.1)
+        self.assertEqual(unpriced["tokens"], reported["tokens"])
+        self.assertEqual(unpriced["estimated_usd"], 0.50)
         self.assertEqual(reported["estimated_usd"], unpriced["estimated_usd"])
 
     def test_claude_resumed_totals_are_order_independent(self):

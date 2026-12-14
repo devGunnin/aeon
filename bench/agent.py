@@ -185,10 +185,20 @@ def settled():
     return messages and messages[-1]["role"] in ("orchestrator", "system")
 
 
+def spend_stop(meter, limit):
+    estimate = meter.sample()["estimated_usd"]
+    assert limit > 0 and estimate >= 0
+    if estimate < limit:
+        return None
+    amounts = f"${estimate:.6f} of ${limit:g}"
+    return "spend", f"Reached the estimated spend limit ({amounts})."
+
+
 def monitor(process, bus, config, meter):
     idle_since = None
     agora = config["arm"] == "Agora"
-    assert config["spend"] > 0
+    limit = config["spend"]
+    assert config["arm"] in ("Agora", "Pneuma", "Claude", "Codex")
     assert bus is None or config["arm"] == "Pneuma"
     while True:
         if (LOG / "mismatch.txt").exists():
@@ -198,6 +208,9 @@ def monitor(process, bus, config, meter):
         code = process.poll()
         if code is not None and (code != 0 or agora):
             return "error", f"Agent process exited with code {code}"
+        stop = spend_stop(meter, limit)
+        if stop:
+            return stop
         if agora:
             if settled():
                 idle_since = idle_since or time.monotonic()
@@ -206,13 +219,9 @@ def monitor(process, bus, config, meter):
             finished = idle_since is not None and time.monotonic() - idle_since >= 1
         else:
             finished = code is not None and (bus is None or not bus_status(LOG / "bus.jsonl")[0])
-        # Include usage flushed while checking whether the agent has finished.
-        estimate = meter.sample()["estimated_usd"]
-        if estimate >= config["spend"]:
-            amounts = f"${estimate:.6f} of ${config['spend']:g}"
-            return "spend", f"Reached the estimated spend limit ({amounts})."
         if finished:
-            return "finished", ""
+            # Include usage flushed while checking for completion.
+            return spend_stop(meter, limit) or ("finished", "")
         time.sleep(0.25)
 
 
@@ -232,14 +241,22 @@ def stop_agents(keep):
             continue
 
 
+class IndependentDeliveries(RuntimeError):
+    """Agora shipped multiple tips and no commit contains them all."""
+
+
 def delivery(items, base):
     # Agora records commit_sha on shipment and retains it through later attempts.
     commits = [i["commit_sha"] for i in items if i["commit_sha"]]
     tip = commits[0] if commits else base
     if len(commits) > 1:
         tips = execute("git", "merge-base", "--independent", *commits).splitlines()
-        if len(tips) != 1:
-            raise RuntimeError("Independent deliveries without a single final commit")
+        if not tips or not set(tips).issubset(commits):
+            raise RuntimeError("Unexpected Git output for shipped commits")
+        if len(tips) > 1:
+            raise IndependentDeliveries(
+                f"Independent deliveries, no single submission: {', '.join(tips)}"
+            )
         tip = tips[0]
     assert not commits or tip in commits
     # Even an empty delivery must be isolated from changes to the source checkout.
@@ -296,7 +313,10 @@ def collect(process, arm, status, error, base):
             raise RuntimeError("Incomplete bus journal")
     work = APP
     if arm == "Agora":
-        work, tip = delivery(items, base)
+        try:
+            work, tip = delivery(items, base)
+        except IndependentDeliveries as exc:
+            return "error", f"{error} {exc}".strip(), None
         if tip == base:
             error += " No shipped commit. Graded the unchanged input."
         elif status != "finished":
@@ -330,14 +350,17 @@ def run(config):
         usage["observed_tokens"] = usage["tokens"]
         usage["tokens"] = None
         usage["cost"] = None
-    if not work.is_dir():
-        raise RuntimeError("Final working copy disappeared")
-    execute("git", "add", "-A", cwd=work)
-    with (LOG / "final.diff").open("wb") as diff:
-        subprocess.run(["git", "diff", "--binary", base], cwd=work, stdout=diff, check=True)
+    assert work is not None or status == "error"
+    if work is not None:
+        if not work.is_dir():
+            raise RuntimeError("Final working copy disappeared")
+        execute("git", "add", "-A", cwd=work)
+        with (LOG / "final.diff").open("wb") as diff:
+            subprocess.run(["git", "diff", "--binary", base], cwd=work, stdout=diff, check=True)
+    path = str(work) if work is not None else None
     save(
         "agent.json",
-        dict(status=status, error=error, seconds=round(seconds, 3), work=str(work), **usage),
+        dict(status=status, error=error, seconds=round(seconds, 3), work=path, **usage),
     )
 
 

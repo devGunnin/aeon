@@ -98,8 +98,9 @@ policy. This is a short release comparison, not a leaderboard submission.
   in a fresh detached worktree, even if the orchestrator also wrote to /app.
   A stop during a follow-up uses the last shipped commit for diagnostics,
   even while the item is running again. Independent tips with no single
-  delivery are reported as an error. A trial
-  with no shipped commit submits a clean copy of the starting commit. Changes
+  delivery leave the trial ungraded. The report records an Agora error,
+  the competing commits, elapsed time and observed usage.
+  A trial with no shipped commit submits a clean copy of the starting commit. Changes
   in the original checkout or an unfinished worker tree cannot substitute for
   delivery. Pneuma runs on a fresh journaled bus. We wait for its detached
   helpers as well as the foreground process. Native runs call `claude -p` and `codex exec`.

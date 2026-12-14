@@ -1,6 +1,7 @@
 """No provider, network, checkout, or Docker access required."""
 
 import base64
+import contextlib
 import gzip
 import io
 import json
@@ -226,10 +227,19 @@ class BoundaryTests(unittest.TestCase):
     def test_final_usage_crossing_the_limit_is_counted_on_exit(self):
         process, meter = Mock(), Mock()
         process.poll.return_value = 0
-        meter.sample.side_effect = lambda: {"estimated_usd": 0.50 if process.poll.called else 0}
+        meter.sample.side_effect = [{"estimated_usd": 0.49}, {"estimated_usd": 0.50}]
         status, message = agent.monitor(process, None, {"arm": "Codex", "spend": 0.50}, meter)
         self.assertEqual(status, "spend")
         self.assertIn("estimated spend", message)
+
+    def test_spend_stop_precedes_a_blocking_status_poll(self):
+        process, meter = Mock(), Mock()
+        process.poll.return_value = None
+        meter.sample.return_value = {"estimated_usd": 0.50}
+        with patch.object(agent, "settled", side_effect=TimeoutError) as poll:
+            status, _ = agent.monitor(process, None, {"arm": "Agora", "spend": 0.50}, meter)
+        self.assertEqual(status, "spend")
+        poll.assert_not_called()
 
     def test_status_poll_failure_is_visible_without_a_retry(self):
         process = Mock()
@@ -255,7 +265,7 @@ class BoundaryTests(unittest.TestCase):
             outcome, message = agent.monitor(process, bus, {"arm": "Pneuma", "spend": 0.05}, meter)
         self.assertEqual(outcome, "spend")
         self.assertIn("estimated spend", message)
-        self.assertEqual(status.call_count, 2)
+        status.assert_called_once()
 
     def test_failed_item_remains_visible_after_a_success_and_spend_stop(self):
         items = [
@@ -293,10 +303,62 @@ class BoundaryTests(unittest.TestCase):
         ]
         with (
             patch.object(agent, "execute", return_value=f"{first}\n{second}") as git,
-            self.assertRaisesRegex(RuntimeError, "Independent deliveries"),
+            self.assertRaisesRegex(agent.IndependentDeliveries, "Independent deliveries"),
         ):
             agent.delivery(items, "c" * 40)
         git.assert_called_once_with("git", "merge-base", "--independent", first, second)
+
+    def test_independent_tips_are_an_agora_error(self):
+        first, second = "a" * 40, "b" * 40
+        items = [
+            {"id": 1, "state": "succeeded", "commit_sha": first, "error": None},
+            {"id": 2, "state": "failed", "commit_sha": None, "error": "branch in use"},
+            {"id": 3, "state": "succeeded", "commit_sha": second, "error": None},
+        ]
+        process = Mock()
+        process.poll.return_value = None
+        with (
+            patch.object(agent, "snapshot", return_value=([], items)),
+            patch.object(agent, "bus_status", return_value=(False, [])),
+            patch.object(agent, "execute", return_value=f"{first}\n{second}"),
+        ):
+            status, error, work = agent.collect(process, "Agora", "finished", "", "c" * 40)
+        self.assertIsNone(work)
+        self.assertEqual(status, "error")
+        self.assertIn("item 2 failed", error)
+        self.assertIn("Independent deliveries", error)
+        self.assertIn(first, error)
+        self.assertIn(second, error)
+
+    def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
+        config = {"arm": "Agora", "engine": "claude-code", "prompt": "test"}
+        row = {"id": "test", "arm": "Agora", "error": ""}
+        data = {
+            "status": "error",
+            "error": "Independent deliveries",
+            "work": None,
+            "seconds": 40,
+            "estimated_usd": 0.08,
+        }
+        container = contextlib.nullcontext(("id", [], "image"))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(trial, "container", return_value=container),
+            patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
+            patch.object(trial, "logs") as logs,
+            patch.object(trial, "transfer") as transfer,
+            patch.object(trial, "grade") as grade,
+        ):
+            logs.side_effect = lambda _, __, dest: (dest / "agent.json").write_text(
+                json.dumps(data)
+            )
+            result = trial.trial(row, {"environment": {}}, config, None, Path(tmp))
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["estimated_usd"], 0.08)
+            self.assertEqual(result["seconds"], 40)
+            self.assertNotIn("reward", result)
+            transfer.assert_not_called()
+            grade.assert_not_called()
 
     def test_shipped_tip_is_isolated_from_untracked_operator_files(self):
         item = {"state": "succeeded", "commit_sha": "a" * 40, "worktree": None}

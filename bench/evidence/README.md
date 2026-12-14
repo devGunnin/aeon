@@ -26,6 +26,11 @@ cache-write rates for the two engines.
 * With no reported cost, simulated CLI streams for every arm used 120,000
   output tokens ($0.06), then 1,000,000 cumulative ($0.50). Previously
   all stopped on the first sample. Now all stop on the second.
+* In the mixed-token fixture, Claude reports $0.001 and Codex reports no
+  cost. Both reach $0.50 with 1M uncached input, 600k output, 2M cache
+  reads and 400k cache writes. A simulated slow Agora status request no
+  longer delays a stop already due. The monitor samples again at completion
+  to catch usage flushed during the last poll.
 
 Run `python3 -m unittest discover -s bench` for the offline regressions in
 [the adapter](../test_bench.py) and [the meter](../test_usage.py).
@@ -38,6 +43,16 @@ $0.003737. Agora continued past the old cutoff. Its first item shipped
 its third shipped `05066db` from the same input. The adapter refused to
 choose between independent tips, so Agora was ungraded and the run exited 2.
 Replaying its retained CLI logs gave $0.085720. No trial was retried.
+
+The smoke exposed an Agora follow-up problem. Item 1 left ten uncommitted
+files, blocking a retry. Item 2 tried to reuse its checked-out branch.
+Item 3 started over from `01c0662`. The final chat named item 3, but neither
+delivered commit contained the other. Choosing by chat text or arrival order
+would guess which work to discard. The adapter now records this as an Agora
+error and skips the verifier. Replaying the saved items and CLI logs with
+the recorded independent tips reproduced both SHAs, the failed item and
+1,951,811 observed tokens. Previously an adapter exception lost those details
+from the trial result. The comparison still exits 2.
 
 ## Original release review
 
