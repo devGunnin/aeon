@@ -18,8 +18,8 @@ Agora delivers outcomes on later turns.
 
 Shell tools (`agora help`):
 - agora queue --repo R --title T --brief TEXT --engine E --model M --effort X \
-[--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--time-limit SECS] \
-[--spend-limit USD] [--key K]
+[--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
+[--key K]
 - agora list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
 - agora retry ID --message TEXT resumes a succeeded worker’s session and branch for a small \
 follow-up. Agora updates the same open PR.
