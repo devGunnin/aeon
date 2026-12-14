@@ -7,10 +7,12 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 combined estimated stop of $4.80. There is no agent deadline or guaranteed
 wall time. Use a dedicated Linux host.
 
-[Review evidence](evidence/README.md) covers delivery, accounting, regression
-controls and report screenshots. [baseline.json](baseline.json) preserves
-the original 120 trials as recorded, including the old accounting errors.
-The new protocol requires a fresh reference after the pending changes land.
+The [post-sweep baseline](release.json) records all 96 release trials.
+**Preflight rejects it.** Three verifier timeouts left missing scores and
+three arms earned credit on fewer than eight tasks. A release decision needs
+a complete reference with enough signal. See the [results and screenshots](evidence/post-sweep/README.md).
+[baseline.json](baseline.json) preserves the original 120 trials as recorded,
+including the old accounting errors.
 
 ## Run
 
@@ -33,16 +35,16 @@ uvx --from harbor==0.28.0 harbor datasets download terminal-bench/terminal-bench
 dataset="$HOME/.cache/agora-bench/terminal-bench"
 python3 bench/run.py --dataset "$dataset" --plan
 
-# For the first run of a new series only. Omit --reference for a release gate.
+# Start a new series. Omit --reference for a gate with a validated baseline.
 python3 bench/run.py --dataset "$dataset" --reference \
   --agora target/release/agora --agora-revision "$(git rev-parse HEAD)" \
   --pneuma ../pneuma/target/release/pneuma --pneuma-revision "$(git -C ../pneuma rev-parse HEAD)"
 ```
 
-Review the new reference and store its results as `bench/release.json` or
-supply `--baseline PATH` on later runs. Without a reference the release gate
-stops before launching any trials. Use `--plan --baseline PATH` to check a
-specific reference without running agents.
+Review a candidate with `--plan --baseline PATH` before using it for a gate.
+Keep earlier measurements as history when replacing `bench/release.json`, or
+supply `--baseline PATH` on later runs. Without a valid reference the release
+gate stops before launching any trials.
 
 The executable paths select the builds. Revisions are optional labels, so supply
 them only for clean builds of those commits. The report also records versions

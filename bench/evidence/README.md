@@ -1,4 +1,9 @@
-# Release benchmark review
+# Release benchmark evidence
+
+See the [post-sweep run](post-sweep/README.md) for the release measurements,
+the interrupted series, exploratory tasks, screenshots and follow-ups.
+
+## Pre-fix review
 
 The [original measurements](../baseline.json) at Agora `29f4491` and Pneuma
 `d53b46b` are unchanged. We replayed retained logs, graded untouched inputs

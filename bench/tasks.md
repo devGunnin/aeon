@@ -31,8 +31,9 @@ Across the remaining 12 tasks, untouched input passed 4/9 session checks,
 [Replaying those controls](evidence/README.md) against both repetitions
 detected a regression in all four arms. The models and low effort stay fixed.
 The release panel keeps the second repetition because either repetition alone
-missed a loss. This is a sensitivity check on historical data. Performance
-under the new prompt and uncapped runtime still needs a new reference.
+missed a loss. This is a sensitivity check on historical data. The
+[post-sweep measurements](evidence/post-sweep/README.md) use the revised
+prompt and no agent deadline.
 
 ## Historical selection
 
