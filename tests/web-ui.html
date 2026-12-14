@@ -19,7 +19,7 @@
   import { mountProfile } from "../web/profile.js";
   import { mountQueue } from "../web/queue.js";
   import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
-  import { mountUsage, spendByDay } from "../web/usage.js";
+  import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
   import { lineChart } from "../web/usage-charts.js";
 
   const view = document.querySelector("#view");
@@ -71,8 +71,8 @@
       checked_at: now - 120,
       providers: [
         { provider: "claude", plan: "max", error: null, windows: [
-          { label: "5h", used: 0, resets_at: null, window_secs: 18000, pace: null, status: "on_pace", note: "No usage yet" },
-          { label: "weekly", used: 89, resets_at: now + 3 * 86400, window_secs: 604800,
+          { label: "5h", used: 0, resets_at: null, window_secs: 18000, pace: null, status: "unknown", note: "No usage yet" },
+          { label: "weekly", used: 89.9, resets_at: now + 3 * 86400, window_secs: 604800,
             pace: { projected: 140, runs_out_at: now + 15 * 3600 }, status: "at_risk",
             note: "At risk · resets in 3d 0h · at this pace, runs out ~2d 9h before reset" },
         ] },
@@ -131,6 +131,7 @@
     return Response.json({});
   }
 
+  const usageSample = await fetch("./usage-reply.txt");
   window.fetch = async (path, options) => {
     if (path.startsWith("/api/profile")) return profileRequest(path, options);
     if (path === "/api/directives" && options.method === "POST") {
@@ -799,6 +800,7 @@
       const risk = claude.querySelector(".window[data-status=at_risk]");
       assert(risk?.querySelector("small").textContent.includes("runs out ~2d 9h before reset"),
         "a pace that runs out before the reset is called out");
+      assert(risk.querySelector(".reading strong").textContent === "89%", "89.9% stays below the red threshold");
       assert(getComputedStyle(risk.querySelector(".fill")).backgroundColor !==
         getComputedStyle(codex.querySelector(".fill")).backgroundColor, "at risk and on pace differ in color");
       assert(codex.querySelector(".window").dataset.status === "on_pace", "a pace within the limit is calm");
@@ -813,20 +815,23 @@
       assert(view.querySelectorAll(".legend li").length === 2, "each weekly limit has a legend entry");
     },
 
-    usage_reply_in_chat_draws_the_same_bars() {
+    async usage_reply_in_chat_draws_the_same_bars() {
       unmount = mountChat(view);
-      const text = ["Subscription usage, checked just now.", "",
-        "Claude · max", "  5h      ░░░░░░░░░░░░░░░░░░░░    0%  No usage yet",
-        "  weekly  ███████████████████░   94%  Nearly out · resets in 1d 0h · at this pace, runs out ~20h 00m before reset", "",
-        "Codex · pro", "  weekly  ██████░░░░░░░░░░░░░░   30%  On pace · resets in 4d 0h · ends near 70%", "",
-        "agy: not available (agy is not installed)"].join("\n");
+      assert(usageSample.ok, "the daemon's sample reply loaded");
+      const text = (await usageSample.text()).trimEnd();
       frame({ type: "event", event: { id: 60, kind: "chat", data: { id: 60, role: "system", at: now, text } } });
       const reply = view.querySelector(".dialogue article:last-child .usage-reply");
       assert(reply?.querySelectorAll(".provider").length === 3, "each provider gets a block");
       const statuses = [...reply.querySelectorAll(".window")].map((row) => row.dataset.status).join(" ");
-      assert(statuses === "on_pace nearly_out on_pace", `statuses come from the notes, not ${statuses}`);
+      assert(statuses === "unknown nearly_out at_risk on_pace", `unexpected statuses: ${statuses}`);
+      const projections = [...reply.querySelectorAll(".ahead")].map((bar) => bar.style.width);
+      assert(projections.join(" ") === "0% 6% 20% 40%", "nearly out still shows the projection to exhaustion");
       assert(reply.querySelectorAll(".reading span")[1].textContent === "Weekly", "window names match the Usage tab");
       assert(reply.querySelector(".unavailable").textContent.includes("agy is not installed"), "the reason shows");
+      for (const invalid of [text.replace("On pace", "Unrecognized"), text.replace("30%", "130%"),
+        text + "\nextra detail", text + "\n\nClaude"]) {
+        assert(usageReply(invalid) === null, "unrecognized or incomplete replies stay intact as plain text");
+      }
       const old = "Subscription usage, checked just now.\n\nClaude · max\n  weekly  80%, resets in 3d 0h";
       frame({ type: "event", event: { id: 61, kind: "chat", data: { id: 61, role: "system", at: now, text: old } } });
       assert(view.querySelector(".dialogue article:last-child .said")?.textContent === old, "an older answer stays text");

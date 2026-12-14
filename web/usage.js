@@ -24,13 +24,17 @@ function windowName(label) {
   return name[0].toUpperCase() + name.slice(1);
 }
 
-const STATUSES = { "On pace": "on_pace", "At risk": "at_risk", "Nearly out": "nearly_out", "Out": "out" };
+const STATUSES = {
+  "On pace": "on_pace", "At risk": "at_risk", "Nearly out": "nearly_out", Out: "out",
+  "No pace yet": "unknown", "No usage yet": "unknown",
+};
 
 /** A limit as a bar colored by its status, with the note the daemon wrote for it. */
 function windowRow(window) {
   assert(typeof window.label === "string" && Number.isFinite(window.used), "a window has a label and a percentage");
   assert(Object.values(STATUSES).includes(window.status), `unknown window status ${window.status}`);
   const used = Math.min(100, Math.max(0, window.used));
+  const percent = used > 0 ? Math.max(1, Math.floor(used + 1e-9)) : 0;
   const projected = Math.min(100, Math.max(used, window.pace?.projected ?? used));
   const fill = h("i.fill");
   fill.style.width = `${used}%`;
@@ -38,13 +42,13 @@ function windowRow(window) {
   ahead.style.left = `${used}%`;
   ahead.style.width = `${projected - used}%`;
   const name = windowName(window.label);
-  const [lead, ...rest] = window.note.split(" · ");
-  const note = Object.hasOwn(STATUSES, lead) ? [h("b", {}, lead), ...rest.map((part) => ` · ${part}`)] : [window.note];
+  const [lead] = window.note.split(" · ", 1);
+  const note = window.status === "unknown" ? window.note : [h("b", {}, lead), window.note.slice(lead.length)];
   return h("div.window", { dataset: { status: window.status } },
-    h("div.reading", {}, h("span", {}, name), h("strong", {}, `${Math.round(used)}%`)),
+    h("div.reading", {}, h("span", {}, name), h("strong", {}, `${percent}%`)),
     h("div.meter", { role: "meter", "aria-label": `${name} used`, "aria-valuemin": 0,
-      "aria-valuemax": 100, "aria-valuenow": Math.round(used) }, fill, ahead),
-    h("small", {}, ...note));
+      "aria-valuemax": 100, "aria-valuenow": used }, fill, ahead),
+    h("small", {}, note));
 }
 
 function providerCard(report) {
@@ -58,34 +62,33 @@ function providerCard(report) {
   return h("article.provider", {}, head, ...report.windows.map(windowRow));
 }
 
-const WINDOW_LINE = /^ {2}(.+?) {2,}[█░]+ +(\d+)% {2}(.+)$/;
-
-/** A `/usage` window line back into a window: "  weekly  ████░░  80%  At risk · …". */
+/** The daemon supplies the status. Only the faint projection depends on the rest of the note. */
 function parsedWindow(line) {
-  const [, label, used, note] = line.match(WINDOW_LINE) ?? [];
-  if (!label) return null;
-  const status = STATUSES[note.split(" · ")[0]] ?? "on_pace";
-  const endsNear = note.match(/ends near (\d+)%/);
-  const projected = status === "at_risk" ? 100 : Number(endsNear?.[1] ?? used);
-  return { label, used: Number(used), status, note, pace: { projected } };
+  const [, label, percent, note] = line.match(/^  (\S.*?) +[█░]+ +(\d{1,3})% +(.+)$/) ?? [];
+  if (!label || Number(percent) > 100) return null;
+  const [lead] = note.split(" · ", 1);
+  if (!Object.hasOwn(STATUSES, lead)) return null;
+  const used = Number(percent);
+  const end = note.match(/ends near (\d+)%$/);
+  const projected = note.endsWith("before reset") ? 100 : Number(end?.[1] ?? used);
+  return { label, used, status: STATUSES[lead], note, pace: { projected } };
 }
 
-/** One `/usage` provider block back into a report, or null when it is not one. */
 function parsedReport(block) {
   const [title, ...lines] = block.split("\n");
-  const [, name, error] = title.match(/^(.+): not available \((.*)\)$/) ?? [];
-  const [shown, plan = null] = (name ?? title).split(" · ");
-  const provider = Object.keys(NAMES).find((key) => NAMES[key] === shown);
+  const [, name, plan, error] = title.match(/^([^ :]+)(?: · (.+)|: not available \((.+)\))?$/) ?? [];
+  const provider = Object.keys(NAMES).find((key) => NAMES[key] === name);
   if (!provider) return null;
-  if (name) return { provider, plan, error, windows: [] };
+  if (error) return lines.length ? null : { provider, error, windows: [] };
+  if (!lines.length) return null;
   const windows = lines.map(parsedWindow);
-  return windows.every(Boolean) ? { provider, plan, error: null, windows } : null;
+  return windows.every(Boolean) ? { provider, plan, windows } : null;
 }
 
 /** The `/usage` chat answer drawn as the Usage tab's bars, or null for any other text. */
 export function usageReply(text) {
   assert(typeof text === "string", "a chat answer is text");
-  if (!text.startsWith("Subscription usage, checked")) return null;
+  if (!/^Subscription usage, checked .+\.\n\n/.test(text)) return null;
   const [heading, ...blocks] = text.split("\n\n");
   const reports = blocks.map(parsedReport);
   // An answer this version cannot read, such as an older one, stays plain text.
@@ -155,8 +158,8 @@ export function mountUsage(root) {
   let latest = 0;
   const note = h("p", {}, "Subscription limits as Claude, Codex and agy report them.");
   const legend = h("ul.usage-key", {},
-    h("li", { dataset: { status: "on_pace" } }, h("b", {}, "On pace"), " stays under the limit until the reset"),
-    h("li", { dataset: { status: "at_risk" } }, h("b", {}, "At risk"), " used ahead of time gone, runs out before the reset"),
+    h("li", { dataset: { status: "on_pace" } }, h("b", {}, "On pace"), " lasts until reset"),
+    h("li", { dataset: { status: "at_risk" } }, h("b", {}, "At risk"), " runs out before reset"),
     h("li", { dataset: { status: "out" } }, h("b", {}, "Nearly out"), " 90% or more used"));
   const cards = h("div.providers", { "aria-busy": "true" }, h("p.muted", {}, "Checking each provider…"));
   const body = h("div.trends");

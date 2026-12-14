@@ -371,9 +371,9 @@ A provider without a login or CLI shows as not available, with the reason.
 `agora serve` records a check every 15 minutes (`--usage-every MINUTES`, `0` for none)
 and keeps 35 days. `/usage` and the tab reuse a check from the last 5 minutes.
 The pace is the average rate since the window began; Agora calls it from 5% of the window.
-Each limit is a bar: green when on pace, amber when the share used is ahead of the share
-of time gone (at this pace it runs out before the reset, and the note says how long before),
-and red from 90% used.
+Each bar turns red at 90% used. Below that, green means the limit should last until
+reset. Amber means the share used exceeds the share of time elapsed, and the note
+says how early the limit may run out. Gray means there is no pace estimate yet.
 Spend is the cost the engines reported for Agora's own items, by the day they finished.
 
 Light and dark follow the system until you choose one. On a phone the sections move to

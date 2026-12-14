@@ -73,7 +73,9 @@ pub fn pace(window: &Window, now: i64) -> Option<Pace> {
     }
     let rate = window.used / elapsed as f64;
     let projected = window.used + rate * left as f64;
-    let runs_out_at = (projected > 100.0).then(|| now + ((100.0 - window.used) / rate) as i64);
+    // Subtracting a provider's remaining fraction from one can put an exact tie just over 100%.
+    let runs_out_at =
+        (projected > 100.0 + 1e-9).then(|| now + ((100.0 - window.used) / rate) as i64);
     assert!(projected >= window.used, "a pace never goes backwards");
     assert!(runs_out_at.is_none_or(|at| at <= resets_at), "running out is before the reset");
     Some(Pace { projected, runs_out_at })
@@ -83,7 +85,8 @@ pub fn pace(window: &Window, now: i64) -> Option<Pace> {
 /// so the pace runs out before the reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Status {
+enum Status {
+    Unknown,
     OnPace,
     AtRisk,
     NearlyOut,
@@ -91,20 +94,23 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn of(window: &Window, pace: Option<Pace>) -> Status {
+    fn of(window: &Window, pace: Option<Pace>) -> Status {
         if window.used >= 100.0 {
-            Status::Out
-        } else if window.used >= NEARLY_OUT {
-            Status::NearlyOut
-        } else if pace.is_some_and(|pace| pace.runs_out_at.is_some()) {
-            Status::AtRisk
-        } else {
-            Status::OnPace
+            return Status::Out;
+        }
+        if window.used >= NEARLY_OUT {
+            return Status::NearlyOut;
+        }
+        match pace {
+            None => Status::Unknown,
+            Some(pace) if pace.runs_out_at.is_some() => Status::AtRisk,
+            Some(_) => Status::OnPace,
         }
     }
 
     fn words(self) -> &'static str {
         match self {
+            Status::Unknown => "No pace yet",
             Status::OnPace => "On pace",
             Status::AtRisk => "At risk",
             Status::NearlyOut => "Nearly out",
@@ -115,8 +121,9 @@ impl Status {
 
 /// The window's status and its one-line note, shared by `/usage` and the Usage tab:
 /// "At risk · resets in 1d 21h · at this pace, runs out ~1d 6h before reset".
-pub fn verdict(window: &Window, now: i64) -> (Status, String) {
-    let pace = pace(window, now);
+fn verdict(window: &Window, now: i64, pace: Option<Pace>) -> (Status, String) {
+    assert!((0.0..=100.0).contains(&window.used));
+    assert!(pace.is_none() || window.resets_at.is_some_and(|at| at > now));
     let status = Status::of(window, pace);
     // An idle window's reset time moves with the clock, so it says nothing.
     if window.used <= 0.0 {
@@ -127,7 +134,7 @@ pub fn verdict(window: &Window, now: i64) -> (Status, String) {
         parts.push(format!("resets in {}", span(resets_at - now)));
     }
     match pace {
-        Some(Pace { runs_out_at: Some(at), .. }) if at > now => {
+        Some(Pace { runs_out_at: Some(at), .. }) if status != Status::Out => {
             let resets_at = window.resets_at.expect("a pace needs the reset time");
             parts.push(format!("at this pace, runs out ~{} before reset", span(resets_at - at)));
         }
@@ -136,7 +143,6 @@ pub fn verdict(window: &Window, now: i64) -> (Status, String) {
         }
         _ => {}
     }
-    assert!(parts[0] == status.words(), "the note leads with the status");
     (status, parts.join(" · "))
 }
 
@@ -243,11 +249,13 @@ pub fn overview(store: &Store, checked_at: i64, reports: &[Report]) -> Result<Va
         .iter()
         .map(|report| {
             let windows: Vec<Value> = report.windows.iter().map(|window| {
-            let (status, note) = verdict(window, now);
-            json!({ "label": window.label, "used": window.used, "resets_at": window.resets_at,
-                    "window_secs": window.window_secs, "pace": pace(window, now),
-                    "status": status, "note": note })
-        }).collect();
+                let pace = pace(window, now);
+                let (status, note) = verdict(window, now, pace);
+                json!({
+                    "label": window.label, "used": window.used, "resets_at": window.resets_at,
+                    "window_secs": window.window_secs, "pace": pace, "status": status, "note": note,
+                })
+            }).collect();
             json!({ "provider": report.provider, "plan": report.plan,
                 "error": report.error, "windows": windows })
         })
@@ -288,15 +296,20 @@ pub fn text(store: &Store) -> Result<String> {
     let Some((at, reports)) = store.latest_usage()? else {
         return Ok("No subscription usage checked yet.".into());
     };
-    let now = now();
-    let age = now - at;
+    Ok(reply(&reports, at, now()))
+}
+
+fn reply(reports: &[Report], checked_at: i64, now: i64) -> String {
+    assert!(checked_at > 0, "a recorded check has a timestamp");
+    assert!(!reports.is_empty(), "a recorded check has at least one provider");
+    let age = now - checked_at;
     let when = if age < 60 { "just now".into() } else { format!("{} ago", span(age)) };
     let mut lines = vec![format!("Subscription usage, checked {when}.")];
-    for report in &reports {
+    for report in reports {
         lines.push(String::new());
         lines.extend(report_lines(report, now));
     }
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
 fn report_lines(report: &Report, now: i64) -> Vec<String> {
@@ -308,9 +321,11 @@ fn report_lines(report: &Report, now: i64) -> Vec<String> {
     let width = report.windows.iter().map(|w| w.label.chars().count()).max().unwrap_or(0);
     let mut lines = vec![title];
     for window in &report.windows {
-        let (_, note) = verdict(window, now);
+        let (_, note) = verdict(window, now, pace(window, now));
         let (label, bar) = (&window.label, bar(window.used));
-        lines.push(format!("  {label:<width$}  {bar}  {:>3.0}%  {note}", window.used));
+        // Show whole percent used without rounding up across the 90% or 100% threshold.
+        let used = if window.used > 0.0 { (window.used + 1e-9).floor().max(1.0) } else { 0.0 };
+        lines.push(format!("  {label:<width$}  {bar}  {used:>3}%  {note}"));
     }
     lines
 }
@@ -333,6 +348,9 @@ fn display_name(provider: &str) -> &str {
 
 /// "45m", "3h 05m", "2d 4h".
 fn span(secs: i64) -> String {
+    if (1..60).contains(&secs) {
+        return format!("{secs}s");
+    }
     let minutes = secs.max(0) / 60;
     match minutes {
         0..60 => format!("{minutes}m"),

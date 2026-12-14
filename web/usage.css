@@ -30,7 +30,8 @@
 .reading strong {font-size: 28px; font-weight: 560; letter-spacing: -.045em; font-variant-numeric: tabular-nums; line-height: 1}
 .meter {position: relative; height: 6px; border-radius: 6px; background: var(--hover); overflow: hidden}
 .meter i {position: absolute; inset: 0 auto 0 0; border-radius: inherit}
-[data-status] {--tone: var(--good); --tone-ink: var(--good-ink)}
+[data-status="unknown"] {--tone: var(--muted)}
+[data-status="on_pace"] {--tone: var(--good); --tone-ink: var(--good-ink)}
 [data-status="at_risk"] {--tone: var(--warn); --tone-ink: var(--warn-ink)}
 :is([data-status="nearly_out"], [data-status="out"]) {--tone: var(--bad); --tone-ink: var(--bad-ink)}
 .window small b {color: var(--tone-ink); font-weight: 560}
