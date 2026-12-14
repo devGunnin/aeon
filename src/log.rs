@@ -39,6 +39,20 @@ impl Store {
         self.write(|tx| self.insert_log(tx, item_id, kind, text))
     }
 
+    /// Keep the redacted note for the next outcome, even if shipping restarts.
+    pub(crate) fn append_warning(&self, id: i64, warning: &str) -> Result<()> {
+        if warning.trim().is_empty() {
+            return Ok(());
+        }
+        self.write(|tx| {
+            self.insert_log(tx, id, "note", warning)?;
+            let sql = "INSERT INTO pending_warnings (item_id, log_id) VALUES (?1, ?2)";
+            let added = tx.execute(sql, params![id, tx.last_insert_rowid()])?;
+            ensure!(added == 1, "could not save the warning for item #{id}");
+            Ok(())
+        })
+    }
+
     pub(crate) fn insert_log(
         &self,
         tx: &Transaction,

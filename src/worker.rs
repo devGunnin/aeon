@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::context::worker_resume_prompt;
 use crate::daemon::Ctx;
-use crate::items::{FollowUp, Live, Outcome, clip};
+use crate::items::{FollowUp, Live, Outcome, RETRY_NOTE, clip};
 use crate::log::{output_line, run_started};
 use crate::model::{Delivery, Item, ItemState, Repo};
 use crate::redact::Redactor;
@@ -57,7 +57,6 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let resetting = item.onto.is_none() && item.branch.is_some() && item.start_sha.is_none();
     let fresh = resetting || ctx.store.fresh_retry(id)?;
     let follow_up = ctx.store.follow_up(id)?;
-    let message = follow_up.as_ref().and_then(|f| f.message.as_deref());
     let prepared = {
         let _one_at_a_time = ctx.worktrees.lock().await;
         if stop_preparing(ctx, id, cancel)? {
@@ -70,10 +69,17 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     }
     let cwd = prepared?;
     let resume = item.session.as_ref().filter(|_| !fresh);
-    let prompt = match (resume, message) {
-        (Some(_), Some(message)) => format!("Follow-up on this item:\n{message}"),
-        (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `aeon queue --onto`"),
+    let resuming_delivery = follow_up.is_some();
+    let message = match follow_up {
+        Some(request) => request.message,
+        None if resume.is_some() => ctx.store.retry_message(id)?,
+        None => None,
+    };
+    let prompt = match (resume, &message) {
+        (Some(_), Some(text)) if resuming_delivery => format!("Follow-up on this item:\n{text}"),
+        (Some(_), Some(text)) => format!("{}\n{text}", worker_resume_prompt(&item)),
         (Some(_), None) => worker_resume_prompt(&item),
+        (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `aeon queue --onto`"),
         (None, None) => item.brief.clone(),
     };
     let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
@@ -90,13 +96,12 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         env: ctx.agent_env(format!("item-{id}"), url)?,
         ..RunSpec::default()
     };
-    let resuming_delivery = follow_up.is_some();
-    let done = run_agent(ctx, &item, &spec, cancel, follow_up).await?;
+    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, message.is_some()).await?;
     if resuming_delivery
         && done.status == "failed"
         && let Err(err) = release_unchanged_tree(ctx, &item, Path::new(&repo.path), &spec.cwd).await
     {
-        ctx.store.append_log(id, "note", &format!("kept the follow-up worktree: {err:#}"))?;
+        ctx.store.append_warning(id, &format!("kept the follow-up worktree: {err:#}"))?;
     }
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
@@ -171,12 +176,13 @@ async fn run_agent(
     item: &Item,
     spec: &RunSpec,
     cancel: &Cancel<Stop>,
-    follow_up: Option<FollowUp>,
+    resuming_delivery: bool,
+    pending_message: bool,
 ) -> Result<Done> {
     let mut run = WorkerRun {
         live: Live { activity: Some("starting the agent".into()), ..Live::default() },
-        expected: follow_up.as_ref().and(spec.resume.as_deref()),
-        pending_message: follow_up.is_some_and(|f| f.message.is_some()),
+        expected: spec.resume.as_deref().filter(|_| resuming_delivery || pending_message),
+        pending_message,
         ..WorkerRun::default()
     };
     if let Some(session) = &spec.resume {
@@ -247,6 +253,9 @@ impl WorkerRun<'_> {
             }
             Event::Done(done) => {
                 self.received_result = true;
+                if let Some(warning) = &done.warning {
+                    ctx.store.append_warning(item.id, warning)?;
+                }
                 if let Some(id) = &done.session {
                     self.session(item, id);
                 }
@@ -255,7 +264,7 @@ impl WorkerRun<'_> {
             Event::Unknown => return Ok(()),
             Event::Text { .. } | Event::Tool { .. } => {
                 if self.pending_message && self.live.session.is_some() && !self.session_changed {
-                    ctx.store.follow_up_received(item.id)?;
+                    ctx.store.worker_message_received(item.id)?;
                     self.pending_message = false;
                 }
             }
@@ -265,11 +274,6 @@ impl WorkerRun<'_> {
             ctx.store.append_log(item.id, kind, &text)?;
         }
         ctx.store.set_live(item, &self.live, session_usage, self.prior, started)?;
-        if let Event::Done(done) = event
-            && let Some(warning) = &done.warning
-        {
-            ctx.store.append_log(item.id, "note", warning)?;
-        }
         Ok(())
     }
 
@@ -386,7 +390,7 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
                 ensure!(secs > 0, "item #{id} timed out without a time limit");
                 let why = format!("time limit of {secs} s reached");
                 ctx.store.log_event("limit", Some(id), limit(&why))?;
-                let kept = format!("{why}; its worktree and session are kept for a retry");
+                let kept = format!("{why}; {RETRY_NOTE}");
                 let notes = Some(done.final_text.clone()).filter(|text| !text.trim().is_empty());
                 (ItemState::Failed, Outcome { result: notes, ..failed(kept) })
             }

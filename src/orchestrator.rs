@@ -155,7 +155,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     let (seen, acted_through, interrupted) = ctx.store.chat_turn_cursors()?;
     if let Some(last) = interrupted {
         ctx.session.lock().expect("session lock").id = None;
-        return ctx.store.defer_event_chat(last, seen, true, "interrupted during tool use");
+        return ctx.store.defer_event_chat(last, last, true, "interrupted during tool use");
     }
     let mut inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };

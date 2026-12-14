@@ -588,6 +588,10 @@ async fn failed_follow_up_cleanup_keeps_files_created_during_removal() {
     daemon.stop().await.unwrap();
     assert_eq!(retried.commit_sha, first.commit_sha);
     assert!(retried.error.unwrap().contains("session unavailable"));
+    let chat = world.store().chat(None, 20).unwrap();
+    let events: Vec<_> = chat.iter().filter(|m| m.role == "event").collect();
+    assert_eq!(events.len(), 2);
+    assert!(events[1].text.contains("kept the follow-up worktree"), "{events:?}");
     assert_eq!(fs::read_to_string(dir.join("late.txt")).unwrap(), "late work\n");
 }
 

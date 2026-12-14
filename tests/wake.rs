@@ -58,6 +58,7 @@ async fn shipping_recovery_reports_a_removed_repo() {
     daemon.stop().await.unwrap();
     assert!(item.error.as_deref().unwrap().contains("no repo named"));
     assert!(prompt.contains(&outcome_line(&item)), "{prompt}");
+    assert!(!prompt.contains("aeon retry 1 --message"), "{prompt}");
 }
 
 #[tokio::test]
@@ -239,7 +240,7 @@ async fn mixed_failure_retries_events_and_leaves_later_arrivals_in_order() {
 }
 
 #[tokio::test]
-async fn a_persistent_outage_pauses_until_an_operator_wakes_the_inbox() {
+async fn a_new_outcome_wakes_the_inbox_after_automatic_retries_pause() {
     let world = World::new("wake-pause", Delivery::Local);
     let store = world.store();
     let toggle = world.home.join("auth-failure");
@@ -261,17 +262,15 @@ async fn a_persistent_outage_pauses_until_an_operator_wakes_the_inbox() {
     assert_eq!(notices(), 2, "only the outage and pause are announced");
 
     std::fs::remove_file(toggle).unwrap();
-    store.post_chat("event", "later outcome", false).unwrap();
     let daemon = world.start().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(world.orchestrator_prompts().len(), 2);
-    assert_eq!(store.undelivered_chat().unwrap().len(), 2);
-    store.post_chat("operator", "resume", false).unwrap();
-    wait_for("manual wake", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    store.post_chat("event", "later outcome", false).unwrap();
+    wait_for("event wake", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
     daemon.stop().await.unwrap();
     let prompts = world.orchestrator_prompts();
     assert_eq!(prompts.len(), 3);
-    assert!(prompts[2].contains("[event] first outcome\n[event] later outcome\n[operator] resume"));
+    assert!(prompts[2].contains("[event] first outcome\n[event] later outcome"));
 }
 
 #[tokio::test]
@@ -290,12 +289,14 @@ async fn failed_event_actions_do_not_repeat_automatically() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(std::fs::read_to_string(world.home.join("actions")).unwrap(), "once\n");
     assert_eq!(store.undelivered_chat().unwrap()[0].text, event);
-    store.post_chat("operator", "check the action", false).unwrap();
-    wait_for("operator review", || store.undelivered_chat().unwrap().is_empty().then_some(()))
-        .await;
+    store.post_chat("event", "another worker finished", false).unwrap();
+    wait_for("new outcome", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
     daemon.stop().await.unwrap();
     assert_eq!(std::fs::read_to_string(world.home.join("actions")).unwrap(), "once\n");
-    assert!(world.orchestrator_prompts()[1].contains("before repeating"));
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("before repeating"));
+    assert!(prompts[1].contains("[event] another worker finished"));
 }
 
 #[tokio::test]
@@ -327,19 +328,14 @@ async fn restart_holds_an_unacknowledged_tool_batch_for_review() {
     let last = store.post_chat("operator", "do the work", false).unwrap();
     let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
     db.execute("INSERT INTO chat_action VALUES (1, ?1)", [last.id]).unwrap();
+    store.post_chat("event", "arrived after the crash", false).unwrap();
     let daemon = world.start().await;
-    wait_for("interruption notice", || {
-        store.chat(None, 5).unwrap().into_iter().find(|m| m.role == "system")
-    })
-    .await;
-    assert!(world.orchestrator_prompts().is_empty());
-    assert_eq!(store.undelivered_chat().unwrap().len(), 1);
-    store.post_chat("operator", "check the result", false).unwrap();
     wait_for("review", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
     daemon.stop().await.unwrap();
     let prompts = world.orchestrator_prompts();
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("[event] completed"));
+    assert!(prompts[0].contains("[event] arrived after the crash"));
     assert!(prompts[0].contains("before repeating"));
     assert!(!prompts[0].contains("do the work"));
 }
