@@ -56,7 +56,10 @@ def arguments():
         )
     parser.add_argument("--effort", choices=["low", "medium", "high"], default="low")
     parser.add_argument(
-        "--spend", type=float, default=0.05, help="USD stop per trial, estimated live"
+        "--spend",
+        type=float,
+        default=0.50,
+        help="Stop each trial at this USD estimate using shared token rates (default %(default)s)",
     )
     parser.add_argument("--jobs", type=int, default=10)
     parser.add_argument("--reps", type=int, default=2)
@@ -130,6 +133,7 @@ def settings(args, selected):
         "engine": args.engine,
         "models": models,
         "prices": prices,
+        "spend_rates": [max(pair) for pair in zip(*prices.values(), strict=True)],
         "effort": args.effort,
         "prompt SHA256": {
             name: hashlib.sha256(prompt.encode()).hexdigest()
@@ -198,6 +202,7 @@ def previous(args, config):
 def schedule(rows, selected, config, tools, root):
     common = {
         "spend": config["spend"],
+        "rates": config["spend_rates"],
         "effort": config["effort"],
         "name": output("git", "config", "user.name"),
         "email": output("git", "config", "user.email"),
@@ -214,7 +219,6 @@ def schedule(rows, selected, config, tools, root):
                 engine=row["engine"],
                 model=row["model"],
                 prompt=prompt,
-                rates=config["prices"][row["engine"]],
             )
             future = pool.submit(trial, row.copy(), spec, params, tools, root)
             pending[future] = index
@@ -234,10 +238,14 @@ def forecast(rows, config):
         sum(sum(n * p for n, p in zip(counts, config["prices"][r["engine"]])) for r in rows) / 1e6
     )
     ceiling = len(rows) * config["spend"]
+    if not math.isfinite(expected) or not math.isfinite(ceiling):
+        raise ValueError("Trial prices or spend exceed the forecast range")
+    assert expected > 0 and ceiling > 0
     print(
         f"{len(rows)} trials, {config['jobs']} concurrent, no agent deadline. "
         f"Expected ~${min(expected, ceiling):.2f} list equivalent. "
-        f"Estimated stops total ${ceiling:.2f}, in-flight calls can overshoot.",
+        f"Shared token-rate stop ${config['spend']:g}/trial (${ceiling:.2f} total), "
+        "in-flight calls can overshoot.",
         flush=True,
     )
 

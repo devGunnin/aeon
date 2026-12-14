@@ -188,8 +188,9 @@ def settled():
 def monitor(process, bus, config, meter):
     idle_since = None
     agora = config["arm"] == "Agora"
+    assert config["spend"] > 0
+    assert bus is None or config["arm"] == "Pneuma"
     while True:
-        usage = meter.sample()
         if (LOG / "mismatch.txt").exists():
             return "error", "Worker requested a different engine, model or effort"
         if bus is not None and bus.poll() is not None:
@@ -197,16 +198,21 @@ def monitor(process, bus, config, meter):
         code = process.poll()
         if code is not None and (code != 0 or agora):
             return "error", f"Agent process exited with code {code}"
-        if usage["estimated_usd"] >= config["spend"]:
-            return "spend", "Reached the estimated spend limit"
-        if code is not None and (bus is None or not bus_status(LOG / "bus.jsonl")[0]):
-            return "finished", ""
-        if agora and settled():
-            idle_since = idle_since or time.monotonic()
-            if time.monotonic() - idle_since >= 1:
-                return "finished", ""
+        if agora:
+            if settled():
+                idle_since = idle_since or time.monotonic()
+            else:
+                idle_since = None
+            finished = idle_since is not None and time.monotonic() - idle_since >= 1
         else:
-            idle_since = None
+            finished = code is not None and (bus is None or not bus_status(LOG / "bus.jsonl")[0])
+        # Include usage flushed while checking whether the agent has finished.
+        estimate = meter.sample()["estimated_usd"]
+        if estimate >= config["spend"]:
+            amounts = f"${estimate:.6f} of ${config['spend']:g}"
+            return "spend", f"Reached the estimated spend limit ({amounts})."
+        if finished:
+            return "finished", ""
         time.sleep(0.25)
 
 
@@ -227,13 +233,15 @@ def stop_agents(keep):
 
 
 def delivery(items, base):
-    commits = [i["commit_sha"] for i in items if i["commit_sha"] and i["state"] == "succeeded"]
+    # Agora records commit_sha on shipment and retains it through later attempts.
+    commits = [i["commit_sha"] for i in items if i["commit_sha"]]
     tip = commits[0] if commits else base
     if len(commits) > 1:
         tips = execute("git", "merge-base", "--independent", *commits).splitlines()
         if len(tips) != 1:
             raise RuntimeError("Independent deliveries without a single final commit")
         tip = tips[0]
+    assert not commits or tip in commits
     # Even an empty delivery must be isolated from changes to the source checkout.
     work = Path("/trial/delivered")
     execute("git", "worktree", "add", "--detach", work, tip)
@@ -252,6 +260,8 @@ def agora_failures(chat, items):
 
 
 def collect(process, arm, status, error, base):
+    assert status in ("finished", "spend", "error", "timeout")
+    assert arm != "Agora" or base
     items = []
     if status != "finished":
         stop_agents(process.pid if arm == "Agora" else None)
@@ -289,6 +299,8 @@ def collect(process, arm, status, error, base):
         work, tip = delivery(items, base)
         if tip == base:
             error += " No shipped commit. Graded the unchanged input."
+        elif status != "finished":
+            error += f" Grading shipped commit {tip} for diagnostics."
     return status, error.strip(), work
 
 
