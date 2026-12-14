@@ -460,9 +460,33 @@ class BoundaryTests(unittest.TestCase):
                 [
                     (1, "operator", "Solve", 100, 1),
                     (2, "event", "#1 done", 101, 0),
-                    (3, "system", "Tools ran. Send a message to resume.", 102, 1),
+                    (
+                        3,
+                        "system",
+                        "Retries paused until the next event or operator message.",
+                        102,
+                        1,
+                    ),
                 ],
                 (1, 2, 2, 102, 0),
+                3,
+            ),
+            (
+                "paused_retry_after_event_wake",
+                [
+                    (1, "operator", "Solve", 100, 1),
+                    (2, "event", "#1 done", 101, 0),
+                    (
+                        3,
+                        "system",
+                        "Retries paused until the next event or operator message.",
+                        102,
+                        1,
+                    ),
+                    (4, "event", "#2 done", 103, 0),
+                ],
+                (1, 4, 2, 104, 0),
+                3,
             ),
             (
                 "failed_operator",
@@ -471,9 +495,10 @@ class BoundaryTests(unittest.TestCase):
                     (2, "system", "The orchestrator could not answer (500).", 101, 1),
                 ],
                 None,
+                2,
             ),
         ]
-        for label, rows, retry_row in cases:
+        for label, rows, retry_row, notice_id in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 aeon_dir = Path(tmp)
                 (aeon_dir / "bus.jsonl").write_text("")
@@ -512,7 +537,77 @@ class BoundaryTests(unittest.TestCase):
                     status, error, work = agent.collect(process, "Aeon", "finished", "", base)
                 self.assertEqual(status, "error")
                 self.assertEqual(work, Path("/trial/delivered"))
-                self.assertIn(f"system {rows[-1][0]}", error)
+                self.assertIn(f"system {notice_id}", error)
+
+    def test_unseen_events_wake_paused_retries_and_silent_event_turns_settle(self):
+        base, shipped = "0" * 40, "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            aeon_dir = Path(tmp)
+            (aeon_dir / "bus.jsonl").write_text("")
+            conn = sqlite3.connect(aeon_dir / "aeon.db")
+            self.addCleanup(conn.close)
+            conn.execute(
+                "CREATE TABLE chat (id INTEGER PRIMARY KEY, role TEXT, text TEXT, at INT, delivered INT)"
+            )
+            conn.execute(
+                "CREATE TABLE chat_retry (id INTEGER PRIMARY KEY, seen_through INT, acted_through INT, retry_at INT, delay_secs INT)"
+            )
+            conn.executemany(
+                "INSERT INTO chat VALUES (?, ?, ?, ?, ?)",
+                [
+                    (1, "operator", "Solve", 100, 1),
+                    (2, "event", "#1 failed", 101, 0),
+                    (3, "event", "#2 shipped", 102, 0),
+                    (
+                        4,
+                        "system",
+                        "Retries paused until the next event or operator message.",
+                        103,
+                        1,
+                    ),
+                ],
+            )
+            conn.execute("INSERT INTO chat_retry VALUES (1, 2, 2, 103, 0)")
+            conn.commit()
+            items = [{"id": 2, "state": "succeeded", "commit_sha": shipped, "error": None}]
+
+            def chat_messages():
+                return [
+                    {"id": r[0], "role": r[1], "text": r[2], "at": r[3]}
+                    for r in conn.execute("SELECT id, role, text, at FROM chat ORDER BY id")
+                ]
+
+            def fake_api(path):
+                if path == "items?all=true":
+                    return {"items": items}
+                if path == "agents":
+                    return {"agents": [{"id": "orchestrator", "state": "idle"}]}
+                if path == "chat":
+                    return {"messages": chat_messages()}
+                raise AssertionError(path)
+
+            process = Mock()
+            process.poll.return_value = None
+            with (
+                patch.object(agent, "AEON", aeon_dir),
+                patch.object(agent, "api", side_effect=fake_api),
+            ):
+                self.assertFalse(agent.settled())
+                conn.execute("UPDATE chat SET delivered = 1 WHERE delivered = 0")
+                conn.execute("DELETE FROM chat_retry")
+                conn.execute("INSERT INTO chat VALUES (5, 'event', '#2 cleanup', 105, 1)")
+                conn.commit()
+                self.assertTrue(agent.settled())
+
+            with (
+                patch.object(agent, "AEON", aeon_dir),
+                patch.object(agent, "snapshot", return_value=(chat_messages(), items)),
+                patch.object(agent, "execute", side_effect=["", shipped]),
+            ):
+                status, error, work = agent.collect(process, "Aeon", "finished", "", base)
+            self.assertEqual(status, "finished")
+            self.assertEqual(work, Path("/trial/delivered"))
+            self.assertIn("system 4", error)
 
     def test_tau_keeps_past_helper_bus_failures_as_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:

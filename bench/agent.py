@@ -177,19 +177,34 @@ def bus_status(journal):
 
 def chat_state(db):
     if not db.exists():
-        return False, False, None
+        return None
     with contextlib.closing(
         sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
     ) as conn:
         row = conn.execute(
             """
             SELECT
-                EXISTS(SELECT 1 FROM chat WHERE delivered = 0 AND role IN ('operator', 'event')),
-                EXISTS(SELECT 1 FROM chat WHERE delivered = 2 AND role = 'operator'),
-                (SELECT delay_secs FROM chat_retry LIMIT 1)
+                EXISTS(SELECT 1 FROM chat),
+                EXISTS(
+                    SELECT 1 FROM chat
+                    WHERE delivered = 0 AND role IN ('operator', 'event')
+                ) AND COALESCE((
+                    SELECT delay_secs > 0 OR EXISTS(
+                        SELECT 1 FROM chat
+                        WHERE delivered = 0
+                          AND role IN ('operator', 'event')
+                          AND id > chat_retry.seen_through
+                    )
+                    FROM chat_retry
+                ), 1),
+                EXISTS(
+                    SELECT 1 FROM chat
+                    WHERE (delivered = 0 AND role IN ('operator', 'event'))
+                       OR (delivered = 2 AND role = 'operator')
+                )
             """
         ).fetchone()
-    return bool(row[0]), bool(row[1]), row[2]
+    return tuple(map(bool, row))
 
 
 def settled():
@@ -200,9 +215,10 @@ def settled():
         return False
     if bus_status(AEON / "bus.jsonl")[0]:
         return False
-    undelivered, _, retry_delay = chat_state(AEON / "aeon.db")
-    if undelivered and retry_delay != 0:
-        return False
+    state = chat_state(AEON / "aeon.db")
+    if state is not None:
+        has_chat, pending_turn, _ = state
+        return has_chat and not pending_turn
     messages = api("chat")["messages"]
     return bool(messages and messages[-1]["role"] in ("orchestrator", "system"))
 
@@ -309,8 +325,8 @@ def collect(process, arm, status, error, base):
         failures = aeon_failures(chat, items)
         if failures:
             error += " Aeon: " + " | ".join(failures)
-        undelivered, failed_operator, _ = chat_state(AEON / "aeon.db")
-        if status == "finished" and (undelivered or failed_operator):
+        state = chat_state(AEON / "aeon.db")
+        if status == "finished" and state is not None and state[2]:
             status = "error"
             if not failures:
                 error += " Aeon: orchestrator did not finish pending chat"
