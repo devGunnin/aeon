@@ -5,7 +5,7 @@ One orchestrator you talk to, a work queue, and a memory that outlives every ses
 You chat with a single orchestrator agent. It turns what you ask into work items; each
 item gets one worker agent in its own git worktree; the daemon delivers the work
 as a pull request by default. Agents run through [Pneuma](https://github.com/devGunnin/pneuma)
-(Claude Code or Codex, on their subscription logins) and are left to work as they see fit:
+(Claude Code, Codex or agy, on their subscription logins) and are left to work as they see fit:
 Agora gives them a brief, not a process.
 
 ```
@@ -207,7 +207,7 @@ checks the bus for final usage, including helpers, before reusing the worker nam
 If the matching result is unavailable, Agora keeps the last live usage.
 On resume, Agora subtracts the agent's previous usage from Claude session
 results and from Codex token counts that Pneuma flags as cumulative. Live
-Claude messages before a result and ordinary Codex counts cover just this run.
+Claude messages before a result and ordinary Codex and agy counts cover just this run.
 Helper usage counts once per run. Claude saves its session counter only when
 an invocation ends, so a run stopped by a time limit can be missing from later
 results. Agora keeps those unreported tokens apart. A priced result covers either
@@ -317,7 +317,8 @@ stops the agents the dead one left behind.
 Only these, and nothing else is policed:
 
 - **Subscription login.** `git`, `gh` and the CLIs
-  use their own logins. An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `CODEX_API_KEY` in
+  use their own logins. An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `CODEX_API_KEY`,
+  `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI` or `AGY_ADC_AUTH` in
   the daemon's environment is kept from every process it starts, so agents work on the
   subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it enters Agora's chat or logs.

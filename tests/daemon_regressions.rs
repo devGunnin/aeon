@@ -32,14 +32,14 @@ async fn changing_engines_starts_a_new_session_with_the_system_prompt() {
     let world = World::new("engine-change", Delivery::Local);
     let store = world.store();
     let daemon = world.start().await;
-    for engine in ["claude-code", "codex", "claude-code"] {
+    for engine in ["claude-code", "codex", "agy", "claude-code"] {
         store.set_setting("orchestrator_engine", engine).unwrap();
         store.post_chat("operator", "hello", false).unwrap();
         wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
     }
     daemon.stop().await.unwrap();
     let runs = world.orchestrator_prompts();
-    assert_eq!(runs.len(), 3);
+    assert_eq!(runs.len(), 4);
     for run in runs {
         assert!(run.contains("resumed= system=yes"), "{run}");
         assert!(run.contains("# Session start"));
@@ -60,6 +60,25 @@ async fn codex_orchestrator_counts_prior_turns_and_helpers_once() {
     daemon.stop().await.unwrap();
     assert_eq!(world.orchestrator_prompts().len(), 3);
     assert_eq!(tokens, 120 + 50 + 100, "second turn repeats 100 earlier tokens");
+}
+
+#[tokio::test]
+async fn agy_orchestrator_resumes_without_the_system_prompt_and_adds_each_turn() {
+    let world = World::new("agy-orchestrator", Delivery::Local);
+    let store = world.store();
+    store.set_setting("orchestrator_engine", "agy").unwrap();
+    let daemon = world.start().await;
+    for tokens in ["OWN_TOKENS: 120", "OWN_TOKENS: 30"] {
+        store.post_chat("operator", &format!("hello\n{tokens}"), false).unwrap();
+        wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    }
+    let agent = daemon.ctx.agents().unwrap().remove(0);
+    daemon.stop().await.unwrap();
+    let runs = world.orchestrator_prompts();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].contains("resumed= system=yes"), "{}", runs[0]);
+    assert!(runs[1].contains("resumed=yes system=no"), "{}", runs[1]);
+    assert_eq!((agent.tokens, agent.cost_usd), (150, None));
 }
 
 #[test]

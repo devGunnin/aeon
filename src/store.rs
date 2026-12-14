@@ -97,7 +97,7 @@ CREATE INDEX IF NOT EXISTS subscription_usage_by_time ON subscription_usage (at)
 pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("max_agents", "2", "worker agents that may run at once"),
     ("max_load", "0", "1-minute load above which no further agent starts (0 = CPU count)"),
-    ("orchestrator_engine", "claude-code", "claude-code or codex"),
+    ("orchestrator_engine", "claude-code", "claude-code, codex or agy"),
     ("orchestrator_model", "opus", "model of the orchestrator"),
     ("orchestrator_effort", "high", "effort of the orchestrator"),
     ("time_limit_secs", "0", "default runaway guard per item run (0 = none)"),
@@ -165,8 +165,8 @@ impl Store {
             "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
                 Some("squash, merge or rebase")
             }
-            "orchestrator_engine" if !matches!(value, "claude-code" | "codex") => {
-                Some("claude-code or codex")
+            "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
+                Some("claude-code, codex or agy")
             }
             "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
             "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
