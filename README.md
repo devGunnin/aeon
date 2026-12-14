@@ -31,9 +31,11 @@ orchestrator's working directory. Keep the journal private. It contains raw prom
 results and messages.
 `agora serve --pneuma PATH` or `$AGORA_PNEUMA` names a Pneuma that is not on `PATH`.
 
-Agora requires a Pneuma build with `serve --state FILE --cleanup tree`. Check
-`pneuma --help` before upgrading. Agora starts one local server, restarts it if
-it exits and stops it after the agents. Its URL in `PNEUMA_BUS` grants access to
+Agora requires Pneuma main at
+[`5e77713`](https://github.com/devGunnin/pneuma/commit/5e777131adaa3048c45d2a1424abccef3a82d226)
+or later, for `serve --state FILE --cleanup tree`. An older Pneuma rejects the flag
+and Agora refuses to start. Agora starts one local server, restarts it if it exits
+and stops it after the agents. Its URL in `PNEUMA_BUS` grants access to
 run jobs on this machine. Keep it private.
 
 Each worker, helper and orchestrator turn owns its subprocesses until its engine

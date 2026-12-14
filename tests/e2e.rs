@@ -26,6 +26,7 @@ fn startup_names_the_required_pneuma_revision_if_serve_exits() {
     let world = World::new("pneuma-revision-required", Delivery::Local);
     let (ok, error) = world.agora(&["serve", "--port", "0", "--pneuma", "/bin/false"]);
     assert!(!ok, "startup requires a Pneuma URL");
+    assert!(error.contains("Pneuma main 5e77713 or later"), "{error}");
     assert!(error.contains("--cleanup tree"), "{error}");
     assert!(error.contains("serve --state"), "{error}");
 }

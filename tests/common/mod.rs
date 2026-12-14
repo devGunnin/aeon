@@ -221,11 +221,16 @@ exec git "$@"
             std::iter::once(self.bin.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         );
+        // Act as the operator even when the suite itself runs inside an Agora agent.
         let output = Command::new(agora_bin())
             .arg("--home")
             .arg(&self.home)
             .args(args)
             .env("PATH", path.unwrap())
+            .env_remove("AGORA_AGENT")
+            .env_remove("PNEUMA_BUS")
+            .env_remove("PNEUMA_RUN")
+            .env_remove("PNEUMA_PARENT")
             .output()
             .expect("agora runs");
         let text = [output.stdout, output.stderr].concat();

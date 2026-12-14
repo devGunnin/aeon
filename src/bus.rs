@@ -420,7 +420,7 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let mut child = command.spawn().context("could not start pneuma serve")?;
     let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
     let url = lines.next_line().await?.context(
-        "pneuma serve exited without a URL; upgrade Pneuma to a build supporting `serve --state FILE --cleanup tree`",
+        "pneuma serve exited without a URL; Agora requires Pneuma main 5e77713 or later for `serve --state FILE --cleanup tree`",
     )?;
     ensure!(
         url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
