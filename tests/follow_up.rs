@@ -294,19 +294,21 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     world.queue("Handle input", &brief, |item| item.spend_limit_usd = Some(1.0));
     let first = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!((first.tokens, first.cost_usd), (450, Some(0.75)));
-    let (ok, text) = world.agora(&["retry", "1", "--message", "COST: 0.5\nEXIT"]);
+    // Each priced Claude snapshot includes earlier worker turns. Helper totals restart each run.
+    let lost_run = "OWN_TOKENS: 200\nCOST: 0.75\nEXIT";
+    let (ok, text) = world.agora(&["retry", "1", "--message", lost_run]);
     assert!(ok, "{text}");
     let lost = world.wait_item(1, ItemState::Succeeded).await;
     assert!(lost.error.unwrap().contains("without a result"));
     assert_eq!((lost.tokens, lost.cost_usd), (550, Some(1.25)));
-    let message = "COST: 0.25\nTOTAL_TOKENS: 200\nTOTAL_COST: 0.5\nSAY: checked";
+    let message = "OWN_TOKENS: 300\nCOST: 1.0\nTOTAL_TOKENS: 400\nTOTAL_COST: 1.25\nSAY: checked";
     let (ok, text) = world.agora(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let item = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!((item.tokens, item.cost_usd), (750, Some(1.75)));
     assert_eq!(item.result.as_deref(), Some("checked"));
     assert_eq!(item.error, None);
-    let (ok, text) = world.agora(&["retry", "1", "--message", "FINAL_COST: 1.5"]);
+    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 400\nFINAL_COST: 2.5"]);
     assert!(ok, "{text}");
     let limited = world.wait_item(1, ItemState::Succeeded).await;
     assert!(limited.error.unwrap().contains("spend limit"));

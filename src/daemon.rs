@@ -334,7 +334,7 @@ impl Queue {
                 self.apply(decision, &snapshot.waiting)?;
             }
         }
-        if self.orchestrator.is_none() && self.ctx.store.has_undelivered_chat()? {
+        if self.orchestrator.is_none() && self.ctx.store.chat_ready_for_turn()? {
             let cancel = Cancel::default();
             let task = tokio::spawn(orchestrator::turn(self.ctx.clone(), cancel.clone()));
             self.orchestrator = Some((cancel, task));

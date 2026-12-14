@@ -133,7 +133,7 @@ async fn restart_continues_an_acknowledged_request_once() {
     let daemon = world.start().await;
     world.queue("Parent", &commit_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
-    let message = format!("{}\nCOST: 0.5\nSLEEP: 60", commit_brief("second"));
+    let message = format!("{}\nOWN_TOKENS: 200\nCOST: 0.5\nSLEEP: 60", commit_brief("second"));
     let (ok, text) = world.agora(&["retry", "1", "--message", &message]);
     assert!(ok, "{text}");
     let branch = first.branch.as_deref().unwrap();
@@ -200,7 +200,7 @@ async fn final_helper_usage_is_durable_before_pneuma_exits() {
     world.queue("Review", "COST: 0.25", |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    let message = "TOTAL_TOKENS: 400\nTOTAL_COST: 1.5\nHOLD_AFTER_DONE";
+    let message = "TOTAL_TOKENS: 500\nTOTAL_COST: 1.5\nHOLD_AFTER_DONE";
     let (ok, text) = world.agora(&["retry", "1", "--message", message]);
     assert!(ok, "{text}");
     let daemon = world.start().await;

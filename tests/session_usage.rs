@@ -1,0 +1,113 @@
+mod common;
+
+use agora::model::{Delivery, ItemState};
+use common::{World, wait_for};
+
+#[tokio::test]
+async fn resumed_claude_worker_only_spends_the_increment() {
+    let world = World::new("claude-session-spend", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Layout", "OWN_TOKENS: 1690954\nCOST: 0.03546514", |item| {
+        item.spend_limit_usd = Some(0.04);
+    });
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((first.tokens, first.cost_usd), (1_690_954, Some(0.03546514)));
+    daemon.stop().await.unwrap();
+
+    let follow_up = "OWN_TOKENS: 2004551\nCOST: 0.04138490\nSAY: updated";
+    let (ok, text) = world.agora(&["retry", "1", "--message", follow_up]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let last = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    println!("worker {} tokens, ${:.8}, {:?}", last.tokens, last.cost_usd.unwrap(), last.error);
+    assert_eq!((last.tokens, last.cost_usd), (2_004_551, Some(0.04138490)));
+    assert_eq!(last.error, None);
+    assert_eq!(last.result.as_deref(), Some("updated"));
+    assert!(!world.store().events(0, 100).unwrap().iter().any(|e| e.kind == "limit"));
+}
+
+#[tokio::test]
+async fn claude_orchestrator_keeps_helpers_separate_across_resumes_and_rotation() {
+    let world = World::new("claude-session-turns", Delivery::Local);
+    let store = world.store();
+    store.set_setting("max_session_turns", "3").unwrap();
+    let daemon = world.start().await;
+    let mut totals = Vec::new();
+    for message in [
+        "OWN_TOKENS: 44704\nCOST: 0.25\nTOTAL_TOKENS: 44724\nTOTAL_COST: 0.75",
+        "OWN_TOKENS: 95100\nCOST: 0.375\nTOTAL_TOKENS: 95130\nTOTAL_COST: 0.5",
+        "OWN_TOKENS: 95100\nCOST: 0.375",
+        "OWN_TOKENS: 100\nCOST: 0.125",
+    ] {
+        store.post_chat("operator", message, false).unwrap();
+        wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+        let agent = &daemon.ctx.agents().unwrap()[0];
+        totals.push((agent.tokens, agent.cost_usd.unwrap()));
+    }
+    daemon.stop().await.unwrap();
+    assert_eq!(world.orchestrator_prompts().len(), 4);
+    assert_eq!(totals, [(44_724, 0.75), (95_150, 1.0), (95_150, 1.0), (95_250, 1.125)]);
+}
+
+#[tokio::test]
+async fn an_older_item_uses_the_workers_last_bus_result_without_helpers() {
+    let world = World::new("legacy-claude", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Review", "COST: 0.25\nTOTAL_TOKENS: 450\nTOTAL_COST: 0.75", |_| {});
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute_batch("DROP TABLE claude_session_usage").unwrap();
+    let previous = serde_json::json!({
+        "type": "done", "status": "ok", "session": first.session, "id": "item-1",
+        "tokens": {"input": 100}, "cost_usd": 0.25,
+        "total_tokens": 450, "total_cost_usd": 0.75,
+    });
+    std::fs::write(world.home.join("bus.result"), previous.to_string()).unwrap();
+    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 200\nCOST: 0.5"]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let last = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((last.tokens, last.cost_usd), (550, Some(1.0)));
+    assert_eq!(last.error, None);
+}
+
+#[tokio::test]
+async fn a_turn_local_claude_token_fallback_still_has_cumulative_cost() {
+    let world = World::new("claude-turn-local", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    let mut totals = Vec::new();
+    for message in [
+        "OWN_TOKENS: 100\nCOST: 0.25",
+        "OWN_TOKENS: 25\nCOST: 0.375\nTOTAL_TOKENS: 30\nTOTAL_COST: 0.5",
+        "OWN_TOKENS: 150\nCOST: 0.5",
+    ] {
+        store.post_chat("operator", message, false).unwrap();
+        wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+        let agent = &daemon.ctx.agents().unwrap()[0];
+        totals.push((agent.tokens, agent.cost_usd.unwrap()));
+    }
+    daemon.stop().await.unwrap();
+    assert_eq!(world.orchestrator_prompts().len(), 3);
+    assert_eq!(totals, [(100, 0.25), (130, 0.5), (155, 0.625)]);
+}
+
+#[tokio::test]
+#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+async fn claude_message_usage_exposes_a_missing_model_total_on_resume() {
+    let mut world = World::new("claude-no-model-total", Delivery::Local);
+    world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
+    std::fs::write(world.home.join("omit-model-usage"), "").unwrap();
+    let daemon = world.start().await;
+    world.queue("Work", "SAY: first", |_| {});
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((first.tokens, first.cost_usd), (304, Some(0.0125)));
+    let (ok, text) = world.agora(&["retry", "1", "--message", "SAY: next"]);
+    assert!(ok, "{text}");
+    let next = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((next.tokens, next.cost_usd), (608, Some(0.025)));
+}

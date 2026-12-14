@@ -107,6 +107,13 @@ and `item-4` (for item #4). Workers ask the orchestrator to queue more work by
 message. The orchestrator answers simple questions directly. It queues reviews,
 tests, investigations and coding, then returns to chat. Agora delivers outcomes on a later turn.
 
+If an orchestrator turn fails, pending events stay in the inbox across restarts.
+Agora retries in order after three seconds and doubles the delay up to five
+minutes. If that last retry fails, or a failed turn used tools, Agora pauses
+automatic retries and tells you in chat. Check any work already done and send
+a message to wake the inbox. Failed operator requests need to be resent.
+A new message can also wake the inbox during backoff.
+
 Only workers start helpers and wait for them. For example, a worker can run
 
 ```sh
@@ -164,9 +171,21 @@ Usage totals include every attempt. Time and spend limits apply to each run.
 If a Pneuma client or Agora stops after the worker reports its session, Agora
 checks the bus for final usage, including helpers, before reusing the worker name.
 If the matching result is unavailable, Agora keeps the last live usage.
-When Pneuma warns that Codex reported a session total, Agora subtracts the worker's
-previous tokens and counts helpers separately. For items predating that tracking,
-the old total can include helpers, so this fallback can undercount new tokens.
+On resume, Agora subtracts the agent's previous usage from Claude session
+results and from Codex token counts that Pneuma flags as cumulative. Live
+Claude messages before a result and ordinary Codex counts cover just this run.
+Helper usage counts once per run. Pneuma R7 does not label Claude's fallback
+when a result omits model totals. Agora checks whether a priced result
+covers the previous session count plus this turn’s streamed messages.
+Without enough stream data, a turn-only report can still look cumulative.
+
+For older items without a checkpoint, Agora first looks for the worker's own
+usage on the bus or in its journal. Subtracting the whole item total could
+hide a spend-limit breach because that total can include helpers and other
+sessions. If the history is missing, Agora logs a warning and subtracts only
+verified usage, possibly zero. The next cumulative result can then count some
+earlier usage again and trip the limit. Historical totals stay unchanged.
+
 If the session is gone, use `agora queue --onto '#7'` with a new brief for an open PR,
 or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
 If a failed request left local commits or edits, resolve them before reusing the

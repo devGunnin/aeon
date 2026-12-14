@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS worker_follow_ups (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT);
 CREATE TABLE IF NOT EXISTS codex_session_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL, tokens INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS claude_session_usage (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL,
+  tokens INTEGER NOT NULL, cost_usd REAL, prior_cost_usd REAL);
 CREATE TABLE IF NOT EXISTS running_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), attempt INTEGER NOT NULL,
   tokens INTEGER NOT NULL, cost_usd REAL, session_tokens INTEGER NOT NULL);
@@ -65,6 +68,12 @@ CREATE TABLE IF NOT EXISTS chat (
   id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL,
   at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS pending_chat ON chat (id) WHERE delivered = 0;
+CREATE INDEX IF NOT EXISTS pending_operator ON chat (id) WHERE delivered = 0 AND role = 'operator';
+CREATE TABLE IF NOT EXISTS chat_action (
+  id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_retry (
+  id INTEGER PRIMARY KEY CHECK (id = 1), seen_through INTEGER NOT NULL,
+  acted_through INTEGER NOT NULL, retry_at INTEGER NOT NULL, delay_secs INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
   item_id INTEGER, data TEXT NOT NULL);
@@ -278,10 +287,81 @@ impl Store {
         Ok(message)
     }
 
-    pub(crate) fn has_undelivered_chat(&self) -> Result<bool> {
+    pub(crate) fn chat_ready_for_turn(&self) -> Result<bool> {
         let sql = "SELECT EXISTS(SELECT 1 FROM chat
-                   WHERE delivered = 0 AND role IN ('operator', 'event'))";
-        self.read(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
+                   WHERE delivered = 0 AND role IN ('operator', 'event'))
+                   AND COALESCE((SELECT (delay_secs > 0 AND retry_at <= ?1) OR EXISTS(SELECT 1 FROM chat
+                     WHERE delivered = 0 AND role = 'operator' AND id > chat_retry.seen_through)
+                     FROM chat_retry), 1)";
+        self.read(|conn| Ok(conn.prepare_cached(sql)?.query_row([now()], |row| row.get(0))?))
+    }
+
+    pub(crate) fn chat_turn_cursors(&self) -> Result<(i64, i64, Option<i64>)> {
+        let sql = "SELECT COALESCE((SELECT MAX(id) FROM chat), 0),
+                          COALESCE((SELECT acted_through FROM chat_retry), 0),
+                          (SELECT last FROM chat_action)";
+        self.read(|conn| Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?))
+    }
+
+    /// A crash after a tool call must not trigger automatic replay of the same batch.
+    pub(crate) fn mark_chat_action(&self, last: i64) -> Result<()> {
+        assert!(last > 0);
+        self.write(|tx| {
+            let inserted = tx.execute("INSERT INTO chat_action VALUES (1, ?1)", [last])?;
+            ensure!(inserted == 1, "could not record the active chat batch");
+            Ok(())
+        })
+    }
+
+    /// Leave events pending. Failed operator requests (2) are neither pending (0) nor history (1).
+    pub(crate) fn defer_event_chat(
+        &self,
+        last: i64,
+        seen_through: i64,
+        acted: bool,
+        why: &str,
+    ) -> Result<()> {
+        assert!(last > 0, "chat IDs start at one");
+        assert!(seen_through >= last, "the attempted prefix has been seen");
+        self.write(|tx| {
+            tx.execute("DELETE FROM chat_action", [])?;
+            let operators = tx.execute(
+                "UPDATE chat SET delivered = 2 WHERE delivered = 0 AND role = 'operator' AND id <= ?1",
+                [last],
+            )?;
+            let previous: Option<i64> = tx
+                .query_row("SELECT delay_secs FROM chat_retry", [], |row| row.get(0))
+                .optional()?;
+            // Zero pauses automatic dispatch until the next operator message.
+            let delay = match previous {
+                _ if acted => 0,
+                None => 3,
+                Some(..=0 | 300..) => 0,
+                Some(seconds) => (seconds * 2).min(300),
+            };
+            let sql = "INSERT INTO chat_retry (id, seen_through, acted_through, retry_at, delay_secs)
+                       VALUES (1, ?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET
+                       seen_through = excluded.seen_through,
+                       acted_through = MAX(acted_through, excluded.acted_through),
+                       retry_at = excluded.retry_at, delay_secs = excluded.delay_secs";
+            let acted_through = if acted { last } else { 0 };
+            tx.execute(sql, params![seen_through, acted_through, now() + delay, delay])?;
+            if previous.is_none() || operators != 0 || (delay == 0 && previous != Some(0)) {
+                let next = if acted {
+                    "Tools ran. Check existing work and send a message to resume pending events."
+                } else if delay == 0 {
+                    "Retries paused. Send a message to resume pending events."
+                } else {
+                    "Pending events will be retried automatically."
+                };
+                let mut notice = format!("The orchestrator could not answer ({why}). {next}");
+                if operators != 0 {
+                    notice.push_str(" Please check existing work before resending your request.");
+                }
+                self.insert_chat(tx, "system", &notice, true)?;
+            }
+            self.announce_profile_suggestions(tx)
+        })
     }
 
     /// Read a bounded prefix. A single oversized message goes alone, intact.
@@ -314,9 +394,11 @@ impl Store {
         assert!(matches!(role, "orchestrator" | "system"), "bad answering role {role}");
         self.write(|tx| {
             tx.execute(
-                "UPDATE chat SET delivered = 1 WHERE delivered = 0 AND id <= ?1",
-                [up_to_id],
+                "UPDATE chat SET delivered = ?2 WHERE delivered = 0 AND id <= ?1",
+                params![up_to_id, if role == "system" { 2 } else { 1 }],
             )?;
+            tx.execute("DELETE FROM chat_action", [])?;
+            tx.execute("DELETE FROM chat_retry", [])?;
             if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
                 self.insert_chat(tx, role, text.trim(), true)?;
             }

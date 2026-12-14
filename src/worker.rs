@@ -18,6 +18,7 @@ use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::shell::Shell;
 use crate::ship;
+use crate::usage::{Reading, Usage};
 
 const ACTIVITY_CHARS: usize = 200;
 
@@ -164,11 +165,11 @@ async fn run_agent(
         pending_message: follow_up.is_some_and(|f| f.message.is_some()),
         ..WorkerRun::default()
     };
-    if item.engine == "codex"
-        && let Some(session) = &spec.resume
-    {
-        // Older databases only have an item total. It bounds the possible overlap.
-        run.prior_tokens = ctx.store.codex_session_tokens(item.id, session)?.unwrap_or(item.tokens);
+    if let Some(session) = &spec.resume {
+        run.prior = match ctx.store.session_usage(item, session)? {
+            Some(prior) => prior,
+            None => legacy_usage(ctx, item, session).await?,
+        };
     }
     ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
     let mut write_error = None;
@@ -186,6 +187,7 @@ async fn run_agent(
         }
     }
     done.total_tokens = Some(run.live.tokens);
+    done.total_cost_usd = run.live.cost_usd;
     if let Some(expected) = run.expected {
         check_session(&mut done, expected, run.session_changed);
     }
@@ -203,7 +205,7 @@ struct WorkerRun<'a> {
     pending_message: bool,
     session_changed: bool,
     received_result: bool,
-    prior_tokens: i64,
+    prior: Usage,
 }
 
 impl WorkerRun<'_> {
@@ -214,32 +216,27 @@ impl WorkerRun<'_> {
         cancel: &Cancel<Stop>,
         event: &Event,
     ) -> Result<()> {
-        let mut codex_tokens = None;
-        let mut session_baseline = None;
+        let mut session_usage = None;
+        let mut started = false;
         match event {
             Event::Spawned { pid } => self.live.pid = Some(i64::from(*pid)),
             Event::Session { id } => {
-                self.session(id);
-                if !self.session_changed {
-                    let resumed = self.live.session == item.session;
-                    session_baseline = Some(if resumed { self.prior_tokens } else { 0 });
-                    if !resumed {
-                        codex_tokens = self.codex_tokens(item, self.live.tokens)?;
-                    }
-                }
+                self.session(item, id);
+                started = !self.session_changed;
+                session_usage = started.then_some(self.prior);
             }
             Event::Usage { tokens, cost_usd } => {
-                self.live.tokens = tokens.total();
-                self.live.cost_usd = *cost_usd;
-                check_spend(item, *cost_usd, cancel);
-                codex_tokens = self.codex_tokens(item, self.live.tokens)?;
+                let reading =
+                    self.prior.live(&item.engine, *tokens, *cost_usd, self.live.tokens)?;
+                session_usage = self.record(reading);
+                check_spend(item, self.live.cost_usd, cancel);
             }
             Event::Done(done) => {
                 self.received_result = true;
                 if let Some(id) = &done.session {
-                    self.session(id);
+                    self.session(item, id);
                 }
-                codex_tokens = self.final_usage(item, done)?;
+                session_usage = self.final_usage(item, done)?;
             }
             Event::Unknown => return Ok(()),
             Event::Text { .. } | Event::Tool { .. } => {
@@ -253,7 +250,7 @@ impl WorkerRun<'_> {
             self.live.activity = Some(activity_line(&ctx.store.redactor, &text));
             ctx.store.append_log(item.id, kind, &text)?;
         }
-        ctx.store.set_live(item, &self.live, codex_tokens, session_baseline)?;
+        ctx.store.set_live(item, &self.live, session_usage, self.prior, started)?;
         if let Event::Done(done) = event
             && let Some(warning) = &done.warning
         {
@@ -262,40 +259,52 @@ impl WorkerRun<'_> {
         Ok(())
     }
 
-    fn session(&mut self, id: &str) {
+    fn session(&mut self, item: &Item, id: &str) {
         self.session_changed |= self.expected.is_some_and(|expected| expected != id);
+        if item.session.as_deref() != Some(id) {
+            self.prior = Usage::default();
+        }
         self.live.session = Some(self.expected.unwrap_or(id).to_owned());
     }
 
-    fn codex_tokens(&self, item: &Item, worker: i64) -> Result<Option<i64>> {
-        if item.engine != "codex" || self.session_changed || self.live.session.is_none() {
-            return Ok(None);
-        }
-        ensure!(worker >= 0, "negative Codex token count");
-        let prior = if self.live.session == item.session { self.prior_tokens } else { 0 };
-        Ok(Some(prior.checked_add(worker).context("Codex token count overflow")?))
+    fn record(&mut self, reading: Reading) -> Option<Usage> {
+        self.live.tokens = reading.run.tokens;
+        self.live.cost_usd = reading.run.cost_usd.or(self.live.cost_usd);
+        (!self.session_changed && self.live.session.is_some()).then_some(reading.session)
     }
 
-    fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<i64>> {
-        self.live.cost_usd = done.cost().or(self.live.cost_usd);
-        let worker = done.tokens.total();
-        if done.total_tokens.is_none() && worker == 0 {
+    fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<Usage>> {
+        let reading = self.prior.finish(&item.engine, done, self.live.tokens)?;
+        if done.total_tokens.is_none() && done.tokens.total() == 0 {
+            self.live.cost_usd = reading.run.cost_usd.or(self.live.cost_usd);
             return Ok(None);
         }
-        ensure!(worker >= 0 && done.usage() >= worker, "invalid worker or helper token count");
-        self.live.tokens = done.usage();
-        // R7 warns when it could not subtract earlier Codex turns. Helpers are per-run.
-        if done.includes_prior_turns()
-            && item.engine == "codex"
-            && !self.session_changed
-            && self.live.session.is_some()
-            && self.live.session == item.session
-        {
-            self.live.tokens -= self.prior_tokens.min(worker);
-            return Ok(Some(self.prior_tokens.max(worker)));
-        }
-        self.codex_tokens(item, worker)
+        Ok(self.record(reading))
     }
+}
+
+/// Pre-tracking databases have only item totals, which may include helpers or other sessions.
+async fn legacy_usage(ctx: &Ctx, item: &Item, session: &str) -> Result<Usage> {
+    let mut latest = None;
+    if item.engine == "claude-code" {
+        let url = ctx.bus.lock().unwrap().url().map(str::to_owned);
+        let id = format!("item-{}", item.id);
+        if let Ok(url) = url
+            && let Ok(done) = crate::bus::completed_run(&url, &id, session).await
+        {
+            let own = Usage::default().finish(&item.engine, &done, 0)?.session;
+            if own.tokens <= item.tokens && own.cost_usd <= item.cost_usd {
+                // After multiple runs a smaller token report can be turn-local.
+                let full_tokens = item.attempt == 2 || own.tokens == item.tokens;
+                let full_cost = own.cost_usd.is_some() || item.cost_usd.is_none();
+                if full_tokens && full_cost && (done.cost_usd.is_some() || done.status == "ok") {
+                    return Ok(own);
+                }
+                latest = Some(own);
+            }
+        }
+    }
+    recovery::journal_baseline(ctx, item, session, recovery::History::BeforeLaunch(latest)).await
 }
 
 fn check_session(done: &mut Done, expected: &str, changed: bool) {
@@ -331,7 +340,10 @@ fn ending(done: &Done) -> String {
 /// Why a run that cost this much is over the item's spend limit, if it is.
 fn over_spend(item: &Item, cost_usd: Option<f64>) -> Option<String> {
     let (limit, cost) = (item.spend_limit_usd?, cost_usd?);
-    (cost >= limit).then(|| format!("spend limit ${limit:.2} reached at ${cost:.2}"))
+    // Subtracting two session prices can round an exact trip just below the limit.
+    let roundoff = f64::EPSILON * item.cost_usd.unwrap_or_default().max(cost);
+    let reached = cost >= limit || (cost > 0.0 && limit - cost <= roundoff);
+    reached.then(|| format!("spend limit ${limit:.2} reached at ${cost:.2}"))
 }
 
 fn check_spend(item: &Item, cost_usd: Option<f64>, cancel: &Cancel<Stop>) {

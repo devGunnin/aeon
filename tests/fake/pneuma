@@ -6,6 +6,7 @@
 #   SLEEP: <seconds>   keep running; SIGTERM or the time limit ends the run early
 #   FAIL: <message>    end as failed
 #   FAIL_RESUMED: <m>  end as failed, but only when the session is a resumed one
+#   OWN_TOKENS: <n>    report this many agent tokens (before helper totals)
 #   COST: <usd>        report this cost
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
@@ -18,7 +19,8 @@ cwd=. resume= prompt= limit= system=no
 while [ $# -gt 0 ]; do
   case $1 in
     --cwd) cwd=$2; shift 2 ;;
-    --engine|--model) shift 2 ;;
+    --engine) engine=$2; shift 2 ;;
+    --model) shift 2 ;;
     --resume=*) resume=${1#--resume=}; shift ;;
     --time-limit=*) limit=${1#--time-limit=}; shift ;;
     --extra-system=*) system=yes; shift ;;
@@ -45,6 +47,12 @@ printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "
 
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 cost=$(directive COST | head -n 1)
+own=$(directive OWN_TOKENS | head -n 1)
+# By default each invocation uses 100 tokens. Claude results carry the session sum.
+prior=0
+counter=$log.$session.tokens
+if [ "$engine" = claude-code ] && [ -f "$counter" ]; then prior=$(cat "$counter"); fi
+own=${own:-$((prior + 100))}
 total_tokens=$(directive TOTAL_TOKENS | head -n 1)
 total_cost=$(directive TOTAL_COST | head -n 1)
 final_cost=$(directive FINAL_COST | head -n 1)
@@ -55,8 +63,12 @@ if printf '%s\n' "$prompt" | grep -q '^SESSION_TOTAL$'; then
 fi
 exec 3>&1
 finish() {
-  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":10,"output":20,"cache_read":30,"cache_write":40},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s%s}\n' \
-    "$1" "$2" "${final_cost:-${cost:-null}}" "${total_tokens:-100}" "${total_cost:-null}" "$session" "$warning" "${3:+,\"error\":\"$3\"}" >&3
+  if [ "$engine" = claude-code ]; then
+    echo "$own" > "$counter"
+    if [ "$1" != ok ] && [ -z "$cost$final_cost" ]; then own=$((own - prior)); fi
+  fi
+  printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":%s},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s%s}\n' \
+    "$1" "$2" "$own" "${final_cost:-${cost:-null}}" "${total_tokens:-$own}" "${total_cost:-null}" "$session" "$warning" "${3:+,\"error\":\"$3\"}" >&3
 }
 
 # Like the real Pneuma, a stop at any moment still ends with a result.
@@ -68,8 +80,14 @@ if printf '%s\n' "$prompt" | grep -q '^EXIT$'; then
   printf '{"type":"usage","input":10,"cost_usd":0.25}\n'
   lost=yes
 fi
-printf '{"type":"usage","input":10,"output":20,"cache_read":30,"cache_write":40,"cost_usd":%s}\n' "${cost:-null}"
+live=$own
+if [ -z "$cost" ]; then live=$((own - prior)); fi
+printf '{"type":"usage","input":%s,"cost_usd":%s}\n' "$live" "${cost:-null}"
 [ "$lost" = yes ] && exit 3
+if [ "$AGORA_AGENT" = orchestrator ] && [ -f "$AGORA_HOME/auth-failure" ]; then
+  finish failed "" "authentication failed"
+  exit 1
+fi
 
 directive RUN > "$log.$$.run"
 number=0
