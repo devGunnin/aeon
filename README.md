@@ -3,15 +3,16 @@
 One orchestrator you talk to, a work queue, and a memory that outlives every session.
 
 You chat with a single orchestrator agent. It turns what you ask into work items; each
-item gets one worker agent in its own git worktree; the daemon delivers the work
-as a pull request by default. Agents run through [Tau](https://github.com/devGunnin/tau)
+item gets one worker agent in its own git worktree; the worker commits, pushes and
+opens its pull request itself, and the daemon records what it delivered. Agents run through [Tau](https://github.com/devGunnin/tau)
 (Claude Code, Codex or agy, on their subscription logins) and are left to work as they see fit:
 Aeon gives them a brief, not a process.
 
 ```
-you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ──▶ worker (own worktree) ──▶ commit
-                     ▲                            │                                   │
-                     └──── outcome, one line ─────┴──── daemon: identity check, push, PR
+you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ──▶ worker (own worktree) ──▶ commit, push, PR
+                     ▲   ▲                                         │                        │
+                     │   └──── tau send orchestrator (stuck) ──────┘                        │
+                     └──── outcome, one line ◀──── daemon: records the head, notes gaps ────┘
 ```
 
 ## Start
@@ -44,26 +45,6 @@ servers that started new sessions. Bus helpers have their own lifetimes. This
 requires Linux with `/proc/thread-self/children` in the current PID namespace.
 See the [process cleanup regression](docs/process-cleanup.md).
 
-### Upgrading a running daemon
-
-The running `aeon serve` decides what ships. An older daemon can still reject a
-verified rebase with “the branch no longer contains its start commit” after a CLI update.
-
-1. From a clean checkout of the merged revision, run `cargo test --locked --test rebase`
-   and `cargo build --locked --release`. Work outside the service. Save its launch
-   command and environment privately first. Stopping a transient systemd unit can
-   remove its definition.
-2. Pause new requests. Using the installed CLI with the service’s home, wait for
-   `aeon list` to be empty and the orchestrator and helpers to be idle.
-3. Stop the service and confirm all writers have exited. Back up the entire home
-   and both executables to a private directory outside the home. Verify the backup.
-   Install the compatible Tau first, then `target/release/aeon` at the service’s
-   executable path.
-4. Relaunch with the same settings and home. For the operator user service, run
-   `pid=$(systemctl --user show aeon-operator.service -p MainPID --value)`.
-   Require a live PID, a successful `cmp target/release/aeon /proc/$pid/exe`
-   and a responsive web UI before resuming requests. Builds can share a version.
-
 ## The orchestrator and its tools
 
 The orchestrator is one agent in one conversation. Its base system prompt is under 600 tokens
@@ -77,7 +58,7 @@ shell:
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
-| `aeon merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
+| `aeon merge ID --asked QUOTE` | Merge an item's recorded head. Refused unless `QUOTE` is one whole chat message of the operator's, word for word, no older than the request the item came from, or chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `aeon profile show\|set\|suggest [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin. |
@@ -177,11 +158,19 @@ decides for each waiting item whether it starts, and otherwise records why not:
   `--onto` branch, and no further start while the 1-minute load is above `max_load`
   (default: the CPU count) and an agent is already running.
 
-A worker starts with its item brief as the user message in Tau. On success, Aeon
-reports the commit shipped in this attempt and any changes left in the worktree.
-The completion event, `aeon show` and a new pull request use the same summary.
-The report and PR keep the worker's earlier notes under “Worker notes before shipping”.
-A follow-up that ships nothing new keeps the previous `commit_sha` on the item.
+A worker starts with its item brief as the user message in Tau, followed by one
+delivery line for the repo: commit to the item's branch, push it (`push`, `pr`) and
+open or update its pull request with `gh` (`pr`). Merging stays with the orchestrator.
+A worker that cannot fix a failed step tells the orchestrator with
+`tau send orchestrator TEXT` and waits for the answer with `tau inbox --wait`;
+the message starts an orchestrator turn at once.
+
+When the worker exits, Aeon records its branch head and checks what the delivery
+mode asks for: the branch on `origin` (`push`) or an open pull request at that head
+(`pr`). A gap is a note in the outcome, never a failure: the work is kept and the note
+says what is missing and that `aeon retry ID --message TEXT` sends the fix. The
+outcome also counts files left uncommitted. The worker's report follows under
+“Worker report”. A follow-up with no new commit keeps the previous `commit_sha`.
 
 A fresh retry on a generated branch resets its commits after checking the worktree.
 Resolve uncommitted changes, including ignored and untracked files, before starting
@@ -197,10 +186,7 @@ Cleanup and accounting warnings appear in the outcome and in `aeon show 4`.
 
 For a small follow-up after success, the orchestrator can run
 `aeon retry 4 --message "Also handle the empty case"`. The worker gets the new
-request in its saved session on the same branch. Aeon can reuse the worktree when
-only ignored files or excluded untracked outputs remain. Resolve other changes
-before sending a new message. Aeon checks the original PR before queueing and
-again before pushing. Merged, closed or changed PRs are refused.
+request in its saved session, worktree and branch, with whatever it left there.
 
 If the follow-up fails or is cancelled, the item stays succeeded with its last
 delivery and report. `aeon show 4` gives the reason. You can still merge the PR,
@@ -230,40 +216,7 @@ earlier usage again and trip the limit. Historical totals stay unchanged.
 
 If the session is gone, use `aeon queue --onto '#7'` with a new brief for an open PR,
 or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
-If a failed request left local commits or edits, resolve them before reusing the
-branch with another worker. Stacked items start from the last successful delivery.
-
-When a worker finishes successfully with changes and no new commit, Aeon uses Git's
-configured identity, hooks and ignore rules to commit the worktree. If the worker
-staged changes, Aeon commits the staged version and keeps the unstaged edits in the
-worktree. A worker can also make its own commits and leave other changes in the
-worktree. The item result reports how many files it kept and where. A worker that
-changed nothing succeeds with its report.
-
-When the worker leaves the index empty, Aeon stages the tracked edits and
-deletions plus new files from a single Git status check. It leaves common
-[cache directories and compiler outputs](src/ship/changes.rs) on disk, including
-`node_modules`, `.pytest_cache`, Python bytecode and Java class files.
-An output-only run creates no commit. Stage or commit intended outputs explicitly.
-
-Use Git ignore rules for project-specific builds. Aeon includes new files in
-`build`, `target`, `coverage` and `dist` unless they match an output rule.
-These directories can contain source, lockfiles and assets. After a push,
-if Git cannot check the remaining changes, Aeon reports the pushed commit
-and the inspection error and skips cleanup.
-
-Automatic commits use a detached Git HEAD before updating the item's branch. If the
-effective Git configuration or hooks directory differs in that context, Aeon keeps
-the worktree and reports that the changes need an explicit commit.
-
-When the daemon ships, it refuses when any commit the push would
-publish (all that `origin` lacks, also ones from before the run) has an author or
-committer other than Git's configured identity for the registered checkout. Git can
-use global or system config when the repository has no local identity. If Git has no
-configured identity, set it with `git config user.name ...` and `git config user.email ...`.
-Aeon pushes the commit it checked and opens the pull request with
-`gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
-commit it records is the SHA it shipped.
+Stacked items start from the last successful delivery.
 
 With `--onto SHA`, Aeon resolves a local commit (full or unambiguous abbreviated
 SHA) when queuing and starts the item's own branch at that commit. A matching
@@ -271,8 +224,9 @@ local or origin-tracking branch name takes precedence. Upgrade the daemon and CL
 together before using commit targets: an older daemon fails these items as a missing
 branch, and an older CLI queues the SHA as a branch name that the daemon then fails.
 
-An `--onto BRANCH` item starts from the branch as you and `origin` have it. Divergent
-histories, operator checkouts and locked worktrees require manual reconciliation.
+An `--onto BRANCH` item starts from the branch as you and `origin` have it, and from
+your local branch when the two have diverged; the worker reconciles them when it
+pushes. Operator checkouts and locked worktrees require manual reconciliation.
 If an earlier Aeon item still holds the branch, Aeon releases it for the next
 worker. A kept worktree stays at its original commit with its index and files intact.
 When that worktree's directory was deleted by hand, Aeon prunes only its Git entry.
@@ -280,27 +234,13 @@ Retrying that item reattaches it when the branch still points to the same commit
 If the branch has moved, Aeon reports the path so the edits can be reconciled.
 
 With `--onto #N`, Aeon selects an open, same-repository pull request on `origin`
-and records its base. A push updates that pull request, which is also the target of
-any later `aeon merge`.
-
-A worker can rebase a selected PR or a follow-up onto its current base on
-`origin`, by any method (`git rebase`, `git pull --rebase`, reset and cherry-pick).
-Aeon checks the result: the branch must build on the current base, and one of its
-commits must hold the PR’s changes as `git merge-tree --write-tree` (Git 2.38+)
-replays them. A resolution can differ from Git’s merge on conflicted paths. Review
-fixes can come before or after the rebase. If the replay can’t be verified, Aeon
-stops delivery and keeps the worktree.
-
-The worker can push the rebase itself. Aeon can also push with a lease on the
-exact PR head fetched for the review, even when the local branch started ahead.
-A different remote head stops delivery. Use the item that shipped the new head
-for `aeon merge` or as the parent of a new stack. Restoring the original head
-doesn’t make the old item mergeable again after a newer delivery.
+and records its base. The worker pushes to that pull request, which is also the target
+of any later `aeon merge`. It can rebase it by any method; Aeon records the head it
+finds and merges only that head.
 
 A request for readiness alone never authorizes a merge. If the operator asks in chat
-and repo rules allow it, merge only the item that shipped the reviewed head.
-A review with no changes ships no commit of its own. For example, if item 7 shipped
-that head, ask for “merge item 7” in chat. The merge command treats `#42` as an
+and repo rules allow it, merge an item that recorded the reviewed head. A review of a
+pull request with no changes records the head it reviewed, so it can be merged too. The merge command treats `#42` as an
 item number, even in “merge PR #42”.
 
 Limits per run: `--time-limit` (off by default, 0 for none) covers the
@@ -323,10 +263,9 @@ Only these, and nothing else is policed:
   the daemon's environment is kept from every process it starts, so agents work on the
   subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it enters Aeon's chat or logs.
-- **Identity.** Nothing is pushed unless every new commit is by the repository's own git
-  identity.
-- **Merge only on the operator's word.** `aeon merge` needs their quoted words from the
-  chat, recent enough to be about that item; the API has no merge.
+- **Merge only on the operator's word.** `aeon merge` needs one whole chat message of
+  theirs, recent enough to be about that item, and merges only the recorded head; the
+  API has no merge.
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.
@@ -452,7 +391,7 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | --- | --- |
 | `src/planner.rs` | The queue's rules. |
 | `src/daemon.rs` | The loop: recover, plan, start agents, feed the live stream. |
-| `src/worker.rs`, `src/ship.rs` | An item's run; identity check, push, pull request, merge. |
+| `src/worker.rs`, `src/ship.rs` | An item's run; recording its delivery; merge. |
 | `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Aeon writes. |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |

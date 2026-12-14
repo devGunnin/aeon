@@ -368,16 +368,11 @@ async fn retry(
     if item.state == ItemState::Failed {
         return store.queue_retry(id, fresh, message);
     }
-    let new_request = match message {
-        Some(_) => true,
-        None => store
+    if message.is_none() {
+        store
             .follow_up(id)?
-            .with_context(|| format!("item #{id} succeeded, use --message TEXT to follow up"))?
-            .message
-            .is_some(),
-    };
-    let repo = store.repo(&item.repo)?;
-    ship::check_follow_up(&Shell::default(), &repo, &item, new_request).await?;
+            .with_context(|| format!("item #{id} succeeded, use --message TEXT to follow up"))?;
+    }
     store.queue_follow_up(&item, message)
 }
 

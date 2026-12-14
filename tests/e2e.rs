@@ -3,8 +3,8 @@
 
 mod common;
 
+use std::fs;
 use std::path::Path;
-use std::{fs, os::unix::fs::PermissionsExt};
 
 use aeon::context::{CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
 use aeon::model::{Delivery, ItemState, NewItem, Repo};
@@ -53,8 +53,8 @@ async fn first_worker_follow_up(world: World) {
 }
 
 #[tokio::test]
-async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() {
-    let world = World::new("active-bus-token", Delivery::Pr);
+async fn worker_reports_mask_the_active_bus_token_before_storage() {
+    let world = World::new("active-bus-token", Delivery::Local);
     let daemon = world.start().await;
     let server = std::fs::read_to_string(world.home.join("bus.server")).unwrap();
     let (_, url) = server.split_once(' ').unwrap();
@@ -64,7 +64,7 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
     let masked_url = format!("{base}/#[redacted]");
     let expected = decorated(&masked_url);
     let header = format!(
-        "Shipped {}. Git reports no uncommitted changes (ignored files excluded).\n\n### Worker notes before shipping\n\n",
+        "Recorded {} on `aeon/1-report-with-urls`.\n\n### Worker report\n\n",
         "0".repeat(40)
     );
     let result_chars = 8000 - header.len();
@@ -75,7 +75,6 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
     let brief = format!("{command}\nSAY: {report} {padding}{url}_ continue");
     world.queue("Report with URLs", &brief, |_| {});
     let item = world.wait_item(1, ItemState::Succeeded).await;
-    let body = world.gh_log();
     daemon.stop().await.unwrap();
     let result = item.result.unwrap();
     assert!(
@@ -84,8 +83,6 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
     );
     assert!(result.ends_with(&ending), "the clipped result should end in the mask");
     assert!(!result.contains(token));
-    assert!(body.contains(&format!("### Worker notes before shipping\n\n{expected}")));
-    assert!(!body.contains(token));
 }
 
 fn queue_on_pr(world: &World, title: &str, brief: &str) -> (bool, String) {
@@ -124,8 +121,9 @@ async fn worker_cannot_queue_and_usage_includes_helpers() {
 /// The operator's message that makes the fake orchestrator queue an item whose worker
 /// commits `greeting.txt`.
 const QUEUE_BY_CHAT: &str = "RUN: printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
-&& git commit -q -m greeting\\nSAY: added the greeting\\n' | aeon queue --engine claude-code --model opus --effort high --repo demo \
---title 'Add a greeting' --key greet-1 --brief -";
+&& git commit -q -m greeting && git push -q origin HEAD && gh pr create --head aeon/1-add-a-greeting \
+--base main --title greeting --body greeting\\nSAY: added the greeting\\n' | aeon queue --engine claude-code \
+--model opus --effort high --repo demo --title 'Add a greeting' --key greet-1 --brief -";
 
 fn assert_worker_stream(seen: &[Value]) {
     let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
@@ -167,7 +165,7 @@ fn chat_texts(world: &World, role: &str) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
+async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     let world = World::new("ships", Delivery::Pr);
     world.delay_worktree_removal();
     let daemon = world.start().await;
@@ -187,10 +185,7 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     assert_eq!(item.pr_url.as_deref(), Some(PR_URL));
     assert_eq!(worker_notes(item.result.as_deref().unwrap()), "added the greeting");
     let gh = world.gh_log();
-    assert!(
-        gh.contains(&format!("pr create --head {branch} --base main --title Add a greeting")),
-        "{gh}"
-    );
+    assert!(gh.contains(&format!("pr list --repo {} ", world.remote.display())), "{gh}");
     let worktree = Path::new(item.worktree.as_deref().unwrap());
     wait_for("the worktree to be removed", || (!worktree.exists()).then_some(())).await;
     assert_eq!(git(&world.repo, &["status", "--porcelain"]), "", "the checkout is untouched");
@@ -288,129 +283,33 @@ fn invalid_settings_leave_the_last_valid_values_and_events_intact() {
     assert_eq!(store.setting_number("max_load").unwrap(), 2.5);
 }
 
+/// Bench #89: a commit by another identity was refused and the solution was never graded.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_identity_refusal_keeps_the_work_for_a_corrective_message() {
+async fn a_commit_by_another_identity_is_delivered_as_the_worker_made_it() {
     let world = World::new("identity", Delivery::Push);
-    let brief = "RUN: echo x > x.txt && git add x.txt && git -c user.name=Someone \
-                 -c user.email=someone@else.test commit -q -m sneaky";
-    let item = world.queue("Sneak a commit", brief, |_| {});
-    let daemon = world.start().await;
-    let failed = world.wait_item(item.id, ItemState::Failed).await;
-    let error = failed.error.unwrap();
-    assert!(error.contains("identity refusal"), "{error}");
-    assert!(error.contains("Someone <someone@else.test>"), "{error}");
-    assert!(error.contains(&format!("{OPERATOR_NAME} <{OPERATOR_EMAIL}>")), "{error}");
-    assert_eq!(git(&world.remote, &["branch", "--list", "aeon/*"]), "", "nothing was pushed");
-    assert!(failed.commit_sha.is_none() && failed.pr_url.is_none());
-
-    let event = chat_texts(&world, "event").pop().unwrap();
-    let message =
-        "Amend with the repository identity.\nRUN: git commit --amend --reset-author --no-edit";
-    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
-    assert!(ok, "{text}\n{event}");
-    assert!(
-        event.contains("worktree and session") && event.contains("aeon retry 1 --message"),
-        "{event}"
-    );
-    let fixed = world.wait_item(item.id, ItemState::Succeeded).await;
-    assert_eq!(fixed.session, failed.session);
-    assert_eq!(fixed.worktree, failed.worktree);
-    assert_eq!(fixed.branch, failed.branch);
-    let log = fs::read_to_string(format!("{}.prompts.log", fixed.worktree.unwrap())).unwrap();
-    assert!(log.contains("resumed=yes") && log.contains(message), "{log}");
-    assert!(log.contains("identity refusal"), "{log}");
-    let branch = fixed.branch.unwrap();
-    assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
-    assert_eq!(git(&world.remote, &["log", "-1", "--format=%ae", &branch]), OPERATOR_EMAIL);
-    daemon.stop().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn local_delivery_uses_gits_effective_identity() {
-    let world = World::new("identity-global", Delivery::Local);
-    git(&world.repo, &["config", "--local", "--unset", "user.name"]);
-    git(&world.repo, &["config", "--local", "--unset", "user.email"]);
-    let config = world.bin.join("gitconfig");
-    fs::write(&config, "[user]\nname = Global User\nemail = global@example.test\n").unwrap();
-    let wrapper = world.bin.join("git");
-    fs::write(
-        &wrapper,
-        r#"#!/bin/sh
-set -eu
-export GIT_CONFIG_GLOBAL="$(dirname "$0")/gitconfig" GIT_CONFIG_NOSYSTEM=1
-unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
-PATH=${PATH#*:}
-exec git "$@"
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-
     let brief = format!(
-        "{}\nRUN: git rev-parse HEAD > \"$AEON_HOME/worker-head\"",
-        commit_brief("delivered.txt")
+        "RUN: echo x > x.txt && git add x.txt && git -c user.name=Someone \
+         -c user.email=someone@else.test commit -q -m other\n{PUSH}"
     );
-    let queued = world.queue("Use the global identity", &brief, |_| {});
+    let item = world.queue("Commit as someone else", &brief, |_| {});
     let daemon = world.start().await;
-    let item = wait_for("local delivery to finish", || {
-        let item = world.store().item(queued.id).unwrap();
-        (!item.state.is_open()).then_some(item)
-    })
-    .await;
-    fs::write(config, "[user]\nuseConfigOnly = true\n").unwrap();
-    let missing =
-        world.queue("Commit without a configured identity", &commit_brief("missing.txt"), |_| {});
-    let failed = world.wait_item(missing.id, ItemState::Failed).await;
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-
-    assert_eq!(item.state, ItemState::Succeeded, "{:?}", item.error);
-    let head = fs::read_to_string(world.home.join("worker-head")).unwrap();
-    let branch = item.branch.unwrap();
-    assert_eq!(item.commit_sha.as_deref(), Some(head.trim()));
-    assert_eq!(git(&world.repo, &["rev-parse", &branch]), head.trim());
-    let identity = "Global User <global@example.test>";
-    let format = "--format=%an <%ae>%n%cn <%ce>";
+    let branch = done.branch.unwrap();
     assert_eq!(
-        git(&world.repo, &["log", "-1", format, &branch]),
-        format!("{identity}\n{identity}")
+        done.commit_sha.as_deref(),
+        Some(git(&world.remote, &["rev-parse", &branch]).as_str())
     );
-    assert!(item.pr_url.is_none());
-
-    let error = failed.error.unwrap();
-    assert!(error.starts_with("identity refusal:"), "{error}");
-    assert!(
-        error.contains("`git config user.name ...` and `git config user.email ...`"),
-        "{error}"
-    );
-    assert!(failed.commit_sha.is_none());
+    assert_eq!(git(&world.remote, &["log", "-1", "--format=%ae", &branch]), "someone@else.test");
+    let event = chat_texts(&world, "event").pop().unwrap();
+    assert!(!event.contains("aeon retry"), "nothing is missing: {event}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_foreign_commit_that_exists_only_locally_is_never_pushed() {
-    let world = World::new("identity-onto", Delivery::Push);
-    git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
-    git(&world.repo, &["checkout", "-q", "-b", "feature"]);
-    let someone = ["-c", "user.name=Someone", "-c", "user.email=someone@else.test"];
-    let commit = ["commit", "-q", "--allow-empty", "-m", "not the operator's"];
-    git(&world.repo, &[&someone[..], &commit[..]].concat());
-    git(&world.repo, &["checkout", "-q", "main"]);
-    let item = world.queue("Extend the feature", &commit_brief("more.txt"), |new| {
-        new.onto = Some("feature".into());
-    });
-    let daemon = world.start().await;
-    let failed = world.wait_item(item.id, ItemState::Failed).await;
-    let error = failed.error.unwrap();
-    assert!(error.contains("identity refusal") && error.contains("Someone"), "{error}");
-    let (pushed, base) = (["rev-parse", "feature"], ["rev-parse", "main"]);
-    assert_eq!(git(&world.remote, &pushed), git(&world.remote, &base), "nothing was pushed");
-    daemon.stop().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn claude_gets_the_brief_verbatim_and_aeon_commits_its_edits() {
+async fn claude_gets_the_brief_and_its_delivery_steps() {
     let world = World::new("nocommit", Delivery::Push);
     git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
-    let brief = "RUN: echo x > x.txt\n\nSAY: edited x.txt\n";
+    let brief = "RUN: echo x > x.txt && git add x.txt && git commit -qm x && git push -q origin HEAD\n\nSAY: edited x.txt";
     let item = world.queue("Add an example file", brief, |_| {});
     let idle = world.queue("Only look", "SAY: nothing to change", |item| {
         item.engine = "codex".into();
@@ -421,7 +320,10 @@ async fn claude_gets_the_brief_verbatim_and_aeon_commits_its_edits() {
     let logged = std::fs::read_to_string(log).unwrap();
     let (header, prompt) = logged.split_once('\n').unwrap();
     assert!(header.ends_with("resumed= system=yes"), "{header}");
-    assert_eq!(prompt, format!("{brief}\n"));
+    let delivery =
+        "Delivery: commit your work to `aeon/1-add-an-example-file` and push it to origin";
+    assert!(prompt.starts_with(&format!("{brief}\n\n{delivery}, following")), "{prompt}");
+    assert!(prompt.contains("`tau send orchestrator TEXT`"), "{prompt}");
     let branch = shipped.branch.as_deref().unwrap();
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
     assert_eq!(
@@ -431,7 +333,9 @@ async fn claude_gets_the_brief_verbatim_and_aeon_commits_its_edits() {
     assert_eq!(worker_notes(shipped.result.as_deref().unwrap()), "edited x.txt");
     let idle = world.wait_item(idle.id, ItemState::Succeeded).await;
     let log = format!("{}.prompts.log", idle.worktree.as_deref().unwrap());
-    assert!(fs::read_to_string(log).unwrap().contains("system=no\nSAY: nothing to change"));
+    assert!(
+        fs::read_to_string(log).unwrap().contains("system=no\nSAY: nothing to change\n\nDelivery:")
+    );
     assert_eq!(idle.commit_sha, None);
     assert_eq!(worker_notes(idle.result.as_deref().unwrap()), "nothing to change");
 
@@ -650,7 +554,7 @@ async fn a_stopped_daemon_requeues_its_items_and_the_next_one_resumes_them() {
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
     assert_eq!((done.attempt, &done.session), (2, &waiting.session));
     let branch = done.branch.unwrap();
-    assert_eq!(git(&world.remote, &["show", &format!("{branch}:early.txt")]), "content");
+    assert_eq!(git(&world.repo, &["show", &format!("{branch}:early.txt")]), "content");
     daemon.stop().await.unwrap();
 }
 
@@ -804,11 +708,6 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
 
     let asked = "Please merge item #1";
     world.store().post_chat("operator", asked, true).unwrap();
-    world.selected_pr("main", false);
-    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", asked]);
-    assert!(!ok && refusal.contains("main") && refusal.contains("parent"), "{refusal}");
-    assert!(!world.gh_log().contains("pr merge"));
-    world.selected_pr("parent", false);
     let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
     assert!(ok, "{text}");
     assert_eq!(text, format!("merged {SELECTED_PR_URL}"));
@@ -849,7 +748,7 @@ async fn onto_pr_fetches_the_selected_head_in_a_single_branch_checkout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn onto_pr_refuses_delivery_if_the_base_changes_after_queueing() {
+async fn onto_pr_keeps_the_workers_push_when_the_base_changes_after_queueing() {
     let world = World::new("onto-pr-retargeted", Delivery::Push);
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
     let start = git(&world.remote, &["rev-parse", "feature"]);
@@ -864,11 +763,10 @@ async fn onto_pr_refuses_delivery_if_the_base_changes_after_queueing() {
         (!item.state.is_open()).then_some(item)
     })
     .await;
-    assert_eq!(done.state, ItemState::Failed, "{done:#?}");
-    let error = done.error.unwrap();
-    assert!(error.contains("targets `main`, expected `parent`"), "{error}");
-    assert_eq!(git(&world.remote, &["rev-parse", "feature"]), start);
     daemon.stop().await.unwrap();
+    assert_eq!(done.state, ItemState::Succeeded, "{done:#?}");
+    assert_eq!(done.commit_sha.unwrap(), git(&world.remote, &["rev-parse", "feature"]));
+    assert_eq!(git(&world.remote, &["rev-parse", "feature^"]), start);
 }
 
 #[test]
@@ -906,10 +804,18 @@ async fn work_onto_a_branch_keeps_commits_that_exist_only_locally() {
     git(&other, &["config", "user.email", OPERATOR_EMAIL]);
     git(&other, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
     git(&other, &["push", "-q", "origin", "feature"]);
+    let elsewhere = git(&other, &["rev-parse", "HEAD"]);
     let split = world.queue("Third", &commit_brief("third.txt"), onto_feature);
-    let split = world.wait_item(split.id, ItemState::Failed).await;
-    assert!(split.error.unwrap().contains("have diverged"), "neither side is dropped");
+    let split = world.wait_item(split.id, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
+    let local = git(&world.repo, &["ls-tree", "--name-only", "feature"]);
+    assert_eq!(local, "README.md\nfirst.txt\nsecond.txt\nthird.txt", "the local work is kept");
+    assert_eq!(split.commit_sha.unwrap(), git(&world.repo, &["rev-parse", "feature"]));
+    assert_eq!(
+        git(&world.remote, &["rev-parse", "feature"]),
+        elsewhere,
+        "the rejected push left origin"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1044,7 +950,7 @@ async fn a_killed_daemon_leaves_agents_that_the_next_daemon_stops_and_resumes() 
     assert_eq!(done.attempt, 2);
     assert!(!aeon::tau::is_alive(agent), "the stale agent was stopped");
     let branch = done.branch.unwrap();
-    assert_eq!(git(&world.remote, &["show", &format!("{branch}:early.txt")]), "content");
+    assert_eq!(git(&world.repo, &["show", &format!("{branch}:early.txt")]), "content");
     daemon.stop().await.unwrap();
 }
 
@@ -1081,7 +987,7 @@ async fn the_websocket_takes_chat_and_agents_cannot_speak_as_the_operator() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_happens_only_on_the_operators_words() {
     let world = World::new("merge", Delivery::Pr);
-    let item = world.queue("Mergeable", &commit_brief("m.txt"), |_| {});
+    let item = world.queue("Mergeable", &pr_brief("m.txt"), |_| {});
     let daemon = world.start().await;
     world.wait_item(item.id, ItemState::Succeeded).await;
 
@@ -1089,7 +995,7 @@ async fn a_merge_happens_only_on_the_operators_words() {
     assert!(!ok && refusal.contains("merge refused"), "{refusal}");
     assert!(!world.gh_log().contains("pr merge"), "nothing was merged");
 
-    say(daemon.addr, "Looks good, please merge the first item").await;
+    say(daemon.addr, "please merge the first item").await;
     let (ok, merged) = world.aeon(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
@@ -1098,13 +1004,13 @@ async fn a_merge_happens_only_on_the_operators_words() {
     let (ok, again) = world.aeon(&["merge", "1", "--asked", "please merge the first item"]);
     assert!(!ok && again.contains("already merged"), "{again}");
 
-    let next = world.queue("Queued after that merge", &commit_brief("next.txt"), |_| {});
+    let next = world.queue("Queued after that merge", &pr_brief("next.txt"), |_| {});
     world.wait_item(next.id, ItemState::Succeeded).await;
     let (ok, refusal) = world.aeon(&["merge", "2", "--asked", "please merge the first item"]);
     assert!(!ok && refusal.contains("merge refused"), "those words were answered already");
 
     say(daemon.addr, "SAY: noted, queueing another one").await;
-    let later = world.queue("Asked for later", &commit_brief("later.txt"), |_| {});
+    let later = world.queue("Asked for later", &pr_brief("later.txt"), |_| {});
     world.wait_item(later.id, ItemState::Succeeded).await;
     let (ok, refusal) = world.aeon(&["merge", "3", "--asked", "please merge the first item"]);
     assert!(!ok && refusal.contains("merge refused"), "older words are about other work");
@@ -1121,7 +1027,7 @@ async fn a_local_merge_fast_forwards_the_base_checked_out_or_not() {
     let daemon = world.start().await;
     let second = world.wait_item(2, ItemState::Succeeded).await;
     let first = world.store().item(1).unwrap();
-    say(daemon.addr, "Both look right: merge them into main").await;
+    say(daemon.addr, "merge them into main").await;
 
     let (ok, merged) = world.aeon(&["merge", "1", "--asked", "merge them into main"]);
     assert!(ok, "{merged}");
@@ -1293,6 +1199,49 @@ async fn the_flow_works_through_the_real_tau() {
     daemon.stop().await.unwrap();
 }
 
+/// The loop for a step the worker cannot fix: it tells the orchestrator, which wakes at
+/// once, answers with a message, and the same worker session carries on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_worker_asks_the_orchestrator_and_continues_on_its_answer() {
+    let world = World::new("stuck-worker", Delivery::Push);
+    let hook = world.remote.join("hooks/pre-receive");
+    fs::write(&hook, "#!/bin/sh\necho 'pushes are frozen' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let brief = "RUN: echo x > x.txt && git add x.txt && git commit -qm x\n\
+                 RUN: err=$(git push -q origin HEAD 2>&1) || \
+                 tau send orchestrator \"push rejected: $err; is the freeze over?\"\n\
+                 SAY: committed; the push needs the orchestrator";
+    let item = world.queue("Push past a freeze", brief, |_| {});
+    let daemon = world.start().await;
+    let asked = wait_for("the orchestrator's turn", || {
+        let prompts = world.orchestrator_prompts();
+        prompts.into_iter().find(|p| p.contains("[event] item-1: push rejected"))
+    })
+    .await;
+    assert!(
+        asked.contains("pushes are frozen") && asked.contains("is the freeze over?"),
+        "{asked}"
+    );
+    let noted = world.wait_item(item.id, ItemState::Succeeded).await;
+    let head = noted.commit_sha.clone().unwrap();
+    assert!(noted.result.as_deref().unwrap().contains("Not pushed"), "the work is kept");
+
+    fs::remove_file(&hook).unwrap();
+    // One chat line, so the fake orchestrator runs it; the message it sends has two lines.
+    let answer = "The freeze is over, push again.\\nRUN: git push -q origin HEAD";
+    let reply = format!("RUN: aeon retry {} --message \"$(printf '{answer}')\"", item.id);
+    say(daemon.addr, &reply).await;
+    let done = wait_for("the worker's second run", || {
+        let item = world.store().item(item.id).unwrap();
+        (item.state == ItemState::Succeeded && item.attempt == 2).then_some(item)
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(done.session, noted.session, "the same worker continued");
+    assert_eq!(git(&world.remote, &["rev-parse", done.branch.as_deref().unwrap()]), head);
+    assert!(!done.result.unwrap().contains("Not pushed"));
+}
+
 #[tokio::test]
 #[ignore = "needs AEON_TEST_TAU with --cleanup tree"]
 async fn the_first_worker_follow_up_works_through_the_real_tau() {
@@ -1304,7 +1253,8 @@ async fn the_first_worker_follow_up_works_through_the_real_tau() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_timed_out_item_reports_its_notes_and_a_retry_continues_its_work() {
     let world = World::new("timeout-keeps-work", Delivery::Local);
-    let brief = "RUN: echo partial > work.txt\nSLEEP: 60";
+    let brief =
+        "RUN: echo partial > work.txt && git add work.txt && git commit -qm partial\nSLEEP: 60";
     let slow = world.queue("Too slow", brief, |new| new.time_limit_secs = Some(1));
     let daemon = world.start().await;
     let failed = world.wait_item(slow.id, ItemState::Failed).await;

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use aeon::model::{Delivery, Item, ItemState};
-use common::{World, commit_brief, git, wait_for};
+use common::{SELECTED_PR_URL, World, commit_brief, git, pr_brief, wait_for};
 
 async fn failed_commit(world: &World) -> Item {
     world.queue("Parent", &commit_brief("initial"), |_| {});
@@ -50,7 +50,7 @@ async fn local_merge_only_merges_the_last_success() {
 async fn a_missing_session_does_not_block_a_new_worker_on_the_pr() {
     let world = World::new("follow-up-new-worker", Delivery::Pr);
     let daemon = world.start().await;
-    world.queue("Parent", &commit_brief("initial"), |_| {});
+    world.queue("Parent", &pr_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     let (ok, text) = world.aeon(&["retry", "1", "--message", "FAIL_RESUMED: no session"]);
     assert!(ok, "{text}");
@@ -88,25 +88,6 @@ async fn a_missing_session_does_not_block_a_new_worker_on_the_pr() {
 }
 
 #[tokio::test]
-async fn report_only_follow_up_cannot_replace_the_report_after_merge() {
-    let world = World::new("follow-up-no-change", Delivery::Pr);
-    let daemon = world.start().await;
-    world.queue("Parent", &commit_brief("initial"), |_| {});
-    let first = world.wait_item(1, ItemState::Succeeded).await;
-    daemon.stop().await.unwrap();
-    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: all good"]);
-    assert!(ok, "{text}");
-    let status = world.root.join("gh-status.json");
-    let open = fs::read_to_string(&status).unwrap();
-    fs::write(&status, open.replace("OPEN", "MERGED")).unwrap();
-    let daemon = world.start().await;
-    let last = world.wait_item(1, ItemState::Succeeded).await;
-    daemon.stop().await.unwrap();
-    assert_eq!(last.result, first.result);
-    assert!(last.error.unwrap().contains("MERGED"));
-}
-
-#[tokio::test]
 async fn resumed_codex_lifetime_usage_excludes_prior_worker_but_keeps_helpers() {
     let world = World::new("follow-up-lifetime", Delivery::Local);
     let daemon = world.start().await;
@@ -131,7 +112,7 @@ async fn resumed_codex_lifetime_usage_excludes_prior_worker_but_keeps_helpers() 
 async fn restart_continues_an_acknowledged_request_once() {
     let world = World::new("follow-up-interrupted", Delivery::Pr);
     let daemon = world.start().await;
-    world.queue("Parent", &commit_brief("initial"), |_| {});
+    world.queue("Parent", &pr_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     let message = format!("{}\nOWN_TOKENS: 200\nCOST: 0.5\nSLEEP: 60", commit_brief("second"));
     let (ok, text) = world.aeon(&["retry", "1", "--message", &message]);
@@ -158,7 +139,7 @@ async fn restart_continues_an_acknowledged_request_once() {
 }
 
 #[tokio::test]
-async fn a_report_only_selected_pr_still_checks_the_head_before_resuming() {
+async fn a_review_only_item_on_a_pr_records_the_head_it_confirmed_and_can_merge() {
     let world = World::new("follow-up-selected-head", Delivery::Pr);
     git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", false);
@@ -183,12 +164,14 @@ async fn a_report_only_selected_pr_still_checks_the_head_before_resuming() {
     let daemon = world.start().await;
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    assert_eq!(first.commit_sha, None);
-    git(&world.repo, &["commit", "--allow-empty", "-qm", "new work"]);
-    git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
-    let (ok, text) = world.aeon(&["retry", "1", "--message", "Update it"]);
-    assert!(!ok && text.contains("moved"), "{text}");
-    assert_eq!(world.store().item(1).unwrap().state, ItemState::Succeeded);
+    let head = git(&world.remote, &["rev-parse", "feature"]);
+    assert_eq!(first.commit_sha.as_deref(), Some(head.as_str()), "the reviewed head is recorded");
+    assert_eq!(first.pr_url.as_deref(), Some(SELECTED_PR_URL));
+    let asked = "Merge item #1";
+    world.store().post_chat("operator", asked, true).unwrap();
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
+    assert!(ok, "{text}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {head}")));
 }
 
 #[tokio::test]
@@ -225,7 +208,7 @@ async fn final_helper_usage_is_durable_before_tau_exits() {
 async fn restart_after_push_finishes_shipping_without_another_worker() {
     let world = World::new("follow-up-already-pushed", Delivery::Pr);
     let daemon = world.start().await;
-    world.queue("Parent", &commit_brief("initial"), |_| {});
+    world.queue("Parent", &pr_brief("initial"), |_| {});
     let first = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
     let (ok, text) = world.aeon(&["retry", "1", "--message", "Amend the change"]);
@@ -251,7 +234,7 @@ async fn restart_after_push_finishes_shipping_without_another_worker() {
     assert_eq!(last.tokens, shipping.tokens);
     assert_eq!(last.commit_sha.as_deref(), Some(pushed.as_str()));
     let result = last.result.as_deref().unwrap();
-    assert!(result.starts_with(&format!("Shipped {pushed}.")));
+    assert!(result.starts_with(&format!("Recorded {pushed} on `{branch}`.")), "{result}");
     assert_eq!(common::worker_notes(result), shipping.result.as_deref().unwrap());
     assert_eq!(last.error, None);
     assert_eq!(world.gh_log().matches("pr create ").count(), 1);

@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
-use crate::context::{CLAUDE_WORKER_PROMPT, worker_resume_prompt};
+use crate::context::{CLAUDE_WORKER_PROMPT, delivery_note, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{FollowUp, Live, Outcome, RETRY_NOTE, clip};
 use crate::log::{output_line, run_started};
@@ -80,7 +80,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         (Some(_), Some(text)) => format!("{}\n{text}", worker_resume_prompt(&item)),
         (Some(_), None) => worker_resume_prompt(&item),
         (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `aeon queue --onto`"),
-        (None, None) => item.brief.clone(),
+        (None, None) => fresh_prompt(ctx, &item, &repo)?,
     };
     let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
         return Ok(());
@@ -106,6 +106,15 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
+/// A new worker's brief, followed by how this repo wants the work delivered.
+fn fresh_prompt(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<String> {
+    let ready = ctx.store.item(item.id)?;
+    let branch = ready.branch.as_deref().context("the prepared item has no branch")?;
+    let base = ready.base_ref.as_deref().unwrap_or(&repo.base);
+    ensure!(ready.worktree.is_some(), "item #{} has no prepared worktree", item.id);
+    Ok(format!("{}\n\n{}", item.brief, delivery_note(repo.delivery, branch, base)))
+}
+
 async fn prepare_claimed(
     ctx: &Ctx,
     item: &Item,
@@ -117,9 +126,9 @@ async fn prepare_claimed(
         ensure!(branch != &repo.base, "{}", on_base(branch));
         worktree::restore(ctx, item, Path::new(&repo.path)).await?;
     }
-    if let Some(request) = follow_up {
+    if follow_up.is_some() {
         ensure!(item.session.is_some() && !fresh, "follow-up needs its original session");
-        return prepare_follow_up(ctx, item, repo, request.message.is_some()).await;
+        return prepare_follow_up(ctx, item, repo).await;
     }
     prepare(ctx, item, repo, fresh).await
 }
@@ -417,25 +426,18 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
         let unchecked = "spend limit not checked: the engine reported no cost";
         ctx.store.log_event("limit", Some(id), limit(unchecked))?;
     }
-    let mut reviewed = None;
-    if item.onto_pr.is_some() || item.pr_url.is_some() {
-        let workspace = ctx.store.item(id)?;
-        let path = workspace.worktree.as_deref().context("missing review worktree")?;
-        let head = ctx.shell.git(Path::new(path), &["rev-parse", "HEAD"]).await?;
-        reviewed = Some(head);
-    }
-    if !ctx.store.set_shipping_at(id, &done.final_text, reviewed.as_deref())? {
+    if !ctx.store.set_shipping(id, &done.final_text)? {
         return Ok(());
     }
     ship_item(ctx, id, repo).await
 }
 
-/// Ships a `shipping` item and settles it. Also the restart path for an interrupted ship.
+/// Records a `shipping` item's delivery and settles it. Also the restart path.
 pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let mut item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Shipping, "item #{id} is not shipping");
     let report = item.result.take().unwrap_or_default();
-    let shipped = match ship::ship(&ctx.store, &ctx.shell, repo, &item, &report).await {
+    let shipped = match ship::ship(&ctx.shell, repo, &item).await {
         Ok(shipped) => shipped,
         Err(err) => {
             let outcome = Outcome {
@@ -447,10 +449,11 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         }
     };
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
-    let left = shipped.uncommitted;
+    let branch = item.branch.as_deref().context("the item has no branch")?;
+    let left = shipped.uncommitted();
     let clean = shipped.can_clean_up();
-    let summary = shipped.summary();
-    let result = shipped.report(&report, Some(dir));
+    let summary = shipped.summary(id, branch);
+    let result = shipped.report(&summary, &report, dir);
     let outcome = Outcome {
         commit_sha: shipped.commit,
         pr_url: shipped.pr_url,
@@ -518,38 +521,18 @@ fn slug(title: &str) -> String {
 }
 
 /// Successful cleanup removes the worktree but leaves the item's branch intact.
-async fn prepare_follow_up(
-    ctx: &Ctx,
-    item: &Item,
-    repo: &Repo,
-    new_request: bool,
-) -> Result<PathBuf> {
+async fn prepare_follow_up(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<PathBuf> {
     let shell = &ctx.shell;
     let branch = item.branch.as_deref().context("the item has no branch")?;
     ensure!(branch != repo.base, "{}", on_base(branch));
     let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
     let dir = Path::new(path);
     let checkout = Path::new(&repo.path);
-    let recreate = !dir.try_exists()?;
-    if recreate {
-        let reference = format!("refs/heads/{branch}");
-        let tip = shell.git(checkout, &["rev-parse", "--verify", &reference]).await?;
-        ensure!(
-            Some(tip.as_str()) == item.delivery_start(),
-            "branch `{branch}` moved since delivery"
-        );
+    if !dir.try_exists()? {
         worktree::make_available(ctx, item, checkout, branch).await?;
         shell.git(checkout, &["worktree", "add", path, branch]).await?;
     }
     ship::check_attached_tree(shell, dir, checkout, branch).await?;
-    ship::check_request_changes(shell, dir, new_request || recreate).await?;
-    if new_request || recreate {
-        let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
-        ensure!(
-            Some(head.as_str()) == item.delivery_start(),
-            "branch `{branch}` moved since delivery"
-        );
-    }
     Ok(dir.into())
 }
 
@@ -596,7 +579,7 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<Pat
         let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
         (own_branch, on, start)
     } else if let Some(onto) = &item.onto {
-        let start = onto_start(ctx, item, repo_dir, onto, &remote(onto)).await?;
+        let start = onto_start(ctx, repo_dir, onto, &remote(onto)).await?;
         let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
         (onto.clone(), base.clone(), start)
     } else {
@@ -776,20 +759,10 @@ async fn recover_checkout(shell: &Shell, path: &Path, start: &str) -> Result<()>
     Ok(())
 }
 
-/// Where work onto an existing branch starts: whichever of the local branch and its
-/// fetched remote has the other's commits. Nothing that exists on one side only is dropped.
-async fn onto_start(
-    ctx: &Ctx,
-    item: &Item,
-    repo_dir: &Path,
-    branch: &str,
-    remote: &str,
-) -> Result<String> {
+/// Where work onto an existing branch starts: the fetched remote when it only adds to the
+/// local branch, else the local branch. Diverged histories are the worker's to reconcile.
+async fn onto_start(ctx: &Ctx, repo_dir: &Path, branch: &str, remote: &str) -> Result<String> {
     let shell = &ctx.shell;
-    if item.onto_pr.is_some() && item.start_sha.is_none() {
-        let fetched = shell.git(repo_dir, &["rev-parse", "--verify", remote]).await?;
-        ctx.store.record_pr_start(item.id, &fetched)?;
-    }
     let exists = async |name: &str| -> Result<bool> {
         let verify = ["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")];
         Ok(shell.ask("git", repo_dir, &verify).await?.is_some())
@@ -809,13 +782,12 @@ async fn onto_start(
             .with_context(|| format!("there is no branch `{branch}` to work onto"))?;
         return Ok(remote.to_string());
     }
-    if !has_remote || (has_local && contains(&local, remote).await?) {
+    if !has_local {
+        return Ok(remote.to_string());
+    }
+    if !has_remote || contains(&local, remote).await? || !contains(remote, &local).await? {
         return Ok(branch.to_string());
     }
-    ensure!(
-        !has_local || contains(remote, &local).await?,
-        "local `{branch}` and `{remote}` have diverged; bring them together first"
-    );
     Ok(remote.to_string())
 }
 
