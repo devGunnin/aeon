@@ -3,10 +3,10 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::Write;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use aeon::daemon::{Config, Daemon};
@@ -45,6 +45,20 @@ pub fn fake_dir() -> PathBuf {
 
 pub fn aeon_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_aeon"))
+}
+
+/// Writes an executable through a child process. Written directly, another test thread's fork can
+/// inherit the write handle, and running the script fails with "Text file busy".
+pub fn script(path: &Path, body: &str) {
+    assert!(body.starts_with("#!"), "a script needs an interpreter line");
+    let mut writer = Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("sh runs");
+    writer.stdin.take().expect("stdin is piped").write_all(body.as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success(), "could not write {}", path.display());
 }
 
 /// Runs git and returns its trimmed stdout; a failure fails the test.
@@ -104,7 +118,7 @@ impl World {
 
     /// A `gh` that records its arguments and knows no pull request until it made one.
     fn write_fake_gh(&self) {
-        let script = format!(
+        let gh = format!(
             r#"#!/bin/sh
 set -eu
 root='{root}'
@@ -154,9 +168,7 @@ esac
 "#,
             root = self.root.display()
         );
-        let path = self.bin.join("gh");
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        script(&self.bin.join("gh"), &gh);
     }
 
     pub fn gh_log(&self) -> String {
@@ -174,18 +186,15 @@ esac
     }
 
     pub fn delay_worktree_removal(&self) {
-        let path = self.bin.join("git");
-        fs::write(
-            &path,
+        script(
+            &self.bin.join("git"),
             r#"#!/bin/sh
 set -eu
 PATH=${PATH#*:}
 if [ "${3:-} ${4:-}" = 'worktree remove' ]; then sleep 1; fi
 exec git "$@"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// What the fake Tau was sent as the orchestrator, one entry per run.
