@@ -99,7 +99,8 @@ policy. This is a short release comparison, not a leaderboard submission.
   with that subscription**. The CLI and its tools run as the same non-root user
   and can read that login. Use only the locked dataset and trusted builds.
 * Aeon gets a new `aeon serve`, a local-delivery repo named `task`, and an
-  operator message via `aeon chat`. We wait for the reply, queue, workers and
+  operator message via `aeon chat`. A standing directive says that no operator
+  will answer. We wait for the reply, queue, workers and
   bus to settle. A single delivered branch tip or the top of a stack is graded
   in a fresh detached worktree, even if the orchestrator also wrote to /app.
   A stop during a follow-up uses the last shipped commit for diagnostics,
