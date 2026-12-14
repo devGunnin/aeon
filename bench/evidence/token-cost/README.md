@@ -50,6 +50,53 @@ Direct Pneuma's 24 saved totals sum to 69.86M → 59.09M, including trials
 with verifier errors. I couldn't reproduce 52M → 45M from those directories.
 Its worker calls went 739 → 697 and Monitor calls 34 → 0.
 
+## Resumed and interrupted sessions
+
+### Resumed sessions
+
+| Arm and role | #28 resumed sessions (resume launches) | #28 token share (whole session / resumed launches) | #89 resumed sessions (resume launches) | #89 token share (whole session / resumed launches) |
+|---|---:|---:|---:|---:|
+| Agora workers | 1/26 (2) | 32,138,156 (34.4%) / 5,834,818 (6.2%) | 1/25 (3) | 11,864,800 (11.7%) / ≥6,408,521 (6.3%) |
+| Agora orchestrator | 24/24 (29) | 2,823,404 (3.0%) / ≥1,513,781 (1.6%) | 24/24 (28) | 2,920,181 (2.9%) / ≥1,618,439 (1.6%) |
+| Direct Pneuma | 0/24 (0) | 0 (0%) | 0/24 (0) | 0 (0%) |
+
+* **Workers:** Only one worker session resumed in either run — `layout-config-recreation2-1`
+  `item-1` (0 resumed workers across the 21 complete pairs). Multi-item trials
+  (`cad-model-2` in #28, `hof-topology-interpenetration-1` in #89) queued separate
+  worker sessions instead of resuming.
+  * In #28 (`item-1`, 3 launches): **1 timeout resume** (plain `retry`, launch 2:
+    597,744 tokens) and **1 `retry --message` follow-up** (launch 3: 5,237,074 tokens);
+    0 crash/restart recoveries. The whole session was 34.4% of #28's 93.44M total
+    (35.5% of worker tokens), while the 2 resumed launches alone were 6.2% (6.4% of
+    worker tokens).
+  * In #89 (`item-1`, 4 launches): **3 `retry --message` follow-ups** (launches 2–4,
+    requesting improvements on a below-target result); 0 timeout resumes and 0
+    crash/restart recoveries. The whole session was 11.7% of #89's 101.80M total
+    (12.0% of worker tokens). The 3 resumed launches carried 6,408,521 input context
+    tokens (54.4% of the session's 11,773,730 input tokens, 6.3% of #89 total;
+    `agora.csv` does not split the session's 91,070 output tokens across launches).
+* **Orchestrator:** Every trial resumes the orchestrator session for follow-up turns
+  (29 resume launches across 53 total launches in #28; 28 across 52 in #89). Resumed
+  orchestrator launches carried 1,513,781 input context tokens in #28 and 1,618,439
+  in #89 (excluding per-launch output).
+
+### Interrupted sessions
+
+Across all 48 Agora trials (99 sessions, 161 launches) and all 48 direct Pneuma
+trials, there was **only one interrupted session**:
+
+* **#28 `layout-config-recreation2-1`, `item-1`, launch 1** — **26,303,338** streamed
+  tokens missed by the old meter (217 turns, 107 `Monitor` calls; final output and
+  cost incomplete). Interrupted by an orchestrator-chosen worker time limit
+  (`--time-limit 3600`, stopped at 3,600.16 s), not a cancel, spend guard, crash, or
+  daemon restart.
+* No other session in #28 or #89 was interrupted. The other error trials (`cad-model-2`
+  in #28, `telecom-entity-resolution-2` in #89) finished their worker sessions with
+  complete CLI counters and failed during preparation or delivery.
+* On current `main`, PR #32 removed `--time-limit` from `ORCHESTRATOR_PROMPT` (0/25
+  workers had a time limit in #89 vs 6/26 across 4 trials in #28, and 0 timed out),
+  and PR #30 fixed interrupted-session metering in both Aeon and `bench/usage.py`.
+
 ## Same 21 complete pairs
 
 | Run and role | Uncached input | Cache reads | Cache writes | Output | Model calls | Mean context | USD |
