@@ -586,9 +586,11 @@ async fn time_and_spend_limits_stop_a_run_and_are_recorded() {
     assert_eq!(costly.cost_usd, Some(5.5));
     let brief = format!("{}\nFINAL_COST: 5.5", commit_brief("late.txt"));
     let late = world.queue("Costly at the end", &brief, |new| new.spend_limit_usd = Some(2.0));
-    let late = world.wait_item(late.id, ItemState::Failed).await;
-    assert_eq!(late.error.as_deref(), Some("spend limit $2.00 reached at $5.50"));
-    assert_eq!(late.commit_sha, None, "a run over its limit is not shipped");
+    let late = world.wait_item(late.id, ItemState::Succeeded).await;
+    assert_eq!(late.error, None);
+    assert!(late.commit_sha.is_some(), "a completed run over its limit is still shipped");
+    let inbox = chat_texts(&world, "event").join("\n");
+    assert!(inbox.contains("spend limit $2.00 reached at $5.50"), "{inbox}");
     let broke = world.queue("Costly and failed", "FINAL_COST: 5.5\nFAIL: gave up", |new| {
         new.spend_limit_usd = Some(2.0);
     });
@@ -597,6 +599,35 @@ async fn time_and_spend_limits_stop_a_run_and_are_recorded() {
     let limits: Vec<_> = limits.iter().filter(|event| event.kind == "limit").collect();
     assert_eq!(limits.len(), 4, "each trip is recorded");
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn completed_work_reports_spend_breach_and_missing_cost_to_orchestrator() {
+    let world = World::new("spend-completed", Delivery::Local);
+    let over_brief = format!("{}\nFINAL_COST: 5.5", commit_brief("late.txt"));
+    let late = world.queue("Costly at the end", &over_brief, |new| {
+        new.spend_limit_usd = Some(2.0);
+    });
+    let unpriced = world.queue("Unpriced run", &commit_brief("unpriced.txt"), |new| {
+        new.engine = "codex".into();
+        new.spend_limit_usd = Some(2.0);
+    });
+    let daemon = world.start().await;
+    let late = world.wait_item(late.id, ItemState::Succeeded).await;
+    let unpriced = world.wait_item(unpriced.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+
+    assert!(late.commit_sha.is_some() && unpriced.commit_sha.is_some());
+    assert_eq!(worker_notes(late.result.as_deref().unwrap()), "added late.txt");
+    assert_eq!(worker_notes(unpriced.result.as_deref().unwrap()), "added unpriced.txt");
+    let inbox = chat_texts(&world, "event");
+    let outcome = |id: i64| inbox.iter().find(|line| line.starts_with(&format!("#{id} "))).unwrap();
+    let breach = "Warning: spend limit $2.00 reached at $5.50";
+    assert!(outcome(late.id).contains(breach), "{inbox:?}");
+    let unchecked = "Warning: spend limit not checked: the engine reported no cost";
+    assert!(outcome(unpriced.id).contains(unchecked), "{inbox:?}");
+    let limits = world.store().events(0, 200).unwrap();
+    assert_eq!(limits.iter().filter(|event| event.kind == "limit").count(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

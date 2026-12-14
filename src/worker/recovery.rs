@@ -3,18 +3,20 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 
-use super::{WorkerRun, over_spend};
+use super::{WorkerRun, begin_shipping, ending, over_spend};
 use crate::bus;
 use crate::daemon::Ctx;
-use crate::items::Live;
+use crate::items::{Live, Outcome};
 use crate::model::{Item, ItemState};
 use crate::store::Store;
+use crate::tau::Done;
 use crate::usage::{SessionUsage, Usage};
 
-pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<()> {
+/// Reconciles an interrupted run on startup. Returns `true` when it moved to `shipping`.
+pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<bool> {
     assert_eq!(item.state, ItemState::Running);
     let id = item.id;
-    let resume = || ctx.store.requeue_item(id, "recovered after a restart");
+    let resume = || ctx.store.requeue_item(id, "recovered after a restart").map(|()| false);
     // Only an observed session proves this attempt registered under the reusable name.
     let live = Usage { tokens: item.tokens, cost_usd: item.cost_usd };
     let Some(saved) = restore_baseline(&ctx.store, &mut item)? else {
@@ -28,7 +30,8 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
             let note = format!("kept last live usage, could not recover run totals: {err:#}");
             ctx.store.append_warning(id, &note)?;
             if let Some(why) = over_spend(&item, cost_usd) {
-                return ctx.store.recovered_limit(id, &why, live.tokens - item.tokens);
+                ctx.store.recovered_limit(id, &why, live.tokens - item.tokens)?;
+                return Ok(false);
             }
             return resume();
         }
@@ -52,10 +55,37 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
         prior,
         matches!(saved, Baseline::LegacyClaude),
     )?;
+    if done.status == "ok" {
+        return ship_recovered(ctx, &item, done, run.live).await;
+    }
     if let Some(why) = over_spend(&item, run.live.cost_usd) {
-        return ctx.store.recovered_limit(id, &why, run.live.tokens);
+        ctx.store.recovered_limit(id, &why, run.live.tokens)?;
+        return Ok(false);
     }
     resume()
+}
+
+/// A run that completed before the restart settles like a live one, without a new attempt.
+async fn ship_recovered(ctx: &Ctx, item: &Item, mut done: Done, run: Live) -> Result<bool> {
+    assert_eq!(done.status, "ok", "only a completed run ships");
+    assert!(run.tokens >= 0, "negative recovered token count");
+    done.total_tokens = Some(run.tokens);
+    done.total_cost_usd = run.cost_usd;
+    if let Some(warning) = &done.warning {
+        ctx.store.append_warning(item.id, warning)?;
+    }
+    ctx.store.append_log(item.id, "note", &ending(&done))?;
+    match begin_shipping(ctx, item, &done, None).await {
+        Ok(shipping) => Ok(shipping),
+        // Settle only this item, so the rest of recovery still runs.
+        Err(err) => {
+            let notes = Some(done.final_text).filter(|text| !text.trim().is_empty());
+            let error = Some(format!("{err:#}"));
+            let outcome = Outcome { error, result: notes, ..Outcome::default() };
+            ctx.store.finish_item(item.id, ItemState::Failed, &outcome)?;
+            Ok(false)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

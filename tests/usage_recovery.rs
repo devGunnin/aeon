@@ -1,12 +1,13 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use aeon::model::{Delivery, ItemState};
 use aeon::shell::Shell;
 use aeon::tau;
-use common::{World, aeon_bin, fake_dir, wait_for};
+use common::{World, aeon_bin, fake_dir, git, wait_for, worker_notes};
 use serde_json::json;
 
 #[tokio::test]
@@ -208,7 +209,7 @@ async fn interrupted_upgrade_replays_only_prior_own_session_usage() {
     append_result(&world, "item-1", &worker_result("older", "ok", 100, Some(1.0)));
     append_result(&world, "item-1", &worker_result("session", "ok", 80, Some(0.5)));
     append_result(&world, "item-1", &worker_result("session", "cancelled", 5, None));
-    let mut current = worker_result("session", "ok", 105, Some(0.625));
+    let mut current = worker_result("session", "cancelled", 105, Some(0.625));
     current["total_cost_usd"] = json!(0.6875);
     append_result(&world, "item-1", &current);
     append_result(&world, "helper", &worker_result("session", "ok", 90, Some(0.875)));
@@ -229,7 +230,7 @@ async fn interrupted_upgrade_replays_only_prior_own_session_usage() {
 #[tokio::test]
 async fn missing_legacy_history_charges_the_result_and_seeds_an_own_checkpoint() {
     let world = interrupted_run("legacy-no-history", Some(0.375));
-    let mut current = worker_result("session", "ok", 40, Some(0.25));
+    let mut current = worker_result("session", "cancelled", 40, Some(0.25));
     current["total_cost_usd"] = json!(0.375);
     append_result(&world, "item-1", &current);
     fs::write(world.home.join("bus.result"), current.to_string()).unwrap();
@@ -363,7 +364,7 @@ async fn a_resumed_run_that_exactly_reaches_the_spend_limit_is_stopped() {
          INSERT INTO claude_session_usage VALUES (1, 'session', 125, 0.3, 0.2);",
     )
     .unwrap();
-    let mut done = worker_result("session", "ok", 125, Some(0.3));
+    let mut done = worker_result("session", "cancelled", 125, Some(0.3));
     done["total_cost_usd"] = json!(0.3);
     fs::write(world.home.join("bus.result"), done.to_string()).unwrap();
     let daemon = world.start().await;
@@ -372,4 +373,144 @@ async fn a_resumed_run_that_exactly_reaches_the_spend_limit_is_stopped() {
     assert_eq!((result.tokens, result.cost_usd), (130, Some(0.3)));
     assert_eq!(result.state, ItemState::Failed);
     assert!(result.error.unwrap().contains("spend limit"));
+}
+
+fn lost_client_world(name: &str) -> World {
+    let mut world = World::new(name, Delivery::Local);
+    std::os::unix::fs::symlink(&world.tau, world.bin.join("tau-fake-serve")).unwrap();
+    world.tau = world.bin.join("tau");
+    let script = r#"#!/bin/sh
+set -eu
+[ "$1" = serve ] || [ "${AEON_AGENT:-}" != worker ] && exec tau-fake-serve "$@"
+cwd=.
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cwd) cwd=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cat >/dev/null
+cd "$cwd"
+echo "content" > recovered.txt
+git add recovered.txt && git commit -qm "add recovered.txt"
+printf '%s\n' '{"type":"session","id":"s-recovered"}'
+printf '%s\n' '{"type":"usage","input":120,"cost_usd":0.4}'
+exit 3
+"#;
+    fs::write(&world.tau, script).unwrap();
+    fs::set_permissions(&world.tau, fs::Permissions::from_mode(0o755)).unwrap();
+    let done = json!({
+        "type": "done", "id": "item-1", "status": "ok", "session": "s-recovered",
+        "tokens": {"input": 120}, "total_tokens": 150,
+        "cost_usd": 0.4, "total_cost_usd": 0.5,
+        "final_text": "verified report"
+    });
+    fs::write(world.home.join("bus.result"), done.to_string()).unwrap();
+    world
+}
+
+#[tokio::test]
+async fn a_recovered_completed_worker_result_ships_and_keeps_checks() {
+    let world = lost_client_world("recover-worker-ok");
+    let item = world.queue("Recover worker", "go", |new| new.spend_limit_usd = Some(0.25));
+    let daemon = world.start().await;
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((done.tokens, done.cost_usd), (150, Some(0.5)));
+    assert!(done.commit_sha.is_some(), "verified worker commit should be shipped");
+    let report = done.result.as_deref().unwrap();
+    assert_eq!(worker_notes(report), "verified report");
+    let store = world.store();
+    let events = store.events(0, 100).unwrap();
+    assert_eq!(events.iter().filter(|e| e.kind == "limit").count(), 1);
+    let chat = store.chat(None, 20).unwrap();
+    let outcome = chat.iter().find(|m| m.role == "event").expect("outcome chat event");
+    assert!(outcome.text.contains("spend limit $0.25 reached at $0.50"), "{}", outcome.text);
+}
+
+#[tokio::test]
+async fn a_recovered_completed_worker_still_honors_cancellation() {
+    let world = lost_client_world("recover-worker-cancel");
+    let hold = world.home.join("bus.hold");
+    fs::write(&hold, "").unwrap();
+    let item = world.queue("Cancel recovered worker", "go", |_| {});
+    let daemon = world.start().await;
+    wait_for("bus wait", || world.home.join("bus.waiting").exists().then_some(())).await;
+    let store = world.store();
+    assert!(store.cancel_item(item.id).unwrap().cancel_requested);
+    fs::remove_file(hold).unwrap();
+    let cancelled = world.wait_item(item.id, ItemState::Cancelled).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((cancelled.tokens, cancelled.cost_usd), (150, Some(0.5)));
+    assert_eq!(cancelled.commit_sha, None);
+    let chat = store.chat(None, 20).unwrap();
+    let outcome = chat.iter().find(|m| m.role == "event").expect("outcome chat event");
+    assert!(outcome.text.contains("cancelled"), "{}", outcome.text);
+}
+
+/// An interrupted item #1 whose agent committed, then finished `ok` on the bus.
+fn completed_before_restart(name: &str, cost: f64) -> (World, String) {
+    let world = interrupted_run(name, Some(cost));
+    let store = world.store();
+    let branch = "aeon/1-reconcile";
+    let dir = world.home.join("worktrees/demo/1");
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    let start = git(&world.repo, &["rev-parse", "HEAD"]);
+    git(&world.repo, &["worktree", "add", "-b", branch, dir.to_str().unwrap(), &start]);
+    fs::write(dir.join("finished.txt"), "done\n").unwrap();
+    git(&dir, &["add", "finished.txt"]);
+    git(&dir, &["commit", "-qm", "finish before restart"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    store.set_workspace(1, branch, "main", &start, dir.to_str().unwrap()).unwrap();
+    let done = json!({
+        "type": "done", "status": "ok", "session": "session", "id": "item-1",
+        "tokens": {"input": 25}, "total_tokens": 30, "total_cost_usd": cost,
+        "final_text": "finished before restart"
+    });
+    fs::write(world.home.join("bus.result"), done.to_string()).unwrap();
+    (world, head)
+}
+
+#[tokio::test]
+async fn restart_recovery_settles_a_completed_worker_without_requeueing() {
+    let (world, head) = completed_before_restart("restart-completed-ok", 0.25);
+    let daemon = world.start().await;
+    let settled = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(settled.attempt, 1, "completed run must not be requeued");
+    assert_eq!((settled.tokens, settled.cost_usd), (130, Some(1.25)));
+    assert_eq!(settled.commit_sha.as_deref(), Some(head.as_str()));
+    assert_eq!(worker_notes(settled.result.as_deref().unwrap()), "finished before restart");
+    let store = world.store();
+    let events = store.events(0, 100).unwrap();
+    assert!(!events.iter().any(|e| e.data["what"] == "requeued"));
+    assert_eq!(events.iter().filter(|e| e.kind == "limit").count(), 1);
+    let chat = store.chat(None, 20).unwrap();
+    let outcome = chat.iter().find(|m| m.role == "event").expect("outcome chat event");
+    assert!(outcome.text.contains("spend limit $0.20 reached at $0.25"), "{}", outcome.text);
+}
+
+#[tokio::test]
+async fn restart_recovery_keeps_the_delivery_notes_and_reports_the_spend() {
+    let (world, head) = completed_before_restart("restart-completed-elsewhere", 0.25);
+    git(&world.home.join("worktrees/demo/1"), &["checkout", "-q", "-b", "elsewhere"]);
+    let daemon = world.start().await;
+    let settled = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((settled.attempt, settled.commit_sha.as_deref()), (1, Some(head.as_str())));
+    let chat = world.store().chat(None, 20).unwrap();
+    let outcome = chat.iter().find(|m| m.role == "event").expect("outcome chat event");
+    assert!(outcome.text.contains("not on the item's branch"), "{}", outcome.text);
+    assert!(outcome.text.contains("aeon retry 1 --message"), "{}", outcome.text);
+    assert!(outcome.text.contains("spend limit $0.20 reached at $0.25"), "{}", outcome.text);
+}
+
+#[tokio::test]
+async fn restart_recovery_keeps_a_cancel_of_a_completed_run() {
+    let (world, _) = completed_before_restart("restart-completed-cancel", 0.15);
+    assert!(world.store().cancel_item(1).unwrap().cancel_requested);
+    let daemon = world.start().await;
+    let cancelled = world.wait_item(1, ItemState::Cancelled).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((cancelled.attempt, cancelled.commit_sha), (1, None));
 }

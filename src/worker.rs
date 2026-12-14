@@ -348,7 +348,9 @@ fn check_session(done: &mut Done, expected: &str, changed: bool) {
 
 /// A stop can race a lost result. Check SQLite too, in case the queue has yet to signal it.
 fn check_stop(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, done: &mut Done) -> Result<()> {
-    debug_assert_eq!(done.status, "failed", "Tau synthesizes a failure without a result");
+    if done.status != "failed" {
+        return Ok(());
+    }
     if cancel.reason().is_some() || ctx.store.item(id)?.cancel_requested {
         done.status = "cancelled".into();
     }
@@ -385,13 +387,14 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
     let failed = |error: String| Outcome { error: Some(error), ..Outcome::default() };
     let limit = |what: &str| json!({ "limit": what, "tokens": done.usage() });
     if done.status != "ok" {
+        let notes = Some(done.final_text.clone()).filter(|text| !text.trim().is_empty());
         let (state, outcome) = match (done.status.as_str(), stop) {
             ("cancelled", Some(Stop::Shutdown)) => {
                 return ctx.store.requeue_item(id, "the daemon stopped; resumes when it is back");
             }
             ("cancelled", Some(Stop::SpendLimit(why))) => {
                 ctx.store.log_event("limit", Some(id), limit(&why))?;
-                (ItemState::Failed, failed(why))
+                (ItemState::Failed, Outcome { result: notes, ..failed(why) })
             }
             ("cancelled", _) => (ItemState::Cancelled, Outcome::default()),
             ("timed_out", _) => {
@@ -400,7 +403,6 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
                 let why = format!("time limit of {secs} s reached");
                 ctx.store.log_event("limit", Some(id), limit(&why))?;
                 let kept = format!("{why}; {RETRY_NOTE}");
-                let notes = Some(done.final_text.clone()).filter(|text| !text.trim().is_empty());
                 (ItemState::Failed, Outcome { result: notes, ..failed(kept) })
             }
             _ => {
@@ -408,28 +410,38 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
                 if let Some(why) = over_spend(item, done.cost()) {
                     ctx.store.log_event("limit", Some(id), limit(&why))?;
                 }
-                (ItemState::Failed, failed(done.error.unwrap_or_else(|| "the agent failed".into())))
+                let error = done.error.unwrap_or_else(|| "the agent failed".into());
+                (ItemState::Failed, Outcome { result: notes, ..failed(error) })
             }
         };
         return ctx.store.finish_item(id, state, &outcome).map(|_| ());
     }
-    // A run can end well in the moment it trips the limit, or report its cost only at the end.
-    let over = match stop {
-        Some(Stop::SpendLimit(why)) => Some(why),
-        _ => over_spend(item, done.cost()),
-    };
-    if let Some(why) = over {
-        ctx.store.log_event("limit", Some(id), limit(&why))?;
-        return ctx.store.finish_item(id, ItemState::Failed, &failed(why)).map(|_| ());
-    }
-    if item.spend_limit_usd.is_some() && done.cost().is_none() {
-        let unchecked = "spend limit not checked: the engine reported no cost";
-        ctx.store.log_event("limit", Some(id), limit(unchecked))?;
-    }
-    if !ctx.store.set_shipping(id, &done.final_text)? {
+    if !begin_shipping(ctx, item, &done, stop).await? {
         return Ok(());
     }
     ship_item(ctx, id, repo).await
+}
+
+/// Moves a completed run to `shipping` unless cancelled. A spend notice goes with its outcome.
+pub(super) async fn begin_shipping(
+    ctx: &Ctx,
+    item: &Item,
+    done: &Done,
+    stop: Option<Stop>,
+) -> Result<bool> {
+    assert_eq!(done.status, "ok", "only a completed run ships");
+    let id = item.id;
+    // A run can end well in the moment it trips the limit, or report its cost only at the end.
+    let notice = over_spend(item, done.cost()).or_else(|| match stop {
+        Some(Stop::SpendLimit(why)) => Some(why),
+        _ => (item.spend_limit_usd.is_some() && done.cost().is_none())
+            .then(|| "spend limit not checked: the engine reported no cost".into()),
+    });
+    if let Some(why) = notice {
+        ctx.store.log_event("limit", Some(id), json!({ "limit": why, "tokens": done.usage() }))?;
+        ctx.store.append_warning(id, &why)?;
+    }
+    ctx.store.set_shipping(id, &done.final_text)
 }
 
 /// Records a `shipping` item's delivery and settles it. Also the restart path.
