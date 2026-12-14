@@ -1,4 +1,4 @@
-//! The orchestrator's prompts and the message for resuming an interrupted worker.
+//! Prompts for the orchestrator and workers.
 
 use std::collections::BTreeSet;
 
@@ -296,6 +296,13 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
     }
     prompt
 }
+
+pub const CLAUDE_WORKER_PROMPT: &str = "\
+Aeon ships when your run exits. Each poll rereads the conversation. Prefer waiting for \
+a command directly or using its background completion notice. A monitor keeps watching \
+after the tool returns, so repeating it creates duplicate notifications. Stop unneeded \
+monitors and scheduled wakeups before finishing. \
+If blocked, you can ask via `tau send orchestrator 'question'`.";
 
 /// The prompt that continues an earlier run of the item in the same session.
 pub fn worker_resume_prompt(item: &Item) -> String {

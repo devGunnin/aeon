@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
-use crate::context::worker_resume_prompt;
+use crate::context::{CLAUDE_WORKER_PROMPT, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{FollowUp, Live, Outcome, clip};
 use crate::log::{output_line, run_started};
@@ -86,9 +86,9 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         cwd,
         resume: resume.cloned(),
         time_limit_secs: item.time_limit_secs,
+        extra_system: (item.engine == "claude-code").then(|| CLAUDE_WORKER_PROMPT.into()),
         prompt,
         env: ctx.agent_env(format!("item-{id}"), url)?,
-        ..RunSpec::default()
     };
     let resuming_delivery = follow_up.is_some();
     let done = run_agent(ctx, &item, &spec, cancel, follow_up).await?;
