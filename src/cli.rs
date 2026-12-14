@@ -19,6 +19,8 @@ use crate::shell::Shell;
 use crate::store::{SETTINGS, Store};
 use crate::{chat, ship};
 
+mod target;
+
 #[derive(Parser)]
 #[command(name = "agora", version, about = "One orchestrator, a work queue, long-term memory.")]
 pub struct Cli {
@@ -134,7 +136,7 @@ struct QueueArgs {
     /// Build on the branch of this item, once it succeeded
     #[arg(long)]
     stack: Option<i64>,
-    /// Work on an existing branch or PR. Use --onto '#N' to review and fix PR #N in place
+    /// Work on a branch or '#N' PR in place, or start a new item branch at a commit SHA
     #[arg(long)]
     onto: Option<String>,
     /// claude-code or codex
@@ -438,8 +440,7 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
         print_repo_profile(store, &item.repo);
         return Ok(());
     }
-    let (onto, onto_pr) = queue_target(store, &args.repo, args.onto).await?;
-    let new = NewItem {
+    let mut new = NewItem {
         key: args.key,
         repo: args.repo,
         title: args.title,
@@ -447,8 +448,9 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
         priority: args.priority,
         depends_on: args.after,
         stack_on: args.stack,
-        onto,
-        onto_pr,
+        onto: args.onto,
+        onto_pr: None,
+        onto_commit: None,
         engine: args.engine,
         model: args.model,
         effort: args.effort,
@@ -456,31 +458,12 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
         time_limit_secs: args.time_limit,
         spend_limit_usd: args.spend_limit,
     };
+    target::resolve(store, &mut new).await?;
     let (item, created) = store.queue_item(&new)?;
     let note = if created { "queued" } else { "already queued under this key" };
     println!("{note}: {}", line(&item));
     print_repo_profile(store, &item.repo);
     Ok(())
-}
-
-async fn queue_target(
-    store: &Store,
-    repo: &str,
-    onto: Option<String>,
-) -> Result<(Option<String>, Option<crate::model::PullRequestTarget>)> {
-    let Some(number) = onto.as_deref().and_then(|onto| onto.strip_prefix('#')) else {
-        return Ok((onto, None));
-    };
-    ensure!(number.bytes().all(|c| c.is_ascii_digit()), "`#{number}` is no pull request number");
-    let number = number
-        .parse::<i64>()
-        .ok()
-        .filter(|number| *number > 0)
-        .with_context(|| format!("`#{number}` is no pull request number"))?;
-    let repo = store.repo(repo)?;
-    let (branch, target) =
-        ship::select_pull_request(&Shell::default(), Path::new(&repo.path), number).await?;
-    Ok((Some(branch), Some(target)))
 }
 
 fn show(store: &Store, id: i64) -> Result<()> {

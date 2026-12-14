@@ -64,7 +64,7 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
     let masked_url = format!("{base}/#[redacted]");
     let expected = decorated(&masked_url);
     let header = format!(
-        "Shipped {}. No uncommitted files remain.\n\n### Worker notes before shipping\n\n",
+        "Shipped {}. Git reports no uncommitted changes (ignored files excluded).\n\n### Worker notes before shipping\n\n",
         "0".repeat(40)
     );
     let result_chars = 8000 - header.len();

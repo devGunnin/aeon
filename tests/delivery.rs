@@ -28,7 +28,8 @@ async fn delivery_supersedes_the_workers_earlier_git_status() {
     let result = shown["result"].as_str().unwrap();
     let event = prompt.lines().find(|line| line.starts_with("[event] #1 ")).unwrap();
     println!("remote={head}\n{event}\nresult={result}");
-    let summary = format!("Shipped {head}. No uncommitted files remain.");
+    let summary =
+        format!("Shipped {head}. Git reports no uncommitted changes (ignored files excluded).");
     assert!(event.contains(&summary), "{event}");
     assert!(!event.contains(note));
     assert!(result.starts_with(&summary), "{result}");
@@ -272,4 +273,34 @@ async fn queued_follow_up_rechecks_the_worktree_and_the_local_head() {
     assert_eq!(refused.commit_sha, first.commit_sha);
     assert_eq!(git(dir, &["rev-parse", "HEAD"]), tip);
     assert!(!dir.join("resumed").exists());
+}
+
+#[tokio::test]
+async fn delivery_distinguishes_ignored_local_files_from_shipped_changes() {
+    let world = World::new("delivery-ignored-local", Delivery::Pr);
+    world.queue("Ship", "RUN: echo local.conf > .gitignore && echo private > local.conf", |_| {});
+    let daemon = world.start().await;
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    let warning = wait_for("kept worktree event", || {
+        world
+            .store()
+            .chat(None, 50)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.text.contains("kept worktree"))
+    })
+    .await;
+    daemon.stop().await.unwrap();
+
+    let dir = Path::new(item.worktree.as_deref().unwrap());
+    assert_eq!(fs::read_to_string(dir.join("local.conf")).unwrap(), "private\n");
+    let head = item.commit_sha.unwrap();
+    assert_eq!(
+        git(&world.remote, &["diff-tree", "--no-commit-id", "--name-only", "-r", &head]),
+        ".gitignore"
+    );
+    let result = item.result.unwrap();
+    assert!(result.contains("ignored files excluded"), "{result}\n{}", warning.text);
+    assert!(world.gh_log().contains("ignored files excluded"));
+    assert!(warning.text.contains("ignored"), "{}", warning.text);
 }

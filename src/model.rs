@@ -68,6 +68,8 @@ pub struct Item {
     pub onto: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub onto_pr: Option<PullRequestTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub onto_commit: Option<String>,
     pub engine: String,
     pub model: String,
     pub effort: String,
@@ -117,6 +119,8 @@ pub struct NewItem {
     pub onto: Option<String>,
     #[serde(skip)]
     pub onto_pr: Option<PullRequestTarget>,
+    #[serde(skip)]
+    pub onto_commit: Option<String>,
     pub engine: String,
     pub model: String,
     pub effort: String,

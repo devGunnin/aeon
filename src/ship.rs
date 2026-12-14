@@ -54,7 +54,7 @@ impl Shipped {
             return format!("{shipped} Could not verify remaining changes.");
         }
         match self.uncommitted {
-            0 => format!("{shipped} No uncommitted files remain."),
+            0 => format!("{shipped} Git reports no uncommitted changes (ignored files excluded)."),
             1 if self.outputs == 1 => {
                 format!("{shipped} Excluded 1 untracked build or cache file.")
             }

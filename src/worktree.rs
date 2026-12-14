@@ -35,8 +35,8 @@ pub(crate) async fn make_available(
     let head = ctx.shell.git(dir, &["rev-parse", "HEAD"]).await?;
     if previous.state == ItemState::Succeeded && Some(head.as_str()) == previous.delivery_start() {
         match remove_if_disposable(&ctx.shell, checkout, dir).await {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) => {}
             Err(err) => ctx.store.append_log(
                 previous.id,
                 "note",
