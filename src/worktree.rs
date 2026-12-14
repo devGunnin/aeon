@@ -1,6 +1,8 @@
 //! Hand off a branch between item worktrees while the daemon's preparation lock is held.
 
 use std::ffi::OsStr;
+use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -26,6 +28,9 @@ pub(crate) async fn make_available(
     let Some((dir, locked)) = holder(&list, branch)? else { return Ok(()) };
     ensure!(!locked, "Git has locked the worktree at {}", dir.display());
     let previous = previous_owner(ctx, item, checkout, dir, branch)?;
+    if !exists(dir)? {
+        return forget_deleted(ctx, &previous, checkout, dir).await;
+    }
     ship::check_attached_tree(&ctx.shell, dir, checkout, branch).await?;
     let head = ctx.shell.git(dir, &["rev-parse", "HEAD"]).await?;
     if previous.state == ItemState::Succeeded && Some(head.as_str()) == previous.delivery_start() {
@@ -67,7 +72,8 @@ fn previous_owner(
     let id = dir.file_name().and_then(OsStr::to_str).and_then(|s| s.parse::<i64>().ok());
     let id = id.filter(|&id| id > 0 && id != item.id).with_context(occupied)?;
     let expected = worker::worktree_dir(&ctx.home, &item.repo, id);
-    ensure!(dir == expected && dir.canonicalize()? == expected, "{}", occupied());
+    let canonical = !exists(dir)? || dir.canonicalize()? == expected;
+    ensure!(dir == expected && canonical, "{}", occupied());
     let previous = ctx.store.item(id).with_context(occupied)?;
     ensure!(
         previous.repo == item.repo
@@ -78,6 +84,24 @@ fn previous_owner(
         occupied()
     );
     Ok(previous)
+}
+
+fn exists(dir: &Path) -> Result<bool> {
+    match fs::symlink_metadata(dir) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("could not inspect {}", dir.display())),
+    }
+}
+
+/// Git keeps a branch reserved for a deleted worktree until its metadata is pruned.
+/// Remove only this unlocked entry; Git refuses if the directory has reappeared with changes.
+async fn forget_deleted(ctx: &Ctx, previous: &Item, checkout: &Path, dir: &Path) -> Result<()> {
+    let path = dir.to_str().context("the worktree path is not UTF-8")?;
+    ctx.shell.git(checkout, &["worktree", "remove", path]).await?;
+    ensure!(!exists(dir)?, "Git left {} on disk", dir.display());
+    let note = format!("Pruned the metadata of deleted worktree {}.", dir.display());
+    ctx.store.append_log(previous.id, "note", &note)
 }
 
 fn holder<'a>(list: &'a [u8], branch: &str) -> Result<Option<(&'a Path, bool)>> {

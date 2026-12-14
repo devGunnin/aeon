@@ -398,3 +398,22 @@ async fn a_manually_created_worktree_keeps_its_branch_and_edits() {
     assert_eq!(fs::read_to_string(path.join("draft.txt")).unwrap(), "local notes\n");
     assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/feature"]), commit);
 }
+
+#[tokio::test]
+async fn a_deleted_agora_worktree_does_not_block_a_new_item_on_the_pr() {
+    let world = World::new("onto-after-deleted-worktree", Delivery::Pr);
+    let commit = select_feature_pr(&world);
+    let cancelled = cancel_first_item(&world).await;
+    let manual = world.root.join("deleted-manual-worktree");
+    git(&world.repo, &["worktree", "add", "-q", "-b", "manual", manual.to_str().unwrap()]);
+    fs::remove_dir_all(&manual).unwrap();
+    fs::remove_dir_all(cancelled.worktree.as_deref().unwrap()).unwrap();
+    let listed = git(&world.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(listed.matches("prunable").count(), 2, "{listed}");
+
+    let follow_up = run_follow_up(&world, "#12", &commit_brief("follow-up.txt")).await;
+    assert_follow_up_shipped(&world, &follow_up, "feature", &commit, SELECTED_PR_URL);
+    let listed = git(&world.repo, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains("branch refs/heads/manual"), "{listed}");
+    assert!(!listed.contains(cancelled.worktree.as_deref().unwrap()), "{listed}");
+}

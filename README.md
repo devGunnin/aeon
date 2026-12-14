@@ -253,6 +253,7 @@ An `--onto` item starts from the branch as you and `origin` have it. Divergent
 histories, operator checkouts and locked worktrees require manual reconciliation.
 If an earlier Agora item still holds the branch, Agora releases it for the next
 worker. A kept worktree stays at its original commit with its index and files intact.
+When that worktree's directory was deleted by hand, Agora prunes only its Git entry.
 Retrying that item reattaches it when the branch still points to the same commit.
 If the branch has moved, Agora reports the path so the edits can be reconciled.
 
