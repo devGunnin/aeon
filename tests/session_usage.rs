@@ -159,3 +159,22 @@ async fn resumed_agy_worker_adds_each_runs_own_tokens() {
     let sql = "SELECT tokens FROM codex_session_usage WHERE item_id = 1";
     assert_eq!(db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(), 150);
 }
+
+#[tokio::test]
+async fn an_uncounted_orchestrator_turn_is_reported_and_not_resumed() {
+    let world = World::new("orchestrator-uncounted", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    for message in ["OWN_TOKENS: 500\nTOTAL_TOKENS: 100", "SAY: next"] {
+        store.post_chat("operator", message, false).unwrap();
+        wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    }
+    daemon.stop().await.unwrap();
+    let chat = store.chat(None, 10).unwrap();
+    let notice = chat.iter().find(|m| m.role == "system").map(|m| m.text.as_str());
+    println!("system notice: {notice:?}");
+    assert!(notice.unwrap_or_default().contains("could not count the orchestrator's usage"));
+    assert_eq!(chat.last().unwrap().text, "next");
+    let prompts = world.orchestrator_prompts();
+    assert!(prompts[1].contains(" resumed= "), "an uncounted session is not resumed");
+}

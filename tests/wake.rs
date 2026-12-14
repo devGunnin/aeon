@@ -343,3 +343,22 @@ async fn restart_holds_an_unacknowledged_tool_batch_for_review() {
     assert!(prompts[0].contains("before repeating"));
     assert!(!prompts[0].contains("do the work"));
 }
+
+#[tokio::test]
+async fn a_failed_tool_checkpoint_is_reported() {
+    let world = World::new("wake-checkpoint", Delivery::Local);
+    let store = world.store();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON chat_action
+                  BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END";
+    db.execute_batch(refuse).unwrap();
+    store.post_chat("event", "worker message\nRUN: true", false).unwrap();
+    let daemon = world.start().await;
+    wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    daemon.stop().await.unwrap();
+    let chat = store.chat(None, 10).unwrap();
+    let notice = chat.iter().find(|m| m.role == "system").map(|m| m.text.as_str());
+    println!("system notice: {notice:?}");
+    assert!(notice.unwrap_or_default().contains("could not record that the orchestrator"));
+    assert_eq!(chat.last().unwrap().text, "done");
+}

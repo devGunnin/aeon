@@ -92,18 +92,14 @@ impl Session {
         profile.clone_into(&mut self.global_profile);
     }
 
-    fn record_usage(&mut self, before: Usage, reading: Result<Reading>) {
-        let result = reading.and_then(|reading| {
-            let total = before.plus(reading.run)?;
-            self.tokens = total.tokens;
-            self.cost_usd = total.cost_usd;
-            self.own_usage = reading.session;
-            Ok(())
-        });
-        if let Err(err) = result {
-            // Keep the last valid reading. Replaying the turn could repeat tool calls.
-            eprintln!("agora: could not reconcile orchestrator usage: {err:#}");
-        }
+    /// On failure the last valid reading stays.
+    fn record_usage(&mut self, before: Usage, reading: Result<Reading>) -> Result<()> {
+        let reading = reading?;
+        let total = before.plus(reading.run)?;
+        self.tokens = total.tokens;
+        self.cost_usd = total.cost_usd;
+        self.own_usage = reading.session;
+        Ok(())
     }
 
     /// Forgets what an earlier run wrote.
@@ -170,7 +166,10 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
     let turn = match attempt_turn(ctx, &inbox, cancel, has_events.then_some(last)).await {
         Ok(turn) => turn,
-        Err(err) => Turn { done: pneuma::failed(format!("{err:#}")), resumed: false, acted: false },
+        Err(err) => {
+            let done = pneuma::failed(format!("{err:#}"));
+            Turn { done, resumed: false, acted: false, counted: true }
+        }
     };
     let done = turn.done;
     // Interrupted engines can exit without a final result, which Pneuma reports as failed.
@@ -192,7 +191,8 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     }
     {
         let mut session = ctx.session.lock().expect("session lock");
-        session.id = done.session.clone();
+        // An uncounted turn leaves no valid baseline to reconcile a resumed session against.
+        session.id = done.session.clone().filter(|_| turn.counted);
         session.turns += 1;
     }
     ctx.store.answer_chat(last, "orchestrator", Some(&done.final_text))
@@ -217,11 +217,12 @@ fn flag_prior_actions(inbox: &mut [ChatMessage], acted_through: i64) {
     }
 }
 
-/// One turn's outcome: whether it resumed an earlier session and whether it used a tool.
+/// One turn's outcome: whether it resumed an earlier session, used a tool, and was counted.
 struct Turn {
     done: Done,
     resumed: bool,
     acted: bool,
+    counted: bool,
 }
 
 async fn attempt_turn(
@@ -266,7 +267,14 @@ async fn run_turn(
             if let Some(last) = event_batch
                 && let Err(err) = ctx.store.mark_chat_action(last)
             {
-                eprintln!("agora: could not checkpoint tool activity: {err:#}");
+                tell_operator(
+                    ctx,
+                    &format!(
+                        "Agora could not record that the orchestrator started using tools on \
+                         pending events ({err:#}). If Agora restarts before this turn ends, those \
+                         events go to the orchestrator again and its actions may repeat."
+                    ),
+                );
             }
         }
         let mut session = ctx.session.lock().expect("session lock");
@@ -284,20 +292,42 @@ async fn run_turn(
             }
             Event::Usage { tokens, cost_usd } => {
                 let streamed = session.tokens - before.tokens;
-                session
-                    .record_usage(before, prior.live(&spec.engine, *tokens, *cost_usd, streamed));
+                let reading = prior.live(&spec.engine, *tokens, *cost_usd, streamed);
+                if let Err(err) = session.record_usage(before, reading) {
+                    // Only a stale live figure: the final reading below replaces it.
+                    eprintln!("agora: could not reconcile live orchestrator usage: {err:#}");
+                }
             }
             _ => {}
         }
     })
     .await;
-    let mut session = ctx.session.lock().expect("session lock");
-    if done.session.is_some() && done.session != spec.resume {
-        prior = SessionUsage::default();
+    let counted = {
+        let mut session = ctx.session.lock().expect("session lock");
+        if done.session.is_some() && done.session != spec.resume {
+            prior = SessionUsage::default();
+        }
+        let streamed = session.tokens - before.tokens;
+        session.record_usage(before, prior.finish(&spec.engine, &done, streamed))
+    };
+    // Keep the turn's answer: replaying the turn could repeat tool calls.
+    if let Err(err) = &counted {
+        tell_operator(
+            ctx,
+            &format!(
+                "Agora could not count the orchestrator's usage for this turn ({err:#}), so its \
+                 shown tokens and cost may be wrong. Its next turn starts a fresh session."
+            ),
+        );
     }
-    let streamed = session.tokens - before.tokens;
-    session.record_usage(before, prior.finish(&spec.engine, &done, streamed));
-    Ok(Turn { done, resumed, acted })
+    Ok(Turn { done, resumed, acted, counted: counted.is_ok() })
+}
+
+/// Puts a problem in the operator's chat. Stderr is left only when the store fails too.
+fn tell_operator(ctx: &Ctx, text: &str) {
+    if let Err(err) = ctx.store.post_chat("system", text, true) {
+        eprintln!("agora: {text} Could not post this to the chat: {err:#}");
+    }
 }
 
 /// What Pneuma is asked to run for this turn; every turn starts from the saved state.
