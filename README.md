@@ -37,6 +37,19 @@ or later, for `serve --state` and reusable run names. Agora starts one local ser
 restarts it if it exits and stops it after the agents. Its URL in `PNEUMA_BUS` grants
 access to run jobs on this machine. Keep it private.
 
+### Upgrading a running daemon
+
+The running `agora serve` process decides what ships. An older daemon can still
+reject a verified PR rebase with “the branch no longer contains its start commit”
+after you update the checkout or CLI.
+
+From a clean checkout of the merged revision, run `cargo test --locked --test rebase`
+and `cargo build --locked --release`. Let active workers and deliveries finish.
+Stop the daemon, back up its home, install `target/release/agora` at the path
+your service runs, and start it again with the same home. On Linux, compare the
+build with the running process using `cmp target/release/agora /proc/$pid/exe`,
+where `pid` is the new daemon's process ID. Two builds can share a version number.
+
 ## The orchestrator and its tools
 
 The orchestrator is one agent in one conversation. Its base system prompt is under 600 tokens
