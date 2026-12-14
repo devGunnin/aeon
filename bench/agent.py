@@ -1,10 +1,12 @@
 """Runs inside the task image. No grader or host checkout is present."""
 
+import contextlib
 import json
 import os
 import select
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -173,6 +175,23 @@ def bus_status(journal):
     return bool(active), failures
 
 
+def chat_state(db):
+    if not db.exists():
+        return False, False, None
+    with contextlib.closing(
+        sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+    ) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                EXISTS(SELECT 1 FROM chat WHERE delivered = 0 AND role IN ('operator', 'event')),
+                EXISTS(SELECT 1 FROM chat WHERE delivered = 2 AND role = 'operator'),
+                (SELECT delay_secs FROM chat_retry LIMIT 1)
+            """
+        ).fetchone()
+    return bool(row[0]), bool(row[1]), row[2]
+
+
 def settled():
     items = api("items?all=true")["items"]
     if any(i["state"] in ("running", "queued", "shipping") for i in items):
@@ -181,8 +200,11 @@ def settled():
         return False
     if bus_status(AEON / "bus.jsonl")[0]:
         return False
+    undelivered, _, retry_delay = chat_state(AEON / "aeon.db")
+    if undelivered and retry_delay != 0:
+        return False
     messages = api("chat")["messages"]
-    return messages and messages[-1]["role"] in ("orchestrator", "system")
+    return bool(messages and messages[-1]["role"] in ("orchestrator", "system"))
 
 
 def spend_stop(meter, limit):
@@ -267,7 +289,7 @@ def delivery(items, base):
 
 
 def aeon_failures(chat, items):
-    failures = [f"turn {m['id']} failed" for m in chat if m["role"] == "system"]
+    failures = [f"system {m['id']}" for m in chat if m["role"] == "system"]
     for item in items:
         if item["error"] or item["state"] in ("failed", "cancelled", "blocked"):
             failures.append(
@@ -287,8 +309,11 @@ def collect(process, arm, status, error, base):
         failures = aeon_failures(chat, items)
         if failures:
             error += " Aeon: " + " | ".join(failures)
-            if status == "finished":
-                status = "error"
+        undelivered, failed_operator, _ = chat_state(AEON / "aeon.db")
+        if status == "finished" and (undelivered or failed_operator):
+            status = "error"
+            if not failures:
+                error += " Aeon: orchestrator did not finish pending chat"
     if arm == "Aeon" and process.poll() is not None and status == "finished":
         status, error = "error", "Aeon exited before delivery collection"
     if process.poll() is None:
@@ -307,8 +332,6 @@ def collect(process, arm, status, error, base):
         pending, failures = bus_status(journal)
         if failures:
             error += " Bus failures: " + ", ".join(failures)
-            if status == "finished":
-                status = "error"
         if status == "finished" and (pending or not journal.is_file()):
             raise RuntimeError("Incomplete bus journal")
     work = APP
