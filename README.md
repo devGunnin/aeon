@@ -165,6 +165,10 @@ Merging stays with the orchestrator.
 A worker that cannot fix a failed step tells the orchestrator with
 `tau send orchestrator TEXT` and waits for the answer with `tau inbox --wait`;
 the message starts an orchestrator turn at once.
+The orchestrator's `tau send item-ID TEXT` reaches a running worker when its current
+tool call returns. Codex workers need Tau with
+[devGunnin/tau#11](https://github.com/devGunnin/tau/pull/11) for this. Without it,
+they see a message only if they run `tau inbox` themselves.
 
 When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head
