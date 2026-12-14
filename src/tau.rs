@@ -180,7 +180,7 @@ fn command(bin: &Path, spec: &RunSpec) -> Command {
     command
 }
 
-/// Returns Tau's result, recovering a lost orchestrator reply from the bus.
+/// Returns Tau's result, recovering a lost result from the bus.
 /// Without a verified result the run fails with the last available usage.
 pub async fn run<R: Clone + Send + Sync + 'static>(
     bin: &Path,
@@ -245,8 +245,8 @@ async fn recover_result(
     // A streamed session proves this run registered. Before that, /wait could return an old run.
     if let (Some(url), Some(id), Some(session)) = (bus, name, &last.session) {
         match crate::bus::completed_run(url, id, session).await {
-            // Deliver a verified reply once. Workers still fail closed before shipping.
-            Ok(record) if id == "orchestrator" && record.status == "ok" => return record,
+            // Deliver a verified completed result once instead of discarding it.
+            Ok(record) if record.status == "ok" => return record,
             Ok(record) => last = record,
             Err(err) => why.push_str(&format!(" (could not recover totals: {err:#})")),
         }

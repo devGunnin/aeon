@@ -305,8 +305,10 @@ item number, even in “merge PR #42”.
 
 Limits per run: `--time-limit` (off by default, 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
-against the cost the engine reports, during the run and at its end. A trip fails the item
-and is recorded as a `limit` event, as is a spend limit the engine gave no cost for.
+against the cost the engine reports, during the run and at its end. A trip during the run
+stops it and fails the item. A run that already completed is shipped, and the outcome tells
+the orchestrator about the trip, or that the engine gave no cost to check. Each is recorded
+as a `limit` event.
 A timed-out item keeps its worktree, session and partial notes; `aeon retry` continues it.
 
 Stopping the daemon stops its agents and puts their items back in the queue; the next
