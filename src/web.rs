@@ -29,6 +29,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("agents.css"),
     embed!("board.css"),
     embed!("profile.css"),
+    embed!("usage.css"),
     embed!("theme.js"),
     embed!("app.js"),
     embed!("api.js"),
@@ -43,6 +44,8 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("item.js"),
     embed!("notes.js"),
     embed!("profile.js"),
+    embed!("usage.js"),
+    embed!("usage-charts.js"),
 ];
 
 /// The file `name` with its headers, from `dir` when given, else built in; `None` if unknown.

@@ -353,9 +353,24 @@ only the API below.
   Cancel and Retry when available.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
 - **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
+- **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
+  runs out before the reset, and spend and limits over the last 7 or 30 days (see below).
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
   blockers and decisions in chat. Agent activity, details and motion stay the same.
   The system’s reduced motion preference stops animation.
+
+### Subscription usage
+
+`/usage` in chat (or `agora chat /usage`) and the **Usage** tab show what Claude, Codex
+and agy report about their subscription limits. Agora asks each provider's own usage
+source: the usage endpoints of Claude Code and Codex with their saved logins (read only;
+Agora never refreshes a login), and `agy usage --json`. No agent is started or contacted.
+A provider without a login or CLI shows as not available, with the reason.
+
+`agora serve` records a check every 15 minutes (`--usage-every MINUTES`, `0` for none)
+and keeps 35 days. `/usage` and the tab reuse a check from the last 5 minutes.
+The pace is the average rate since the window began; Agora calls it from 5% of the window.
+Spend is the cost the engines reported for Agora's own items, by the day they finished.
 
 Light and dark follow the system until you choose one. On a phone the sections move to
 the bottom of the screen and the agents become a strip above the chat.
@@ -367,7 +382,8 @@ or external services. The binary includes Inter and IBM Plex Mono alongside the 
 To see it at work without a model, `scripts/demo.sh [PORT [SERVE OPTIONS]]` starts a
 throwaway Agora (two small git repositories, scripted agents, nothing leaves the machine)
 and prints the address to open; the port defaults to 7421, and `scripts/demo.sh 7421
---web web` serves the files from disk. `AGORA_BIN` names the binary (default
+--web web` serves the files from disk. The demo records no usage in the background;
+opening **Usage** there reads your own subscription usage. `AGORA_BIN` names the binary (default
 `target/debug/agora`, built if missing) and `AGORA_DEMO_DIR` the directory to use, which must
 be new or empty (default a new temporary one). Ctrl-C stops it. More pictures are in
 [the redesign gallery](docs/screenshots/redesign/).

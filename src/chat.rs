@@ -1,5 +1,5 @@
 //! What the operator types: a message for the orchestrator, or one of the chat commands
-//! the harness answers itself (`/calm`, `/status`) without spending a model turn.
+//! the harness answers itself (`/calm`, `/status`, `/usage`) without spending a model turn.
 
 use anyhow::{Result, ensure};
 
@@ -21,6 +21,7 @@ pub fn operator_says(store: &Store, text: &str) -> Result<Vec<ChatMessage>> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let reply = match words.as_slice() {
         ["/status"] => Some(status_text(store)?),
+        ["/usage"] => Some(crate::quota::text(store)?),
         ["/calm"] => Some(set_calm(store, !store.calm()?)?),
         ["/calm", "on"] => Some(set_calm(store, true)?),
         ["/calm", "off"] => Some(set_calm(store, false)?),
@@ -32,6 +33,14 @@ pub fn operator_says(store: &Store, text: &str) -> Result<Vec<ChatMessage>> {
         added.push(store.post_chat("system", &reply, true)?);
     }
     Ok(added)
+}
+
+/// Like [`operator_says`], but `/usage` first checks the providers when the last check is old.
+pub async fn operator_says_fresh(store: &Store, text: &str) -> Result<Vec<ChatMessage>> {
+    if text.split_whitespace().eq(["/usage"]) {
+        crate::quota::refresh_if_stale(store, crate::quota::FRESH_SECS).await?;
+    }
+    operator_says(store, text)
 }
 
 fn set_calm(store: &Store, on: bool) -> Result<String> {

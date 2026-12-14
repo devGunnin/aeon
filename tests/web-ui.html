@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="../web/board.css">
 <link rel="stylesheet" href="../web/chat.css">
 <link rel="stylesheet" href="../web/profile.css">
+<link rel="stylesheet" href="../web/usage.css">
 <main id="view" style="grid-column: 1 / -1"></main>
 <div id="toasts"></div>
 <pre id="results"></pre>
@@ -18,6 +19,8 @@
   import { mountProfile } from "../web/profile.js";
   import { mountQueue } from "../web/queue.js";
   import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
+  import { mountUsage, spendByDay } from "../web/usage.js";
+  import { lineChart } from "../web/usage-charts.js";
 
   const view = document.querySelector("#view");
   const results = document.querySelector("#results");
@@ -64,6 +67,28 @@
     "/api/items/1/log?limit=501": { log: [] },
     "/api/chat?limit=300": { messages: [] },
     "/api/agents": { agents: [] },
+    "/api/usage": {
+      checked_at: now - 120,
+      providers: [
+        { provider: "claude", plan: "max", error: null, windows: [
+          { label: "5h", used: 0, resets_at: null, window_secs: 18000, pace: null },
+          { label: "weekly", used: 89, resets_at: now + 3 * 86400, window_secs: 604800,
+            pace: { projected: 140, runs_out_at: now + 15 * 3600 } },
+        ] },
+        { provider: "codex", plan: "pro", error: null, windows: [
+          { label: "weekly", used: 30, resets_at: now + 4 * 86400, window_secs: 604800, pace: { projected: 70, runs_out_at: null } },
+        ] },
+        { provider: "agy", plan: null, error: "agy is not installed", windows: [] },
+      ],
+      history: [
+        { provider: "claude", label: "weekly", points: [[now - 7200, 80], [now - 3600, 89]] },
+        { provider: "codex", label: "weekly", points: [[now - 20 * 86400, 10], [now - 3600, 30]] },
+      ],
+      spend: [
+        { at: now - 20 * 86400, engine: "codex", cost_usd: null, tokens: 500 },
+        { at: now - 60, engine: "claude-code", cost_usd: 1.5, tokens: 2000 },
+      ],
+    },
   };
   const repoName = "org/demo & docs";
   const repoDocument = `/api/profile/document?repo=${encodeURIComponent(repoName)}`;
@@ -568,7 +593,7 @@
       const key = (key) => field.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
       assert(send.disabled, "an empty message cannot be sent");
       shortcut.click();
-      assert(field.value === "/" && !list.hidden && list.children.length === 12, "the shortcut opens the command menu");
+      assert(field.value === "/" && !list.hidden && list.children.length === 13, "the shortcut opens the command menu");
       key("ArrowDown");
       const selected = list.querySelector('[aria-selected="true"]');
       assert(selected.textContent.startsWith("/status") && field.getAttribute("aria-activedescendant") === selected.id,
@@ -763,6 +788,38 @@
       frame({ type: "stream", parts: [] });
       frame({ type: "agents", agents: [] });
       bus(true, []);
+    },
+
+    async usage_shows_limits_pace_and_unavailable_providers() {
+      unmount = mountUsage(view);
+      await until(() => view.querySelectorAll(".provider").length === 3, "the three providers render");
+      const [claude, codex, agy] = view.querySelectorAll(".provider");
+      assert(claude.querySelector(".window.short small").textContent.includes("runs out in ~15h 00m"),
+        "a pace that runs out before the reset is called out");
+      assert(!codex.querySelector(".window.short"), "a pace within the limit is not");
+      assert(agy.classList.contains("unavailable") && agy.textContent.includes("agy is not installed"),
+        "a provider without a source says why instead of showing numbers");
+      assert(view.querySelector(".page-title p").textContent.includes("Checked 2m ago"), "the check's age shows");
+      const total = () => view.querySelector(".stat strong").textContent;
+      assert(total() === "$1.50", `the week's spend is $1.50, not ${total()}`);
+      view.querySelector("[data-range=month]").click();
+      assert(view.querySelector("[data-range=month]").getAttribute("aria-pressed") === "true", "30 days is chosen");
+      assert(view.querySelector(".stat small:last-child").textContent === "2 items finished", "the month counts both items");
+      assert(view.querySelectorAll(".legend li").length === 2, "each weekly limit has a legend entry");
+    },
+
+    async weekly_chart_takes_more_limits_than_colors() {
+      const series = Array.from({ length: 5 }, (_, index) => ({ name: `limit ${index}`, points: [[now - 3600, 10 * index]] }));
+      const legend = lineChart(series, now - 7 * 86400, now).querySelectorAll(".legend li");
+      assert(legend.length === 5, "every limit gets a line, even past four");
+      assert(legend[4].dataset.series === "1", "colors repeat after four");
+    },
+
+    async spend_is_bucketed_by_local_day() {
+      const days = spendByDay([{ at: now, cost_usd: 2, tokens: 10 }, { at: now - 86400, cost_usd: null, tokens: 5 }], 3, now);
+      assert(days.length === 3 && days[2].cost === 2 && days[2].priced === 1, "today holds today's cost");
+      assert(days[1].items === 1 && days[1].priced === 0, "an unpriced item counts without a cost");
+      assert(new Date(days[0].start * 1000).getHours() === 0, "days start at local midnight");
     },
   };
 

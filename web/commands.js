@@ -1,4 +1,4 @@
-// Slash commands. `/calm` and `/status` are answered by the daemon (docs/api.md); the
+// Slash commands. `/calm`, `/status` and `/usage` are answered by the daemon (docs/api.md); the
 // rest are shortcuts this app turns into API calls or navigation.
 
 import { del, post } from "./api.js";
@@ -61,6 +61,7 @@ function help() {
 export const COMMANDS = [
   { name: "/calm", args: "[on|off]", help: "Only outcomes, blockers and decisions in chat" },
   { name: "/status", args: "", help: "Summarize the queue" },
+  { name: "/usage", args: "", help: "Check subscription limits for Claude, Codex and agy" },
   { name: "/agents", args: "", help: "See what agents are doing", local: go("#/agents") },
   { name: "/queue", args: "", help: "Open the queue", local: go("#/queue") },
   { name: "/cancel", args: "ID", help: "Stop an item", local: cancel },

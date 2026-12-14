@@ -17,6 +17,7 @@ pub mod origin;
 pub mod planner;
 pub mod pneuma;
 pub mod profile;
+pub mod quota;
 pub mod redact;
 pub mod shell;
 pub mod ship;

@@ -220,7 +220,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
   .appearance svg {width: 15px}
   nav {
     position: fixed; inset: auto 0 0; z-index: 4; background: var(--rail); gap: 0; margin: 0;
-    grid-template-columns: repeat(6,minmax(0,1fr)); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--line);
+    grid-template-columns: repeat(7,minmax(0,1fr)); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--line);
   }
   nav a, nav a:nth-child(4) {margin: 0; padding: 0; flex-direction: column; justify-content: center; font-size: clamp(9px,2.7vw,11px); gap: 4px; height: 60px}
   nav a[aria-current] {box-shadow: none; color: var(--accent-ink); background: none}

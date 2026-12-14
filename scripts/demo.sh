@@ -94,4 +94,4 @@ EOF
 echo "demo: http://127.0.0.1:$port (data in $demo)"
 (sleep 2 && agora chat "Add sign-in with passkeys to web, make the API rate limits configurable, and clear the small backlog while you are at it." > /dev/null) &
 export AGORA_DEMO_PLAYS="$plays"
-exec "$agora" --home "$home" serve --port "$port" --pneuma "$root/scripts/demo-pneuma" "$@"
+exec "$agora" --home "$home" serve --port "$port" --usage-every 0 --pneuma "$root/scripts/demo-pneuma" "$@"

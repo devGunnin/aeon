@@ -47,6 +47,9 @@ enum Command {
         /// Allow a reverse proxy origin (repeatable, overrides $AGORA_ALLOW_ORIGIN and allow_origin)
         #[arg(long, value_name = "ORIGIN", value_parser = AllowedOrigin::parse)]
         allow_origin: Vec<AllowedOrigin>,
+        /// Minutes between subscription usage checks for the Usage tab (0 = off)
+        #[arg(long, value_name = "MINUTES", default_value_t = 15)]
+        usage_every: u64,
     },
     /// Delegate a review, tests, investigation or coding without waiting for the worker
     Queue(QueueArgs),
@@ -113,7 +116,7 @@ enum Command {
     Config { key: Option<String>, value: Option<String> },
     /// The queue at a glance
     Status,
-    /// Say something to the orchestrator as the operator (also `/calm`, `/status`)
+    /// Say something to the orchestrator as the operator (also `/calm`, `/status`, `/usage`)
     Chat { text: String },
 }
 
@@ -246,8 +249,9 @@ fn agent_role() -> Option<String> {
 
 pub async fn run(cli: Cli) -> Result<()> {
     let home = home_dir(cli.home)?;
-    if let Command::Serve { port, pneuma, web, allow_origin } = cli.command {
-        return serve(home, port, pneuma, web, allow_origin).await;
+    if let Command::Serve { port, pneuma, web, allow_origin, usage_every } = cli.command {
+        let usage_every = (usage_every > 0).then(|| Duration::from_secs(usage_every * 60));
+        return serve(home, port, pneuma, web, allow_origin, usage_every).await;
     }
     let store = Store::open(&home.join("agora.db"))?;
     if let Ok(url) = std::env::var("PNEUMA_BUS") {
@@ -304,7 +308,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         Command::Status => println!("{}", chat::status_text(&store)?),
         Command::Chat { text } => {
             ensure!(caller.is_none(), "only the operator chats: this is for their own terminal");
-            let added = chat::operator_says(&store, &text)?;
+            let added = chat::operator_says_fresh(&store, &text).await?;
             added.iter().skip(1).for_each(|message| println!("{}", message.text));
         }
     }
@@ -380,6 +384,7 @@ async fn serve(
     pneuma: Option<PathBuf>,
     web_dir: Option<PathBuf>,
     allow_origin: Vec<AllowedOrigin>,
+    usage_every: Option<Duration>,
 ) -> Result<()> {
     let from_env = std::env::var_os("AGORA_PNEUMA").map(PathBuf::from);
     let pneuma = pneuma.or(from_env).unwrap_or_else(|| PathBuf::from("pneuma"));
@@ -394,6 +399,7 @@ async fn serve(
         agora_dir,
         web_dir,
         allow_origins: serve_origins(allow_origin)?,
+        usage_every,
     };
     let daemon = Daemon::start(config).await?;
     println!("agora: serving http://{} (home {})", daemon.addr, home.display());
