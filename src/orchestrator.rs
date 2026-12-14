@@ -155,25 +155,23 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     if cancel.reason().is_some() {
         return Ok(());
     }
-    crate::bus::consume_before_turn(ctx).await?;
-    let (seen_through, acted_through) = ctx.store.chat_turn_cursors()?;
+    let (seen, acted_through, interrupted) = ctx.store.chat_turn_cursors()?;
+    if let Some(last) = interrupted {
+        ctx.session.lock().expect("session lock").id = None;
+        return ctx.store.defer_event_chat(last, seen, true, "interrupted during tool use");
+    }
     let mut inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
     let has_events = inbox.iter().any(|m| m.role == "event");
-    if let Some(event) = inbox.iter_mut().rfind(|m| m.role == "event" && m.id <= acted_through) {
-        event.text.push_str(
-            "\n[system] A previous turn used tools while handling the events above. \
-             Check existing work before repeating any action.",
-        );
+    let seen_through = seen.max(last);
+    if acted_through > 0 {
+        flag_prior_actions(&mut inbox, acted_through);
     }
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
-    let mut turn = run_turn(ctx, &inbox, cancel).await?;
-    if turn.done.status == "failed" && turn.resumed && !turn.acted && cancel.reason().is_none() {
-        // The session may be gone on the engine's side: start a new one from saved state.
-        // Not after a tool call: a second run would do the same thing twice.
-        ctx.session.lock().expect("session lock").id = None;
-        turn = run_turn(ctx, &inbox, cancel).await?;
-    }
+    let turn = match attempt_turn(ctx, &inbox, cancel, has_events.then_some(last)).await {
+        Ok(turn) => turn,
+        Err(err) => Turn { done: pneuma::failed(format!("{err:#}")), resumed: false, acted: false },
+    };
     let done = turn.done;
     // Interrupted engines can exit without a final result, which Pneuma reports as failed.
     if done.status != "ok" {
@@ -184,7 +182,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
         let why = clip(&ctx.store.redactor.redact(&why), 400);
         ctx.session.lock().expect("session lock").id = None;
         if has_events {
-            return ctx.store.defer_event_chat(last, seen_through.max(last), turn.acted, &why);
+            return ctx.store.defer_event_chat(last, seen_through, turn.acted, &why);
         }
         let text = format!(
             "The orchestrator could not answer ({why}). Your last message was not handled: \
@@ -200,6 +198,25 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     ctx.store.answer_chat(last, "orchestrator", Some(&done.final_text))
 }
 
+fn flag_prior_actions(inbox: &mut [ChatMessage], acted_through: i64) {
+    assert!(!inbox.is_empty());
+    assert!(acted_through > 0);
+    let mut last = None;
+    for message in inbox {
+        if message.role == "event" && message.id <= acted_through {
+            // Quote multiline input when returning a failed action for review.
+            message.text = message.text.replace('\n', "\n> ");
+            last = Some(message);
+        }
+    }
+    if let Some(event) = last {
+        event.text.push_str(
+            "\n[system] A previous turn used tools while handling the events above. \
+             Check existing work before repeating any action.",
+        );
+    }
+}
+
 /// One turn's outcome: whether it resumed an earlier session and whether it used a tool.
 struct Turn {
     done: Done,
@@ -207,7 +224,30 @@ struct Turn {
     acted: bool,
 }
 
-async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Result<Turn> {
+async fn attempt_turn(
+    ctx: &Ctx,
+    inbox: &[ChatMessage],
+    cancel: &Cancel<Stop>,
+    event_batch: Option<i64>,
+) -> Result<Turn> {
+    tokio::time::timeout(Duration::from_secs(6), crate::bus::consume_before_turn(ctx))
+        .await
+        .context("timed out draining the orchestrator inbox")??;
+    let turn = run_turn(ctx, inbox, cancel, event_batch).await?;
+    if turn.done.status == "failed" && turn.resumed && !turn.acted && cancel.reason().is_none() {
+        // The session may be gone. Only retry before any tool could have acted.
+        ctx.session.lock().expect("session lock").id = None;
+        return run_turn(ctx, inbox, cancel, event_batch).await;
+    }
+    Ok(turn)
+}
+
+async fn run_turn(
+    ctx: &Ctx,
+    inbox: &[ChatMessage],
+    cancel: &Cancel<Stop>,
+    event_batch: Option<i64>,
+) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let engine = ctx.store.setting("orchestrator_engine")?;
     let global_profile = profile_for_prompt(&ctx.store, None);
@@ -221,7 +261,14 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
     let mut acted = false;
     let done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
-        acted |= matches!(event, Event::Tool { .. });
+        if !acted && matches!(event, Event::Tool { .. }) {
+            acted = true;
+            if let Some(last) = event_batch
+                && let Err(err) = ctx.store.mark_chat_action(last)
+            {
+                eprintln!("agora: could not checkpoint tool activity: {err:#}");
+            }
+        }
         let mut session = ctx.session.lock().expect("session lock");
         if let Some((kind, line)) = output_line(event) {
             session.record(&ctx.store.redactor, kind, &line);
@@ -236,7 +283,9 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
                 prior = Usage::default();
             }
             Event::Usage { tokens, cost_usd } => {
-                session.record_usage(before, prior.live(&spec.engine, *tokens, *cost_usd));
+                let streamed = session.tokens - before.tokens;
+                session
+                    .record_usage(before, prior.live(&spec.engine, *tokens, *cost_usd, streamed));
             }
             _ => {}
         }
@@ -246,7 +295,8 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     if done.session.is_some() && done.session != spec.resume {
         prior = Usage::default();
     }
-    session.record_usage(before, prior.finish(&spec.engine, &done));
+    let streamed = session.tokens - before.tokens;
+    session.record_usage(before, prior.finish(&spec.engine, &done, streamed));
     Ok(Turn { done, resumed, acted })
 }
 

@@ -27,25 +27,37 @@ impl Usage {
         Ok(Self { tokens, cost_usd })
     }
 
-    pub fn live(self, engine: &str, tokens: Tokens, cost_usd: Option<f64>) -> Result<Reading> {
+    pub fn live(
+        self,
+        engine: &str,
+        tokens: Tokens,
+        cost_usd: Option<f64>,
+        streamed: i64,
+    ) -> Result<Reading> {
         let own = Self { tokens: tokens.total(), cost_usd };
         // Claude streams the current invocation's assistant messages until a priced result.
-        self.reconcile(own, own, engine == "claude-code" && cost_usd.is_some())
+        self.reconcile(own, own, engine, engine == "claude-code" && cost_usd.is_some(), streamed)
     }
 
-    pub fn finish(self, engine: &str, done: &Done) -> Result<Reading> {
+    pub fn finish(self, engine: &str, done: &Done, streamed: i64) -> Result<Reading> {
         let own = Self { tokens: done.tokens.total(), cost_usd: done.cost_usd };
         let tree = Self { tokens: done.usage(), cost_usd: done.cost() };
-        let lifetime = match engine {
-            // Success requires a result. A stopped run may have only assistant messages.
+        let cumulative = match engine {
             "claude-code" => done.status == "ok" || done.cost_usd.is_some(),
             "codex" => done.includes_prior_turns(),
             _ => false,
         };
-        self.reconcile(own, tree, lifetime)
+        self.reconcile(own, tree, engine, cumulative, streamed)
     }
 
-    fn reconcile(self, own: Self, tree: Self, lifetime: bool) -> Result<Reading> {
+    fn reconcile(
+        self,
+        own: Self,
+        tree: Self,
+        engine: &str,
+        cumulative: bool,
+        streamed: i64,
+    ) -> Result<Reading> {
         ensure!(
             own.tokens >= 0 && tree.tokens >= own.tokens,
             "invalid agent or helper token count"
@@ -59,21 +71,26 @@ impl Usage {
             "invalid session usage"
         );
 
-        if !lifetime {
-            return Ok(Reading { run: tree, session: self.plus(own)? });
-        }
-        // A partial lifetime report cannot lower the checkpoint. Only own usage overlaps.
-        let repeated = self.tokens.min(own.tokens);
-        let paid = self.cost_usd.unwrap_or_default().min(own.cost_usd.unwrap_or_default());
+        // Without modelUsage, R7 can give turn tokens alongside a session price.
+        // A session total must cover both the checkpoint and this turn's messages.
+        let messages = if own.cost_usd.is_some() { streamed } else { 0 };
+        ensure!(messages >= 0, "negative streamed usage");
+        let repeated = match engine {
+            "codex" if cumulative => self.tokens.min(own.tokens),
+            "claude-code" if cumulative && own.tokens - self.tokens >= messages => self.tokens,
+            _ => 0,
+        };
+        let paid = if engine == "claude-code" {
+            self.cost_usd.unwrap_or_default().min(own.cost_usd.unwrap_or_default())
+        } else {
+            0.0
+        };
         let run =
             Self { tokens: tree.tokens - repeated, cost_usd: tree.cost_usd.map(|usd| usd - paid) };
-        let session = Self {
-            tokens: self.tokens.max(own.tokens),
-            cost_usd: match (self.cost_usd, own.cost_usd) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            },
-        };
+        let session = self.plus(Self {
+            tokens: own.tokens - repeated,
+            cost_usd: own.cost_usd.map(|usd| usd - paid),
+        })?;
         Ok(Reading { run, session })
     }
 }

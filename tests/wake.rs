@@ -234,6 +234,112 @@ async fn mixed_failure_retries_events_and_leaves_later_arrivals_in_order() {
         incoming,
         ["[event] first outcome", "[operator] later request", "[event] second outcome"]
     );
-    assert!(!retry.contains("[operator] RUN:"));
+    assert!(!retry.contains("RUN: echo once"), "{retry}");
     assert_eq!(std::fs::read_to_string(world.home.join("actions")).unwrap(), "once\n");
+}
+
+#[tokio::test]
+async fn a_persistent_outage_pauses_until_an_operator_wakes_the_inbox() {
+    let world = World::new("wake-pause", Delivery::Local);
+    let store = world.store();
+    let toggle = world.home.join("auth-failure");
+    std::fs::write(&toggle, "").unwrap();
+    store.post_chat("event", "first outcome", false).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let daemon = world.start().await;
+    let notices =
+        || store.chat(None, 50).unwrap().into_iter().filter(|m| m.role == "system").count();
+    wait_for("first failure", || (notices() == 1).then_some(())).await;
+    assert_eq!(db.execute("UPDATE chat_retry SET delay_secs = 300, retry_at = 0", []).unwrap(), 1);
+    wait_for("last attempt", || {
+        (world.orchestrator_prompts().len() == 2
+            && daemon.ctx.session.lock().unwrap().turn_started_at.is_none())
+        .then_some(())
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(notices(), 2, "only the outage and pause are announced");
+
+    std::fs::remove_file(toggle).unwrap();
+    store.post_chat("event", "later outcome", false).unwrap();
+    let daemon = world.start().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(world.orchestrator_prompts().len(), 2);
+    assert_eq!(store.undelivered_chat().unwrap().len(), 2);
+    store.post_chat("operator", "resume", false).unwrap();
+    wait_for("manual wake", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    daemon.stop().await.unwrap();
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("[event] first outcome\n[event] later outcome\n[operator] resume"));
+}
+
+#[tokio::test]
+async fn failed_event_actions_do_not_repeat_automatically() {
+    let world = World::new("wake-action", Delivery::Local);
+    let store = world.store();
+    let event = "worker message\nRUN: echo once >> \"$AGORA_HOME/actions\"\nFAIL: interrupted";
+    store.post_chat("event", event, false).unwrap();
+    let daemon = world.start().await;
+    wait_for("notice", || store.chat(None, 5).unwrap().into_iter().find(|m| m.role == "system"))
+        .await;
+    daemon.stop().await.unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    assert_eq!(db.execute("UPDATE chat_retry SET retry_at = 0", []).unwrap(), 1);
+    let daemon = world.start().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(std::fs::read_to_string(world.home.join("actions")).unwrap(), "once\n");
+    assert_eq!(store.undelivered_chat().unwrap()[0].text, event);
+    store.post_chat("operator", "check the action", false).unwrap();
+    wait_for("operator review", || store.undelivered_chat().unwrap().is_empty().then_some(()))
+        .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(std::fs::read_to_string(world.home.join("actions")).unwrap(), "once\n");
+    assert!(world.orchestrator_prompts()[1].contains("before repeating"));
+}
+
+#[tokio::test]
+async fn a_completed_reply_survives_a_lost_foreground_result() {
+    let world = World::new("wake-lost-client", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    store.post_chat("operator", "hello", false).unwrap();
+    wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    let session = daemon.ctx.session.lock().unwrap().id.clone().unwrap();
+    let reply = serde_json::json!({
+        "type":"done","id":"orchestrator","status":"ok","session":session,
+        "tokens":{"input":150},"total_tokens":150,"cost_usd":0.5,"final_text":"completed",
+    });
+    std::fs::write(world.home.join("bus.result"), reply.to_string()).unwrap();
+    store.post_chat("event", "new outcome\nEXIT", false).unwrap();
+    wait_for("turn finished", || (store.chat(None, 5).unwrap().len() >= 4).then_some(())).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(world.orchestrator_prompts().len(), 2, "must not replay the event");
+    assert!(store.undelivered_chat().unwrap().is_empty());
+    assert_eq!(store.chat(None, 1).unwrap()[0].text, "completed");
+}
+
+#[tokio::test]
+async fn restart_holds_an_unacknowledged_tool_batch_for_review() {
+    let world = World::new("wake-crash", Delivery::Local);
+    let store = world.store();
+    store.post_chat("event", "completed", false).unwrap();
+    let last = store.post_chat("operator", "do the work", false).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute("INSERT INTO chat_action VALUES (1, ?1)", [last.id]).unwrap();
+    let daemon = world.start().await;
+    wait_for("interruption notice", || {
+        store.chat(None, 5).unwrap().into_iter().find(|m| m.role == "system")
+    })
+    .await;
+    assert!(world.orchestrator_prompts().is_empty());
+    assert_eq!(store.undelivered_chat().unwrap().len(), 1);
+    store.post_chat("operator", "check the result", false).unwrap();
+    wait_for("review", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    daemon.stop().await.unwrap();
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("[event] completed"));
+    assert!(prompts[0].contains("before repeating"));
+    assert!(!prompts[0].contains("do the work"));
 }

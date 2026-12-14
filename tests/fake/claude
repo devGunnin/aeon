@@ -34,5 +34,9 @@ turns=1
 if [ "$resumed" = yes ] && [ -f "$counter" ]; then turns=$(($(cat "$counter") + 1)); fi
 echo "$turns" > "$counter"
 cost=$(awk -v n="$turns" 'BEGIN {print n * 0.0125}')
+if [ "$resumed" = yes ] && [ -f "$AGORA_HOME/omit-model-usage" ]; then
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","total_cost_usd":%s,"usage":{"input_tokens":4,"cache_creation_input_tokens":20,"cache_read_input_tokens":200,"output_tokens":80}}\n' "$session" "$cost"
+  exit 0
+fi
 printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"%s","total_cost_usd":%s,"modelUsage":{"fake":{"inputTokens":%s,"cacheCreationInputTokens":%s,"cacheReadInputTokens":%s,"outputTokens":%s}},"usage":{"input_tokens":4,"cache_creation_input_tokens":20,"cache_read_input_tokens":200,"output_tokens":80}}\n' \
   "${said:-done}" "$session" "$cost" "$((4 * turns))" "$((20 * turns))" "$((200 * turns))" "$((80 * turns))"

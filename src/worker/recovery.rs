@@ -16,50 +16,116 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
     let id = item.id;
     let resume = || ctx.store.requeue_item(id, "recovered after a restart");
     // Only an observed session proves this attempt registered under the reusable name.
-    let live_cost = item.cost_usd;
-    let Some(prior) = restore_baseline(&ctx.store, &mut item)? else {
+    let live = Usage { tokens: item.tokens, cost_usd: item.cost_usd };
+    let Some(saved) = restore_baseline(&ctx.store, &mut item)? else {
         return resume();
     };
     let session = item.session.as_deref().context("interrupted run has no session")?;
+    let cost_usd = live.cost_usd.map(|cost| cost - item.cost_usd.unwrap_or_default());
     let done = match bus::completed_run(url, &format!("item-{id}"), session).await {
         Ok(done) => done,
         Err(err) => {
             let note = format!("kept last live usage, could not recover run totals: {err:#}");
             ctx.store.append_log(id, "note", &note)?;
+            if let Some(why) = over_spend(&item, cost_usd) {
+                return ctx.store.recovered_limit(id, &why, live.tokens - item.tokens);
+            }
             return resume();
         }
     };
-    let cost_usd = live_cost.map(|cost| cost - item.cost_usd.unwrap_or_default());
+    let (prior, tokens) = match saved {
+        Baseline::Tracked { prior, streamed } => (prior, streamed),
+        Baseline::LegacyClaude => {
+            (journal_baseline(ctx, &item, session, History::BeforeInterrupted).await?, 0)
+        }
+    };
     let mut run = WorkerRun {
-        live: Live { session: item.session.clone(), cost_usd, ..Live::default() },
+        live: Live { session: item.session.clone(), tokens, cost_usd, ..Live::default() },
         prior,
         ..WorkerRun::default()
     };
     let session_usage = run.final_usage(&item, &done)?;
-    ctx.store.set_live(&item, &run.live, session_usage, prior, false)?;
+    ctx.store.set_live(
+        &item,
+        &run.live,
+        session_usage,
+        prior,
+        matches!(saved, Baseline::LegacyClaude),
+    )?;
     if let Some(why) = over_spend(&item, run.live.cost_usd) {
         return ctx.store.recovered_limit(id, &why, run.live.tokens);
     }
     resume()
 }
 
+#[derive(Clone, Copy)]
+enum Baseline {
+    Tracked { prior: Usage, streamed: i64 },
+    LegacyClaude,
+}
+
 /// Live snapshots may already include some or all of the result. Rebuild from claim time.
-fn restore_baseline(store: &Store, item: &mut Item) -> Result<Option<Usage>> {
+fn restore_baseline(store: &Store, item: &mut Item) -> Result<Option<Baseline>> {
     let saved = store.read(|conn| {
-        let sql = "SELECT r.tokens, r.cost_usd, r.session_tokens, c.prior_cost_usd
+        let sql = "SELECT r.tokens, r.cost_usd, r.session_tokens, c.prior_cost_usd, c.tokens
                    FROM running_usage r LEFT JOIN claude_session_usage c
                      ON c.item_id = r.item_id AND c.session = ?3
                    WHERE r.item_id = ?1 AND r.attempt = ?2";
         let row = conn.query_row(sql, params![item.id, item.attempt, item.session], |row| {
             let prior = Usage { tokens: row.get(2)?, cost_usd: row.get(3)? };
-            Ok((row.get(0)?, row.get(1)?, prior))
+            let baseline = match (item.engine.as_str(), row.get::<_, Option<i64>>(4)?) {
+                ("claude-code", None) => Baseline::LegacyClaude,
+                ("claude-code", Some(own)) => {
+                    Baseline::Tracked { prior, streamed: own - prior.tokens }
+                }
+                _ => Baseline::Tracked { prior, streamed: 0 },
+            };
+            Ok((row.get(0)?, row.get(1)?, baseline))
         });
         Ok(row.optional()?)
     })?;
     let Some((tokens, cost, prior)) = saved else { return Ok(None) };
-    ensure!(tokens <= item.tokens && prior.tokens <= tokens, "invalid saved token totals");
-    ensure!(prior.cost_usd <= cost && cost <= item.cost_usd, "invalid saved cost");
+    ensure!(tokens <= item.tokens && tokens >= 0, "invalid saved token totals");
+    ensure!(cost <= item.cost_usd, "invalid saved cost");
+    if let Baseline::Tracked { prior, streamed } = prior {
+        ensure!(streamed >= 0 && streamed <= item.tokens - tokens, "invalid live session count");
+        ensure!(prior.tokens <= tokens && prior.cost_usd <= cost, "invalid session baseline");
+    }
     item.tokens = tokens;
     item.cost_usd = cost;
     Ok(Some(prior))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum History {
+    BeforeLaunch(Option<Usage>),
+    BeforeInterrupted,
+}
+
+/// Use only observed own usage as credit when a legacy checkpoint cannot be reconstructed.
+pub(super) async fn journal_baseline(
+    ctx: &Ctx,
+    item: &Item,
+    session: &str,
+    history: History,
+) -> Result<Usage> {
+    if item.tokens == 0 && item.cost_usd.unwrap_or_default() == 0.0 {
+        return Ok(Usage::default());
+    }
+    let interrupted = matches!(history, History::BeforeInterrupted);
+    match bus::session_history(&ctx.home, item, session, interrupted).await {
+        Ok(usage) => Ok(usage),
+        Err(err) => {
+            let (baseline, source) = match history {
+                History::BeforeLaunch(Some(own)) => (own, "using only the last worker result"),
+                _ => (Usage::default(), "using zero prior usage"),
+            };
+            let note = format!(
+                "legacy session usage unavailable ({err:#}), {source}. \
+                 The next cumulative result may count earlier usage again."
+            );
+            ctx.store.append_log(item.id, "note", &note)?;
+            Ok(baseline)
+        }
+    }
 }

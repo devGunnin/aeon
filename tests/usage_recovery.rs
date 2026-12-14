@@ -161,3 +161,186 @@ async fn recovering_a_priced_claude_result_uses_the_pre_run_session_checkpoint()
     assert_eq!((result.tokens, result.cost_usd), (130, Some(1.1875)));
     assert_eq!(result.state, ItemState::Queued, "this run spent less than $0.20");
 }
+
+fn append_result(world: &World, id: &str, done: &serde_json::Value) {
+    use std::io::Write;
+
+    let journal = world.home.join("bus.jsonl");
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(journal).unwrap();
+    let job = json!({"id":id,"engine":"claude-code","model":"opus","effort":"low"});
+    writeln!(file, "{}", json!({"type":"register","job":job})).unwrap();
+    writeln!(file, "{}", json!({"type":"finished","id":id,"done":done,"ts":1})).unwrap();
+}
+
+fn worker_result(session: &str, status: &str, tokens: i64, cost: Option<f64>) -> serde_json::Value {
+    json!({"type":"done","id":"item-1","session":session,"status":status,"tokens":{"input":tokens},
+           "cost_usd":cost,"total_tokens":tokens + 5})
+}
+
+#[tokio::test]
+async fn interrupted_upgrade_replays_only_prior_own_session_usage() {
+    let world = interrupted_run("legacy-interrupted", Some(0.6875));
+    append_result(&world, "item-1", &worker_result("older", "ok", 100, Some(1.0)));
+    append_result(&world, "item-1", &worker_result("session", "ok", 80, Some(0.5)));
+    append_result(&world, "item-1", &worker_result("session", "cancelled", 5, None));
+    let mut current = worker_result("session", "ok", 105, Some(0.625));
+    current["total_cost_usd"] = json!(0.6875);
+    append_result(&world, "item-1", &current);
+    append_result(&world, "helper", &worker_result("session", "ok", 90, Some(0.875)));
+    fs::write(world.home.join("bus.result"), current.to_string()).unwrap();
+
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    let item = world.store().item(1).unwrap();
+    assert_eq!((item.tokens, item.cost_usd), (125, Some(1.1875)));
+    assert_eq!(item.state, ItemState::Queued);
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let sql = "SELECT tokens, cost_usd, prior_cost_usd FROM claude_session_usage WHERE item_id=1";
+    let saved: (i64, f64, f64) =
+        db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(saved, (105, 0.625, 0.5));
+}
+
+#[tokio::test]
+async fn missing_legacy_history_charges_the_result_and_seeds_an_own_checkpoint() {
+    let world = interrupted_run("legacy-no-history", Some(0.375));
+    let mut current = worker_result("session", "ok", 40, Some(0.25));
+    current["total_cost_usd"] = json!(0.375);
+    append_result(&world, "item-1", &current);
+    fs::write(world.home.join("bus.result"), current.to_string()).unwrap();
+
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    let item = world.store().item(1).unwrap();
+    assert_eq!((item.tokens, item.cost_usd), (145, Some(1.375)));
+    assert_eq!(item.state, ItemState::Failed);
+    assert!(item.error.unwrap().contains("spend limit"));
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let sql = "SELECT tokens, cost_usd FROM claude_session_usage WHERE item_id=1";
+    let saved: (i64, f64) = db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(saved, (40, 0.25));
+    let sql = "SELECT COUNT(*) FROM item_log WHERE item_id=1 AND text LIKE '%zero prior usage%'";
+    assert_eq!(db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn legacy_follow_up_recovers_earlier_spend_after_an_unpriced_stop() {
+    let world = World::new("legacy-unpriced", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Review", "COST: 0.125\nTOTAL_TOKENS: 450\nTOTAL_COST: 0.75", |_| {});
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+
+    let session = first.session.unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute_batch("DELETE FROM claude_session_usage").unwrap();
+    append_result(&world, "item-1", &worker_result(&session, "ok", 80, Some(0.125)));
+    let last = worker_result(&session, "cancelled", 20, None);
+    append_result(&world, "item-1", &last);
+    fs::write(world.home.join("bus.result"), last.to_string()).unwrap();
+
+    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 120\nCOST: 0.1875"]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((item.tokens, item.cost_usd), (470, Some(0.8125)));
+    assert_eq!(item.error, None);
+}
+
+#[tokio::test]
+async fn several_legacy_runs_can_end_with_a_priced_turn_local_token_report() {
+    let world = World::new("legacy-turn-local", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Review", "COST: 0.25\nTOTAL_TOKENS: 250", |_| {});
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+
+    let session = first.session.unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute_batch(
+        "DELETE FROM claude_session_usage;
+         UPDATE items SET attempt=2, tokens=275, cost_usd=0.375 WHERE id=1;",
+    )
+    .unwrap();
+    append_result(&world, "item-1", &worker_result(&session, "ok", 100, Some(0.25)));
+    let last = worker_result(&session, "ok", 25, Some(0.375));
+    append_result(&world, "item-1", &last);
+    fs::write(world.home.join("bus.result"), last.to_string()).unwrap();
+
+    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 150\nCOST: 0.5"]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((item.tokens, item.cost_usd), (300, Some(0.5)));
+    assert_eq!(item.attempt, 3);
+}
+
+#[tokio::test]
+async fn legacy_codex_checkpoint_combines_turns_and_flagged_cumulative_reports() {
+    let world = World::new("legacy-codex", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Review", "TOTAL_TOKENS: 250", |item| item.engine = "codex".into());
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+
+    let session = first.session.unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute_batch("DELETE FROM codex_session_usage").unwrap();
+    append_result(&world, "item-1", &worker_result(&session, "ok", 80, None));
+    let mut cumulative = worker_result(&session, "ok", 90, None);
+    cumulative["warning"] =
+        json!("record missing: token counts include the session's earlier runs");
+    append_result(&world, "item-1", &cumulative);
+    append_result(&world, "item-1", &worker_result(&session, "ok", 10, None));
+
+    let message = "SESSION_TOTAL\nOWN_TOKENS: 125\nTOTAL_TOKENS: 140";
+    let (ok, text) = world.agora(&["retry", "1", "--message", message]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((item.tokens, item.cost_usd), (290, None));
+    let sql = "SELECT tokens FROM codex_session_usage WHERE item_id=1";
+    assert_eq!(db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 125);
+}
+
+#[tokio::test]
+async fn an_unavailable_bus_result_does_not_erase_a_live_limit_trip() {
+    let world = interrupted_run("lost-limit", None);
+    fs::remove_file(world.home.join("bus.result")).unwrap();
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute_batch(
+        "UPDATE running_usage SET session_tokens = 100;
+         INSERT INTO claude_session_usage VALUES (1, 'session', 125, 1.25, 1.0);",
+    )
+    .unwrap();
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    let result = world.store().item(1).unwrap();
+    assert_eq!((result.tokens, result.cost_usd), (125, Some(1.25)));
+    assert_eq!(result.state, ItemState::Failed);
+    assert!(result.error.unwrap().contains("spend limit"));
+}
+
+#[tokio::test]
+async fn a_resumed_run_that_exactly_reaches_the_spend_limit_is_stopped() {
+    let world = interrupted_run("resumed-exact-limit", Some(0.3));
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    db.execute_batch(
+        "UPDATE running_usage SET cost_usd = 0.2, session_tokens = 100;
+         UPDATE items SET cost_usd = 0.3, spend_limit_usd = 0.1;
+         INSERT INTO claude_session_usage VALUES (1, 'session', 125, 0.3, 0.2);",
+    )
+    .unwrap();
+    let mut done = worker_result("session", "ok", 125, Some(0.3));
+    done["total_cost_usd"] = json!(0.3);
+    fs::write(world.home.join("bus.result"), done.to_string()).unwrap();
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    let result = world.store().item(1).unwrap();
+    assert_eq!((result.tokens, result.cost_usd), (130, Some(0.3)));
+    assert_eq!(result.state, ItemState::Failed);
+    assert!(result.error.unwrap().contains("spend limit"));
+}

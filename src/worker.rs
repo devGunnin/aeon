@@ -226,7 +226,8 @@ impl WorkerRun<'_> {
                 session_usage = started.then_some(self.prior);
             }
             Event::Usage { tokens, cost_usd } => {
-                let reading = self.prior.live(&item.engine, *tokens, *cost_usd)?;
+                let reading =
+                    self.prior.live(&item.engine, *tokens, *cost_usd, self.live.tokens)?;
                 session_usage = self.record(reading);
                 check_spend(item, self.live.cost_usd, cancel);
             }
@@ -273,7 +274,7 @@ impl WorkerRun<'_> {
     }
 
     fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<Usage>> {
-        let reading = self.prior.finish(&item.engine, done)?;
+        let reading = self.prior.finish(&item.engine, done, self.live.tokens)?;
         if done.total_tokens.is_none() && done.tokens.total() == 0 {
             self.live.cost_usd = reading.run.cost_usd.or(self.live.cost_usd);
             return Ok(None);
@@ -284,26 +285,26 @@ impl WorkerRun<'_> {
 
 /// Pre-tracking databases have only item totals, which may include helpers or other sessions.
 async fn legacy_usage(ctx: &Ctx, item: &Item, session: &str) -> Result<Usage> {
-    if item.engine == "codex" {
-        return Ok(Usage { tokens: item.tokens, cost_usd: None });
-    }
-    let url = ctx.bus.lock().unwrap().url()?.to_owned();
-    match crate::bus::completed_run(&url, &format!("item-{}", item.id), session).await {
-        Ok(done) if done.cost_usd.is_some() || done.status == "ok" => {
-            let own = Usage::default().finish(&item.engine, &done)?.session;
-            ensure!(own.tokens <= item.tokens, "previous worker tokens exceed item total");
-            ensure!(own.cost_usd <= item.cost_usd, "previous worker cost exceeds item total");
-            Ok(own)
+    let mut latest = None;
+    if item.engine == "claude-code" {
+        let url = ctx.bus.lock().unwrap().url().map(str::to_owned);
+        let id = format!("item-{}", item.id);
+        if let Ok(url) = url
+            && let Ok(done) = crate::bus::completed_run(&url, &id, session).await
+        {
+            let own = Usage::default().finish(&item.engine, &done, 0)?.session;
+            if own.tokens <= item.tokens && own.cost_usd <= item.cost_usd {
+                // After multiple runs a smaller token report can be turn-local.
+                let full_tokens = item.attempt == 2 || own.tokens == item.tokens;
+                let full_cost = own.cost_usd.is_some() || item.cost_usd.is_none();
+                if full_tokens && full_cost && (done.cost_usd.is_some() || done.status == "ok") {
+                    return Ok(own);
+                }
+                latest = Some(own);
+            }
         }
-        result => {
-            let reason = result.err().map_or_else(|| "no price".into(), |err| err.to_string());
-            let note = format!(
-                "previous Claude session usage unavailable ({reason}), using item totals as an upper bound"
-            );
-            ctx.store.append_log(item.id, "note", &note)?;
-            Ok(Usage { tokens: item.tokens, cost_usd: item.cost_usd })
-        }
     }
+    recovery::journal_baseline(ctx, item, session, recovery::History::BeforeLaunch(latest)).await
 }
 
 fn check_session(done: &mut Done, expected: &str, changed: bool) {
@@ -339,7 +340,10 @@ fn ending(done: &Done) -> String {
 /// Why a run that cost this much is over the item's spend limit, if it is.
 fn over_spend(item: &Item, cost_usd: Option<f64>) -> Option<String> {
     let (limit, cost) = (item.spend_limit_usd?, cost_usd?);
-    (cost >= limit).then(|| format!("spend limit ${limit:.2} reached at ${cost:.2}"))
+    // Subtracting two session prices can round an exact trip just below the limit.
+    let roundoff = f64::EPSILON * item.cost_usd.unwrap_or_default().max(cost);
+    let reached = cost >= limit || (cost > 0.0 && limit - cost <= roundoff);
+    reached.then(|| format!("spend limit ${limit:.2} reached at ${cost:.2}"))
 }
 
 fn check_spend(item: &Item, cost_usd: Option<f64>, cancel: &Cancel<Stop>) {

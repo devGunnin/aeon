@@ -151,7 +151,7 @@ impl<R: Clone + Send + Sync + 'static> Cancel<R> {
     }
 }
 
-fn failed(error: String) -> Done {
+pub(crate) fn failed(error: String) -> Done {
     Done { status: "failed".into(), error: Some(error), ..Done::default() }
 }
 
@@ -180,8 +180,8 @@ fn command(bin: &Path, spec: &RunSpec) -> Command {
     command
 }
 
-/// Runs the agent to its end and returns Pneuma's `done`. Every failure to run it, or a
-/// stream that ends without `done`, comes back as a `failed` result, never as nothing.
+/// Returns Pneuma's result, recovering a lost orchestrator reply from the bus.
+/// Without a verified result the run fails with the last available usage.
 pub async fn run<R: Clone + Send + Sync + 'static>(
     bin: &Path,
     spec: &RunSpec,
@@ -230,10 +230,23 @@ pub async fn run<R: Clone + Send + Sync + 'static>(
         Err(err) => err,
     };
     let stderr = tail.unwrap_or_else(|err| format!("could not drain stderr: {err}"));
-    let mut why = format!("{error:#}: {}", stderr.trim());
+    let why = format!("{error:#}: {}", stderr.trim());
+    recover_result(bus, env("PNEUMA_NAME"), last, why).await
+}
+
+async fn recover_result(
+    bus: Option<&str>,
+    name: Option<&str>,
+    mut last: Done,
+    mut why: String,
+) -> Done {
+    debug_assert!(last.status.is_empty(), "the foreground stream returned no result");
+    debug_assert!(!why.is_empty(), "a lost result needs a failure reason");
     // A streamed session proves this run registered. Before that, /wait could return an old run.
-    if let (Some(url), Some(id), Some(session)) = (bus, env("PNEUMA_NAME"), &last.session) {
+    if let (Some(url), Some(id), Some(session)) = (bus, name, &last.session) {
         match crate::bus::completed_run(url, id, session).await {
+            // Deliver a verified reply once. Workers still fail closed before shipping.
+            Ok(record) if id == "orchestrator" && record.status == "ok" => return record,
             Ok(record) => last = record,
             Err(err) => why.push_str(&format!(" (could not recover totals: {err:#})")),
         }

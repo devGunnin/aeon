@@ -19,15 +19,17 @@ use hyper_util::rt::TokioIo;
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
 use crate::daemon::Ctx;
+use crate::model::Item;
 use crate::orchestrator::{AGENT_ENV, agent_path};
 use crate::pneuma::{Done, signal};
 use crate::redact::bus_credential;
 use crate::shell::without_provider_keys;
+use crate::usage::Usage;
 
 // R7 can take up to three seconds to kill engine groups and two more to drain output.
 const STOP_GRACE: Duration = Duration::from_secs(6);
@@ -246,6 +248,44 @@ pub(crate) async fn completed_run(url: &str, id: &str, session: &str) -> Result<
         Ok(done)
     };
     tokio::time::timeout(STOP_GRACE, read).await.context("recovering Pneuma usage timed out")?
+}
+
+/// Reconstruct a missing legacy checkpoint from a bounded snapshot of the journal.
+pub(crate) async fn session_history(
+    home: &Path,
+    item: &Item,
+    session: &str,
+    exclude_current: bool,
+) -> Result<Usage> {
+    let file = tokio::fs::File::open(home.join(JOURNAL)).await.context("opening Pneuma journal")?;
+    let length = file.metadata().await?.len();
+    let mut reader = BufReader::new(file.take(length));
+    let id = format!("item-{}", item.id);
+    let mut line = Vec::new();
+    let mut pending = None;
+    let mut usage: Option<Usage> = None;
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).await?;
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        let event = serde_json::from_slice(&line).context("invalid Pneuma journal entry")?;
+        if let Change::Finished { id: worker, done, .. } = event
+            && worker == id
+            && done.session.as_deref() == Some(session)
+        {
+            // On restart /wait is for the newest run. Its result is reconciled separately.
+            let done = if exclude_current { pending.replace(done) } else { Some(done) };
+            if let Some(done) = done {
+                usage = Some(usage.unwrap_or_default().finish(&item.engine, &done, 0)?.session);
+            }
+        }
+    }
+    let usage = usage.context("no prior matching worker result")?;
+    ensure!(usage.tokens <= item.tokens, "worker tokens exceed item total");
+    ensure!(usage.cost_usd <= item.cost_usd, "worker cost exceeds item total");
+    Ok(usage)
 }
 
 async fn peers(url: &str) -> Result<Vec<Run>> {
