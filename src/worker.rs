@@ -17,7 +17,7 @@ use crate::model::{Delivery, Item, ItemState, Repo};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::shell::Shell;
-use crate::usage::{Reading, Usage};
+use crate::usage::{Reading, SessionUsage};
 use crate::{ship, worktree};
 
 const ACTIVITY_CHARS: usize = 200;
@@ -219,7 +219,7 @@ struct WorkerRun<'a> {
     pending_message: bool,
     session_changed: bool,
     received_result: bool,
-    prior: Usage,
+    prior: SessionUsage,
 }
 
 impl WorkerRun<'_> {
@@ -276,18 +276,18 @@ impl WorkerRun<'_> {
     fn session(&mut self, item: &Item, id: &str) {
         self.session_changed |= self.expected.is_some_and(|expected| expected != id);
         if item.session.as_deref() != Some(id) {
-            self.prior = Usage::default();
+            self.prior = SessionUsage::default();
         }
         self.live.session = Some(self.expected.unwrap_or(id).to_owned());
     }
 
-    fn record(&mut self, reading: Reading) -> Option<Usage> {
+    fn record(&mut self, reading: Reading) -> Option<SessionUsage> {
         self.live.tokens = reading.run.tokens;
         self.live.cost_usd = reading.run.cost_usd.or(self.live.cost_usd);
         (!self.session_changed && self.live.session.is_some()).then_some(reading.session)
     }
 
-    fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<Usage>> {
+    fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<SessionUsage>> {
         let reading = self.prior.finish(&item.engine, done, self.live.tokens)?;
         if done.total_tokens.is_none() && done.tokens.total() == 0 {
             self.live.cost_usd = reading.run.cost_usd.or(self.live.cost_usd);
@@ -298,7 +298,7 @@ impl WorkerRun<'_> {
 }
 
 /// Pre-tracking databases have only item totals, which may include helpers or other sessions.
-async fn legacy_usage(ctx: &Ctx, item: &Item, session: &str) -> Result<Usage> {
+async fn legacy_usage(ctx: &Ctx, item: &Item, session: &str) -> Result<SessionUsage> {
     let mut latest = None;
     if item.engine == "claude-code" {
         let url = ctx.bus.lock().unwrap().url().map(str::to_owned);
@@ -306,11 +306,12 @@ async fn legacy_usage(ctx: &Ctx, item: &Item, session: &str) -> Result<Usage> {
         if let Ok(url) = url
             && let Ok(done) = crate::bus::completed_run(&url, &id, session).await
         {
-            let own = Usage::default().finish(&item.engine, &done, 0)?.session;
-            if own.tokens <= item.tokens && own.cost_usd <= item.cost_usd {
+            let own = SessionUsage::default().finish(&item.engine, &done, 0)?.session;
+            let counted = own.counted;
+            if counted.tokens <= item.tokens && counted.cost_usd <= item.cost_usd {
                 // After multiple runs a smaller token report can be turn-local.
-                let full_tokens = item.attempt == 2 || own.tokens == item.tokens;
-                let full_cost = own.cost_usd.is_some() || item.cost_usd.is_none();
+                let full_tokens = item.attempt == 2 || counted.tokens == item.tokens;
+                let full_cost = counted.cost_usd.is_some() || item.cost_usd.is_none();
                 if full_tokens && full_cost && (done.cost_usd.is_some() || done.status == "ok") {
                     return Ok(own);
                 }

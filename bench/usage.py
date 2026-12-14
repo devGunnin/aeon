@@ -104,14 +104,46 @@ class ClaudeRun:
             messages[message["id"]] = row
 
 
+def streamed(run):
+    """An invocation's own usage as its stream showed it, a floor for what it added."""
+    total = (0, 0, 0, 0)
+    for row in (*run.messages.values(), *run.helpers.values()):
+        total = tuple(a + b for a, b in zip(total, row, strict=True))
+    return tuple(max(a, b) for a, b in zip(total, run.turn, strict=True))
+
+
+def unsaved_runs(runs, written, latest):
+    """Stopped runs before the latest snapshot that its counter has no room for."""
+    # Claude saves its session counter as an invocation ends, so a killed one can be missing.
+    checkpoint = written[latest[0]]
+    assert latest[1].lifetime and len(written) == len(runs)
+    room = latest[1].lifetime
+    for path, run in runs:
+        if run.lifetime or (run.finished and written[path] < checkpoint):
+            room = tuple(r - n for r, n in zip(room, streamed(run), strict=True))
+    stopped = sorted(
+        (written[path], path, run)
+        for path, run in runs
+        if not run.finished and written[path] < checkpoint
+    )
+    missing = set()
+    for _, path, run in stopped:
+        usage = streamed(run)
+        if all(n <= r for n, r in zip(usage, room, strict=True)):
+            room = tuple(r - n for r, n in zip(room, usage, strict=True))
+        else:
+            missing.add(path)
+    return missing
+
+
 def claude_session(runs):
     # Each result's modelUsage and dollars include prior invocations of the same session.
     snapshots = [(path, run) for path, run in runs if run.lifetime]
     latest = max(snapshots, key=lambda item: sum(item[1].lifetime), default=None)
     rows = [latest[1].lifetime] if latest else []
-    checkpoint_time = (
-        latest[0].stat().st_mtime_ns if latest and len(snapshots) < len(runs) else None
-    )
+    written = {path: path.stat().st_mtime_ns for path, _ in runs}
+    checkpoint_time = written[latest[0]] if latest and len(snapshots) < len(runs) else None
+    missing = unsaved_runs(runs, written, latest) if checkpoint_time is not None else set()
     complete = all(run.counts_complete for _, run in runs)
     messages = {}
     pending_thinking = 0
@@ -119,8 +151,8 @@ def claude_session(runs):
         if run.lifetime:
             continue
         complete &= run.finished and any(run.turn) and not run.helpers
-        # On the trial filesystem an earlier interrupted writer is covered by the later snapshot.
-        if checkpoint_time is not None and path.stat().st_mtime_ns < checkpoint_time:
+        # The latest counter covers earlier runs, except stopped ones it has no room for.
+        if checkpoint_time is not None and written[path] < checkpoint_time and path not in missing:
             continue
         messages.update(run.helpers)
         if any(run.turn):

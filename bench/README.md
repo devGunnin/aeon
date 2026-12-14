@@ -133,6 +133,8 @@ Only reported dollars enter `cost`. Codex cost remains unknown.
 
 Claude messages and streamed thinking estimates cover work in progress.
 Each resumed session's cumulative result replaces its earlier usage.
+A stopped Claude run stays counted unless the latest result's counter has
+room for it beyond the streamed usage of the invocations it already covers.
 Codex rollout and CLI totals for the same thread count once, with cached
 input split out. Distinct helpers count separately. Interrupted totals
 remain unknown, with observed counts kept separately. This guard depends on

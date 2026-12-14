@@ -29,7 +29,7 @@ use crate::orchestrator::{AGENT_ENV, agent_path};
 use crate::pneuma::{Done, signal};
 use crate::redact::bus_credential;
 use crate::shell::without_provider_keys;
-use crate::usage::Usage;
+use crate::usage::SessionUsage;
 
 // R7 can take up to three seconds to kill engine groups and two more to drain output.
 const STOP_GRACE: Duration = Duration::from_secs(6);
@@ -256,14 +256,14 @@ pub(crate) async fn session_history(
     item: &Item,
     session: &str,
     exclude_current: bool,
-) -> Result<Usage> {
+) -> Result<SessionUsage> {
     let file = tokio::fs::File::open(home.join(JOURNAL)).await.context("opening Pneuma journal")?;
     let length = file.metadata().await?.len();
     let mut reader = BufReader::new(file.take(length));
     let id = format!("item-{}", item.id);
     let mut line = Vec::new();
     let mut pending = None;
-    let mut usage: Option<Usage> = None;
+    let mut usage: Option<SessionUsage> = None;
     loop {
         line.clear();
         reader.read_until(b'\n', &mut line).await?;
@@ -283,8 +283,8 @@ pub(crate) async fn session_history(
         }
     }
     let usage = usage.context("no prior matching worker result")?;
-    ensure!(usage.tokens <= item.tokens, "worker tokens exceed item total");
-    ensure!(usage.cost_usd <= item.cost_usd, "worker cost exceeds item total");
+    ensure!(usage.counted.tokens <= item.tokens, "worker tokens exceed item total");
+    ensure!(usage.counted.cost_usd <= item.cost_usd, "worker cost exceeds item total");
     Ok(usage)
 }
 

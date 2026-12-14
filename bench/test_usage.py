@@ -1,6 +1,7 @@
 """Offline accounting fixtures for the two subscription CLIs."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +30,17 @@ def result(session, tokens, cost):
         "modelUsage": {"main": {"inputTokens": tokens, "outputTokens": 0}},
         "total_cost_usd": cost,
     }
+
+
+def invocation(path, session, messages, final=None, *, written):
+    """One wrapper log: streamed message usage, an optional result, written at `written` ns."""
+    for number, tokens in enumerate(messages):
+        append(path, assistant(session, f"{path.stem}-{number}", input_tokens=tokens))
+    if final is not None:
+        event = result(session, final, None)
+        event["usage"] = {"input_tokens": sum(messages), "output_tokens": 0}
+        append(path, event)
+    os.utime(path, ns=(written, written))
 
 
 class UsageTests(unittest.TestCase):
@@ -97,6 +109,21 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(total["tokens"], 170)
         self.assertAlmostEqual(total["estimated_usd"], 0.000170)
         self.assertIsNone(total["cost"])
+
+    def test_stopped_claude_run_missing_from_later_counters_is_counted_once(self):
+        # The release layout worker: a timed-out run, then two resumes whose counters omit it.
+        invocation(self.logs / "claude.original.jsonl", "s", [26_000_000, 303_338], written=1)
+        invocation(self.logs / "claude.retry.jsonl", "s", [597_744], 597_744, written=2)
+        follow_up = self.logs / "claude.follow.jsonl"
+        invocation(follow_up, "s", [5_000_000, 237_074], 5_834_818, written=3)
+        totals = self.sample(final=True)
+        self.assertEqual(totals["observed_tokens"], 26_303_338 + 597_744 + 5_237_074)
+        self.assertIsNone(totals["tokens"])
+
+    def test_stopped_claude_run_saved_in_the_next_counter_is_not_added_again(self):
+        invocation(self.logs / "claude.stopped.jsonl", "s", [400], written=1)
+        invocation(self.logs / "claude.resumed.jsonl", "s", [50], 450, written=2)
+        self.assertEqual(self.sample(final=True)["observed_tokens"], 450)
 
     def test_claude_cost_without_counts_and_turn_without_cost(self):
         append(self.logs / "claude.one.jsonl", {"type": "result", "total_cost_usd": 0.05})

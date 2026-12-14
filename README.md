@@ -208,9 +208,13 @@ If the matching result is unavailable, Agora keeps the last live usage.
 On resume, Agora subtracts the agent's previous usage from Claude session
 results and from Codex token counts that Pneuma flags as cumulative. Live
 Claude messages before a result and ordinary Codex counts cover just this run.
-Helper usage counts once per run. Pneuma R7 does not label Claude's fallback
-when a result omits model totals. Agora checks whether a priced result
-covers the previous session count plus this turn’s streamed messages.
+Helper usage counts once per run. Claude saves its session counter only when
+an invocation ends, so a run stopped by a time limit can be missing from later
+results. Agora keeps those unreported tokens apart. A priced result covers either
+the whole session count or only the reported part, plus this turn's streamed
+messages; Agora subtracts the larger base that fits, counting each run once.
+Pneuma R7 does not label Claude's fallback when a result omits model totals.
+When neither base fits, the result counts as new.
 Without enough stream data, a turn-only report can still look cumulative.
 
 For older items without a checkpoint, Agora first looks for the worker's own

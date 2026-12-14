@@ -29,6 +29,30 @@ async fn resumed_claude_worker_only_spends_the_increment() {
     assert!(!world.store().events(0, 100).unwrap().iter().any(|e| e.kind == "limit"));
 }
 
+/// The release benchmark's layout worker: Claude's counter omitted the timed-out run.
+#[tokio::test]
+async fn an_unsaved_interrupted_claude_run_is_counted_once_across_resumes() {
+    let world = World::new("claude-unsaved-interruption", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Layout", "OWN_TOKENS: 26303338\nSLEEP: 30\nUNSAVED", |item| {
+        item.time_limit_secs = Some(1);
+    });
+    let timed_out = world.wait_item(1, ItemState::Failed).await;
+    assert_eq!(timed_out.tokens, 26_303_338);
+    let (ok, text) = world.agora(&["retry", "1"]);
+    assert!(ok, "{text}");
+    let retried = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(retried.tokens, 26_303_438, "the resumed counter restarts at 100");
+    let follow_up = "OWN_TOKENS: 5834918\nCOST: 0.05";
+    let (ok, text) = world.agora(&["retry", "1", "--message", follow_up]);
+    assert!(ok, "{text}");
+    let last = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    println!("item total {} tokens", last.tokens);
+    // The follow-up's counter covers the retry's 100 tokens but not the timed-out run.
+    assert_eq!((last.tokens, last.cost_usd), (26_303_338 + 100 + 5_834_818, Some(0.05)));
+}
+
 #[tokio::test]
 async fn claude_orchestrator_keeps_helpers_separate_across_resumes_and_rotation() {
     let world = World::new("claude-session-turns", Delivery::Local);

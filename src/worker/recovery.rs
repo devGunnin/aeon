@@ -9,7 +9,7 @@ use crate::daemon::Ctx;
 use crate::items::Live;
 use crate::model::{Item, ItemState};
 use crate::store::Store;
-use crate::usage::Usage;
+use crate::usage::{SessionUsage, Usage};
 
 pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<()> {
     assert_eq!(item.state, ItemState::Running);
@@ -60,45 +60,50 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
 
 #[derive(Clone, Copy)]
 enum Baseline {
-    Tracked { prior: Usage, streamed: i64 },
+    Tracked { prior: SessionUsage, streamed: i64 },
     LegacyClaude,
 }
 
 /// Live snapshots may already include some or all of the result. Rebuild from claim time.
 fn restore_baseline(store: &Store, item: &mut Item) -> Result<Option<Baseline>> {
     let saved = store.read(|conn| {
-        let sql = "SELECT r.tokens, r.cost_usd, r.session_tokens, c.prior_cost_usd, c.tokens
+        let sql = "SELECT r.tokens, r.cost_usd, r.session_tokens, c.prior_cost_usd, c.tokens,
+                          COALESCE(u.prior_tokens, 0)
                    FROM running_usage r LEFT JOIN claude_session_usage c
                      ON c.item_id = r.item_id AND c.session = ?3
+                   LEFT JOIN claude_unreported_usage u
+                     ON u.item_id = r.item_id AND u.session = ?3
                    WHERE r.item_id = ?1 AND r.attempt = ?2";
         let row = conn.query_row(sql, params![item.id, item.attempt, item.session], |row| {
-            let prior = Usage { tokens: row.get(2)?, cost_usd: row.get(3)? };
-            let baseline = match (item.engine.as_str(), row.get::<_, Option<i64>>(4)?) {
-                ("claude-code", None) => Baseline::LegacyClaude,
-                ("claude-code", Some(own)) => {
-                    Baseline::Tracked { prior, streamed: own - prior.tokens }
-                }
-                _ => Baseline::Tracked { prior, streamed: 0 },
-            };
-            Ok((row.get(0)?, row.get(1)?, baseline))
+            let at_claim = Usage { tokens: row.get(0)?, cost_usd: row.get(1)? };
+            let counted = Usage { tokens: row.get(2)?, cost_usd: row.get(3)? };
+            Ok((at_claim, counted, row.get::<_, Option<i64>>(4)?, row.get::<_, i64>(5)?))
         });
         Ok(row.optional()?)
     })?;
-    let Some((tokens, cost, prior)) = saved else { return Ok(None) };
+    let Some((at_claim, counted, own, unreported)) = saved else { return Ok(None) };
+    let Usage { tokens, cost_usd: cost } = at_claim;
+    let prior = SessionUsage::new(counted, unreported).context("invalid saved session")?;
+    let baseline = match (item.engine.as_str(), own) {
+        ("claude-code", None) => Baseline::LegacyClaude,
+        ("claude-code", Some(own)) => Baseline::Tracked { prior, streamed: own - counted.tokens },
+        _ => Baseline::Tracked { prior, streamed: 0 },
+    };
     ensure!(tokens <= item.tokens && tokens >= 0, "invalid saved token totals");
     ensure!(cost <= item.cost_usd, "invalid saved cost");
-    if let Baseline::Tracked { prior, streamed } = prior {
+    if let Baseline::Tracked { prior, streamed } = baseline {
         ensure!(streamed >= 0 && streamed <= item.tokens - tokens, "invalid live session count");
-        ensure!(prior.tokens <= tokens && prior.cost_usd <= cost, "invalid session baseline");
+        let counted = prior.counted;
+        ensure!(counted.tokens <= tokens && counted.cost_usd <= cost, "invalid session baseline");
     }
     item.tokens = tokens;
     item.cost_usd = cost;
-    Ok(Some(prior))
+    Ok(Some(baseline))
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum History {
-    BeforeLaunch(Option<Usage>),
+    BeforeLaunch(Option<SessionUsage>),
     BeforeInterrupted,
 }
 
@@ -108,9 +113,9 @@ pub(super) async fn journal_baseline(
     item: &Item,
     session: &str,
     history: History,
-) -> Result<Usage> {
+) -> Result<SessionUsage> {
     if item.tokens == 0 && item.cost_usd.unwrap_or_default() == 0.0 {
-        return Ok(Usage::default());
+        return Ok(SessionUsage::default());
     }
     let interrupted = matches!(history, History::BeforeInterrupted);
     match bus::session_history(&ctx.home, item, session, interrupted).await {
@@ -118,7 +123,7 @@ pub(super) async fn journal_baseline(
         Err(err) => {
             let (baseline, source) = match history {
                 History::BeforeLaunch(Some(own)) => (own, "using only the last worker result"),
-                _ => (Usage::default(), "using zero prior usage"),
+                _ => (SessionUsage::default(), "using zero prior usage"),
             };
             let note = format!(
                 "legacy session usage unavailable ({err:#}), {source}. \
