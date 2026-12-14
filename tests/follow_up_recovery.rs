@@ -250,7 +250,9 @@ async fn restart_after_push_finishes_shipping_without_another_worker() {
     assert_eq!(last.attempt, shipping.attempt);
     assert_eq!(last.tokens, shipping.tokens);
     assert_eq!(last.commit_sha.as_deref(), Some(pushed.as_str()));
-    assert_eq!(last.result, shipping.result);
+    let result = last.result.as_deref().unwrap();
+    assert!(result.starts_with(&format!("Shipped {pushed}.")));
+    assert_eq!(common::worker_notes(result), shipping.result.as_deref().unwrap());
     assert_eq!(last.error, None);
     assert_eq!(world.gh_log().matches("pr create ").count(), 1);
 }

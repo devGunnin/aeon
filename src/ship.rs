@@ -12,6 +12,7 @@ use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::shell::Shell;
 use crate::store::Store;
 
+mod changes;
 mod commit;
 mod rebase;
 
@@ -23,8 +24,49 @@ pub struct Shipped {
     /// `git rev-parse HEAD` of what was shipped; `None` when there was nothing to ship.
     pub commit: Option<String>,
     pub pr_url: Option<String>,
-    /// Changed or new files the worker left uncommitted beside its commits.
+    /// Non-ignored changes still present after delivery.
     pub uncommitted: usize,
+    outputs_only: bool,
+}
+
+impl Shipped {
+    fn new(commit: Option<String>, pr_url: Option<String>, changes: changes::Changes) -> Self {
+        assert!(pr_url.is_none() || commit.is_some());
+        assert!(!changes.outputs_only || changes.files > 0);
+        Self { commit, pr_url, uncommitted: changes.files, outputs_only: changes.outputs_only }
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let shipped = match &self.commit {
+            Some(sha) => format!("Shipped {sha}."),
+            None => "No new commit shipped.".to_owned(),
+        };
+        match self.uncommitted {
+            0 => format!("{shipped} No uncommitted files remain."),
+            1 if self.outputs_only => {
+                format!("{shipped} Excluded 1 untracked build or cache file.")
+            }
+            n if self.outputs_only => {
+                format!("{shipped} Excluded {n} untracked build or cache files.")
+            }
+            1 => format!("{shipped} 1 uncommitted file remains."),
+            n => format!("{shipped} {n} uncommitted files remain."),
+        }
+    }
+
+    pub(crate) fn report(&self, notes: &str, worktree: Option<&str>) -> String {
+        let mut text = self.summary();
+        if self.uncommitted > 0
+            && let Some(dir) = worktree
+        {
+            text.push_str(&format!(" Worktree kept at {dir}."));
+        }
+        if !notes.trim().is_empty() {
+            text.push_str("\n\n### Worker notes before shipping\n\n");
+            text.push_str(notes);
+        }
+        text
+    }
 }
 
 #[derive(Deserialize)]
@@ -155,19 +197,18 @@ pub async fn ship(
     check_branch(&locked, dir, branch).await?;
     let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
     ensure!(saved.head.as_ref().is_none_or(|sha| sha == &head), "the worktree moved after review");
-    let mut uncommitted = uncommitted_files(&locked, dir).await?;
-    if head == start && uncommitted == 0 {
-        if follow_up && known_pr {
-            check_follow_up_pr(shell, repo, item, branch).await?;
+    if head == start {
+        let changes = changes::inspect(&locked, dir).await?;
+        if !changes.needs_commit() {
+            if follow_up && known_pr {
+                check_follow_up_pr(shell, repo, item, branch).await?;
+            }
+            return Ok(Shipped::new(None, None, changes));
         }
-        return Ok(Shipped::default());
     }
-    let author = git_identity(shell, checkout, "GIT_AUTHOR_IDENT").await?;
-    let committer = git_identity(shell, checkout, "GIT_COMMITTER_IDENT").await?;
-    let identities = [author.as_str(), committer.as_str()];
+    let identities = &git_identities(shell, checkout).await?;
     if head == start {
         head = commit::worktree(&locked, dir, &git_dir, &common, item, identities).await?;
-        uncommitted = uncommitted_files(&locked, dir).await?;
     }
     drop(locked);
     let rewritten = shell.git(dir, &["merge-base", start, &head]).await? != start;
@@ -176,12 +217,7 @@ pub async fn ship(
         "the branch no longer contains its start commit {start}"
     );
     if repo.delivery == Delivery::Local {
-        ensure!(
-            item.pr_url.is_none() && (!follow_up || item.onto_pr.is_none()),
-            "local delivery cannot update the item's pull request"
-        );
-        check_identity(shell, dir, start, &head, None, identities).await?;
-        return Ok(Shipped { commit: Some(head), pr_url: None, uncommitted });
+        return ship_local(shell, dir, item, follow_up, head, identities).await;
     }
     let remote = origin_push_url(shell, dir).await?;
     let base = item.base_ref.as_deref();
@@ -189,11 +225,35 @@ pub async fn ship(
     check_identity(shell, dir, start, &head, Some(&published.exclusions), identities).await?;
     let update =
         Update { remote: &remote, head: &head, base: published.base.as_deref(), rewritten, saved };
-    let mut pr_url = push(store, shell, dir, item, update).await?;
-    if pr_url.is_none() && repo.delivery == Delivery::Pr {
-        pr_url = Some(pull_request(shell, dir, repo, item, branch, report, &remote).await?);
+    let pr_url = push(store, shell, dir, item, update).await?;
+    // A pre-push hook may have changed the worktree.
+    let changes = changes::inspect(shell, dir)
+        .await
+        .with_context(|| format!("pushed {head}, but could not check the remaining changes"))?;
+    let mut shipped = Shipped::new(Some(head), pr_url, changes);
+    if shipped.pr_url.is_none() && repo.delivery == Delivery::Pr {
+        let body = shipped.report(report, None);
+        shipped.pr_url = Some(pull_request(shell, dir, repo, item, branch, &body, &remote).await?);
     }
-    Ok(Shipped { commit: Some(head), pr_url, uncommitted })
+    Ok(shipped)
+}
+
+async fn ship_local(
+    shell: &Shell,
+    dir: &Path,
+    item: &Item,
+    follow_up: bool,
+    head: String,
+    identities: &[String; 2],
+) -> Result<Shipped> {
+    let start = item.delivery_start().expect("delivery has a start commit");
+    ensure!(
+        item.pr_url.is_none() && (!follow_up || item.onto_pr.is_none()),
+        "local delivery cannot update the item's pull request"
+    );
+    check_identity(shell, dir, start, &head, None, identities).await?;
+    let changes = changes::inspect(shell, dir).await?;
+    Ok(Shipped::new(Some(head), None, changes))
 }
 
 async fn lock_worktree(
@@ -369,7 +429,7 @@ pub(crate) async fn check_follow_up_tree(
     check_branch(shell, dir, branch).await?;
     // Continuing an interrupted request may require its own partial edits.
     ensure!(
-        !new_request || uncommitted_files(shell, dir).await? == 0,
+        !new_request || !changes::inspect(shell, dir).await?.needs_commit(),
         "resolve leftover changes in {} first",
         dir.display()
     );
@@ -499,6 +559,12 @@ async fn fetch_missing_tips(shell: &Shell, dir: &Path, remote: &str, tips: &[&st
     Ok(())
 }
 
+async fn git_identities(shell: &Shell, dir: &Path) -> Result<[String; 2]> {
+    let author = git_identity(shell, dir, "GIT_AUTHOR_IDENT").await?;
+    let committer = git_identity(shell, dir, "GIT_COMMITTER_IDENT").await?;
+    Ok([author, committer])
+}
+
 /// Resolve identity with Git's guessing disabled.
 async fn git_identity(shell: &Shell, dir: &Path, variable: &str) -> Result<String> {
     let args = ["-c", "user.useConfigOnly=true", "var", variable];
@@ -522,7 +588,7 @@ async fn check_identity(
     start: &str,
     head: &str,
     exclusions: Option<&str>,
-    [expected_author, expected_committer]: [&str; 2],
+    [expected_author, expected_committer]: &[String; 2],
 ) -> Result<()> {
     let format = "--format=%H%x1f%an <%ae>%x1f%cn <%ce>";
     let log = if let Some(exclusions) = exclusions {
@@ -568,7 +634,6 @@ async fn pull_request(
     if let Some(url) = open_pull_request(shell, dir, &origin, base, branch).await? {
         return Ok(url);
     }
-    let report = if report.trim().is_empty() { &item.title } else { report };
     let body = clip(&shell.redactor.redact(report), PR_BODY_CHARS);
     let args = [
         "pr",

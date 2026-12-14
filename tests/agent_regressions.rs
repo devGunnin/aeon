@@ -297,9 +297,10 @@ async fn restart_ships_the_current_redacted_report_after_a_crash_during_push() {
     daemon.stop().await.unwrap();
     assert_eq!(done.attempt, 2, "recovery should only ship");
     assert_eq!(shipping.result.as_deref(), Some("current report [redacted]"));
-    assert_eq!(done.result, shipping.result);
+    let result = done.result.as_deref().unwrap();
+    assert_eq!(common::worker_notes(result), shipping.result.as_deref().unwrap());
     let calls = world.gh_log();
-    assert!(calls.contains("--body current report [redacted]"), "{calls}");
+    assert!(calls.contains(&format!("--body {result}")), "{calls}");
     assert!(!calls.contains(fixture_token));
 }
 

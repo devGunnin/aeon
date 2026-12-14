@@ -426,10 +426,8 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     };
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
     let left = shipped.uncommitted;
-    let result = match left {
-        0 => report,
-        _ => format!("{report}\n\n[agora] {left} uncommitted file(s) are kept in {dir}"),
-    };
+    let summary = shipped.summary();
+    let result = shipped.report(&report, Some(dir));
     let outcome = Outcome {
         commit_sha: shipped.commit,
         pr_url: shipped.pr_url,
@@ -437,7 +435,13 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         error: None,
     };
     let cleanup_repo = (left == 0).then_some(repo.path.as_str());
-    ctx.store.finish_item_with_cleanup(id, ItemState::Succeeded, &outcome, cleanup_repo, left)?;
+    ctx.store.finish_item_with_cleanup(
+        id,
+        ItemState::Succeeded,
+        &outcome,
+        cleanup_repo,
+        Some(&summary),
+    )?;
     if left > 0 {
         return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
     }

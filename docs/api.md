@@ -39,7 +39,7 @@ problems and messages addressed to `orchestrator`, including its helpers’ fina
 | `branch`, `base_ref`, `start_sha`, `worktree` | Where it works, once started. |
 | `session`, `pid`, `attempt` | The agent's session to resume, its process, and the run count. |
 | `activity`, `tokens`, `cost_usd` | Current activity and total usage across all attempts, including follow-ups. Final usage includes descendants and sums reported costs only (`null` if none). |
-| `commit_sha`, `pr_url`, `result`, `error` | The latest shipped commit and pull request, the worker's report and any error. A failed or cancelled follow-up leaves the item `succeeded` with its delivered report and the reason in `error`. |
+| `commit_sha`, `pr_url`, `result`, `error` | The latest shipped commit and pull request, report and any error. A successful report starts with this attempt's delivery summary followed by the worker's earlier notes. A follow-up with no new commit keeps the previous `commit_sha`. A failed or cancelled follow-up leaves the item `succeeded` with its delivered report and the reason in `error`. |
 | `created_at`, `started_at`, `finished_at`, `merged_at`, `cancel_requested` | Lifecycle. |
 
 **Agent** (the live overview; the orchestrator is always first):

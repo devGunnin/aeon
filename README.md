@@ -150,8 +150,11 @@ decides for each waiting item whether it starts, and otherwise records why not:
   `--onto` branch, and no further start while the 1-minute load is above `max_load`
   (default: the CPU count) and an agent is already running.
 
-A worker starts with its item brief as the user message in Pneuma. Agora uses the
-worker's final reply as the item report and the description of a new pull request.
+A worker starts with its item brief as the user message in Pneuma. On success, Agora
+reports the commit shipped in this attempt and any changes left in the worktree.
+The completion event, `agora show` and a new pull request use the same summary.
+The report and PR keep the worker's earlier notes under “Worker notes before shipping”.
+A follow-up that ships nothing new keeps the previous `commit_sha` on the item.
 
 A fresh retry on a generated branch resets its commits after checking the worktree.
 Resolve uncommitted changes, including ignored and untracked files, before starting
@@ -160,7 +163,8 @@ Cleanup also leaves worktrees with ignored files in place and reports their path
 
 For a small follow-up, the orchestrator can run
 `agora retry 4 --message "Also handle the empty case"`. The worker gets the new
-request in its saved session on the same branch. Resolve leftover worktree changes
+request in its saved session on the same branch. Agora can reuse the worktree when
+only ignored files or excluded untracked outputs remain. Resolve other changes
 before sending a new message. Agora checks the original PR before queueing and
 again before pushing. Merged, closed or changed PRs are refused.
 
@@ -197,6 +201,14 @@ staged changes, Agora commits the staged version and keeps the unstaged edits in
 worktree. A worker can also make its own commits and leave other changes in the
 worktree. The item result reports how many files it kept and where. A worker that
 changed nothing succeeds with its report.
+
+When the worker leaves the index empty, Agora stages tracked edits and deletions
+and skips [common build and cache paths](src/ship/changes.rs) among new files,
+including nested `__pycache__`, `node_modules`, `target`, `build` and `dist`.
+It leaves those files on disk. A run with only excluded outputs creates no commit.
+Use the repository's Git ignore rules for project-specific outputs. Stage intended
+deliverables explicitly when they match an exclusion. Agora respects the worker's
+own staging and commits.
 
 Automatic commits use a detached Git HEAD before updating the item's branch. If the
 effective Git configuration or hooks directory differs in that context, Agora keeps

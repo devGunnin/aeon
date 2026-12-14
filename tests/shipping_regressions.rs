@@ -737,3 +737,49 @@ async fn changing_the_registered_base_cannot_redirect_a_local_merge() {
     assert!(result.unwrap_err().to_string().contains("base"));
     assert!(store.item(item.id).unwrap().merged_at.is_none());
 }
+
+#[tokio::test]
+async fn implicit_staging_preserves_tracked_outputs_and_git_path_semantics() {
+    use std::os::unix::fs::symlink;
+
+    let world = World::new("shipping-tracked-build", Delivery::Local);
+    let dir = &world.repo;
+    fs::create_dir(dir.join("dist")).unwrap();
+    fs::create_dir(dir.join("source")).unwrap();
+    fs::write(dir.join("dist/tracked.js"), "old").unwrap();
+    fs::write(dir.join("dist/removed.js"), "old").unwrap();
+    fs::write(dir.join("source/code"), "code").unwrap();
+    git(dir, &["add", "-f", "dist", "source"]);
+    git(dir, &["commit", "-qm", "track distribution"]);
+    let item = work(&world, "main");
+
+    fs::write(dir.join("dist/tracked.js"), "new").unwrap();
+    fs::remove_file(dir.join("dist/removed.js")).unwrap();
+    fs::write(dir.join("dist/untracked.js"), "generated").unwrap();
+    fs::rename(dir.join("source"), dir.join("saved")).unwrap();
+    symlink("saved", dir.join("source")).unwrap();
+    fs::write(dir.join(":(glob)*\nfile"), "literal").unwrap();
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.uncommitted, 1);
+    assert_eq!(git(dir, &["status", "--porcelain"]), "?? dist/untracked.js");
+    assert_eq!(git(dir, &["show", "HEAD:dist/tracked.js"]), "new");
+    assert_eq!(git(dir, &["ls-files", "dist"]), "dist/tracked.js");
+    assert_eq!(git(dir, &["show", "HEAD:source"]), "saved");
+    assert_eq!(git(dir, &["show", "HEAD::(glob)*\nfile"]), "literal");
+}
+
+#[tokio::test]
+async fn explicit_staging_can_include_a_distribution_file() {
+    let world = World::new("shipping-explicit-build", Delivery::Local);
+    let item = work(&world, "main");
+    fs::create_dir(world.repo.join("dist")).unwrap();
+    fs::write(world.repo.join("dist/site.js"), "published").unwrap();
+    git(&world.repo, &["add", "-f", "dist/site.js"]);
+    fs::write(world.repo.join("dist/other.js"), "generated").unwrap();
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.uncommitted, 1);
+    assert_eq!(git(&world.repo, &["ls-files", "dist"]), "dist/site.js");
+    assert_eq!(git(&world.repo, &["show", "HEAD:dist/site.js"]), "published");
+}

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use agora::model::{Delivery, Item, ItemState};
-use common::{PR_URL, World, commit_brief, git, wait_for};
+use common::{PR_URL, World, commit_brief, git, wait_for, worker_notes};
 
 async fn delivered(world: &World) -> Item {
     world.queue("Handle input", &commit_brief("input"), |_| {});
@@ -47,7 +47,7 @@ async fn follow_up(world: World) {
     assert_eq!(second.pr_url, first.pr_url);
     assert_eq!(second.start_sha, first.start_sha);
     assert_eq!(second.brief, first.brief);
-    assert_eq!(second.result.as_deref(), Some("added empty"));
+    assert_eq!(worker_notes(second.result.as_deref().unwrap()), "added empty");
     let log = fs::read_to_string(format!("{dir}.prompts.log")).unwrap();
     let resumed = format!("session={} resumed=yes", first.session.unwrap());
     assert!(log.contains(&resumed) && log.contains(&message), "{log}");
@@ -280,7 +280,7 @@ async fn cancelled_follow_ups_can_be_replaced_or_retried() {
     let daemon = world.start().await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(item.error, None);
-    assert_eq!(item.result.as_deref(), Some("added replacement"));
+    assert_eq!(worker_notes(item.result.as_deref().unwrap()), "added replacement");
     assert_eq!(item.pr_url, first.pr_url);
     daemon.stop().await.unwrap();
 }
@@ -306,7 +306,10 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     assert!(ok, "{text}");
     let item = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!((item.tokens, item.cost_usd), (750, Some(1.75)));
-    assert_eq!(item.result.as_deref(), Some("checked"));
+    assert_eq!(item.commit_sha, first.commit_sha);
+    let result = item.result.as_deref().unwrap();
+    assert!(result.starts_with("No new commit shipped."));
+    assert_eq!(worker_notes(result), "checked");
     assert_eq!(item.error, None);
     let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 400\nFINAL_COST: 2.5"]);
     assert!(ok, "{text}");

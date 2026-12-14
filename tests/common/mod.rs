@@ -21,6 +21,13 @@ pub const PR_URL: &str = "https://example.test/demo/pull/7";
 pub const SELECTED_PR_URL: &str = "https://example.test/demo/pull/12";
 const WAIT: Duration = Duration::from_secs(20);
 
+pub fn worker_notes(result: &str) -> &str {
+    let (summary, notes) = result.split_once("\n\n### Worker notes before shipping\n\n").unwrap();
+    assert!(summary.starts_with("Shipped ") || summary.starts_with("No new commit shipped."));
+    assert!(!notes.is_empty());
+    notes
+}
+
 pub fn fake_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake")
 }

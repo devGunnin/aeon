@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use crate::model::Item;
 use crate::shell::Shell;
 
-use super::{check_branch, git_identity};
+use super::{changes, check_branch, git_identities};
 
 pub(super) async fn worktree(
     shell: &Shell,
@@ -15,7 +15,7 @@ pub(super) async fn worktree(
     git_dir: &Path,
     common: &Path,
     item: &Item,
-    [author, committer]: [&str; 2],
+    identities: &[String; 2],
 ) -> Result<String> {
     let branch = item.branch.as_deref().expect("delivery has a branch");
     let start = item.delivery_start().expect("delivery has a start commit");
@@ -23,27 +23,11 @@ pub(super) async fn worktree(
     let detached = detached_shell(shell, dir, git_dir, common, start).await?;
     check_config(shell, &detached, dir).await?;
     ensure!(
-        git_identity(&detached, dir, "GIT_AUTHOR_IDENT").await? == author
-            && git_identity(&detached, dir, "GIT_COMMITTER_IDENT").await? == committer,
+        &git_identities(&detached, dir).await? == identities,
         "identity refusal: the commit would use a different identity from the registered repository"
     );
-    let diff = [
-        "diff",
-        "--cached",
-        "--quiet",
-        "--no-renames",
-        "--no-ext-diff",
-        "--ignore-submodules=none",
-        "--",
-    ];
-    let staged = shell.git_capped(dir, &diff, 0).await?;
-    ensure!(
-        !staged.cut && matches!(staged.code, Some(0 | 1)),
-        "could not check the worker's staged changes: {}",
-        staged.stderr
-    );
-    if staged.code == Some(0) {
-        shell.git(dir, &["add", "--all"]).await.context("could not stage the worker's changes")?;
+    if !has_staged_changes(shell, dir).await? {
+        changes::stage(shell, dir).await?;
     }
     check_branch(shell, dir, branch).await?;
     let message = format!("chore: {}", item.title);
@@ -61,6 +45,25 @@ pub(super) async fn worktree(
         .await
         .context("could not advance the item's branch after committing")?;
     Ok(commit)
+}
+
+async fn has_staged_changes(shell: &Shell, dir: &Path) -> Result<bool> {
+    let diff = [
+        "diff",
+        "--cached",
+        "--quiet",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "--",
+    ];
+    let staged = shell.git_capped(dir, &diff, 0).await?;
+    ensure!(
+        !staged.cut && matches!(staged.code, Some(0 | 1)),
+        "could not check the worker's staged changes: {}",
+        staged.stderr
+    );
+    Ok(staged.code == Some(1))
 }
 
 async fn check_config(shell: &Shell, detached: &Shell, dir: &Path) -> Result<()> {
