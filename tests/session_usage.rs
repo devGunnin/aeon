@@ -98,7 +98,7 @@ async fn a_turn_local_claude_token_fallback_still_has_cumulative_cost() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
 async fn claude_message_usage_exposes_a_missing_model_total_on_resume() {
     let mut world = World::new("claude-no-model-total", Delivery::Local);
     world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();

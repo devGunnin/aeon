@@ -26,7 +26,7 @@ fn startup_names_the_required_pneuma_revision_if_serve_exits() {
     let world = World::new("pneuma-revision-required", Delivery::Local);
     let (ok, error) = world.agora(&["serve", "--port", "0", "--pneuma", "/bin/false"]);
     assert!(!ok, "startup requires a Pneuma URL");
-    assert!(error.contains("Pneuma R7 (main d53b46b or later)"), "{error}");
+    assert!(error.contains("--cleanup tree"), "{error}");
     assert!(error.contains("serve --state"), "{error}");
 }
 
@@ -1251,7 +1251,7 @@ fn a_late_cancel_wins_over_delivery_and_bad_names_are_refused() {
 /// The same flow through the real Pneuma and its Claude Code adapter, with a fake
 /// `claude`. Needs a built Pneuma: `AGORA_TEST_PNEUMA=/path/to/pneuma cargo test -- --ignored`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs AGORA_TEST_PNEUMA with R7 allowing repeated orchestrator names"]
+#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
 async fn the_flow_works_through_the_real_pneuma() {
     let pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set");
     let mut world = World::new("real-pneuma", Delivery::Pr);
@@ -1269,7 +1269,7 @@ async fn the_flow_works_through_the_real_pneuma() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
 async fn the_first_worker_follow_up_works_through_the_real_pneuma() {
     let mut world = World::new("real-first-worker-follow-up", Delivery::Local);
     world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();

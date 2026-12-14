@@ -11,7 +11,10 @@
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
 # The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
-[ "$1" = serve ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
+if [ "$1" = serve ]; then
+  [ "$4 $5" = "--cleanup tree" ] || { echo "missing tree cleanup" >&2; exit 2; }
+  exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
+fi
 [ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
 [ "$1" = run ] || { echo "usage: pneuma run ..." >&2; exit 2; }
 shift

@@ -395,6 +395,8 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .arg("serve")
         .arg("--state")
         .arg(ctx.home.join(JOURNAL))
+        // The server owns the actual engine processes, including detached helpers.
+        .args(["--cleanup", "tree"])
         .env("AGORA_HOME", &ctx.home)
         .env(AGENT_ENV, "bus")
         .env("PATH", agent_path(ctx)?)
@@ -418,7 +420,7 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let mut child = command.spawn().context("could not start pneuma serve")?;
     let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
     let url = lines.next_line().await?.context(
-        "pneuma serve exited without a URL; Agora requires Pneuma R7 (main d53b46b or later) with `serve --state`",
+        "pneuma serve exited without a URL; upgrade Pneuma to a build supporting `serve --state FILE --cleanup tree`",
     )?;
     ensure!(
         url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
