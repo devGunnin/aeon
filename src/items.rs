@@ -118,7 +118,8 @@ impl Store {
                     new.priority,
                     serde_json::to_string(&depends_on)?,
                     new.stack_on,
-                    new.onto,
+                    // Older daemons read a commit here as a missing branch and fail the item.
+                    new.onto.as_deref().or(new.onto_commit.as_deref()),
                     new.engine,
                     new.model,
                     new.effort,
@@ -160,7 +161,8 @@ impl Store {
         };
         let Ok(id) = number.parse::<i64>() else { return Ok(false) };
         self.read(|conn| {
-            let sql = "SELECT title FROM items WHERE id = ?1 AND repo = ?2 AND onto IS NULL
+            let sql = "SELECT title FROM items WHERE id = ?1 AND repo = ?2
+                       AND (onto IS NULL OR id IN (SELECT id FROM onto_commits))
                        AND state IN ('queued', 'blocked', 'running', 'shipping')";
             let title: Option<String> =
                 conn.query_row(sql, params![id, repo], |row| row.get(0)).optional()?;
@@ -828,6 +830,8 @@ fn from_row(row: &Row) -> Result<Item> {
         }),
         None => None,
     };
+    let (onto, onto_commit) = (get_text("onto")?, get_text("onto_commit")?);
+    ensure!(onto_commit.is_none() || onto == onto_commit, "commit target differs from `onto`");
     Ok(Item {
         id: row.get("id")?,
         key: get_text("key")?,
@@ -839,9 +843,9 @@ fn from_row(row: &Row) -> Result<Item> {
         waiting: get_text("waiting")?,
         depends_on: serde_json::from_str(&depends_on).context("depends_on is not a JSON list")?,
         stack_on: row.get("stack_on")?,
-        onto: get_text("onto")?,
+        onto: if onto_commit.is_some() { None } else { onto },
         onto_pr,
-        onto_commit: get_text("onto_commit")?,
+        onto_commit,
         engine: row.get("engine")?,
         model: row.get("model")?,
         effort: get_text("effort")?.unwrap_or_else(|| "high".into()),

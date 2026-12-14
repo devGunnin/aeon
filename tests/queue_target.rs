@@ -52,9 +52,19 @@ async fn an_invalid_target_leaves_the_queue_and_key_available_for_a_corrected_co
     git(&world.repo, &["commit", "--allow-empty", "-qm", "advance the base"]);
     git(&world.repo, &["push", "-q", "origin", "main"]);
     let base = git(&world.repo, &["rev-parse", "HEAD"]);
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let column: String =
+        db.query_row("SELECT onto FROM items WHERE id = 1", [], |row| row.get(0)).unwrap();
+    assert_eq!(column, commit, "an older daemon must fail the item, not start it at the base");
+    // An older CLI queues a commit as a branch name without checking it.
+    let unchecked =
+        world.queue("Old CLI", "RUN: touch verified", |new| new.onto = Some(commit.clone()));
     let daemon = world.start().await;
     let item = world.wait_item(1, ItemState::Succeeded).await;
+    let unchecked = world.wait_item(unchecked.id, ItemState::Failed).await;
     daemon.stop().await.unwrap();
+    let error = unchecked.error.unwrap();
+    assert!(error.contains(&format!("there is no branch `{commit}`")), "{error}");
     assert_eq!(item.start_sha.as_deref(), Some(commit.as_str()));
     assert_eq!(item.branch.as_deref(), Some("agora/1-verify"));
     assert_eq!(git(&world.repo, &["rev-parse", "agora/1-verify^"]), commit);

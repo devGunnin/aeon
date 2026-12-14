@@ -796,7 +796,9 @@ async fn onto_start(
     if !has_local && !has_remote {
         ensure!(remote != branch, "there is no branch `{branch}` to work onto");
         // A narrow fetch refspec may omit the branch that origin advertised at queue time.
-        fetch_branch(shell, repo_dir, branch).await?;
+        fetch_branch(shell, repo_dir, branch)
+            .await
+            .with_context(|| format!("there is no branch `{branch}` to work onto"))?;
         return Ok(remote.to_string());
     }
     if !has_remote || (has_local && contains(&local, remote).await?) {

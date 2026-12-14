@@ -260,7 +260,8 @@ commit it records is the SHA it shipped.
 With `--onto SHA`, Agora resolves a local commit (full or unambiguous abbreviated
 SHA) when queuing and starts the item's own branch at that commit. A matching
 local or origin-tracking branch name takes precedence. Upgrade the daemon and CLI
-together before using commit targets. Older daemons start these items at the repo base.
+together before using commit targets: an older daemon fails these items as a missing
+branch, and an older CLI queues the SHA as a branch name that the daemon then fails.
 
 An `--onto BRANCH` item starts from the branch as you and `origin` have it. Divergent
 histories, operator checkouts and locked worktrees require manual reconciliation.
