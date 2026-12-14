@@ -389,7 +389,7 @@ impl Store {
 
     /// Settles an active item and tells the orchestrator.
     pub fn finish_item(&self, id: i64, state: ItemState, outcome: &Outcome) -> Result<Item> {
-        self.finish_item_with_cleanup(id, state, outcome, None, 0)
+        self.finish_item_with_cleanup(id, state, outcome, None, None)
     }
 
     pub(crate) fn finish_item_with_cleanup(
@@ -398,11 +398,11 @@ impl Store {
         state: ItemState,
         outcome: &Outcome,
         cleanup_repo_path: Option<&str>,
-        uncommitted: usize,
+        delivery: Option<&str>,
     ) -> Result<Item> {
         ensure!(!state.is_open(), "finish needs a settled state, got {}", state.as_str());
         assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
-        assert!(uncommitted == 0 || cleanup_repo_path.is_none());
+        assert!(delivery.is_none() || state == ItemState::Succeeded);
         self.write(|tx| {
             let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
                          pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
@@ -435,7 +435,7 @@ impl Store {
                 let sql = "INSERT OR REPLACE INTO shipped_pr_heads (url, head) VALUES (?1, ?2)";
                 tx.execute(sql, params![url, head])?;
             }
-            let item = self.settle_and_notify(tx, id, state, uncommitted)?;
+            let item = self.settle_and_notify(tx, id, state, delivery)?;
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
                 let sql = "INSERT INTO worktree_cleanup (item_id, repo_path) VALUES (?1, ?2)";
@@ -450,14 +450,15 @@ impl Store {
         tx: &Transaction,
         id: i64,
         state: ItemState,
-        uncommitted: usize,
+        delivery: Option<&str>,
     ) -> Result<Item> {
         assert!(!state.is_open());
-        assert!(uncommitted == 0 || state == ItemState::Succeeded);
+        assert!(delivery.is_none_or(|line| line.lines().count() == 1));
         let item = settlement_event(tx, id, state)?;
         let mut line = outcome_line(&item);
-        if uncommitted > 0 {
-            line.push_str(&format!(" ({uncommitted} uncommitted file(s) left in the worktree)"));
+        if let Some(summary) = delivery {
+            line.push(' ');
+            line.push_str(summary);
         }
         self.insert_chat(tx, "event", &line, false)?;
         Ok(item)
@@ -473,7 +474,7 @@ impl Store {
         if tx.execute(sql, params![id, now()])? == 0 {
             return Ok(false);
         }
-        self.settle_and_notify(tx, id, ItemState::Cancelled, 0).map(|_| true)
+        self.settle_and_notify(tx, id, ItemState::Cancelled, None).map(|_| true)
     }
 
     pub(crate) fn pending_worktree_cleanup(&self) -> Result<Vec<(i64, String, String)>> {
@@ -514,7 +515,7 @@ impl Store {
             let sql = "UPDATE items SET state = 'failed', activity = NULL, pid = NULL,
                          error = ?2, finished_at = ?3 WHERE id = ?1 AND state = 'running'";
             ensure!(tx.execute(sql, params![id, why, now()])? == 1, "item #{id} is not running");
-            self.settle_and_notify(tx, id, ItemState::Failed, 0).map(|_| ())
+            self.settle_and_notify(tx, id, ItemState::Failed, None).map(|_| ())
         })
     }
 
@@ -563,7 +564,7 @@ impl Store {
                     let sql = "UPDATE items SET state = 'cancelled', waiting = NULL,
                                  finished_at = ?2 WHERE id = ?1";
                     tx.execute(sql, params![id, now()])?;
-                    self.settle_and_notify(tx, id, ItemState::Cancelled, 0)
+                    self.settle_and_notify(tx, id, ItemState::Cancelled, None)
                 }
                 ItemState::Running => {
                     tx.execute("UPDATE items SET cancel_requested = 1 WHERE id = ?1", [id])?;
@@ -727,7 +728,7 @@ fn item_event(tx: &Transaction, id: i64, what: &str) -> Result<Item> {
     Ok(item)
 }
 
-/// The line the orchestrator reads when an item settles or is blocked.
+/// The item and its status, before any delivery details for this attempt.
 pub fn outcome_line(item: &Item) -> String {
     let status = match (item.state, &item.error) {
         (ItemState::Succeeded, Some(error)) => {
@@ -744,9 +745,6 @@ pub fn outcome_line(item: &Item) -> String {
     };
     if let Some(detail) = detail {
         line.push_str(&format!(": {}", clip(&detail, 300)));
-    }
-    if item.state == ItemState::Succeeded && item.commit_sha.is_none() {
-        line.push_str(" (no commits, nothing shipped)");
     }
     line.push_str(&format!(" (agora show {})", item.id));
     line

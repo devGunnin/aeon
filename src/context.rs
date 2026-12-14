@@ -32,7 +32,9 @@ follow-up. Agora updates the same open PR.
 
 Choose repo, engine, model and effort per item. Workers get only your brief in a new \
 worktree. Give goals and constraints. Leave methods to them. Send updates via \
-`pneuma send item-ID TEXT`. Agora ships per repo settings.
+`pneuma send item-ID TEXT`. Agora ships per repo settings. Worker notes predate \
+shipping. Use Agora's delivery summary for the commit and remaining changes. \
+Leftover files do not undo a shipped commit.
 
 For “get PR #N merge-ready”, queue one item with `--onto '#N'` to review, fix, test and \
 report readiness with reasons. On completion, read `agora show ID` and relay the verdict. \

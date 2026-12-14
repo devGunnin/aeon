@@ -62,7 +62,11 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
     let report = decorated(url);
     let masked_url = format!("{base}/#[redacted]");
     let expected = decorated(&masked_url);
-    let result_chars = 8000;
+    let header = format!(
+        "Shipped {}. No uncommitted files remain.\n\n### Worker notes before shipping\n\n",
+        "0".repeat(40)
+    );
+    let result_chars = 8000 - header.len();
     let ending = format!("{base}/#[r…");
     let padding = "x".repeat(result_chars - expected.len() - 1 - ending.chars().count());
     let commit = commit_brief("report.txt");
@@ -73,10 +77,13 @@ async fn worker_reports_mask_the_active_bus_token_before_storage_and_shipping() 
     let body = world.gh_log();
     daemon.stop().await.unwrap();
     let result = item.result.unwrap();
-    assert!(result.starts_with(&expected), "the stored report should mask each decorated URL");
+    assert!(
+        worker_notes(&result).starts_with(&expected),
+        "the stored report should mask each decorated URL"
+    );
     assert!(result.ends_with(&ending), "the clipped result should end in the mask");
     assert!(!result.contains(token));
-    assert!(body.contains(&format!("--body {expected}")));
+    assert!(body.contains(&format!("### Worker notes before shipping\n\n{expected}")));
     assert!(!body.contains(token));
 }
 
@@ -177,7 +184,7 @@ async fn the_orchestrator_queues_an_item_and_the_daemon_ships_it() {
     assert_eq!(item.commit_sha.as_deref(), Some(shipped.as_str()), "commit is the pushed HEAD");
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:greeting.txt")]), "hello");
     assert_eq!(item.pr_url.as_deref(), Some(PR_URL));
-    assert_eq!(item.result.as_deref(), Some("added the greeting"));
+    assert_eq!(worker_notes(item.result.as_deref().unwrap()), "added the greeting");
     let gh = world.gh_log();
     assert!(
         gh.contains(&format!("pr create --head {branch} --base main --title Add a greeting")),
@@ -398,16 +405,19 @@ async fn a_worker_gets_only_the_brief_and_agora_commits_its_edits() {
         shipped.commit_sha.as_deref(),
         Some(git(&world.remote, &["rev-parse", branch]).as_str())
     );
-    assert_eq!(shipped.result.as_deref(), Some("edited x.txt"));
+    assert_eq!(worker_notes(shipped.result.as_deref().unwrap()), "edited x.txt");
     let idle = world.wait_item(idle.id, ItemState::Succeeded).await;
-    assert_eq!((idle.commit_sha, idle.result.as_deref()), (None, Some("nothing to change")));
+    assert_eq!(idle.commit_sha, None);
+    assert_eq!(worker_notes(idle.result.as_deref().unwrap()), "nothing to change");
 
     let brief = format!("{}\nRUN: echo rest > rest.txt", commit_brief("kept.txt"));
     let half = world.queue("Commit one, leave one", &brief, |_| {});
     let half = world.wait_item(half.id, ItemState::Succeeded).await;
     let worktree = Path::new(half.worktree.as_deref().unwrap());
     assert_eq!(std::fs::read_to_string(worktree.join("rest.txt")).unwrap(), "rest\n");
-    assert!(half.result.unwrap().contains("1 uncommitted file(s) are kept in"));
+    let result = half.result.unwrap();
+    assert!(result.contains("1 uncommitted file remains."));
+    assert!(result.contains(worktree.to_str().unwrap()));
     let events = chat_texts(&world, "event");
     let partial = events.iter().find(|line| line.starts_with("#3 ")).unwrap();
     assert!(partial.contains("1 uncommitted file"), "{partial}");
@@ -1252,7 +1262,7 @@ async fn the_flow_works_through_the_real_pneuma() {
     let branch = item.branch.unwrap();
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:greeting.txt")]), "hello");
     assert_eq!(item.pr_url.as_deref(), Some(PR_URL));
-    assert_eq!(item.result.as_deref(), Some("added the greeting"));
+    assert_eq!(worker_notes(item.result.as_deref().unwrap()), "added the greeting");
     assert!(item.tokens > 0 && item.cost_usd.is_some(), "usage is recorded");
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
     daemon.stop().await.unwrap();

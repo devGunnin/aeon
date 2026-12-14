@@ -426,18 +426,30 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     };
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
     let left = shipped.uncommitted;
-    let result = match left {
-        0 => report,
-        _ => format!("{report}\n\n[agora] {left} uncommitted file(s) are kept in {dir}"),
-    };
+    let clean = shipped.can_clean_up();
+    let summary = shipped.summary();
+    let result = shipped.report(&report, Some(dir));
     let outcome = Outcome {
         commit_sha: shipped.commit,
         pr_url: shipped.pr_url,
         result: Some(result),
         error: None,
     };
-    let cleanup_repo = (left == 0).then_some(repo.path.as_str());
-    ctx.store.finish_item_with_cleanup(id, ItemState::Succeeded, &outcome, cleanup_repo, left)?;
+    let cleanup_repo = clean.then_some(repo.path.as_str());
+    ctx.store.finish_item_with_cleanup(
+        id,
+        ItemState::Succeeded,
+        &outcome,
+        cleanup_repo,
+        Some(&summary),
+    )?;
+    if !clean && left == 0 {
+        return ctx.store.log_event(
+            "worktree",
+            Some(id),
+            json!({ "kept": dir, "status": "unknown" }),
+        );
+    }
     if left > 0 {
         return ctx.store.log_event("worktree", Some(id), json!({ "kept": dir, "files": left }));
     }
@@ -498,11 +510,18 @@ async fn prepare_follow_up(
     let path = item.worktree.as_deref().context("the item has no recorded worktree")?;
     let dir = Path::new(path);
     let checkout = Path::new(&repo.path);
-    if !dir.try_exists()? {
+    let recreate = !dir.try_exists()?;
+    if recreate {
+        let reference = format!("refs/heads/{branch}");
+        let tip = shell.git(checkout, &["rev-parse", "--verify", &reference]).await?;
+        ensure!(
+            Some(tip.as_str()) == item.delivery_start(),
+            "branch `{branch}` moved since delivery"
+        );
         shell.git(checkout, &["worktree", "add", path, branch]).await?;
     }
-    ship::check_follow_up_tree(shell, dir, checkout, branch, new_request).await?;
-    if new_request {
+    ship::check_follow_up_tree(shell, dir, checkout, branch, new_request || recreate).await?;
+    if new_request || recreate {
         let head = shell.git(dir, &["rev-parse", "HEAD"]).await?;
         ensure!(
             Some(head.as_str()) == item.delivery_start(),
