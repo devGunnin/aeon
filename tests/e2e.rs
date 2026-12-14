@@ -652,7 +652,7 @@ async fn time_and_spend_limits_stop_a_run_and_are_recorded() {
         world.queue("Too costly", "COST: 5.5\nSLEEP: 60", |new| new.spend_limit_usd = Some(2.0));
     let daemon = world.start().await;
     let slow = world.wait_item(slow.id, ItemState::Failed).await;
-    assert_eq!(slow.error.as_deref(), Some("time limit of 1 s reached"));
+    assert!(slow.error.unwrap().starts_with("time limit of 1 s reached;"));
     let costly = world.wait_item(costly.id, ItemState::Failed).await;
     assert_eq!(costly.error.as_deref(), Some("spend limit $2.00 reached at $5.50"));
     assert_eq!(costly.cost_usd, Some(5.5));
@@ -1275,4 +1275,27 @@ async fn the_first_worker_follow_up_works_through_the_real_pneuma() {
     let mut world = World::new("real-first-worker-follow-up", Delivery::Local);
     world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();
     first_worker_follow_up(world).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timed_out_item_reports_its_notes_and_a_retry_continues_its_work() {
+    let world = World::new("timeout-keeps-work", Delivery::Local);
+    let brief = "RUN: echo partial > work.txt\nSLEEP: 60";
+    let slow = world.queue("Too slow", brief, |new| new.time_limit_secs = Some(1));
+    let daemon = world.start().await;
+    let failed = world.wait_item(slow.id, ItemState::Failed).await;
+    let kept = "time limit of 1 s reached; its worktree and session are kept for a retry";
+    assert_eq!(failed.error.as_deref(), Some(kept));
+    assert_eq!(failed.result.as_deref(), Some("stopped"), "the partial notes are reported");
+    let tree = failed.worktree.clone().unwrap();
+    assert!(Path::new(&tree).join("work.txt").exists());
+    let inbox = chat_texts(&world, "event").join("\n");
+    assert!(inbox.contains(kept), "{inbox}");
+    let (ok, output) = world.agora(&["retry", &slow.id.to_string()]);
+    assert!(ok, "{output}");
+    let done = world.wait_item(slow.id, ItemState::Succeeded).await;
+    assert_eq!(done.session, failed.session, "the retry resumes the timed-out session");
+    let files = git(&world.repo, &["ls-tree", "--name-only", done.branch.as_deref().unwrap()]);
+    daemon.stop().await.unwrap();
+    assert!(files.lines().any(|file| file == "work.txt"), "{files}");
 }

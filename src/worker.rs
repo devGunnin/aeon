@@ -382,9 +382,12 @@ async fn settle(ctx: &Ctx, item: &Item, repo: &Repo, done: Done, stop: Option<St
             ("cancelled", _) => (ItemState::Cancelled, Outcome::default()),
             ("timed_out", _) => {
                 let secs = item.time_limit_secs.unwrap_or_default();
+                ensure!(secs > 0, "item #{id} timed out without a time limit");
                 let why = format!("time limit of {secs} s reached");
                 ctx.store.log_event("limit", Some(id), limit(&why))?;
-                (ItemState::Failed, failed(why))
+                let kept = format!("{why}; its worktree and session are kept for a retry");
+                let notes = Some(done.final_text.clone()).filter(|text| !text.trim().is_empty());
+                (ItemState::Failed, Outcome { result: notes, ..failed(kept) })
             }
             _ => {
                 // A failed run that also went over its limit is still a trip on record.

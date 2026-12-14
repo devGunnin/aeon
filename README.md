@@ -301,6 +301,7 @@ Limits per run: `--time-limit` (off by default, 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked
 against the cost the engine reports, during the run and at its end. A trip fails the item
 and is recorded as a `limit` event, as is a spend limit the engine gave no cost for.
+A timed-out item keeps its worktree, session and partial notes; `agora retry` continues it.
 
 Stopping the daemon stops its agents and puts their items back in the queue; the next
 start resumes them in the same worktree and session. After a crash the next daemon first
