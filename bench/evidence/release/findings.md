@@ -2,7 +2,13 @@
 
 The trial IDs refer to [the recorded run](../../release.json). The observations
 below come from the private CLI streams, bus journals, item histories and
-grader logs. No product or benchmark code changed.
+grader logs. No product or benchmark code changed. Code links point to the
+measured Agora `7f87c70` and Pneuma `36f4a27`.
+
+[#26](https://github.com/devGunnin/agora/pull/26) and
+[#27](https://github.com/devGunnin/agora/pull/27) merged after this run.
+#26 targets worker subprocess cleanup (follow-up 3). It needs Pneuma `5e77713`, so
+this run does not measure it. #27 changes worktree release for follow-ups.
 
 ## Agora and Pneuma
 
@@ -18,8 +24,8 @@ grader logs. No product or benchmark code changed.
    worker. Check how to retain substantive reports across multiple results.
 2. **Agora accepted an unusable follow-up target.** In the same trial the
    orchestrator passed the full SHA of `318a30b` to `--onto`. The CLI
-   [documents branches and PRs](../../../src/cli.rs#L137-L139).
-   Item 3 entered the queue, then [failed during preparation](../../../src/worker.rs#L745-L770)
+   [documents branches and PRs](https://github.com/devGunnin/agora/blob/7f87c70893e4ad829c9cebed8029505d1c7a0a1f/src/cli.rs#L137-L139).
+   Item 3 entered the queue, then [failed during preparation](https://github.com/devGunnin/agora/blob/7f87c70893e4ad829c9cebed8029505d1c7a0a1f/src/worker.rs#L745-L770)
    because no branch had that name. Item 4 used the branch, started at
    `318a30b` and verified the file without another commit. This was an
    agent argument error. Consider surfacing the invalid target earlier.
@@ -39,7 +45,7 @@ grader logs. No product or benchmark code changed.
    The three bus records below share a Claude session. The two successful
    attempts have per-turn usage that adds up exactly to the last
    `modelUsage` in all four token categories. That snapshot excludes the
-   interrupted attempt. [Agora's subtraction](../../../src/usage.rs#L74-L94)
+   interrupted attempt. [Agora's subtraction](https://github.com/devGunnin/agora/blob/7f87c70893e4ad829c9cebed8029505d1c7a0a1f/src/usage.rs#L74-L94)
    compares it with a checkpoint that includes the interruption. The item
    showed 32,735,900 tokens, the sum of all three bus records. The observed
    worker total counting the second attempt once was 32,138,156. Exact
@@ -53,8 +59,8 @@ grader logs. No product or benchmark code changed.
 6. **Agora gave inconsistent cleanup information.** Both
    `retro-console-soc-agora` trials reported “No uncommitted files remain”
    after shipping (`f682d34`, `f327c93`). The next event said local files
-   or changes prevented worktree removal. The [delivery summary](../../../src/ship.rs#L27-L28)
-   counts non-ignored changes, while [cleanup](../../../src/worker.rs#L479-L482)
+   or changes prevented worktree removal. The [delivery summary](https://github.com/devGunnin/agora/blob/7f87c70893e4ad829c9cebed8029505d1c7a0a1f/src/ship.rs#L27-L28)
+   counts non-ignored changes, while [cleanup](https://github.com/devGunnin/agora/blob/7f87c70893e4ad829c9cebed8029505d1c7a0a1f/src/worker.rs#L479-L482)
    also checks ignored files. Both commits added ignore rules. Clarify
    why a worktree was kept without deleting local files. Both delivered
    commits were graded.
@@ -74,7 +80,7 @@ after both follow-ups produced no new commit.
 
 ## Benchmark metering
 
-In that layout trial the [meter](../../usage.py#L108-L130) skipped the
+In that layout trial the [meter](https://github.com/devGunnin/agora/blob/7f87c70893e4ad829c9cebed8029505d1c7a0a1f/bench/usage.py#L108-L130) skipped the
 interrupted stream because a newer result existed. The result covered
 only the two successful attempts. The benchmark recorded 6,125,001
 observed tokens, comprising 5,834,818 worker and 290,183 orchestrator
