@@ -159,3 +159,36 @@ async fn resumed_agy_worker_adds_each_runs_own_tokens() {
     let sql = "SELECT tokens FROM codex_session_usage WHERE item_id = 1";
     assert_eq!(db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(), 150);
 }
+
+#[tokio::test]
+async fn an_uncounted_orchestrator_turn_is_reported_and_not_resumed() {
+    let world = World::new("orchestrator-uncounted", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    let mut totals = Vec::new();
+    for message in [
+        "Record the choice.\nOWN_TOKENS: 500\nCOST: 0.25\nTOTAL_TOKENS: 100\nSAY: Birch selected",
+        "COST: 0.125\nSAY: next",
+        "COST: 0.375\nSAY: last",
+    ] {
+        store.post_chat("operator", message, false).unwrap();
+        wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+        let agent = &daemon.ctx.agents().unwrap()[0];
+        totals.push((agent.tokens, agent.cost_usd));
+    }
+    daemon.stop().await.unwrap();
+    let chat = store.chat(None, 10).unwrap();
+    let notices: Vec<_> = chat.iter().filter(|m| m.role == "system").collect();
+    assert_eq!(notices.len(), 1, "{chat:?}");
+    assert!(notices[0].text.contains("invalid agent or helper token count"));
+    let replies: Vec<_> =
+        chat.iter().filter(|m| m.role == "orchestrator").map(|m| m.text.as_str()).collect();
+    assert_eq!(replies, ["Birch selected", "next", "last"]);
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains(" resumed= ") && prompts[1].contains("# Session start"));
+    assert!(prompts[1].contains("operator: Record the choice."));
+    assert!(prompts[1].contains("orchestrator: Birch selected"));
+    assert!(prompts[2].contains(" resumed=yes "));
+    assert_eq!(totals, [(500, Some(0.25)), (600, Some(0.375)), (700, Some(0.625))]);
+}
