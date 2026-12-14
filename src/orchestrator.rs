@@ -19,7 +19,7 @@ use crate::model::{AgentView, ChatMessage, StreamPart};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::store::now;
-use crate::usage::{Reading, Usage};
+use crate::usage::{Reading, SessionUsage, Usage};
 use crate::worker::Stop;
 
 const ACTIVITY_CHARS: usize = 200;
@@ -38,7 +38,7 @@ pub struct Session {
     pub turns: u32,
     global_profile: String,
     engine: String,
-    own_usage: Usage,
+    own_usage: SessionUsage,
     pub tokens: i64,
     pub cost_usd: Option<f64>,
     pub turn_started_at: Option<i64>,
@@ -86,7 +86,7 @@ impl Session {
         {
             self.id = None;
             self.turns = 0;
-            self.own_usage = Usage::default();
+            self.own_usage = SessionUsage::default();
         }
         engine.clone_into(&mut self.engine);
         profile.clone_into(&mut self.global_profile);
@@ -280,7 +280,7 @@ async fn run_turn(
                 }
             }
             Event::Session { id } if spec.resume.as_ref() != Some(id) => {
-                prior = Usage::default();
+                prior = SessionUsage::default();
             }
             Event::Usage { tokens, cost_usd } => {
                 let streamed = session.tokens - before.tokens;
@@ -293,7 +293,7 @@ async fn run_turn(
     .await;
     let mut session = ctx.session.lock().expect("session lock");
     if done.session.is_some() && done.session != spec.resume {
-        prior = Usage::default();
+        prior = SessionUsage::default();
     }
     let streamed = session.tokens - before.tokens;
     session.record_usage(before, prior.finish(&spec.engine, &done, streamed));

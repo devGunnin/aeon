@@ -10,6 +10,7 @@
 #   COST: <usd>        report this cost
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
+#   UNSAVED            a stopped Claude run leaves the session counter unchanged
 # The orchestrator's prompts go to $AGORA_HOME/fake-pneuma.log, a worker's beside its directory.
 if [ "$1" = serve ]; then
   [ "$4 $5" = "--cleanup tree" ] || { echo "missing tree cleanup" >&2; exit 2; }
@@ -67,7 +68,7 @@ fi
 exec 3>&1
 finish() {
   if [ "$engine" = claude-code ]; then
-    echo "$own" > "$counter"
+    if [ "$1" = ok ] || ! printf '%s\n' "$prompt" | grep -qx UNSAVED; then echo "$own" > "$counter"; fi
     if [ "$1" != ok ] && [ -z "$cost$final_cost" ]; then own=$((own - prior)); fi
   fi
   printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":%s},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s%s}\n' \

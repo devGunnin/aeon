@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS codex_session_usage (
 CREATE TABLE IF NOT EXISTS claude_session_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL,
   tokens INTEGER NOT NULL, cost_usd REAL, prior_cost_usd REAL);
+CREATE TABLE IF NOT EXISTS claude_unreported_usage (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL,
+  tokens INTEGER NOT NULL, prior_tokens INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS running_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), attempt INTEGER NOT NULL,
   tokens INTEGER NOT NULL, cost_usd REAL, session_tokens INTEGER NOT NULL);

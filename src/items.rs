@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::model::{Item, ItemState, NewItem, PullRequestTarget};
 use crate::store::{Store, append_event, now};
-use crate::usage::Usage;
+use crate::usage::{SessionUsage, Usage};
 
 const RESULT_CHARS: usize = 8000;
 
@@ -45,21 +45,26 @@ fn save_session_usage(
     tx: &Transaction,
     item: &Item,
     session: &str,
-    own: Usage,
-    prior: Usage,
+    own: SessionUsage,
+    prior: SessionUsage,
 ) -> Result<()> {
-    ensure!(own.tokens >= prior.tokens && prior.tokens >= 0, "session token count decreased");
-    ensure!(own.cost_usd >= prior.cost_usd, "session cost decreased");
+    let (now, before) = (own.counted, prior.counted);
+    ensure!(now.tokens >= before.tokens && before.tokens >= 0, "session token count decreased");
+    ensure!(now.cost_usd >= before.cost_usd, "session cost decreased");
     if item.engine == "codex" {
+        ensure!(own.unreported == 0 && prior.unreported == 0, "codex reports every token");
         let sql = "INSERT OR REPLACE INTO codex_session_usage (item_id, session, tokens)
                    VALUES (?1, ?2, ?3)";
-        tx.execute(sql, params![item.id, session, own.tokens])?;
+        tx.execute(sql, params![item.id, session, now.tokens])?;
     } else {
-        // Crash recovery needs the price from before any live snapshot of this attempt.
+        // Crash recovery needs the session from before any live snapshot of this attempt.
         let sql = "INSERT OR REPLACE INTO claude_session_usage
                    (item_id, session, tokens, cost_usd, prior_cost_usd)
                    VALUES (?1, ?2, ?3, ?4, ?5)";
-        tx.execute(sql, params![item.id, session, own.tokens, own.cost_usd, prior.cost_usd])?;
+        tx.execute(sql, params![item.id, session, now.tokens, now.cost_usd, before.cost_usd])?;
+        let sql = "INSERT OR REPLACE INTO claude_unreported_usage
+                   (item_id, session, tokens, prior_tokens) VALUES (?1, ?2, ?3, ?4)";
+        tx.execute(sql, params![item.id, session, own.unreported, prior.unreported])?;
     }
     Ok(())
 }
@@ -248,20 +253,26 @@ impl Store {
         })
     }
 
-    pub(crate) fn session_usage(&self, item: &Item, session: &str) -> Result<Option<Usage>> {
+    pub(crate) fn session_usage(&self, item: &Item, session: &str) -> Result<Option<SessionUsage>> {
+        // Sessions recorded before unreported tokens were tracked assume none.
         let sql = match item.engine.as_str() {
-            "codex" => "SELECT tokens, NULL FROM codex_session_usage",
-            "claude-code" => "SELECT tokens, cost_usd FROM claude_session_usage",
+            "codex" => "SELECT tokens, NULL, 0 FROM codex_session_usage c",
+            "claude-code" => {
+                "SELECT c.tokens, c.cost_usd, COALESCE(u.tokens, 0) FROM claude_session_usage c
+                 LEFT JOIN claude_unreported_usage u
+                   ON u.item_id = c.item_id AND u.session = c.session"
+            }
             engine => bail!("unknown engine {engine}"),
         };
-        let sql = format!("{sql} WHERE item_id = ?1 AND session = ?2");
-        self.read(|conn| {
+        let sql = format!("{sql} WHERE c.item_id = ?1 AND c.session = ?2");
+        let saved = self.read(|conn| {
             Ok(conn
                 .query_row(&sql, params![item.id, session], |row| {
-                    Ok(Usage { tokens: row.get(0)?, cost_usd: row.get(1)? })
+                    Ok((Usage { tokens: row.get(0)?, cost_usd: row.get(1)? }, row.get(2)?))
                 })
                 .optional()?)
-        })
+        })?;
+        saved.map(|(counted, unreported)| SessionUsage::new(counted, unreported)).transpose()
     }
 
     /// Each snapshot replaces this run's usage, added once to the totals at claim time.
@@ -269,8 +280,8 @@ impl Store {
         &self,
         item: &Item,
         live: &Live,
-        session_usage: Option<Usage>,
-        prior: Usage,
+        session_usage: Option<SessionUsage>,
+        prior: SessionUsage,
         started: bool,
     ) -> Result<()> {
         assert_eq!(item.state, ItemState::Running);
@@ -294,18 +305,16 @@ impl Store {
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{} changed during the run", item.id);
             if started {
-                ensure!(live.session.is_some() && prior.tokens >= 0, "invalid session baseline");
+                let prior = prior.counted.tokens;
+                ensure!(live.session.is_some() && prior >= 0, "invalid session baseline");
                 let sql = "INSERT OR REPLACE INTO running_usage
                            (item_id, attempt, tokens, cost_usd, session_tokens)
                            VALUES (?1, ?2, ?3, ?4, ?5)";
-                tx.execute(
-                    sql,
-                    params![item.id, item.attempt, item.tokens, item.cost_usd, prior.tokens],
-                )?;
+                tx.execute(sql, params![item.id, item.attempt, item.tokens, item.cost_usd, prior])?;
             }
             if let Some(own) = session_usage {
                 let session = live.session.as_deref().context("missing worker session")?;
-                ensure!(own.tokens <= total.tokens, "session exceeds item token count");
+                ensure!(own.counted.tokens <= total.tokens, "session exceeds item token count");
                 save_session_usage(tx, item, session, own, prior)?;
             }
             Ok(())
