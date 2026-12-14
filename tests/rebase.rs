@@ -232,31 +232,6 @@ async fn a_resolved_conflict_keeps_the_feature_and_allows_review_fixes() {
     assert_eq!(git(&world.remote, &["show", &format!("{head}:feature.txt")]), "fixed");
 }
 
-#[tokio::test]
-async fn a_different_base_with_the_same_files_is_refused() {
-    let world = World::new("wrong-base-same-tree", Delivery::Pr);
-    let brief = "RUN: other=$(git commit-tree origin/main^{tree} -p origin/main -m unrelated) && git rebase $other";
-    let (original, review) = review(&world, brief).await;
-    assert_eq!(review.state, ItemState::Failed, "shipped {:?}", review.commit_sha);
-    let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
-    assert_eq!(Some(head), original.commit_sha);
-    assert!(review.commit_sha.is_none());
-}
-
-#[tokio::test]
-async fn a_reset_to_another_push_is_not_a_reviewed_rebase() {
-    let world = World::new("other-pushed-rebase", Delivery::Pr);
-    let brief = "RUN: branch=$(git branch --show-current) && git switch -c other && \
-                 git rebase origin/main && echo unreviewed > extra && git add extra && \
-                 git commit -qm other && git push --force origin HEAD:refs/heads/$branch && \
-                 git switch $branch && git reset --hard origin/$branch";
-    let (_, review) = review(&world, brief).await;
-    let branch = review.branch.as_deref().unwrap();
-    assert_eq!(git(&world.remote, &["show", &format!("{branch}:extra")]), "unreviewed");
-    assert_eq!(review.state, ItemState::Failed, "shipped {:?}", review.commit_sha);
-    assert!(review.commit_sha.is_none());
-}
-
 async fn interrupted_rebase(world: &World) -> (Item, String) {
     let daemon = world.start().await;
     world.queue("Feature", &commit_brief("feature.txt"), |_| {});
@@ -419,4 +394,57 @@ async fn restoring_the_old_remote_head_does_not_revive_an_older_delivery() {
     let (ok, text) = world.agora(&["merge", "1", "--asked", asked]);
     assert!(!ok && text.contains("moved since the item shipped"), "{text}");
     assert!(!world.gh_log().contains("pr merge"));
+}
+
+async fn check_rebased_without_git_rebase(test: &str, brief: &str) {
+    let world = World::new(test, Delivery::Pr);
+    let (original, review) = review(&world, brief).await;
+    assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
+    let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
+    assert_eq!(review.commit_sha.as_ref(), Some(&head));
+    assert_eq!(git(&world.remote, &["show", &format!("{head}:feature.txt")]), "content");
+    assert_eq!(
+        git(&world.remote, &["rev-parse", &format!("{head}^")]),
+        git(&world.repo, &["rev-parse", "main"])
+    );
+}
+
+#[tokio::test]
+async fn a_pull_rebase_ships() {
+    check_rebased_without_git_rebase("pull-rebase", "RUN: git pull -q --rebase origin main").await;
+}
+
+#[tokio::test]
+async fn a_reset_and_cherry_pick_onto_the_base_ships() {
+    let brief = "RUN: start=$(git rev-parse HEAD) && git reset --hard origin/main && \
+                 git cherry-pick \"$start\"";
+    check_rebased_without_git_rebase("reset-cherry-pick", brief).await;
+}
+
+#[tokio::test]
+async fn a_cherry_pick_that_drops_a_pr_commit_is_refused() {
+    let world = World::new("cherry-pick-lost-commit", Delivery::Pr);
+    let feature = format!(
+        "{}\nRUN: echo second > second.txt && git add second.txt && git commit -qm second",
+        commit_brief("feature.txt")
+    );
+    let brief = "RUN: start=$(git rev-parse HEAD) && git reset --hard origin/main && \
+                 git cherry-pick \"$start^\"";
+    let (original, review) = review_feature(&world, &feature, brief).await;
+    assert_eq!(review.state, ItemState::Failed, "shipped {:?}", review.commit_sha);
+    assert!(review.error.unwrap().contains("retained the pull request changes"));
+    let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
+    assert_eq!(Some(head), original.commit_sha);
+}
+
+#[tokio::test]
+async fn a_merge_that_discards_the_base_changes_is_refused() {
+    let world = World::new("ours-merge", Delivery::Pr);
+    let brief = "RUN: copy=$(git commit-tree HEAD^{tree} -p HEAD^ -m copy) && git reset --hard $copy && \
+                 git merge -q -s ours --no-edit origin/main";
+    let (original, review) = review(&world, brief).await;
+    assert_eq!(review.state, ItemState::Failed, "shipped {:?}", review.commit_sha);
+    assert!(review.error.unwrap().contains("retained the pull request changes"));
+    let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
+    assert_eq!(Some(head), original.commit_sha);
 }

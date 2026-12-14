@@ -280,11 +280,12 @@ and records its base. A push updates that pull request, which is also the target
 any later `agora merge`.
 
 A worker can rebase a selected PR or a follow-up onto its current base on
-`origin`. Agora checks the branch’s local Git reflog for that rebase and compares
-the replayed files with `git merge-tree --write-tree` (Git 2.38+). A resolution
-can differ from Git’s merge on conflicted paths. Review fixes can come before
-or after the rebase. If the reflog is missing or the replay can’t be verified,
-Agora stops delivery and keeps the worktree.
+`origin`, by any method (`git rebase`, `git pull --rebase`, reset and cherry-pick).
+Agora checks the result: the branch must build on the current base, and one of its
+commits must hold the PR’s changes as `git merge-tree --write-tree` (Git 2.38+)
+replays them. A resolution can differ from Git’s merge on conflicted paths. Review
+fixes can come before or after the rebase. If the replay can’t be verified, Agora
+stops delivery and keeps the worktree.
 
 The worker can push the rebase itself. Agora can also push with a lease on the
 exact PR head fetched for the review, even when the local branch started ahead.

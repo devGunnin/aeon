@@ -357,7 +357,7 @@ async fn push(
                 shell.git(dir, &["merge-base", expected, start]).await? == expected,
                 "the worktree did not start from the selected pull request"
             );
-            rebase::check(shell, dir, branch, start, head, base).await?;
+            rebase::check(shell, dir, start, head, base).await?;
             store.verify_delivery(item.id, head, head)?;
         }
         check_push_rewrites(shell, dir, remote).await?;
