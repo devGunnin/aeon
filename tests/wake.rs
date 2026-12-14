@@ -3,6 +3,7 @@ mod common;
 use agora::items::{Outcome, outcome_line};
 use agora::model::{Delivery, ItemState};
 use common::{World, wait_for};
+use std::time::Duration;
 
 #[test]
 fn each_cancellation_path_queues_one_outcome_in_order() {
@@ -134,4 +135,105 @@ fn the_batch_limit_never_skips_or_splits_a_message() {
         store.answer_chat(batch[0].id, "orchestrator", None).unwrap();
     }
     assert!(store.undelivered_chat().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn event_retries_survive_auth_failure_and_restart() {
+    let world = World::new("wake-auth-retry", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    store.post_chat("operator", "start the work", false).unwrap();
+    wait_for("first reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    let toggle = world.home.join("auth-failure");
+    std::fs::write(&toggle, "").unwrap();
+    store.post_chat("event", "worker completed", false).unwrap();
+    let notices = || {
+        store.chat(None, 50).unwrap().into_iter().filter(|m| m.role == "system").collect::<Vec<_>>()
+    };
+    let notice = wait_for("outage notice", || notices().pop()).await;
+    let attempts = world.orchestrator_prompts();
+    assert_eq!(attempts.len(), 3);
+    assert!(attempts[1].contains("resumed=yes") && attempts[2].contains("# Session start"));
+    println!(
+        "after auth failure: {} pending, {}",
+        store.undelivered_chat().unwrap().len(),
+        notice.text
+    );
+    assert_eq!(store.undelivered_chat().unwrap().len(), 1, "failed completion was consumed");
+    assert!(
+        notice.text.contains("authentication failed") && !notice.text.contains("send it again")
+    );
+    store.post_chat("event", "another worker completed", false).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        world.orchestrator_prompts().len(),
+        attempts.len(),
+        "outage caused an immediate retry"
+    );
+    wait_for("automatic retry during outage", || {
+        let idle = daemon.ctx.session.lock().unwrap().turn_started_at.is_none();
+        (world.orchestrator_prompts().len() > attempts.len() && idle).then_some(())
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(notices().len(), 1);
+    let runs = world.orchestrator_prompts().len();
+    let daemon = world.start().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(world.orchestrator_prompts().len(), runs, "restart bypassed retry delay");
+    std::fs::remove_file(toggle).unwrap();
+    // Advance the persisted deadline instead of waiting through the second backoff.
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    assert_eq!(db.execute("UPDATE chat_retry SET retry_at = 0", []).unwrap(), 1);
+    wait_for("automatic recovery", || store.undelivered_chat().unwrap().is_empty().then_some(()))
+        .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(world.orchestrator_prompts().len(), runs + 1);
+    assert_eq!(notices().len(), 1);
+    let prompts = world.orchestrator_prompts();
+    let last = prompts.last().unwrap();
+    assert!(last.contains("[event] worker completed\n[event] another worker completed"));
+    let replies = store.chat(None, 50).unwrap().iter().filter(|m| m.role == "orchestrator").count();
+    assert_eq!(replies, 2, "initial reply and one recovered answer");
+}
+
+#[tokio::test]
+async fn mixed_failure_retries_events_and_leaves_later_arrivals_in_order() {
+    let world = World::new("wake-mixed-retry", Delivery::Local);
+    let store = world.store();
+    store.post_chat("event", "first outcome", false).unwrap();
+    let request = "RUN: echo once >> \"$AGORA_HOME/actions\"\nSLEEP: 1\nFAIL: run interrupted";
+    store.post_chat("operator", request, false).unwrap();
+    let daemon = world.start().await;
+    wait_for("tool action", || world.home.join("actions").is_file().then_some(())).await;
+    store.post_chat("operator", "later request", false).unwrap();
+    store.post_chat("event", "second outcome", false).unwrap();
+    wait_for("failure notice", || {
+        store.chat(None, 50).unwrap().into_iter().find(|m| m.role == "system")
+    })
+    .await;
+    let pending = store.undelivered_chat().unwrap();
+    let lines: Vec<_> = pending.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(lines, ["first outcome", "later request", "second outcome"]);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for("mixed recovery", || store.undelivered_chat().unwrap().is_empty().then_some(())),
+    )
+    .await
+    .expect("new operator input should wake the retry early");
+    daemon.stop().await.unwrap();
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 2);
+    let retry = &prompts[1];
+    assert!(retry.contains("before repeating"), "{retry}");
+    let incoming: Vec<_> = retry
+        .lines()
+        .filter(|line| line.starts_with("[operator]") || line.starts_with("[event]"))
+        .collect();
+    assert_eq!(
+        incoming,
+        ["[event] first outcome", "[operator] later request", "[event] second outcome"]
+    );
+    assert!(!retry.contains("[operator] RUN:"));
+    assert_eq!(std::fs::read_to_string(world.home.join("actions")).unwrap(), "once\n");
 }

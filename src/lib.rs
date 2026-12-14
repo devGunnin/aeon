@@ -22,5 +22,6 @@ pub mod shell;
 pub mod ship;
 pub mod store;
 mod summary;
+mod usage;
 pub mod web;
 pub mod worker;

@@ -137,3 +137,27 @@ async fn a_partial_lifetime_reading_cannot_lower_the_codex_baseline() {
     let baseline: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
     assert_eq!(baseline, 100, "a later complete reading would count old tokens again");
 }
+
+#[tokio::test]
+async fn recovering_a_priced_claude_result_uses_the_pre_run_session_checkpoint() {
+    let world = interrupted_run("interrupted-claude", Some(0.6875));
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    // At launch the item included 20 helper tokens and $0.50 of helper costs.
+    db.execute_batch(
+        "UPDATE running_usage SET session_tokens = 80 WHERE item_id = 1;
+         UPDATE items SET cost_usd = 1.125 WHERE id = 1;
+         INSERT INTO claude_session_usage VALUES (1, 'session', 105, 0.625, 0.5);",
+    )
+    .unwrap();
+    let path = world.home.join("bus.result");
+    let mut done: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    done["tokens"]["input"] = json!(105);
+    done["total_tokens"] = json!(110);
+    done["cost_usd"] = json!(0.625);
+    fs::write(path, done.to_string()).unwrap();
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    let result = world.store().item(1).unwrap();
+    assert_eq!((result.tokens, result.cost_usd), (130, Some(1.1875)));
+    assert_eq!(result.state, ItemState::Queued, "this run spent less than $0.20");
+}

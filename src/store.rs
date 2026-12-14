@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS worker_follow_ups (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT);
 CREATE TABLE IF NOT EXISTS codex_session_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL, tokens INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS claude_session_usage (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL,
+  tokens INTEGER NOT NULL, cost_usd REAL, prior_cost_usd REAL);
 CREATE TABLE IF NOT EXISTS running_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), attempt INTEGER NOT NULL,
   tokens INTEGER NOT NULL, cost_usd REAL, session_tokens INTEGER NOT NULL);
@@ -65,6 +68,9 @@ CREATE TABLE IF NOT EXISTS chat (
   id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL,
   at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS pending_chat ON chat (id) WHERE delivered = 0;
+CREATE TABLE IF NOT EXISTS chat_retry (
+  id INTEGER PRIMARY KEY CHECK (id = 1), seen_through INTEGER NOT NULL,
+  acted_through INTEGER NOT NULL, retry_at INTEGER NOT NULL, delay_secs INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
   item_id INTEGER, data TEXT NOT NULL);
@@ -278,10 +284,59 @@ impl Store {
         Ok(message)
     }
 
-    pub(crate) fn has_undelivered_chat(&self) -> Result<bool> {
+    pub(crate) fn chat_ready_for_turn(&self) -> Result<bool> {
         let sql = "SELECT EXISTS(SELECT 1 FROM chat
-                   WHERE delivered = 0 AND role IN ('operator', 'event'))";
-        self.read(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
+                   WHERE delivered = 0 AND role IN ('operator', 'event'))
+                   AND COALESCE((SELECT retry_at <= ?1 OR EXISTS(SELECT 1 FROM chat
+                     WHERE delivered = 0 AND role = 'operator' AND id > chat_retry.seen_through)
+                     FROM chat_retry), 1)";
+        self.read(|conn| Ok(conn.query_row(sql, [now()], |row| row.get(0))?))
+    }
+
+    /// The latest arrival at turn start and the prefix that may already have used tools.
+    pub(crate) fn chat_turn_cursors(&self) -> Result<(i64, i64)> {
+        let sql = "SELECT COALESCE((SELECT MAX(id) FROM chat), 0),
+                          COALESCE((SELECT acted_through FROM chat_retry), 0)";
+        self.read(|conn| Ok(conn.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?))
+    }
+
+    /// A failed event stays pending. Only operator requests in the attempted prefix need resending.
+    pub(crate) fn defer_event_chat(
+        &self,
+        last: i64,
+        seen_through: i64,
+        acted: bool,
+        why: &str,
+    ) -> Result<()> {
+        assert!(last > 0, "chat IDs start at one");
+        assert!(seen_through >= last, "the attempted prefix has been seen");
+        self.write(|tx| {
+            let operators = tx.execute(
+                "UPDATE chat SET delivered = 1 WHERE delivered = 0 AND role = 'operator' AND id <= ?1",
+                [last],
+            )?;
+            let previous: Option<i64> = tx
+                .query_row("SELECT delay_secs FROM chat_retry", [], |row| row.get(0))
+                .optional()?;
+            let delay = previous.map_or(3, |seconds| (seconds * 2).min(300));
+            let sql = "INSERT INTO chat_retry (id, seen_through, acted_through, retry_at, delay_secs)
+                       VALUES (1, ?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET
+                       seen_through = excluded.seen_through,
+                       acted_through = MAX(acted_through, excluded.acted_through),
+                       retry_at = excluded.retry_at, delay_secs = excluded.delay_secs";
+            let acted_through = if acted { last } else { 0 };
+            tx.execute(sql, params![seen_through, acted_through, now() + delay, delay])?;
+            if previous.is_none() || operators != 0 {
+                let mut notice = format!(
+                    "The orchestrator could not answer ({why}). Pending events will be retried automatically."
+                );
+                if operators != 0 {
+                    notice.push_str(" Please check existing work before resending your request.");
+                }
+                self.insert_chat(tx, "system", &notice, true)?;
+            }
+            self.announce_profile_suggestions(tx)
+        })
     }
 
     /// Read a bounded prefix. A single oversized message goes alone, intact.
@@ -317,6 +372,7 @@ impl Store {
                 "UPDATE chat SET delivered = 1 WHERE delivered = 0 AND id <= ?1",
                 [up_to_id],
             )?;
+            tx.execute("DELETE FROM chat_retry", [])?;
             if let Some(text) = answer.filter(|text| !text.trim().is_empty()) {
                 self.insert_chat(tx, role, text.trim(), true)?;
             }

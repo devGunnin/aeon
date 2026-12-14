@@ -107,6 +107,12 @@ and `item-4` (for item #4). Workers ask the orchestrator to queue more work by
 message. The orchestrator answers simple questions directly. It queues reviews,
 tests, investigations and coding, then returns to chat. Agora delivers outcomes on a later turn.
 
+If an orchestrator turn fails, pending events stay in the inbox across restarts.
+Agora retries after three seconds and doubles the delay up to five minutes.
+New operator input can wake it sooner. A retry includes a reminder to check
+existing work if the failed turn used tools. Agora reports failed operator
+requests separately and leaves resending them to the operator.
+
 Only workers start helpers and wait for them. For example, a worker can run
 
 ```sh
@@ -164,9 +170,12 @@ Usage totals include every attempt. Time and spend limits apply to each run.
 If a Pneuma client or Agora stops after the worker reports its session, Agora
 checks the bus for final usage, including helpers, before reusing the worker name.
 If the matching result is unavailable, Agora keeps the last live usage.
-When Pneuma warns that Codex reported a session total, Agora subtracts the worker's
-previous tokens and counts helpers separately. For items predating that tracking,
-the old total can include helpers, so this fallback can undercount new tokens.
+On resume, Agora subtracts the agent's previous usage from Claude session
+results and from Codex token counts that Pneuma flags as cumulative. Live
+Claude messages before a result and ordinary Codex counts cover just this run.
+Helper usage counts once per run. For older items Agora can recover the last
+Claude result from the bus. If only an item total is available, it can include
+helpers or previous sessions and cause an underestimate of new usage.
 If the session is gone, use `agora queue --onto '#7'` with a new brief for an open PR,
 or queue a new item from the base after a merge. A follow-up cannot use `--fresh`.
 If a failed request left local commits or edits, resolve them before reusing the

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::json;
 
 use crate::context::{
@@ -19,6 +19,7 @@ use crate::model::{AgentView, ChatMessage, StreamPart};
 use crate::pneuma::{self, Cancel, Done, Event, RunSpec};
 use crate::redact::Redactor;
 use crate::store::now;
+use crate::usage::{Reading, Usage};
 use crate::worker::Stop;
 
 const ACTIVITY_CHARS: usize = 200;
@@ -37,7 +38,7 @@ pub struct Session {
     pub turns: u32,
     global_profile: String,
     engine: String,
-    session_tokens: i64,
+    own_usage: Usage,
     pub tokens: i64,
     pub cost_usd: Option<f64>,
     pub turn_started_at: Option<i64>,
@@ -85,24 +86,24 @@ impl Session {
         {
             self.id = None;
             self.turns = 0;
-            self.session_tokens = 0;
+            self.own_usage = Usage::default();
         }
         engine.clone_into(&mut self.engine);
         profile.clone_into(&mut self.global_profile);
     }
 
-    fn finish_usage(&mut self, before: i64, done: &Done) -> Result<()> {
-        let own = done.tokens.total();
-        ensure!(own >= 0 && done.usage() >= own, "invalid orchestrator or helper token count");
-        let same = self.id.is_some() && self.id == done.session;
-        let prior = if same { self.session_tokens } else { 0 };
-        let repeated =
-            if self.engine == "codex" && done.includes_prior_turns() { prior.min(own) } else { 0 };
-        let delta = done.usage() - repeated;
-        self.tokens = before.checked_add(delta).context("orchestrator token count overflow")?;
-        self.session_tokens =
-            prior.checked_add(own - repeated).context("session token count overflow")?;
-        Ok(())
+    fn record_usage(&mut self, before: Usage, reading: Result<Reading>) {
+        let result = reading.and_then(|reading| {
+            let total = before.plus(reading.run)?;
+            self.tokens = total.tokens;
+            self.cost_usd = total.cost_usd;
+            self.own_usage = reading.session;
+            Ok(())
+        });
+        if let Err(err) = result {
+            // Keep the last valid reading. Replaying the turn could repeat tool calls.
+            eprintln!("agora: could not reconcile orchestrator usage: {err:#}");
+        }
     }
 
     /// Forgets what an earlier run wrote.
@@ -140,6 +141,11 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
     ctx.session.lock().expect("session lock").end_turn();
     if let Err(err) = result {
         eprintln!("agora: orchestrator turn failed: {err:#}");
+        let mut stopped = ctx.stopped.clone();
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+            _ = stopped.wait_for(|stop| *stop) => {}
+        }
     }
 }
 
@@ -150,8 +156,16 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
         return Ok(());
     }
     crate::bus::consume_before_turn(ctx).await?;
-    let inbox = ctx.store.undelivered_chat()?;
+    let (seen_through, acted_through) = ctx.store.chat_turn_cursors()?;
+    let mut inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
+    let has_events = inbox.iter().any(|m| m.role == "event");
+    if let Some(event) = inbox.iter_mut().rfind(|m| m.role == "event" && m.id <= acted_through) {
+        event.text.push_str(
+            "\n[system] A previous turn used tools while handling the events above. \
+             Check existing work before repeating any action.",
+        );
+    }
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
     let mut turn = run_turn(ctx, &inbox, cancel).await?;
     if turn.done.status == "failed" && turn.resumed && !turn.acted && cancel.reason().is_none() {
@@ -162,16 +176,19 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     }
     let done = turn.done;
     // Interrupted engines can exit without a final result, which Pneuma reports as failed.
-    if done.status != "ok" && cancel.reason() == Some(Stop::Shutdown) {
-        return Ok(());
-    }
     if done.status != "ok" {
-        let why = done.error.unwrap_or_else(|| done.status.clone());
+        if cancel.reason() == Some(Stop::Shutdown) && !(has_events && turn.acted) {
+            return Ok(());
+        }
+        let why = done.error.filter(|text| !text.trim().is_empty()).unwrap_or(done.status);
+        let why = clip(&ctx.store.redactor.redact(&why), 400);
         ctx.session.lock().expect("session lock").id = None;
+        if has_events {
+            return ctx.store.defer_event_chat(last, seen_through.max(last), turn.acted, &why);
+        }
         let text = format!(
-            "The orchestrator could not answer ({}). Your last message was not handled: \
-             send it again once this is fixed.",
-            clip(&ctx.store.redactor.redact(&why), 400)
+            "The orchestrator could not answer ({why}). Your last message was not handled: \
+             send it again once this is fixed."
         );
         return ctx.store.answer_chat(last, "system", Some(&text));
     }
@@ -194,17 +211,14 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let engine = ctx.store.setting("orchestrator_engine")?;
     let global_profile = profile_for_prompt(&ctx.store, None);
-    let (resume, tokens_before, cost_before) = {
+    let (resume, before, mut prior) = {
         let mut session = ctx.session.lock().expect("session lock");
         session.prepare(&engine, &global_profile, max_turns.max(1));
-        (session.id.clone(), session.tokens, session.cost_usd)
+        let before = Usage { tokens: session.tokens, cost_usd: session.cost_usd };
+        (session.id.clone(), before, session.own_usage)
     };
     let resumed = resume.is_some();
     let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
-    let total_cost = |run: Option<f64>| match (cost_before, run) {
-        (Some(before), Some(run)) => Some(before + run),
-        (before, run) => run.or(before),
-    };
     let mut acted = false;
     let done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
         acted |= matches!(event, Event::Tool { .. });
@@ -218,20 +232,21 @@ async fn run_turn(ctx: &Ctx, inbox: &[ChatMessage], cancel: &Cancel<Stop>) -> Re
                     eprintln!("agora: could not record the orchestrator's pid: {err}");
                 }
             }
+            Event::Session { id } if spec.resume.as_ref() != Some(id) => {
+                prior = Usage::default();
+            }
             Event::Usage { tokens, cost_usd } => {
-                session.tokens = tokens_before + tokens.total();
-                session.cost_usd = total_cost(*cost_usd);
+                session.record_usage(before, prior.live(&spec.engine, *tokens, *cost_usd));
             }
             _ => {}
         }
     })
     .await;
     let mut session = ctx.session.lock().expect("session lock");
-    if let Err(err) = session.finish_usage(tokens_before, &done) {
-        // Keep the last live reading and deliver the reply. Replaying could repeat tool calls.
-        eprintln!("agora: could not reconcile orchestrator usage: {err:#}");
+    if done.session.is_some() && done.session != spec.resume {
+        prior = Usage::default();
     }
-    session.cost_usd = total_cost(done.cost());
+    session.record_usage(before, prior.finish(&spec.engine, &done));
     Ok(Turn { done, resumed, acted })
 }
 

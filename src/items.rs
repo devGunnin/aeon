@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::model::{Item, ItemState, NewItem, PullRequestTarget};
 use crate::store::{Store, append_event, now};
+use crate::usage::Usage;
 
 const RESULT_CHARS: usize = 8000;
 
@@ -38,6 +39,29 @@ pub struct Live {
     pub cost_usd: Option<f64>,
     pub session: Option<String>,
     pub pid: Option<i64>,
+}
+
+fn save_session_usage(
+    tx: &Transaction,
+    item: &Item,
+    session: &str,
+    own: Usage,
+    prior: Usage,
+) -> Result<()> {
+    ensure!(own.tokens >= prior.tokens && prior.tokens >= 0, "session token count decreased");
+    ensure!(own.cost_usd >= prior.cost_usd, "session cost decreased");
+    if item.engine == "codex" {
+        let sql = "INSERT OR REPLACE INTO codex_session_usage (item_id, session, tokens)
+                   VALUES (?1, ?2, ?3)";
+        tx.execute(sql, params![item.id, session, own.tokens])?;
+    } else {
+        // Crash recovery needs the price from before any live snapshot of this attempt.
+        let sql = "INSERT OR REPLACE INTO claude_session_usage
+                   (item_id, session, tokens, cost_usd, prior_cost_usd)
+                   VALUES (?1, ?2, ?3, ?4, ?5)";
+        tx.execute(sql, params![item.id, session, own.tokens, own.cost_usd, prior.cost_usd])?;
+    }
+    Ok(())
 }
 
 fn validate_item(new: &NewItem) -> Result<()> {
@@ -224,10 +248,19 @@ impl Store {
         })
     }
 
-    pub(crate) fn codex_session_tokens(&self, id: i64, session: &str) -> Result<Option<i64>> {
+    pub(crate) fn session_usage(&self, item: &Item, session: &str) -> Result<Option<Usage>> {
+        let sql = match item.engine.as_str() {
+            "codex" => "SELECT tokens, NULL FROM codex_session_usage",
+            "claude-code" => "SELECT tokens, cost_usd FROM claude_session_usage",
+            engine => bail!("unknown engine {engine}"),
+        };
+        let sql = format!("{sql} WHERE item_id = ?1 AND session = ?2");
         self.read(|conn| {
-            let sql = "SELECT tokens FROM codex_session_usage WHERE item_id = ?1 AND session = ?2";
-            Ok(conn.query_row(sql, params![id, session], |row| row.get(0)).optional()?)
+            Ok(conn
+                .query_row(&sql, params![item.id, session], |row| {
+                    Ok(Usage { tokens: row.get(0)?, cost_usd: row.get(1)? })
+                })
+                .optional()?)
         })
     }
 
@@ -236,38 +269,44 @@ impl Store {
         &self,
         item: &Item,
         live: &Live,
-        codex_tokens: Option<i64>,
-        session_baseline: Option<i64>,
+        session_usage: Option<Usage>,
+        prior: Usage,
+        started: bool,
     ) -> Result<()> {
         assert_eq!(item.state, ItemState::Running);
         ensure!(live.tokens >= 0, "negative token count for item #{}", item.id);
         ensure!(live.cost_usd.is_none_or(|cost| cost >= 0.0), "invalid cost for item #{}", item.id);
-        let tokens = item.tokens.checked_add(live.tokens).context("item token count overflow")?;
-        let cost = match (item.cost_usd, live.cost_usd) {
-            (Some(before), Some(run)) => Some(before + run),
-            (before, run) => run.or(before),
-        };
+        let base = Usage { tokens: item.tokens, cost_usd: item.cost_usd };
+        let total = base.plus(Usage { tokens: live.tokens, cost_usd: live.cost_usd })?;
         self.write(|tx| {
             let sql = "UPDATE items SET activity = ?2, tokens = ?3, cost_usd = ?4,
                          session = COALESCE(?5, session), pid = COALESCE(?6, pid)
                        WHERE id = ?1 AND state = 'running' AND attempt = ?7";
             let activity = live.activity.as_deref().map(|text| self.redactor.redact(text));
-            let args =
-                params![item.id, activity, tokens, cost, live.session, live.pid, item.attempt];
+            let args = params![
+                item.id,
+                activity,
+                total.tokens,
+                total.cost_usd,
+                live.session,
+                live.pid,
+                item.attempt
+            ];
             ensure!(tx.execute(sql, args)? == 1, "item #{} changed during the run", item.id);
-            if let Some(prior) = session_baseline {
-                ensure!(live.session.is_some() && prior >= 0, "invalid session baseline");
+            if started {
+                ensure!(live.session.is_some() && prior.tokens >= 0, "invalid session baseline");
                 let sql = "INSERT OR REPLACE INTO running_usage
                            (item_id, attempt, tokens, cost_usd, session_tokens)
                            VALUES (?1, ?2, ?3, ?4, ?5)";
-                tx.execute(sql, params![item.id, item.attempt, item.tokens, item.cost_usd, prior])?;
+                tx.execute(
+                    sql,
+                    params![item.id, item.attempt, item.tokens, item.cost_usd, prior.tokens],
+                )?;
             }
-            if let Some(count) = codex_tokens {
-                ensure!(count >= 0 && count <= tokens, "invalid Codex session token count");
-                let session = live.session.as_deref().context("missing Codex session")?;
-                let sql = "INSERT OR REPLACE INTO codex_session_usage (item_id, session, tokens)
-                           VALUES (?1, ?2, ?3)";
-                tx.execute(sql, params![item.id, session, count])?;
+            if let Some(own) = session_usage {
+                let session = live.session.as_deref().context("missing worker session")?;
+                ensure!(own.tokens <= total.tokens, "session exceeds item token count");
+                save_session_usage(tx, item, session, own, prior)?;
             }
             Ok(())
         })
