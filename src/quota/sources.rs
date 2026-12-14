@@ -177,10 +177,11 @@ pub(super) fn agy_windows(body: &Value) -> Result<Vec<Window>> {
     Ok(windows)
 }
 
-/// GETs `url` with curl. Headers go through stdin so tokens never show in a process list.
+/// GETs `url` with curl. Headers go through stdin so tokens never show in a process list;
+/// `-q` skips ~/.curlrc, whose options (like `-v`) could echo the token into an error.
 async fn fetch(url: &str, headers: &str, provider: &str) -> Result<Value> {
     let mut child = Command::new("curl")
-        .args(["-sS", "--max-time", "15", "-H", "@-", "-w", "\n%{http_code}", url])
+        .args(["-q", "-sS", "--max-time", "15", "-H", "@-", "-w", "\n%{http_code}", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -202,7 +203,11 @@ async fn fetch(url: &str, headers: &str, provider: &str) -> Result<Value> {
     let (body, code) = stdout.rsplit_once('\n').context("curl gave no status")?;
     match code {
         "200" => serde_json::from_str(body).with_context(|| format!("unreadable {provider} usage")),
-        "401" | "403" => bail!("the {provider} login was refused (HTTP {code}); sign in again"),
+        "401" | "403" => {
+            bail!(
+                "the {provider} login was refused (HTTP {code}); run {provider} once or sign in again"
+            )
+        }
         "429" => bail!("{provider} is rate limiting usage checks; try again later"),
         _ => bail!("{provider} usage answered HTTP {code}"),
     }
@@ -226,7 +231,7 @@ pub(super) fn parse_time(text: &str) -> Result<i64> {
         ensure!(part.bytes().all(|b| b.is_ascii_digit()), "not a time: {text}");
         part.parse().map_err(|_| bad())
     };
-    ensure!(text.len() >= 20 && &text[10..11] == "T", "not a time: {text}");
+    ensure!(text.is_ascii() && text.len() >= 20 && &text[10..11] == "T", "not a time: {text}");
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let clock = number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?;
     ensure!((1..=12).contains(&month) && (1..=31).contains(&day), "not a time: {text}");

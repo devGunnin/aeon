@@ -6,7 +6,6 @@ import { lineChart, spendChart } from "./usage-charts.js";
 
 const NAMES = { claude: "Claude", codex: "Codex", agy: "agy" };
 const RANGES = [["week", "7 days", 7], ["month", "30 days", 30]];
-const RELOAD_MS = 5 * 60 * 1000;
 const DAY = 86400;
 
 /** "45m", "3h 05m", "2d 4h". */
@@ -169,9 +168,7 @@ export function mountUsage(root) {
     }
   }
   load();
-  const timer = window.setInterval(load, RELOAD_MS);
   return () => {
-    window.clearInterval(timer);
     latest += 1;
   };
 }

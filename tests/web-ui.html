@@ -20,6 +20,7 @@
   import { mountQueue } from "../web/queue.js";
   import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay } from "../web/usage.js";
+  import { lineChart } from "../web/usage-charts.js";
 
   const view = document.querySelector("#view");
   const results = document.querySelector("#results");
@@ -805,6 +806,13 @@
       assert(view.querySelector("[data-range=month]").getAttribute("aria-pressed") === "true", "30 days is chosen");
       assert(view.querySelector(".stat small:last-child").textContent === "2 items finished", "the month counts both items");
       assert(view.querySelectorAll(".legend li").length === 2, "each weekly limit has a legend entry");
+    },
+
+    async weekly_chart_takes_more_limits_than_colors() {
+      const series = Array.from({ length: 5 }, (_, index) => ({ name: `limit ${index}`, points: [[now - 3600, 10 * index]] }));
+      const legend = lineChart(series, now - 7 * 86400, now).querySelectorAll(".legend li");
+      assert(legend.length === 5, "every limit gets a line, even past four");
+      assert(legend[4].dataset.series === "1", "colors repeat after four");
     },
 
     async spend_is_bucketed_by_local_day() {

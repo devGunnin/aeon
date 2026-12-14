@@ -21,6 +21,7 @@ fn parses_rfc3339_times() {
     assert_eq!(parse_time("2026-12-16T08:00:00+02:00").unwrap(), 1_797_400_800);
     assert!(parse_time("2026-13-01T00:00:00Z").is_err());
     assert!(parse_time("yesterday").is_err());
+    assert!(parse_time("2026-12-1é00:00:00Z").is_err(), "non-ASCII is refused, not a panic");
 }
 
 #[test]

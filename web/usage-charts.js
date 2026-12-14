@@ -120,9 +120,10 @@ function legend(series) {
 
 /** Percent-used lines over [from, to], one per series, each `{ name, points: [[at, used]] }`. */
 export function lineChart(all, from, to) {
-  assert(all.length <= SERIES, "the line chart shows at most four limits");
+  assert(Array.isArray(all), "the line chart takes a list of series");
   assert(from < to, "the chart covers a time range");
-  const series = all.map((line, slot) => ({ ...line, slot: slot + 1,
+  // Colors repeat past four limits; the legend names each line.
+  const series = all.map((line, index) => ({ ...line, slot: (index % SERIES) + 1,
     points: line.points.filter(([at]) => at >= from && at <= to) })).filter((line) => line.points.length);
   if (!series.length) return h("p.muted.empty", {}, "History builds up as Agora checks usage in the background.");
   const height = 200;

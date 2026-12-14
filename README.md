@@ -367,7 +367,7 @@ Agora never refreshes a login), and `agy usage --json`. No agent is started or c
 A provider without a login or CLI shows as not available, with the reason.
 
 `agora serve` records a check every 15 minutes (`--usage-every MINUTES`, `0` for none)
-and keeps 35 days. A check reused within a minute answers `/usage` and the tab.
+and keeps 35 days. `/usage` and the tab reuse a check from the last 5 minutes.
 The pace is the average rate since the window began; Agora calls it from 5% of the window.
 Spend is the cost the engines reported for Agora's own items, by the day they finished.
 

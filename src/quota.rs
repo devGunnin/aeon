@@ -18,8 +18,9 @@ use tokio::sync::watch;
 use crate::store::{Store, now};
 
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
-/// A `/usage` or Usage tab request reuses a check this recent instead of asking again.
-pub const FRESH_SECS: i64 = 60;
+/// A `/usage` or Usage tab request reuses a check this recent instead of asking again:
+/// Anthropic rate-limits its usage endpoint.
+pub const FRESH_SECS: i64 = 5 * 60;
 const KEEP_SECS: i64 = 35 * 86_400;
 const HISTORY_SECS: i64 = 31 * 86_400;
 const HOUR: i64 = 3600;
