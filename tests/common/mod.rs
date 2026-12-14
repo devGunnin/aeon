@@ -22,10 +22,21 @@ pub const SELECTED_PR_URL: &str = "https://example.test/demo/pull/12";
 const WAIT: Duration = Duration::from_secs(20);
 
 pub fn worker_notes(result: &str) -> &str {
-    let (summary, notes) = result.split_once("\n\n### Worker notes before shipping\n\n").unwrap();
-    assert!(summary.starts_with("Shipped ") || summary.starts_with("No new commit shipped."));
+    let (summary, notes) = result.split_once("\n\n### Worker report\n\n").unwrap();
+    assert!(summary.starts_with("Recorded ") || summary.starts_with("No new commit."));
     assert!(!notes.is_empty());
     notes
+}
+
+/// The line that makes a fake worker push its branch, as the delivery note asks.
+pub const PUSH: &str = "RUN: git push -q origin HEAD";
+
+/// The line that makes a fake worker open a pull request for its branch into main.
+pub const OPEN_PR: &str = "RUN: gh pr create --head \"$(git branch --show-current)\" --base main --title work --body work";
+
+/// A brief that makes the fake agent commit `file`, push it and open its pull request.
+pub fn pr_brief(file: &str) -> String {
+    format!("{}\n{OPEN_PR}", commit_brief(file))
 }
 
 pub fn fake_dir() -> PathBuf {
@@ -100,8 +111,20 @@ root='{root}'
 echo "$*" >> "$root/gh.log"
 case "$*" in
     'pr list '*)
-        if [ -f "$root/gh-list.json" ]; then cat "$root/gh-list.json"; else echo '[]'; fi ;;
-    'pr view 12 '*--jq*) echo feature ;;
+        branch=$(cat "$root/gh-branch" 2>/dev/null || echo none)
+        args="$* "
+        if [ -f "$root/gh-list.json" ]; then
+            cat "$root/gh-list.json"
+        elif [ "${{args#*--head $branch }}" != "$args" ] && grep -q OPEN "$root/gh-status.json"; then
+            head=$(git --git-dir="$root/remote.git" rev-parse "refs/heads/$branch")
+            printf '[{{"url":"{PR_URL}","headRefOid":"%s"}}]\n' "$head"
+        elif [ "${{args#*--head feature }}" != "$args" ] &&
+            grep -q '"state":"OPEN"' "$root/gh-selected.json" 2>/dev/null; then
+            head=$(git --git-dir="$root/remote.git" rev-parse refs/heads/feature)
+            printf '[{{"url":"{SELECTED_PR_URL}","headRefOid":"%s"}}]\n' "$head"
+        else
+            echo '[]'
+        fi ;;
     'pr view 12 '*|'pr view {SELECTED_PR_URL} '*)
         head=$(git --git-dir="$root/remote.git" rev-parse refs/heads/feature)
         sed "s/@PR_HEAD@/$head/" "$root/gh-selected.json" ;;
@@ -111,13 +134,6 @@ case "$*" in
         head=$(git --git-dir="$root/remote.git" rev-parse "refs/heads/$branch")
         sed "s/@PR_HEAD@/$head/" "$root/gh-status.json" ;;
     'pr view '*headRefOid*) cat "$root/gh-status.json" ;;
-    'pr view '*headRefName*) echo feature ;;
-    'pr view '*)
-        if [ -f "$root/gh-legacy-url" ]; then
-            cat "$root/gh-legacy-url"
-        else
-            grep -q '^pr create ' "$root/gh.log" && echo '{PR_URL}'
-        fi ;;
     'pr create '*)
         echo "$4" > "$root/gh-branch"
         printf '{{"number":7,"url":"{PR_URL}","isCrossRepository":false,"state":"OPEN","headRefName":"%s","headRefOid":"@PR_HEAD@","baseRefName":"%s"}}\n' "$4" "$6" > "$root/gh-status.json"
@@ -256,7 +272,7 @@ exec git "$@"
 /// A brief that makes the fake agent commit `file` with the repository's identity.
 pub fn commit_brief(file: &str) -> String {
     format!(
-        "RUN: echo content > {file} && git add {file} && git commit -q -m 'add {file}'\nSAY: added {file}"
+        "RUN: echo content > {file} && git add {file} && git commit -q -m 'add {file}'\n{PUSH}\nSAY: added {file}"
     )
 }
 

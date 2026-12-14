@@ -8,7 +8,7 @@ use std::{
 };
 
 use aeon::model::{Delivery, Item, ItemState};
-use common::{PR_URL, SELECTED_PR_URL, World, commit_brief, git, wait_for};
+use common::{PR_URL, SELECTED_PR_URL, World, commit_brief, git, pr_brief, wait_for};
 
 fn queue_on_pr(world: &World, pr: &str, title: &str, brief: &str) {
     let (ok, output) = world.aeon(&[
@@ -91,7 +91,7 @@ async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
     let brief = format!(
         "{}\nRUN: CARGO_TARGET_DIR=target cargo build --locked --offline --quiet \
          && test -x target/debug/demo && git check-ignore target/debug/demo > \"$AEON_HOME/ignored-artifact\"",
-        commit_brief("initial.txt")
+        pr_brief("initial.txt")
     );
     world.queue("Ship a change with build output", &brief, |_| {});
     let shipped = run_queued_item(&world, 1).await;
@@ -124,7 +124,7 @@ async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
 #[tokio::test]
 async fn a_new_item_on_the_pr_preserves_real_edits_in_a_previously_kept_worktree() {
     let world = World::new("onto-preserves-kept-edits", Delivery::Pr);
-    world.queue("Ship initial change", &commit_brief("initial.txt"), |_| {});
+    world.queue("Ship initial change", &pr_brief("initial.txt"), |_| {});
     let shipped = run_queued_item(&world, 1).await;
     assert_eq!(shipped.state, ItemState::Succeeded, "{:?}", shipped.error);
     assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
@@ -258,7 +258,7 @@ async fn a_new_item_releases_an_unmerged_worktree_and_retry_restores_it_for_the_
     .await;
     assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
     assert_eq!(review.start_sha.as_deref(), Some(tip.as_str()));
-    assert_eq!(review.commit_sha, None);
+    assert_eq!(review.commit_sha.as_deref(), Some(tip.as_str()), "the reviewed head is recorded");
     assert_eq!(fs::read_to_string(world.home.join("review-head")).unwrap().trim(), tip);
     assert_eq!(fs::read_to_string(world.home.join("follow-up-status")).unwrap(), "");
     assert_eq!(git(path, &["rev-parse", "--symbolic-full-name", "HEAD"]), "HEAD");
@@ -303,7 +303,7 @@ async fn a_clean_succeeded_worktree_with_an_initialized_submodule_allows_a_new_i
     );
     let first = run_queued_item(&world, 1).await;
     assert_eq!(first.state, ItemState::Succeeded, "{:?}", first.error);
-    assert_eq!(first.commit_sha, None);
+    assert_eq!(first.commit_sha.as_deref(), Some(tip.as_str()));
     let path = Path::new(first.worktree.as_deref().unwrap());
     let dependency = path.join("dependency");
     assert!(dependency.join(".git").is_file());
@@ -344,7 +344,7 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
     let review = run_follow_up(&world, "#12", "SAY: reviewed the pull request").await;
     assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
     assert_eq!(review.start_sha.as_deref(), Some(commit.as_str()));
-    assert_eq!(review.commit_sha, None);
+    assert_eq!(review.commit_sha.as_deref(), Some(commit.as_str()));
     assert_eq!(fs::read_to_string(world.home.join("follow-up-status")).unwrap(), "");
     assert_eq!(git(path, &["rev-parse", "HEAD"]), commit);
     assert_eq!(git(path, &["status", "--porcelain"]), "MM README.md");

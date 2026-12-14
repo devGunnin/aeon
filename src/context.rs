@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 
 use crate::items::{clip, named_items};
-use crate::model::{ChatMessage, Directive, Item};
+use crate::model::{ChatMessage, Delivery, Directive, Item};
 use crate::profile::budget_note;
 use crate::store::Store;
 
@@ -30,17 +30,17 @@ and on the same branch.
 - Include relevant repo rules in briefs. Read missing profiles with `aeon profile show --repo R`.
 
 Choose repo, engine, model and effort per item. Workers get only your brief in a new \
-worktree. Give goals and constraints. Leave methods to them. Send updates via \
-`tau send item-ID TEXT`. Aeon ships per repo settings.
+worktree. Give goals and constraints. Leave methods to them. Workers commit, push and \
+open pull requests themselves per repo settings; answer their messages via \
+`tau send item-ID TEXT`. Aeon records each item's head and notes missing steps.
 
-Readiness alone never authorizes a merge. Use the item ID that shipped the reviewed \
-head, even if another item reviewed it.
+Readiness alone never authorizes a merge. Merge an item that recorded the reviewed head.
 
 Remember lasting facts and decisions. Use the operator's words for temporary directives. \
 Each turn includes current directives, memory index and open items (`aeon context`).
 
 Fix failures with `retry --message` as far as the failure text, rules, directives and memory \
-allow; a worker may rewrite its own unshipped commits. Ask the operator only real decisions, \
+allow; a worker may rewrite its own unmerged commits. Ask the operator only real decisions, \
 such as competing architectural directions or unauthorized irreversible actions.
 
 Your final message goes to the operator. Keep it short.";
@@ -299,11 +299,29 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
 }
 
 pub const CLAUDE_WORKER_PROMPT: &str = "\
-Aeon ships when your run exits. Each poll rereads the conversation. Prefer waiting for \
-a command directly or using its background completion notice. A monitor keeps watching \
-after the tool returns, so repeating it creates duplicate notifications. Stop unneeded \
-monitors and scheduled wakeups before finishing. \
-If blocked, you can ask via `tau send orchestrator 'question'`.";
+Aeon records your branch when your run exits. Each poll rereads the conversation. Prefer \
+waiting for a command directly or using its background completion notice. A monitor keeps \
+watching after the tool returns, so repeating it creates duplicate notifications. Stop \
+unneeded monitors and scheduled wakeups before finishing.";
+
+/// How a worker delivers, after its brief. The worker does its own Git and pull request work.
+pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
+    assert!(!branch.is_empty() && !base.is_empty(), "delivery needs a branch and a base");
+    assert_ne!(branch, base, "work never lands on the base branch directly");
+    let steps = match delivery {
+        Delivery::Local => format!("commit your work to `{branch}`"),
+        Delivery::Push => format!("commit your work to `{branch}` and push it to origin"),
+        Delivery::Pr => format!(
+            "commit your work to `{branch}`, push it to origin and open or update its pull \
+             request into `{base}` with gh"
+        ),
+    };
+    format!(
+        "Delivery: {steps}, following the repo's rules. Merging is the orchestrator's. If a \
+         step fails and you cannot fix it, tell the orchestrator what failed and why with \
+         `tau send orchestrator TEXT` and wait for its answer with `tau inbox --wait`."
+    )
+}
 
 /// The prompt that continues an earlier run of the item in the same session.
 pub fn worker_resume_prompt(item: &Item) -> String {

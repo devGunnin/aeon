@@ -119,35 +119,35 @@ async fn websocket_activity(addr: std::net::SocketAddr, agent: usize) -> String 
     snapshot["agents"][agent]["activity"].as_str().unwrap().to_string()
 }
 
+/// A rejected push is the worker's error to see. Aeon keeps the commit, notes what is missing
+/// and a message from the orchestrator gets the worker to push again.
 #[tokio::test]
-async fn a_fresh_onto_retry_preserves_work_from_a_rejected_push() {
-    let world = World::new("fresh-onto-rejected-push", Delivery::Push);
+async fn a_rejected_push_is_a_note_and_a_message_retries_it() {
+    let world = World::new("rejected-push", Delivery::Push);
     git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
     let original = git(&world.remote, &["rev-parse", "feature"]);
     let hook = world.remote.join("hooks/pre-receive");
-    script(&hook, "#!/bin/sh\necho 'first push deliberately refused' >&2\nexit 1\n");
-    let brief = "RUN: if [ -f first.txt ]; then file=second.txt; else file=first.txt; fi; \
-                 touch \"$file\" && git add \"$file\" && git commit -qm \"add $file\"";
-    let item = world.queue("Work on feature", brief, |new| new.onto = Some("feature".into()));
+    script(&hook, "#!/bin/sh\necho 'push deliberately refused' >&2\nexit 1\n");
+    let item = world.queue("Work on feature", &commit_brief("first.txt"), |new| {
+        new.onto = Some("feature".into());
+    });
     let daemon = world.start().await;
-    let failed = world.wait_item(item.id, ItemState::Failed).await;
-    assert!(failed.error.as_deref().unwrap().contains("first push deliberately refused"));
-    let dir = Path::new(failed.worktree.as_deref().unwrap());
-    let first = git(dir, &["rev-parse", "HEAD"]);
-    assert_ne!(first, original);
+    let noted = world.wait_item(item.id, ItemState::Succeeded).await;
+    let head = noted.commit_sha.clone().unwrap();
+    assert_ne!(head, original, "the unpushed commit is recorded");
+    let summary = noted.result.as_deref().unwrap().lines().next().unwrap().to_owned();
+    let missing = format!("Not pushed: origin's `feature` is at {original}, not {head}.");
+    assert!(summary.contains(&missing), "{summary}");
+    assert!(summary.contains("aeon retry 1 --message TEXT"), "{summary}");
 
     fs::remove_file(hook).unwrap();
-    let (ok, message) = world.aeon(&["retry", "1", "--fresh"]);
+    let (ok, message) = world.aeon(&["retry", "1", "--message", "RUN: git push -q origin HEAD"]);
     assert!(ok, "{message}");
-    let retry = settled(&world, item.id, 2).await;
+    let pushed = settled(&world, item.id, 2).await;
     daemon.stop().await.unwrap();
-    let remote = git(&world.remote, &["log", "-2", "--format=%s", "feature"]);
-    assert_eq!(retry.state, ItemState::Failed, "remote history after retry: {remote}");
-    assert!(retry.error.unwrap().contains("fresh retry refused"));
-    assert_eq!(retry.start_sha.as_deref(), Some(original.as_str()));
-    assert_eq!(git(&world.remote, &["rev-parse", "feature"]), original);
-    assert_eq!(git(dir, &["rev-parse", "HEAD"]), first);
-    assert!(dir.join("first.txt").exists());
+    assert_eq!(pushed.state, ItemState::Succeeded);
+    assert_eq!(git(&world.remote, &["rev-parse", "feature"]), head);
+    assert!(!pushed.result.unwrap().contains("Not pushed"));
 }
 
 #[tokio::test]
@@ -277,8 +277,8 @@ async fn restart_removes_a_worktree_after_a_crash_between_success_and_cleanup() 
 }
 
 #[tokio::test]
-async fn restart_ships_the_current_redacted_report_after_a_crash_during_push() {
-    let world = World::new("shipping-report-after-crash", Delivery::Pr);
+async fn restart_ships_the_current_redacted_report_after_a_crash_while_recording() {
+    let world = World::new("shipping-report-after-crash", Delivery::Push);
     let fixture_token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
     let brief = commit_brief("report.txt")
         .replace("SAY: added report.txt", &format!("SAY: current report {fixture_token}"));
@@ -288,7 +288,7 @@ async fn restart_ships_the_current_redacted_report_after_a_crash_during_push() {
     let old = Outcome { result: Some("stale report".into()), ..Outcome::default() };
     store.finish_item(item.id, ItemState::Failed, &old).unwrap();
     store.retry_item(item.id, false).unwrap();
-    crash_during_git(&world, "'push '*").await;
+    crash_during_git(&world, "'ls-remote origin refs/heads/'*").await;
     let shipping = store.item(item.id).unwrap();
     assert_eq!(shipping.state, ItemState::Shipping);
 
@@ -299,9 +299,7 @@ async fn restart_ships_the_current_redacted_report_after_a_crash_during_push() {
     assert_eq!(shipping.result.as_deref(), Some("current report [redacted]"));
     let result = done.result.as_deref().unwrap();
     assert_eq!(common::worker_notes(result), shipping.result.as_deref().unwrap());
-    let calls = world.gh_log();
-    assert!(calls.contains(&format!("--body {result}")), "{calls}");
-    assert!(!calls.contains(fixture_token));
+    assert!(!result.contains(fixture_token));
 }
 
 async fn crash_during_git(world: &World, pattern: &str) {

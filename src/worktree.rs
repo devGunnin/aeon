@@ -14,7 +14,7 @@ use crate::shell::Shell;
 use crate::{ship, worker};
 
 mod cleanup;
-pub(crate) use cleanup::{check_operation, remove, remove_if_disposable};
+pub(crate) use cleanup::{remove, remove_if_disposable};
 
 /// Only the recorded worktree of an inactive item in this Aeon home can be released.
 pub(crate) async fn make_available(

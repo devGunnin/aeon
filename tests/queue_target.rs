@@ -21,7 +21,7 @@ fn queue_with_key(world: &World, target: &str, key: &str) -> (bool, String) {
         "--title",
         "Verify",
         "--brief",
-        "RUN: touch verified",
+        "RUN: touch verified && git add verified && git commit -qm verified",
         "--key",
         key,
         "--onto",

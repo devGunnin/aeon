@@ -449,7 +449,7 @@ async fn a_recovered_completed_worker_still_honors_cancellation() {
 }
 
 /// An interrupted item #1 whose agent committed, then finished `ok` on the bus.
-fn completed_before_restart(name: &str, cost: f64, identity: &[&str]) -> (World, String) {
+fn completed_before_restart(name: &str, cost: f64) -> (World, String) {
     let world = interrupted_run(name, Some(cost));
     let store = world.store();
     let branch = "aeon/1-reconcile";
@@ -459,9 +459,7 @@ fn completed_before_restart(name: &str, cost: f64, identity: &[&str]) -> (World,
     git(&world.repo, &["worktree", "add", "-b", branch, dir.to_str().unwrap(), &start]);
     fs::write(dir.join("finished.txt"), "done\n").unwrap();
     git(&dir, &["add", "finished.txt"]);
-    let mut commit = identity.to_vec();
-    commit.extend(["commit", "-qm", "finish before restart"]);
-    git(&dir, &commit);
+    git(&dir, &["commit", "-qm", "finish before restart"]);
     let head = git(&dir, &["rev-parse", "HEAD"]);
     store.set_workspace(1, branch, "main", &start, dir.to_str().unwrap()).unwrap();
     let done = json!({
@@ -475,7 +473,7 @@ fn completed_before_restart(name: &str, cost: f64, identity: &[&str]) -> (World,
 
 #[tokio::test]
 async fn restart_recovery_settles_a_completed_worker_without_requeueing() {
-    let (world, head) = completed_before_restart("restart-completed-ok", 0.25, &[]);
+    let (world, head) = completed_before_restart("restart-completed-ok", 0.25);
     let daemon = world.start().await;
     let settled = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
@@ -493,23 +491,23 @@ async fn restart_recovery_settles_a_completed_worker_without_requeueing() {
 }
 
 #[tokio::test]
-async fn restart_recovery_keeps_the_delivery_checks_and_reports_the_spend() {
-    let other = ["-c", "user.name=Someone Else", "-c", "user.email=other@example.test"];
-    let (world, _) = completed_before_restart("restart-completed-identity", 0.25, &other);
+async fn restart_recovery_keeps_the_delivery_notes_and_reports_the_spend() {
+    let (world, head) = completed_before_restart("restart-completed-elsewhere", 0.25);
+    git(&world.home.join("worktrees/demo/1"), &["checkout", "-q", "-b", "elsewhere"]);
     let daemon = world.start().await;
-    let failed = world.wait_item(1, ItemState::Failed).await;
+    let settled = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
-    assert_eq!((failed.attempt, failed.commit_sha.as_deref()), (1, None));
-    assert!(failed.error.as_deref().unwrap().contains("identity"), "{:?}", failed.error);
-    assert_eq!(failed.result.as_deref(), Some("finished before restart"));
+    assert_eq!((settled.attempt, settled.commit_sha.as_deref()), (1, Some(head.as_str())));
     let chat = world.store().chat(None, 20).unwrap();
     let outcome = chat.iter().find(|m| m.role == "event").expect("outcome chat event");
+    assert!(outcome.text.contains("not on the item's branch"), "{}", outcome.text);
+    assert!(outcome.text.contains("aeon retry 1 --message"), "{}", outcome.text);
     assert!(outcome.text.contains("spend limit $0.20 reached at $0.25"), "{}", outcome.text);
 }
 
 #[tokio::test]
 async fn restart_recovery_keeps_a_cancel_of_a_completed_run() {
-    let (world, _) = completed_before_restart("restart-completed-cancel", 0.15, &[]);
+    let (world, _) = completed_before_restart("restart-completed-cancel", 0.15);
     assert!(world.store().cancel_item(1).unwrap().cancel_requested);
     let daemon = world.start().await;
     let cancelled = world.wait_item(1, ItemState::Cancelled).await;

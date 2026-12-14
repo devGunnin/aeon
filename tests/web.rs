@@ -463,7 +463,8 @@ async fn a_run_is_logged_streamed_and_its_commit_shown_as_a_diff() {
     read_until(&mut socket, |m| m["type"] == "hello").await;
     // Sent to every new client, so that one reconnecting drops a finished turn's draft.
     read_until(&mut socket, |m| m["type"] == "stream" && m["parts"] == json!([])).await;
-    let item = world.queue("Add a file", &commit_brief("new.txt"), |_| {});
+    let brief = "RUN: echo content > new.txt && git add new.txt && git commit -qm 'add new.txt'\nSAY: added new.txt";
+    let item = world.queue("Add a file", brief, |_| {});
 
     let seen = read_until(&mut socket, |m| m["entry"]["text"] == "the agent finished").await;
     let live: Vec<&Value> =

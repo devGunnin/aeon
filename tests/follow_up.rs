@@ -4,10 +4,10 @@ use std::fs;
 use std::path::Path;
 
 use aeon::model::{Delivery, Item, ItemState};
-use common::{PR_URL, World, commit_brief, git, wait_for, worker_notes};
+use common::{PR_URL, World, commit_brief, git, pr_brief, wait_for, worker_notes};
 
 async fn delivered(world: &World) -> Item {
-    world.queue("Handle input", &commit_brief("input"), |_| {});
+    world.queue("Handle input", &pr_brief("input"), |_| {});
     let item = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(item.attempt, 1);
     assert!(item.session.is_some());
@@ -64,21 +64,21 @@ async fn follow_up(world: World) {
 }
 
 #[tokio::test]
-async fn follow_up_during_cleanup_auto_commits_from_the_last_delivery() {
+async fn follow_up_during_cleanup_resumes_from_the_last_delivery() {
     let world = World::new("follow-up-cleanup", Delivery::Pr);
     world.delay_worktree_removal();
     let daemon = world.start().await;
     let first = delivered(&world).await;
-    let (ok, text) = world.aeon(&["retry", "1", "--message", "RUN: echo fix > fix"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &commit_brief("fix")]);
     assert!(ok, "{text}");
     let second = world.wait_item(1, ItemState::Succeeded).await;
     assert_ne!(second.commit_sha, first.commit_sha);
-    assert_eq!(git(&world.remote, &["show", &format!("{}:fix", first.branch.unwrap())]), "fix");
+    assert_eq!(git(&world.remote, &["show", &format!("{}:fix", first.branch.unwrap())]), "content");
     daemon.stop().await.unwrap();
 }
 
 #[tokio::test]
-async fn refuses_invalid_requests_and_closed_or_merged_prs_without_requeueing() {
+async fn refuses_invalid_requests_without_requeueing() {
     let world = World::new("follow-up-refusals", Delivery::Pr);
     let daemon = world.start().await;
     let first = delivered(&world).await;
@@ -91,13 +91,6 @@ async fn refuses_invalid_requests_and_closed_or_merged_prs_without_requeueing() 
     ] {
         let (ok, text) = world.aeon(&args);
         assert!(!ok && text.contains("--message"), "{args:?}: {text}");
-    }
-    let status = world.root.join("gh-status.json");
-    let open = fs::read_to_string(&status).unwrap();
-    for state in ["CLOSED", "MERGED"] {
-        fs::write(&status, open.replace("OPEN", state)).unwrap();
-        let (ok, text) = world.aeon(&["retry", "1", "--message", "more"]);
-        assert!(!ok && text.contains(state) && text.contains("aeon queue --onto"), "{text}");
     }
     let item = world.store().item(1).unwrap();
     assert_eq!(item.state, ItemState::Succeeded);
@@ -146,40 +139,39 @@ fn a_message_requires_failure_or_success_and_a_saved_session() {
     assert_eq!(store.item(item.id).unwrap().state, ItemState::Succeeded);
 }
 
+/// A kept check firing: the PR was closed under the worker, so Aeon keeps the commit and says
+/// what is missing; the orchestrator's message has the worker open a new one.
 #[tokio::test]
-async fn a_pr_closed_after_queueing_stops_the_push_and_a_retry_keeps_the_commit() {
+async fn a_pr_closed_under_a_follow_up_is_a_note_the_orchestrator_resolves() {
     let world = World::new("follow-up-closed", Delivery::Pr);
     let daemon = world.start().await;
     let first = delivered(&world).await;
-    daemon.stop().await.unwrap();
-    let message = commit_brief("second");
-    let (ok, text) = world.aeon(&["retry", "1", "--message", &message]);
-    assert!(ok, "{text}");
-    assert!(!world.aeon(&["retry", "1", "--message", "replace request"]).0);
     let status = world.root.join("gh-status.json");
     let open = fs::read_to_string(&status).unwrap();
     fs::write(&status, open.replace("OPEN", "CLOSED")).unwrap();
-
-    let daemon = world.start().await;
-    let failed = world.wait_item(1, ItemState::Succeeded).await;
-    assert!(failed.error.unwrap().contains("CLOSED"));
-    assert_eq!(failed.result, first.result);
-    let branch = first.branch.unwrap();
-    assert_eq!(git(&world.remote, &["rev-parse", &branch]), first.commit_sha.unwrap());
-    let tip = git(&world.repo, &["rev-parse", &branch]);
-    assert_eq!(git(&world.repo, &["show", &format!("{tip}:second")]), "content");
-
-    fs::write(&status, open).unwrap();
-    let (ok, text) = world.aeon(&["retry", "1"]);
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &commit_brief("second")]);
     assert!(ok, "{text}");
-    let retried = world.wait_item(1, ItemState::Succeeded).await;
-    assert_eq!(retried.attempt, 3);
-    assert_eq!(retried.commit_sha.as_deref(), Some(tip.as_str()));
-    assert_eq!(git(&world.remote, &["rev-parse", &branch]), tip);
-    let log = fs::read_to_string(format!("{}.prompts.log", retried.worktree.unwrap())).unwrap();
-    assert_eq!(log.matches(&message).count(), 1, "{log}");
-    assert!(log.contains("CLOSED"), "retry omitted the delivery failure: {log}");
+    let noted = world.wait_item(1, ItemState::Succeeded).await;
+    let branch = first.branch.unwrap();
+    let tip = git(&world.remote, &["rev-parse", &branch]);
+    assert_eq!(noted.commit_sha.as_deref(), Some(tip.as_str()), "the work is kept and pushed");
+    let event = world.store().chat(None, 20).unwrap().into_iter().rev().find(|m| m.role == "event");
+    let event = event.unwrap().text;
+    assert!(event.contains(&format!("No open pull request for `{branch}`.")), "{event}");
+    assert!(event.contains("aeon retry 1 --message TEXT"), "{event}");
+
+    let fix = "RUN: gh pr create --head \"$(git branch --show-current)\" --base main --title again --body again";
+    let (ok, text) = world.aeon(&["retry", "1", "--message", fix]);
+    assert!(ok, "{text}");
+    let fixed = wait_for("the reopened pull request", || {
+        let item = world.store().item(1).unwrap();
+        (item.state == ItemState::Succeeded && item.attempt == 3).then_some(item)
+    })
+    .await;
     daemon.stop().await.unwrap();
+    assert_eq!(fixed.commit_sha.as_deref(), Some(tip.as_str()));
+    assert_eq!(fixed.pr_url.as_deref(), Some(PR_URL));
+    assert!(!fixed.result.unwrap().contains("No open pull request"));
 }
 
 #[tokio::test]
@@ -228,23 +220,6 @@ async fn a_failed_follow_up_keeps_the_delivered_pr_mergeable() {
     assert_eq!(item.result, first.result);
     assert_eq!(item.commit_sha, first.commit_sha);
     assert!(!world.aeon(&["retry", "1"]).0);
-}
-
-#[tokio::test]
-async fn a_dirty_delivery_refuses_a_message_before_queueing() {
-    let world = World::new("follow-up-dirty", Delivery::Pr);
-    let daemon = world.start().await;
-    let brief = format!("{}\nRUN: echo keep > leftover", commit_brief("input"));
-    world.queue("Handle input", &brief, |_| {});
-    let first = world.wait_item(1, ItemState::Succeeded).await;
-    daemon.stop().await.unwrap();
-    let (ok, text) = world.aeon(&["retry", "1", "--message", "more"]);
-    assert!(!ok && text.contains("resolve leftover changes"), "{text}");
-    let item = world.store().item(1).unwrap();
-    assert_eq!(item.state, ItemState::Succeeded);
-    assert_eq!(item.attempt, 1);
-    assert_eq!(item.result, first.result);
-    assert_eq!(item.pr_url.as_deref(), Some(PR_URL));
 }
 
 #[tokio::test]
@@ -308,7 +283,8 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     assert_eq!((item.tokens, item.cost_usd), (750, Some(1.75)));
     assert_eq!(item.commit_sha, first.commit_sha);
     let result = item.result.as_deref().unwrap();
-    assert!(result.starts_with("No new commit shipped."));
+    let recorded = format!("Recorded {}", first.commit_sha.as_deref().unwrap());
+    assert!(result.starts_with(&recorded), "a later run records the same head: {result}");
     assert_eq!(worker_notes(result), "checked");
     assert_eq!(item.error, None);
     let (ok, text) =
@@ -339,7 +315,7 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
 async fn a_changed_session_is_accepted_only_for_an_ordinary_retry() {
     let world = World::new("retry-session", Delivery::Pr);
     let daemon = world.start().await;
-    world.queue("Resume", "RUN: echo file > input\nFAIL: rotate session", |_| {});
+    world.queue("Resume", &format!("{}\nFAIL: rotate session", pr_brief("input")), |_| {});
     let first = world.wait_item(1, ItemState::Failed).await;
     fs::write(world.home.join("rotate-session"), "yes").unwrap();
     let (ok, text) = world.aeon(&["retry", "1", "--message", "Check the file"]);

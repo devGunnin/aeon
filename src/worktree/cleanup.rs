@@ -12,10 +12,14 @@ use anyhow::{Context, Result, ensure};
 
 use crate::new_file::open_beneath;
 use crate::shell::Shell;
-use crate::ship::compiler_output;
 
+const OUTPUT_SUFFIXES: &[&str] = &["pyc", "pyo", "class", "beam", "rlib", "o", "tsbuildinfo"];
 const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
 const CACHE_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+fn compiler_output(path: &Path) -> bool {
+    path.extension().and_then(OsStr::to_str).is_some_and(|ext| OUTPUT_SUFFIXES.contains(&ext))
+}
 
 /// Remove a disposable tree or return the reason it must stay.
 pub(crate) async fn remove_if_disposable(
@@ -46,7 +50,7 @@ pub(crate) async fn remove(shell: &Shell, checkout: &Path, dir: &Path) -> Result
     Ok(())
 }
 
-pub(crate) fn check_operation(git_dir: &Path) -> Result<()> {
+fn check_operation(git_dir: &Path) -> Result<()> {
     ensure!(git_dir.is_absolute(), "Git returned a relative metadata path");
     for operation in [
         "BISECT_START",

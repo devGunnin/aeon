@@ -57,9 +57,6 @@ CREATE TABLE IF NOT EXISTS fresh_onto_retries (item_id INTEGER PRIMARY KEY REFER
 CREATE TABLE IF NOT EXISTS worktree_cleanup (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), repo_path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS shipped_pr_heads (url TEXT PRIMARY KEY, head TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS pr_delivery (
-  item_id INTEGER PRIMARY KEY REFERENCES items(id), remote_start TEXT,
-  head TEXT, verified INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS onto_commits (
   id INTEGER PRIMARY KEY REFERENCES items(id), onto_commit TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS onto_pull_requests (
