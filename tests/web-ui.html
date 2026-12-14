@@ -747,8 +747,8 @@
       unmount = () => stops.forEach((stop) => stop());
       const snapshot = () => [...view.querySelectorAll("*")].map((element) => {
         const style = getComputedStyle(element);
-        return [element.outerHTML.length, style.display, style.visibility, style.padding,
-          style.animationName, style.animationDuration, style.transitionDuration].join(" ");
+        return [element.outerHTML.length, style.display, style.visibility, style.padding, style.color,
+          style.opacity, style.animationName, style.animationDuration, style.transitionDuration].join(" ");
       }).join("\n") + view.innerHTML;
       const calmOff = snapshot();
       const signals = [...view.querySelectorAll(".signal i")];
