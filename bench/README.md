@@ -7,7 +7,13 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
-The [latest release run](release.json) recorded all 96 trials on Aeon
+The [v0.1.0 results](evidence/v0.1.0/README.md) combine a fresh Aeon arm
+on `98d54eb` and Tau `8548c16` with the three comparison arms from item #89.
+The report includes both panels, the item audit and the comparison with
+[PR #28](https://github.com/devGunnin/aeon/pull/28). The combined records
+contain unscored trials and cannot clear the release gate.
+
+The [stored PR #28 run](release.json) recorded all 96 trials on Aeon
 `7f87c70` and Tau `36f4a27`. **Preflight rejects this reference.**
 Two errors and three verifier failures left five trials unscored. Start a
 new full series with `--reference` before using the release gate.
@@ -146,7 +152,7 @@ usage events. Missing or delayed counters and in-flight calls can overshoot.
 The default is ten times the old threshold and over twenty times the planned
 per-trial estimate. The [post-sweep run](https://github.com/devGunnin/aeon/pull/21)
 stopped 46 of 96 trials at $0.05. Those interrupted runs give lower bounds
-on the work required. The [new run](evidence/release/README.md) used the
+on the work required. The [PR #28 run](evidence/release/README.md) used the
 shared guard and recorded one release spend stop.
 
 ## Results and release decision
