@@ -311,12 +311,27 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     assert!(result.starts_with("No new commit shipped."));
     assert_eq!(worker_notes(result), "checked");
     assert_eq!(item.error, None);
-    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 400\nFINAL_COST: 2.5"]);
+    let (ok, text) =
+        world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 400\nCOST: 2.5\nSLEEP: 60"]);
     assert!(ok, "{text}");
     let limited = world.wait_item(1, ItemState::Succeeded).await;
     assert!(limited.error.unwrap().contains("spend limit"));
     assert_eq!(limited.result, item.result);
     assert_eq!((limited.tokens, limited.cost_usd), (850, Some(3.25)));
+    let (ok, text) = world.aeon(&[
+        "retry",
+        "1",
+        "--message",
+        "OWN_TOKENS: 500\nFINAL_COST: 4.0\nSAY: finished over budget",
+    ]);
+    assert!(ok, "{text}");
+    let completed = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(completed.error, None);
+    let report = completed.result.as_deref().unwrap();
+    assert_eq!(worker_notes(report), "finished over budget");
+    let chat = world.store().chat(None, 1).unwrap();
+    assert!(chat[0].text.contains("spend limit $1.00 reached at $1.50"), "{}", chat[0].text);
+    assert_eq!((completed.tokens, completed.cost_usd), (950, Some(4.75)));
     daemon.stop().await.unwrap();
 }
 

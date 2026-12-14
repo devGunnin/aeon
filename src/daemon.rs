@@ -306,9 +306,12 @@ impl Queue {
         for item in self.ctx.store.active_items()? {
             match item.state {
                 ItemState::Running => {
+                    let id = item.id;
                     let dir = item.worktree.as_deref().unwrap_or_default();
                     stop_stale_agent(item.pid, dir).await;
-                    worker::recovery::interrupted(&self.ctx, item, bus_url).await?;
+                    if worker::recovery::interrupted(&self.ctx, item, bus_url).await? {
+                        self.spawn(id);
+                    }
                 }
                 ItemState::Shipping => self.spawn(item.id),
                 _ => {}
