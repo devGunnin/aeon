@@ -16,6 +16,8 @@ mod changes;
 mod commit;
 mod rebase;
 
+pub(crate) use changes::compiler_output;
+
 const PR_BODY_CHARS: usize = 6000;
 const MIN_QUOTE_CHARS: usize = 8;
 
@@ -470,7 +472,13 @@ pub(crate) async fn check_follow_up(
     let dir = Path::new(path);
     if dir.try_exists()? {
         // The previous delivery may finish removing the worktree during these checks.
-        let checked = check_follow_up_tree(shell, dir, checkout, branch, new_request).await;
+        let checked = async {
+            if !crate::worktree::is_released(shell, dir, checkout, branch).await? {
+                check_attached_tree(shell, dir, checkout, branch).await?;
+            }
+            check_request_changes(shell, dir, new_request).await
+        }
+        .await;
         if dir.try_exists()? {
             checked?;
         }
@@ -490,16 +498,22 @@ async fn check_follow_up_pr(shell: &Shell, repo: &Repo, item: &Item, branch: &st
     Ok(())
 }
 
-pub(crate) async fn check_follow_up_tree(
+pub(crate) async fn check_attached_tree(
     shell: &Shell,
     dir: &Path,
     checkout: &Path,
     branch: &str,
-    new_request: bool,
 ) -> Result<()> {
     ensure!(dir.join(".git").is_file(), "the saved path is not a Git worktree");
     check_worktree(shell, dir, checkout).await?;
-    check_branch(shell, dir, branch).await?;
+    check_branch(shell, dir, branch).await
+}
+
+pub(crate) async fn check_request_changes(
+    shell: &Shell,
+    dir: &Path,
+    new_request: bool,
+) -> Result<()> {
     // Continuing an interrupted request may require its own partial edits.
     ensure!(
         !new_request || !changes::inspect(shell, dir).await?.needs_commit(),

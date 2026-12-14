@@ -52,7 +52,7 @@ pub fn new_file(root: &File, name: &str, room: usize, kind: DiffKind) -> io::Res
         // A line break in the name would pass for a line of the patch.
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "a control character in a name"));
     }
-    let file = open_beneath(root, Path::new(name))?;
+    let file = open_beneath(root, Path::new(name), libc::O_NONBLOCK)?;
     let found = file.metadata()?;
     if !found.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
@@ -88,7 +88,7 @@ fn read_content(mut file: impl Read, room: usize, kind: DiffKind) -> io::Result<
 
 /// Opens `name` below `root` one component at a time, following no link: a directory
 /// swapped for a link meanwhile makes the open fail, and never leads out of `root`.
-fn open_beneath(root: &File, name: &Path) -> io::Result<File> {
+pub(crate) fn open_beneath(root: &File, name: &Path, leaf_flags: libc::c_int) -> io::Result<File> {
     let outside = || io::Error::new(io::ErrorKind::InvalidInput, "not a path below the root");
     let mut parts = name.components().peekable();
     if parts.peek().is_none() {
@@ -97,8 +97,7 @@ fn open_beneath(root: &File, name: &Path) -> io::Result<File> {
     let mut at = None;
     while let Some(part) = parts.next() {
         let Component::Normal(part) = part else { return Err(outside()) };
-        // Not blocking: opening a pipe someone left there must not wait for its writer.
-        let kind = if parts.peek().is_some() { libc::O_DIRECTORY } else { libc::O_NONBLOCK };
+        let kind = if parts.peek().is_some() { libc::O_DIRECTORY } else { leaf_flags };
         at = Some(open_at(at.as_ref().unwrap_or(root), part, kind)?);
     }
     Ok(at.expect("a nonempty path opens at least one component"))

@@ -178,7 +178,10 @@ A follow-up that ships nothing new keeps the previous `commit_sha` on the item.
 A fresh retry on a generated branch resets its commits after checking the worktree.
 Resolve uncommitted changes, including ignored and untracked files, before starting
 over. A refusal at that check keeps the old session available for a normal retry.
-Cleanup also leaves worktrees with ignored files in place and reports their paths.
+After shipping, Agora removes the worktree when only disposable output remains.
+A Git-ignored Cargo `target/` with its standard `CACHEDIR.TAG` qualifies, as do
+other tagged cache directories and recognized ignored compiler outputs. Unknown
+ignored files, including local configuration, keep the worktree on disk.
 
 For a small follow-up, the orchestrator can run
 `agora retry 4 --message "Also handle the empty case"`. The worker gets the new
@@ -246,11 +249,17 @@ Agora pushes the commit it checked and opens the pull request with
 `gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
 commit it records is the SHA it shipped.
 
-An `--onto` item starts from the branch as you and `origin` have it; when the two have
-diverged it fails instead of dropping either side, and it also fails when the branch is
-checked out in another worktree (git's own rule). With `--onto #N`, Agora selects an
-open, same-repository pull request on `origin` and records its base. A push updates that
-pull request, which is also the target of any later `agora merge`.
+An `--onto` item starts from the branch as you and `origin` have it. Divergent
+histories, operator checkouts and locked worktrees require manual reconciliation.
+If an earlier Agora item still holds the branch, Agora releases it for the next
+worker. A kept worktree stays at its original commit with its index and files intact.
+When that worktree's directory was deleted by hand, Agora prunes only its Git entry.
+Retrying that item reattaches it when the branch still points to the same commit.
+If the branch has moved, Agora reports the path so the edits can be reconciled.
+
+With `--onto #N`, Agora selects an open, same-repository pull request on `origin`
+and records its base. A push updates that pull request, which is also the target of
+any later `agora merge`.
 
 A worker can rebase a selected PR or a follow-up onto its current base on
 `origin`. Agora checks the branch’s local Git reflog for that rebase and compares

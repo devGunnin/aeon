@@ -80,19 +80,7 @@ async fn check_config(shell: &Shell, detached: &Shell, dir: &Path) -> Result<()>
 }
 
 async fn check_index(shell: &Shell, dir: &Path, git_dir: &Path) -> Result<()> {
-    for operation in [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-    ] {
-        ensure!(
-            !git_dir.join(operation).try_exists()?,
-            "cannot commit the worker's changes with a Git operation in progress ({operation})"
-        );
-    }
+    crate::worktree::check_operation(git_dir)?;
     let conflicts = shell.git(dir, &["ls-files", "--unmerged"]).await?;
     ensure!(conflicts.is_empty(), "cannot commit the worker's changes with unresolved conflicts");
     Ok(())
