@@ -14,7 +14,8 @@ pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions directly. Always delegate \
 reviews, tests, investigations and coding to queued workers. Never do that work yourself, \
 start helpers, poll or block on work (including `tau wait` / `tau inbox --wait`); reply after \
-queueing. Prefer queued workers. Stay responsive. Aeon delivers outcomes on later turns.
+queueing. Never sleep in a turn; use `aeon wakeup`. Prefer queued workers. Stay responsive. \
+Aeon delivers outcomes on later turns.
 
 Shell tools (`aeon help`):
 - aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X \
@@ -27,6 +28,7 @@ and on the same branch.
 - aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
+- aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - aeon profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown.
 - Include relevant repo rules in briefs. Read missing profiles with `aeon profile show --repo R`.
 
@@ -389,6 +391,8 @@ mod tests {
             "directive clear",
             "profile suggest",
             "profile show",
+            "wakeup in",
+            "wakeup cancel",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
         }

@@ -17,6 +17,7 @@ use crate::origin::AllowedOrigin;
 use crate::profile::{MODE, budget_note};
 use crate::shell::Shell;
 use crate::store::{SETTINGS, Store};
+use crate::wakeup::{next_local_time, parse_span};
 use crate::{chat, ship};
 
 mod target;
@@ -103,6 +104,11 @@ enum Command {
         #[command(subcommand)]
         action: ProfileAction,
     },
+    /// Wake the orchestrator later: Aeon starts a turn with the note as an event
+    Wakeup {
+        #[command(subcommand)]
+        action: WakeupAction,
+    },
     /// Print the session start: directives, memory index, open items
     Context,
     /// List the repos items can be queued for
@@ -179,6 +185,20 @@ enum DirectiveAction {
 }
 
 #[derive(Subcommand)]
+enum WakeupAction {
+    /// Once, after a span such as 90s, 30m, 2h or 1d
+    In { span: String, note: String },
+    /// Once, at the next HH:MM local time
+    At { time: String, note: String },
+    /// Repeatedly, every span such as 30m or 1h, the first time one span from now
+    Every { span: String, note: String },
+    /// Print the scheduled wakeups, soonest first
+    List,
+    /// Remove a wakeup
+    Cancel { id: String },
+}
+
+#[derive(Subcommand)]
 enum RepoAction {
     /// Register a local git checkout under a name
     Add {
@@ -230,9 +250,9 @@ pub fn home_dir(given: Option<PathBuf>) -> Result<PathBuf> {
     home.canonicalize().with_context(|| format!("could not resolve {}", home.display()))
 }
 
-/// An id as the orchestrator sees it (`m12`, `d3`, `#7`) or bare (`12`).
+/// An id as the orchestrator sees it (`m12`, `d3`, `w2`, `#7`) or bare (`12`).
 fn parse_id(text: &str) -> Result<i64> {
-    let digits = text.trim_start_matches(['m', 'd', '#']);
+    let digits = text.trim_start_matches(['m', 'd', 'w', '#']);
     digits.parse().with_context(|| format!("`{text}` is not an id"))
 }
 
@@ -295,6 +315,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         Command::Recall { query } => recall(&store, &query.join(" "))?,
         Command::Directive { action } => directive(&store, action)?,
         Command::Profile { action } => profile(&store, action, caller.as_deref())?,
+        Command::Wakeup { action } => wakeup(&store, action)?,
         Command::Context => print!("{}", session_start(&ContextParts::load(&store)?)),
         Command::Repos => print_repos(&store)?,
         Command::Repo { action } => repo(&store, action)?,
@@ -548,6 +569,33 @@ fn directive(store: &Store, action: DirectiveAction) -> Result<()> {
             store.directives()?.iter().for_each(|d| println!("[d{}] {}", d.id, d.text));
         }
     }
+    Ok(())
+}
+
+fn wakeup(store: &Store, action: WakeupAction) -> Result<()> {
+    let now = crate::store::now();
+    let (note, due_at, every) = match action {
+        WakeupAction::In { span, note } => (note, now + parse_span(&span)?, None),
+        WakeupAction::At { time, note } => (note, next_local_time(&time, now)?, None),
+        WakeupAction::Every { span, note } => {
+            let every = parse_span(&span)?;
+            (note, now + every, Some(every))
+        }
+        WakeupAction::List => {
+            let wakeups = store.wakeups()?;
+            wakeups.iter().for_each(|wakeup| println!("{}", wakeup.line(now)));
+            if wakeups.is_empty() {
+                println!("no wakeups");
+            }
+            return Ok(());
+        }
+        WakeupAction::Cancel { id } => {
+            store.cancel_wakeup(parse_id(&id)?)?;
+            println!("cancelled");
+            return Ok(());
+        }
+    };
+    println!("scheduled {}", store.add_wakeup(&note, due_at, every)?.line(now));
     Ok(())
 }
 

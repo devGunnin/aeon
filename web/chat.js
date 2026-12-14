@@ -49,8 +49,8 @@ function replyHeader(time = null) {
 function turn(message, fresh) {
   assert(ROLES.includes(message.role), `unknown chat role ${message.role}`);
   assert(typeof message.text === "string" && Number.isFinite(message.at), "a message has text and a timestamp");
-  const { role, text, at } = message;
-  const dataset = { role, fresh: fresh && !still() ? "yes" : "no" };
+  const { id, role, text, at } = message;
+  const dataset = { id: id ?? "", at, role, fresh: fresh && !still() ? "yes" : "no" };
   const time = h("time", {}, clock(at));
   switch (role) {
     case "operator":
@@ -111,6 +111,32 @@ async function send(text) {
   }
 }
 
+/** The rendered message a late arrival with this id goes before; null appends it. */
+function laterSibling(log, id) {
+  if (id === null) return null;
+  assert(Number.isInteger(id), "a stored chat message has an integer id");
+  let later = null;
+  for (let node = log.lastElementChild; node?.dataset.id; node = node.previousElementSibling) {
+    if (Number(node.dataset.id) < id) break;
+    later = node;
+  }
+  assert(later === null || Number(later.dataset.id) > id, "only later messages move down");
+  return later;
+}
+
+/** Shows the running turn after what came before it, so later messages follow it. */
+function placeDraft(log, draft, startedAt) {
+  assert(!draft.hidden && !draft.isConnected, "only a visible, detached draft takes a place");
+  let later = null;
+  if (Number.isFinite(startedAt)) {
+    for (let node = log.lastElementChild; Number(node?.dataset.at) > startedAt; node = node.previousElementSibling) {
+      later = node;
+    }
+  }
+  log.insertBefore(draft, later);
+  assert(draft.parentElement === log, "the draft is in the dialogue");
+}
+
 function wireDialogue(log, scroll, jump) {
   assert(log.parentElement === scroll, "the dialogue is in its scrolling region");
   assert(jump.hidden, "the jump button starts hidden");
@@ -130,7 +156,7 @@ function wireDialogue(log, scroll, jump) {
     if (messages.length === 0) return;
     const follow = nearBottom() || messages.some((message) => message.role === "operator");
     log.querySelector(".chat-empty")?.remove();
-    for (const message of messages) log.append(turn(message, fresh));
+    for (const message of messages) log.insertBefore(turn(message, fresh), laterSibling(log, message.id));
     if (follow) toBottom();
     else jump.hidden = false;
   }
@@ -159,7 +185,7 @@ export function mountChat(root) {
   const draft = h("article.turn.reply.draft", { hidden: true },
     replyHeader(), parts, h("p.draft-still", {}, "Working."),
   );
-  const scroll = h("div.chat-scroll", {}, log, draft);
+  const scroll = h("div.chat-scroll", {}, log);
   const jump = h("button.button.jump", { type: "button", hidden: true }, "New messages ↓");
   const composer = composers.get(root) ?? createComposer(send);
   composers.set(root, composer);
@@ -183,6 +209,8 @@ export function mountChat(root) {
     const follow = dialogue.nearBottom();
     const changed = syncDraft(draft, parts, rendered, stream, hidden);
     rendered = stream;
+    if (hidden) draft.remove();
+    else if (!draft.isConnected) placeDraft(log, draft, orchestrator?.started_at);
     if (changed) {
       if (follow) dialogue.toBottom();
       else if (!draft.hidden) jump.hidden = false;

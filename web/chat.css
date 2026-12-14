@@ -46,8 +46,7 @@
   animation: rise 200ms var(--ease);
 }
 
-.dialogue .turn + .turn,
-.dialogue:not(:empty) + .draft {
+.dialogue .turn + .turn {
   margin-top: 24px;
 }
 
@@ -334,8 +333,7 @@
     font-size: 14px;
   }
 
-  .dialogue .turn + .turn:not(.event),
-  .dialogue:not(:empty) + .draft {
+  .dialogue .turn + .turn:not(.event) {
     margin-top: 18px;
   }
 

@@ -24,6 +24,7 @@ pub mod store;
 mod summary;
 pub mod tau;
 mod usage;
+pub mod wakeup;
 pub mod web;
 pub mod worker;
 mod worktree;

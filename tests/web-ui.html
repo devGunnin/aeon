@@ -819,7 +819,7 @@
       unmount = mountChat(view);
       assert(usageSample.ok, "the daemon's sample reply loaded");
       const text = (await usageSample.text()).trimEnd();
-      frame({ type: "event", event: { id: 60, kind: "chat", data: { id: 60, role: "system", at: now, text } } });
+      frame({ type: "event", event: { id: 60, kind: "chat", data: { id: 1060, role: "system", at: now, text } } });
       const reply = view.querySelector(".dialogue article:last-child .usage-reply");
       assert(reply?.querySelectorAll(".provider").length === 3, "each provider gets a block");
       const statuses = [...reply.querySelectorAll(".window")].map((row) => row.dataset.status).join(" ");
@@ -833,7 +833,7 @@
         assert(usageReply(invalid) === null, "unrecognized or incomplete replies stay intact as plain text");
       }
       const old = "Subscription usage, checked just now.\n\nClaude · max\n  weekly  80%, resets in 3d 0h";
-      frame({ type: "event", event: { id: 61, kind: "chat", data: { id: 61, role: "system", at: now, text: old } } });
+      frame({ type: "event", event: { id: 61, kind: "chat", data: { id: 1061, role: "system", at: now, text: old } } });
       assert(view.querySelector(".dialogue article:last-child .said")?.textContent === old, "an older answer stays text");
     },
 
@@ -849,6 +849,36 @@
       assert(days.length === 3 && days[2].cost === 2 && days[2].priced === 1, "today holds today's cost");
       assert(days[1].items === 1 && days[1].priced === 0, "an unpriced item counts without a cost");
       assert(new Date(days[0].start * 1000).getHours() === 0, "days start at local midnight");
+    },
+
+    // Runs last: its high ids would otherwise come after the messages later cases add.
+    chat_puts_messages_sent_during_a_turn_below_it_in_order() {
+      const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null, started_at: now - 30 };
+      const said = (id, role, text, at) => ({ id, role, text, at });
+      addMessages([said(5001, "operator", "Tables every hour, ok?", now - 31)], { fresh: false });
+      frame({ type: "agents", agents: [orchestrator] });
+      frame({ type: "stream", parts: [{ kind: "tool", text: "Bash: sleep 3600" }] });
+      unmount = mountChat(view);
+      const order = () => [...view.querySelectorAll(".dialogue > article")]
+        .filter((node) => node.dataset.id >= 5001 || node.classList.contains("draft"))
+        .map((node) => node.classList.contains("draft") ? "draft" : node.dataset.id).join(" ");
+      try {
+        assert(order() === "5001 draft", `the running turn follows its request: ${order()}`);
+        // The post's own reply comes before an earlier event the live stream sends late.
+        addMessages([said(5003, "operator", "Can you see my messages?", now)], { fresh: true });
+        addMessages([said(5002, "event", "#1 \"x\" succeeded", now - 1), said(5003, "operator", "dup", now)], { fresh: true });
+        assert(order() === "5001 draft 5002 5003", `later messages go below the turn, in order: ${order()}`);
+        addMessages([said(5004, "orchestrator", "Yes.", now + 1)], { fresh: true });
+        frame({ type: "agents", agents: [{ ...orchestrator, phase: "idle" }] });
+        frame({ type: "stream", parts: [] });
+        assert(order() === "5001 5002 5003 5004", `the answer lands once, in id order: ${order()}`);
+        unmount();
+        unmount = mountChat(view);
+        assert(order() === "5001 5002 5003 5004", `a reload shows the same order: ${order()}`);
+      } finally {
+        frame({ type: "stream", parts: [] });
+        frame({ type: "agents", agents: [] });
+      }
     },
   };
 

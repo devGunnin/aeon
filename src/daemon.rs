@@ -346,10 +346,14 @@ impl Queue {
                 self.apply(decision, &snapshot.waiting)?;
             }
         }
-        if self.orchestrator.is_none() && self.ctx.store.chat_ready_for_turn()? {
-            let cancel = Cancel::default();
-            let task = tokio::spawn(orchestrator::turn(self.ctx.clone(), cancel.clone()));
-            self.orchestrator = Some((cancel, task));
+        if self.orchestrator.is_none() {
+            // A wakeup due during a turn waits for it to end, then fires once.
+            self.ctx.store.fire_due_wakeups(now())?;
+            if self.ctx.store.chat_ready_for_turn()? {
+                let cancel = Cancel::default();
+                let task = tokio::spawn(orchestrator::turn(self.ctx.clone(), cancel.clone()));
+                self.orchestrator = Some((cancel, task));
+            }
         }
         self.broadcast()
     }

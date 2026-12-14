@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS subscription_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, provider TEXT NOT NULL,
   report TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS subscription_usage_by_time ON subscription_usage (at);
+CREATE TABLE IF NOT EXISTS wakeups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL, due_at INTEGER NOT NULL,
+  every_secs INTEGER, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS wakeups_by_due ON wakeups (due_at);
 ";
 
 /// Settings with their defaults; `aeon config` lists and changes them.
