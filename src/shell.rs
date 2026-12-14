@@ -15,9 +15,17 @@ use crate::redact::Redactor;
 
 const STDERR_BYTES: usize = 16 * 1024;
 
-/// The variables that make the Claude Code and Codex CLIs bill an API account. No child
+/// The variables that make the Claude Code, Codex and agy CLIs bill an API account. No child
 /// gets them: agents work on the operator's subscription login only.
-const PROVIDER_KEYS: [&str; 3] = ["ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY"];
+const PROVIDER_KEYS: [&str; 7] = [
+    "AGY_ADC_AUTH",
+    "ANTHROPIC_API_KEY",
+    "CODEX_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "OPENAI_API_KEY",
+];
 
 pub fn without_provider_keys(command: &mut Command) {
     for name in PROVIDER_KEYS {

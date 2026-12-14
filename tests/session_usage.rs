@@ -137,3 +137,25 @@ async fn claude_message_usage_exposes_a_missing_model_total_on_resume() {
     daemon.stop().await.unwrap();
     assert_eq!((next.tokens, next.cost_usd), (608, Some(0.025)));
 }
+
+/// agy reports only each run's own tokens and no cost, so resumed runs simply add up.
+#[tokio::test]
+async fn resumed_agy_worker_adds_each_runs_own_tokens() {
+    let world = World::new("agy-session-usage", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Review", "OWN_TOKENS: 120", |item| item.engine = "agy".into());
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((first.tokens, first.cost_usd), (120, None));
+
+    let (ok, text) = world.agora(&["retry", "1", "--message", "OWN_TOKENS: 30"]);
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let last = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(last.session, first.session);
+    assert_eq!((last.tokens, last.cost_usd), (150, None));
+    let db = rusqlite::Connection::open(world.home.join("agora.db")).unwrap();
+    let sql = "SELECT tokens FROM codex_session_usage WHERE item_id = 1";
+    assert_eq!(db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(), 150);
+}

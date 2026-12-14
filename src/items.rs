@@ -51,8 +51,13 @@ fn save_session_usage(
     let (now, before) = (own.counted, prior.counted);
     ensure!(now.tokens >= before.tokens && before.tokens >= 0, "session token count decreased");
     ensure!(now.cost_usd >= before.cost_usd, "session cost decreased");
-    if item.engine == "codex" {
-        ensure!(own.unreported == 0 && prior.unreported == 0, "codex reports every token");
+    // Codex and agy report every token of a run, so one session counter is enough.
+    if matches!(item.engine.as_str(), "codex" | "agy") {
+        ensure!(
+            own.unreported == 0 && prior.unreported == 0,
+            "{} reports every token",
+            item.engine
+        );
         let sql = "INSERT OR REPLACE INTO codex_session_usage (item_id, session, tokens)
                    VALUES (?1, ?2, ?3)";
         tx.execute(sql, params![item.id, session, now.tokens])?;
@@ -87,7 +92,10 @@ fn validate_item(new: &NewItem) -> Result<()> {
         "--spend-limit must be finite and nonnegative"
     );
     let engine = &new.engine;
-    ensure!(matches!(engine.as_str(), "claude-code" | "codex"), "unknown engine `{engine}`");
+    ensure!(
+        matches!(engine.as_str(), "claude-code" | "codex" | "agy"),
+        "unknown engine `{engine}`"
+    );
     ensure!(!new.model.trim().is_empty(), "--model is required");
     ensure!(!new.effort.trim().is_empty(), "--effort is required");
     Ok(())
@@ -277,7 +285,7 @@ impl Store {
     pub(crate) fn session_usage(&self, item: &Item, session: &str) -> Result<Option<SessionUsage>> {
         // Sessions recorded before unreported tokens were tracked assume none.
         let sql = match item.engine.as_str() {
-            "codex" => "SELECT tokens, NULL, 0 FROM codex_session_usage c",
+            "codex" | "agy" => "SELECT tokens, NULL, 0 FROM codex_session_usage c",
             "claude-code" => {
                 "SELECT c.tokens, c.cost_usd, COALESCE(u.tokens, 0) FROM claude_session_usage c
                  LEFT JOIN claude_unreported_usage u

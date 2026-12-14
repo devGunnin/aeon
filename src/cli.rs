@@ -142,7 +142,7 @@ struct QueueArgs {
     /// Work on a branch or '#N' PR in place, or start a new item branch at a commit SHA
     #[arg(long)]
     onto: Option<String>,
-    /// claude-code or codex
+    /// claude-code, codex or agy
     #[arg(long)]
     engine: String,
     #[arg(long)]

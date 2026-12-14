@@ -81,7 +81,7 @@ impl Session {
 
     fn prepare(&mut self, engine: &str, profile: &str, max_turns: u32) {
         self.begin_run();
-        let profile_changed = engine == "codex" && self.global_profile != profile;
+        let profile_changed = engine != "claude-code" && self.global_profile != profile;
         if self.id.is_none() || self.engine != engine || self.turns >= max_turns || profile_changed
         {
             self.id = None;
@@ -313,7 +313,7 @@ fn turn_spec(
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
-    // Codex has no system prompt: Pneuma puts this text in front of a session's first prompt.
+    // Codex and agy have no system prompt: Pneuma puts this text before a session's first prompt.
     let needs_system = resume.is_none() || engine == "claude-code";
     let url = ctx.bus.lock().unwrap().url()?.to_owned();
     Ok(RunSpec {
