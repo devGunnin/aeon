@@ -228,8 +228,11 @@ def settled():
     return bool(messages and messages[-1]["role"] in ("orchestrator", "system"))
 
 
-def spend_stop(meter, limit):
-    estimate = meter.sample()["estimated_usd"]
+def meter_stop(meter, limit):
+    usage = meter.sample()
+    if "auth_error" in usage:
+        return "error", usage["auth_error"]
+    estimate = usage["estimated_usd"]
     assert limit > 0 and estimate >= 0
     if estimate < limit:
         return None
@@ -251,7 +254,7 @@ def monitor(process, bus, config, meter):
         code = process.poll()
         if code is not None and (code != 0 or aeon):
             return "error", f"Agent process exited with code {code}"
-        stop = spend_stop(meter, limit)
+        stop = meter_stop(meter, limit)
         if stop:
             return stop
         if aeon:
@@ -264,7 +267,7 @@ def monitor(process, bus, config, meter):
             finished = code is not None and (bus is None or not bus_status(LOG / "bus.jsonl")[0])
         if finished:
             # Include usage flushed while checking for completion.
-            return spend_stop(meter, limit) or ("finished", "")
+            return meter_stop(meter, limit) or ("finished", "")
         time.sleep(0.25)
 
 

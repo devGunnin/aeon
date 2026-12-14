@@ -183,6 +183,7 @@ class Meter:
         self.rates = tuple(rates)
         self.offsets = {}
         self.claude = {}
+        self.auth_error = None
         self.sessions = {}
         self.threads = {}
         self.completed = set()
@@ -235,6 +236,14 @@ class Meter:
             run = self.claude.setdefault(path, ClaudeRun())
             for event in updates(path, self.offsets):
                 run.accept(event)
+                if event["type"] != "result" or not event.get("is_error"):
+                    continue
+                if (
+                    event.get("api_error_status") == 401
+                    or event.get("api_error_type") == "authentication_error"
+                    or event.get("api_error") == "token_revoked"
+                ):
+                    self.auth_error = f"Claude authentication failed in {path.name}"
 
     def read_claude_helpers(self, projects):
         active = {
@@ -295,6 +304,8 @@ class Meter:
             "cost": known if priced else None,
             "estimated_usd": estimate,
         }
+        if self.auth_error:
+            result["auth_error"] = self.auth_error
         if final and not complete:
             result.update(observed_tokens=tokens or None, tokens=None)
         return result

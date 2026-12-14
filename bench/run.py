@@ -19,7 +19,7 @@ from bundle import HERE, executable, fingerprint, output, stage
 from egress import provider_proxy
 from gate import require_signal, summarize
 from report import render
-from trial import trial
+from trial import LOGINS, trial
 
 TASKS = HERE / "tasks.json"
 BASELINE = HERE / "release.json"
@@ -264,9 +264,11 @@ def main():
             previous(args, config)
         return 0
     baseline = previous(args, config)
-    for path in (".claude/.credentials.json", ".codex/auth.json"):
-        if not (Path.home() / path).is_file():
-            raise FileNotFoundError(f"Missing subscription login ~/{path}")
+    for engine in {row["engine"] for row in rows}:
+        login = Path.home() / LOGINS[engine]
+        if not login.is_file() or not login.stat().st_size:
+            hint = " (use claude setup-token)" if engine == "claude-code" else ""
+            raise FileNotFoundError(f"Missing or empty subscription login {login}{hint}")
     subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
     os.umask(0o077)
     args.out.mkdir(parents=True)

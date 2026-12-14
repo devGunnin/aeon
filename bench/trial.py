@@ -11,6 +11,8 @@ import traceback
 import uuid
 from pathlib import Path, PurePosixPath
 
+LOGINS = {"codex": ".codex/auth.json", "claude-code": ".claude/bench-token"}
+
 
 @contextlib.contextmanager
 def container(environment):
@@ -134,7 +136,7 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
     """Record the adapter result and return whether there is a submission to grade."""
     assert directory.is_dir()
     assert submission.tell() == 0
-    login = ".codex/auth.json" if config["engine"] == "codex" else ".claude/.credentials.json"
+    login = LOGINS[config["engine"]]
     with container(spec["environment"]) as (name, command, image):
         args = [
             *command,
@@ -164,6 +166,11 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
             raise ValueError("Unknown adapter result")
         row.update(data)
         row["agent_status"] = data["status"]
+        if data.get("auth_error"):
+            row["status"] = "infra"
+            if data["auth_error"] not in row["error"]:
+                row["error"] = f"{data['auth_error']}. {row['error']}".strip()
+            return False
         if data["work"] is None:
             if config["arm"] != "Aeon" or data["status"] != "error" or not data["error"]:
                 raise ValueError("Missing trial submission without an Aeon delivery error")
