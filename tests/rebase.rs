@@ -436,3 +436,15 @@ async fn a_cherry_pick_that_drops_a_pr_commit_is_refused() {
     let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
     assert_eq!(Some(head), original.commit_sha);
 }
+
+#[tokio::test]
+async fn a_merge_that_discards_the_base_changes_is_refused() {
+    let world = World::new("ours-merge", Delivery::Pr);
+    let brief = "RUN: copy=$(git commit-tree HEAD^{tree} -p HEAD^ -m copy) && git reset --hard $copy && \
+                 git merge -q -s ours --no-edit origin/main";
+    let (original, review) = review(&world, brief).await;
+    assert_eq!(review.state, ItemState::Failed, "shipped {:?}", review.commit_sha);
+    assert!(review.error.unwrap().contains("retained the pull request changes"));
+    let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
+    assert_eq!(Some(head), original.commit_sha);
+}
