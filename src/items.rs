@@ -10,6 +10,7 @@ use crate::store::{Store, append_event, now};
 use crate::usage::{SessionUsage, Usage};
 
 const RESULT_CHARS: usize = 8000;
+pub(crate) const RETRY_NOTE: &str = "its worktree and session are kept for a retry";
 
 /// How a finished run of an item ended.
 #[derive(Debug, Clone, Default)]
@@ -497,6 +498,13 @@ impl Store {
             line.push(' ');
             line.push_str(summary);
         }
+        let sql = "DELETE FROM pending_warnings WHERE item_id = ?1
+                   RETURNING (SELECT text FROM item_log WHERE id = log_id)";
+        let mut query = tx.prepare(sql)?;
+        let warnings = query.query_map([id], |row| row.get::<_, String>(0))?;
+        for warning in warnings {
+            line.push_str(&format!(" Warning: {}", clip(&warning?, 300)));
+        }
         self.insert_chat(tx, "event", &line, false)?;
         Ok(item)
     }
@@ -640,11 +648,20 @@ impl Store {
         self.read(|conn| load_follow_up(conn, id))
     }
 
+    pub(crate) fn retry_message(&self, id: i64) -> Result<Option<String>> {
+        self.read(|conn| {
+            let sql = "SELECT message FROM retry_messages WHERE item_id = ?1";
+            Ok(conn.query_row(sql, [id], |row| row.get(0)).optional()?)
+        })
+    }
+
     /// Once the agent acts on the message, ordinary retries should continue, not replay it.
-    pub(crate) fn follow_up_received(&self, id: i64) -> Result<()> {
+    pub(crate) fn worker_message_received(&self, id: i64) -> Result<()> {
         self.write(|tx| {
+            let retry = tx.execute("DELETE FROM retry_messages WHERE item_id = ?1", [id])?;
             let sql = "UPDATE worker_follow_ups SET message = NULL WHERE item_id = ?1";
-            ensure!(tx.execute(sql, [id])? == 1, "no follow-up for item #{id}");
+            let follow_up = tx.execute(sql, [id])?;
+            ensure!(retry + follow_up == 1, "expected one pending message for item #{id}");
             Ok(())
         })
     }
@@ -652,6 +669,10 @@ impl Store {
     /// Queues a failed, cancelled or blocked item again. It continues in its worktree
     /// and session. Keep both until preparation accepts a fresh start.
     pub fn retry_item(&self, id: i64, fresh: bool) -> Result<Item> {
+        self.queue_retry(id, fresh, None)
+    }
+
+    pub(crate) fn queue_retry(&self, id: i64, fresh: bool, message: Option<&str>) -> Result<Item> {
         self.write(|tx| {
             let item = load(tx, id)?.with_context(|| format!("no item #{id}"))?;
             let state = item.state;
@@ -662,7 +683,15 @@ impl Store {
                 "item #{id} succeeded, use --message TEXT to follow up"
             );
             ensure!(retryable, "item #{id} is {}; nothing to retry", state.as_str());
+            if let Some(message) = message {
+                ensure!(!fresh && !message.trim().is_empty(), "invalid retry message");
+                ensure!(state == ItemState::Failed && item.session.is_some(), "item #{id} changed");
+                let sql =
+                    "INSERT OR REPLACE INTO retry_messages (item_id, message) VALUES (?1, ?2)";
+                tx.execute(sql, params![id, self.redactor.redact(message)])?;
+            }
             if fresh {
+                tx.execute("DELETE FROM retry_messages WHERE item_id = ?1", [id])?;
                 ensure!(
                     load_follow_up(tx, id)?.is_none(),
                     "cannot reset a follow-up, use `aeon queue --onto` for a new worker"
@@ -734,6 +763,7 @@ fn load_follow_up(conn: &Connection, id: i64) -> Result<Option<FollowUp>> {
 /// Preserve the delivery and the pending request so the operator can merge or retry it.
 fn settlement_event(tx: &Transaction, id: i64, state: ItemState) -> Result<Item> {
     assert!(!state.is_open());
+    tx.execute("DELETE FROM retry_messages WHERE item_id = ?1", [id])?;
     if state == ItemState::Succeeded {
         tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
         return item_event(tx, id, "succeeded");
@@ -799,6 +829,15 @@ pub fn outcome_line(item: &Item) -> String {
     };
     if let Some(detail) = detail {
         line.push_str(&format!(": {}", clip(&detail, 300)));
+    }
+    if item.state == ItemState::Failed
+        && item.worktree.is_some()
+        && item.session.as_deref().is_some_and(|id| !id.trim().is_empty())
+    {
+        if !line.ends_with(RETRY_NOTE) {
+            line.push_str(&format!("; {RETRY_NOTE}"));
+        }
+        line.push_str(&format!(". Resume with aeon retry {} --message TEXT", item.id));
     }
     line.push_str(&format!(" (aeon show {})", item.id));
     line

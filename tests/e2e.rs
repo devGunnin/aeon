@@ -289,7 +289,7 @@ fn invalid_settings_leave_the_last_valid_values_and_events_intact() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_commit_by_another_identity_is_refused_and_nothing_is_pushed() {
+async fn an_identity_refusal_keeps_the_work_for_a_corrective_message() {
     let world = World::new("identity", Delivery::Push);
     let brief = "RUN: echo x > x.txt && git add x.txt && git -c user.name=Someone \
                  -c user.email=someone@else.test commit -q -m sneaky";
@@ -302,6 +302,26 @@ async fn a_commit_by_another_identity_is_refused_and_nothing_is_pushed() {
     assert!(error.contains(&format!("{OPERATOR_NAME} <{OPERATOR_EMAIL}>")), "{error}");
     assert_eq!(git(&world.remote, &["branch", "--list", "aeon/*"]), "", "nothing was pushed");
     assert!(failed.commit_sha.is_none() && failed.pr_url.is_none());
+
+    let event = chat_texts(&world, "event").pop().unwrap();
+    let message =
+        "Amend with the repository identity.\nRUN: git commit --amend --reset-author --no-edit";
+    let (ok, text) = world.aeon(&["retry", "1", "--message", message]);
+    assert!(ok, "{text}\n{event}");
+    assert!(
+        event.contains("worktree and session") && event.contains("aeon retry 1 --message"),
+        "{event}"
+    );
+    let fixed = world.wait_item(item.id, ItemState::Succeeded).await;
+    assert_eq!(fixed.session, failed.session);
+    assert_eq!(fixed.worktree, failed.worktree);
+    assert_eq!(fixed.branch, failed.branch);
+    let log = fs::read_to_string(format!("{}.prompts.log", fixed.worktree.unwrap())).unwrap();
+    assert!(log.contains("resumed=yes") && log.contains(message), "{log}");
+    assert!(log.contains("identity refusal"), "{log}");
+    let branch = fixed.branch.unwrap();
+    assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
+    assert_eq!(git(&world.remote, &["log", "-1", "--format=%ae", &branch]), OPERATOR_EMAIL);
     daemon.stop().await.unwrap();
 }
 

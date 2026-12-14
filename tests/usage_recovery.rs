@@ -327,6 +327,10 @@ async fn legacy_codex_checkpoint_combines_turns_and_flagged_cumulative_reports()
     let item = world.wait_item(1, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
     assert_eq!((item.tokens, item.cost_usd), (290, None));
+    let events: Vec<_> =
+        world.store().chat(None, 20).unwrap().into_iter().filter(|m| m.role == "event").collect();
+    assert_eq!(events.len(), 2);
+    assert!(events[1].text.contains(cumulative["warning"].as_str().unwrap()), "{events:?}");
     let sql = "SELECT tokens FROM codex_session_usage WHERE item_id=1";
     assert_eq!(db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 125);
 }

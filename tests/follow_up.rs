@@ -131,13 +131,13 @@ async fn a_lost_session_fails_without_pushing_or_starting_a_fresh_worker() {
 }
 
 #[test]
-fn a_follow_up_requires_success_and_a_saved_session() {
+fn a_message_requires_failure_or_success_and_a_saved_session() {
     let world = World::new("follow-up-no-session", Delivery::Local);
     let item = world.queue("No session", "Report", |_| {});
     let store = world.store();
     let args = ["retry", "1", "--message", "more"];
     let (ok, text) = world.aeon(&args);
-    assert!(!ok && text.contains("requires a succeeded item"), "{text}");
+    assert!(!ok && text.contains("requires a failed or succeeded item"), "{text}");
 
     assert!(store.start_item(item.id).unwrap());
     store.finish_item(item.id, ItemState::Succeeded, &Default::default()).unwrap();
@@ -327,6 +327,12 @@ async fn a_changed_session_is_accepted_only_for_an_ordinary_retry() {
     world.queue("Resume", "RUN: echo file > input\nFAIL: rotate session", |_| {});
     let first = world.wait_item(1, ItemState::Failed).await;
     fs::write(world.home.join("rotate-session"), "yes").unwrap();
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "Check the file"]);
+    assert!(ok, "{text}");
+    let failed = world.wait_item(1, ItemState::Failed).await;
+    assert!(failed.error.unwrap().contains("different session"));
+    assert_eq!(failed.session, first.session);
+    assert!(failed.pr_url.is_none());
     let (ok, text) = world.aeon(&["retry", "1"]);
     assert!(ok, "{text}");
     let delivered = world.wait_item(1, ItemState::Succeeded).await;

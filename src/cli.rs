@@ -63,13 +63,13 @@ enum Command {
     Show { id: i64 },
     /// Cancel an item; a running agent is stopped
     Cancel { id: i64 },
-    /// Retry failed, cancelled or blocked work, or resume a succeeded worker with --message
+    /// Retry failed, cancelled or blocked work, or follow up on succeeded work
     Retry {
         id: i64,
         /// Start over from the base: drop the worktree, the branch and the session
         #[arg(long)]
         fresh: bool,
-        /// Give a succeeded worker a follow-up in the same session, branch and open PR
+        /// Resume a failed or succeeded worker with instructions in the same session and branch
         #[arg(long, value_name = "TEXT", conflicts_with = "fresh")]
         message: Option<String>,
     },
@@ -356,8 +356,8 @@ async fn retry(
         "--message needs a nonempty follow-up"
     );
     ensure!(
-        item.state == ItemState::Succeeded,
-        "item #{id} is {}, --message requires a succeeded item",
+        matches!(item.state, ItemState::Failed | ItemState::Succeeded),
+        "item #{id} is {}, --message requires a failed or succeeded item",
         item.state.as_str()
     );
     ensure!(item.merged_at.is_none(), "item #{id} is already merged, use `aeon queue`");
@@ -365,6 +365,9 @@ async fn retry(
         item.session.as_deref().is_some_and(|id| !id.trim().is_empty()),
         "item #{id} has no saved session to resume, use `aeon queue --onto`"
     );
+    if item.state == ItemState::Failed {
+        return store.queue_retry(id, fresh, message);
+    }
     let new_request = match message {
         Some(_) => true,
         None => store

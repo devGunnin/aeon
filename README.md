@@ -75,7 +75,7 @@ shell:
 | `aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N\|SHA` (work on an existing branch or PR, or start a new branch at a commit), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `aeon list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
-| `aeon retry ID --message TEXT` | Resume a succeeded worker in its own session on the same branch and update its open PR. |
+| `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
 | `aeon merge ID --asked QUOTE` | Merge a shipped item. Refused unless `QUOTE` is the operator's own words: from a chat message no older than the request the item came from, or from chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the shipped commit; without one the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
@@ -137,9 +137,9 @@ tests, investigations and coding, then returns to chat. Aeon delivers outcomes o
 If an orchestrator turn fails, pending events stay in the inbox across restarts.
 Aeon retries in order after three seconds and doubles the delay up to five
 minutes. If that last retry fails, or a failed turn used tools, Aeon pauses
-automatic retries and tells you in chat. Check any work already done and send
-a message to wake the inbox. Failed operator requests need to be resent.
-A new message can also wake the inbox during backoff.
+automatic retries and tells you in chat. The next event or operator message
+wakes the inbox. Aeon flags prior tool use for review. Failed operator requests
+need to be resent. Operator messages can also wake the inbox during backoff.
 
 Only workers start helpers and wait for them. For example, a worker can run
 
@@ -191,7 +191,11 @@ A Git-ignored Cargo `target/` with its standard `CACHEDIR.TAG` qualifies, as do
 other tagged cache directories and recognized ignored compiler outputs. Unknown
 ignored files, including local configuration, keep the worktree on disk.
 
-For a small follow-up, the orchestrator can run
+When a failed worker has a saved session, `aeon retry 4 --message "Fix the failing test"`
+resumes it in its worktree with the failure reason and the new instructions.
+Cleanup and accounting warnings appear in the outcome and in `aeon show 4`.
+
+For a small follow-up after success, the orchestrator can run
 `aeon retry 4 --message "Also handle the empty case"`. The worker gets the new
 request in its saved session on the same branch. Aeon can reuse the worktree when
 only ignored files or excluded untracked outputs remain. Resolve other changes
@@ -293,9 +297,6 @@ A different remote head stops delivery. Use the item that shipped the new head
 for `aeon merge` or as the parent of a new stack. Restoring the original head
 doesn’t make the old item mergeable again after a newer delivery.
 
-For “get PR #42 merge-ready”, the orchestrator queues one item with `--onto '#42'`.
-The worker reviews the PR, fixes issues, runs tests and reports whether it’s ready and
-why. The orchestrator reads the verdict with `aeon show ID` and reports back.
 A request for readiness alone never authorizes a merge. If the operator asks in chat
 and repo rules allow it, merge only the item that shipped the reviewed head.
 A review with no changes ships no commit of its own. For example, if item 7 shipped

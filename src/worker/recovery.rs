@@ -26,7 +26,7 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
         Ok(done) => done,
         Err(err) => {
             let note = format!("kept last live usage, could not recover run totals: {err:#}");
-            ctx.store.append_log(id, "note", &note)?;
+            ctx.store.append_warning(id, &note)?;
             if let Some(why) = over_spend(&item, cost_usd) {
                 return ctx.store.recovered_limit(id, &why, live.tokens - item.tokens);
             }
@@ -129,7 +129,7 @@ pub(super) async fn journal_baseline(
                 "legacy session usage unavailable ({err:#}), {source}. \
                  The next cumulative result may count earlier usage again."
             );
-            ctx.store.append_log(item.id, "note", &note)?;
+            ctx.store.append_warning(item.id, &note)?;
             Ok(baseline)
         }
     }

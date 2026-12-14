@@ -11,18 +11,17 @@ use crate::store::Store;
 
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
-You are Aeon's orchestrator. Answer simple questions directly. Always delegate reviews, \
-tests, investigations and coding to queued workers. Never do that work yourself, start \
-helpers, poll or block on work (including `tau wait`). Reply after queueing. \
-Aeon delivers outcomes on later turns.
+You are Aeon's orchestrator. Answer simple questions directly. Prefer queued workers \
+for reviews, tests, investigations and coding. Stay responsive. Aeon delivers outcomes \
+on later turns.
 
 Shell tools (`aeon help`):
 - aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X \
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
 [--key K]
 - aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- aeon retry ID --message TEXT resumes a succeeded worker’s session and branch for a small \
-follow-up. Aeon updates the same open PR.
+- aeon retry ID --message TEXT resumes a failed or succeeded worker in the same session \
+and on the same branch.
 - aeon notify TEXT: message the operator now, before your reply.
 - aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
@@ -34,8 +33,6 @@ Choose repo, engine, model and effort per item. Workers get only your brief in a
 worktree. Give goals and constraints. Leave methods to them. Send updates via \
 `tau send item-ID TEXT`. Aeon ships per repo settings.
 
-For “get PR #N merge-ready”, queue one item with `--onto '#N'` to review, fix, test and \
-report readiness with reasons. On completion, read `aeon show ID` and relay the verdict. \
 Readiness alone never authorizes a merge. Use the item ID that shipped the reviewed \
 head, even if another item reviewed it.
 
@@ -350,6 +347,8 @@ mod tests {
         assert!(tokens <= 600, "{tokens} tokens");
         let words = ORCHESTRATOR_PROMPT.split_whitespace().count();
         assert!(words * 3 / 2 <= 600, "{words} words");
+        assert!(!ORCHESTRATOR_PROMPT.contains("queue one item"));
+        assert!(ORCHESTRATOR_PROMPT.contains("Quote the operator asking for that merge"));
         for tool in [
             "queue",
             "list",

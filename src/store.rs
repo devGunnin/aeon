@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS items_by_state ON items (state);
 CREATE TABLE IF NOT EXISTS worker_follow_ups (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT);
+CREATE TABLE IF NOT EXISTS retry_messages (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), message TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS codex_session_usage (
   item_id INTEGER PRIMARY KEY REFERENCES items(id), session TEXT NOT NULL, tokens INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS claude_session_usage (
@@ -85,6 +87,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS item_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at INTEGER NOT NULL,
   kind TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_warnings (
+  item_id INTEGER NOT NULL REFERENCES items(id), log_id INTEGER PRIMARY KEY REFERENCES item_log(id));
 CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 CREATE INDEX IF NOT EXISTS item_notes ON item_log (item_id, id) WHERE kind = 'note';
 CREATE TABLE IF NOT EXISTS subscription_usage (
@@ -300,16 +304,16 @@ impl Store {
         let sql = "SELECT EXISTS(SELECT 1 FROM chat
                    WHERE delivered = 0 AND role IN ('operator', 'event'))
                    AND COALESCE((SELECT (delay_secs > 0 AND retry_at <= ?1) OR EXISTS(SELECT 1 FROM chat
-                     WHERE delivered = 0 AND role = 'operator' AND id > chat_retry.seen_through)
+                     WHERE delivered = 0 AND id > chat_retry.seen_through
+                       AND (role = 'operator' OR (delay_secs = 0 AND role = 'event')))
                      FROM chat_retry), 1)";
         self.read(|conn| Ok(conn.prepare_cached(sql)?.query_row([now()], |row| row.get(0))?))
     }
 
-    pub(crate) fn chat_turn_cursors(&self) -> Result<(i64, i64, Option<i64>)> {
-        let sql = "SELECT COALESCE((SELECT MAX(id) FROM chat), 0),
-                          COALESCE((SELECT acted_through FROM chat_retry), 0),
+    pub(crate) fn chat_turn_cursors(&self) -> Result<(i64, Option<i64>)> {
+        let sql = "SELECT COALESCE((SELECT acted_through FROM chat_retry), 0),
                           (SELECT last FROM chat_action)";
-        self.read(|conn| Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?))
+        self.read(|conn| Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?))
     }
 
     /// A crash after a tool call must not trigger automatic replay of the same batch.
@@ -323,15 +327,8 @@ impl Store {
     }
 
     /// Leave events pending. Failed operator requests (2) are neither pending (0) nor history (1).
-    pub(crate) fn defer_event_chat(
-        &self,
-        last: i64,
-        seen_through: i64,
-        acted: bool,
-        why: &str,
-    ) -> Result<()> {
+    pub(crate) fn defer_event_chat(&self, last: i64, acted: bool, why: &str) -> Result<()> {
         assert!(last > 0, "chat IDs start at one");
-        assert!(seen_through >= last, "the attempted prefix has been seen");
         self.write(|tx| {
             tx.execute("DELETE FROM chat_action", [])?;
             let operators = tx.execute(
@@ -341,7 +338,7 @@ impl Store {
             let previous: Option<i64> = tx
                 .query_row("SELECT delay_secs FROM chat_retry", [], |row| row.get(0))
                 .optional()?;
-            // Zero pauses automatic dispatch until the next operator message.
+            // Zero disables timer retries. Only new inbox input can wake the batch.
             let delay = match previous {
                 _ if acted => 0,
                 None => 3,
@@ -354,16 +351,17 @@ impl Store {
                        acted_through = MAX(acted_through, excluded.acted_through),
                        retry_at = excluded.retry_at, delay_secs = excluded.delay_secs";
             let acted_through = if acted { last } else { 0 };
-            tx.execute(sql, params![seen_through, acted_through, now() + delay, delay])?;
+            tx.execute(sql, params![last, acted_through, now() + delay, delay])?;
             if previous.is_none() || operators != 0 || (delay == 0 && previous != Some(0)) {
-                let next = if acted {
-                    "Tools ran. Check existing work and send a message to resume pending events."
-                } else if delay == 0 {
-                    "Retries paused. Send a message to resume pending events."
+                let next = if delay == 0 {
+                    "Retries paused until the next event or operator message."
                 } else {
                     "Pending events will be retried automatically."
                 };
                 let mut notice = format!("The orchestrator could not answer ({why}). {next}");
+                if acted {
+                    notice.push_str(" Tools ran before the failure.");
+                }
                 if operators != 0 {
                     notice.push_str(" Please check existing work before resending your request.");
                 }
