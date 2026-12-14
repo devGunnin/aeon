@@ -64,10 +64,11 @@ async fn check_pushed_review(test: &str, commands: &str) {
          git rev-parse HEAD > \"$AGORA_HOME/reviewed-head\"\nSAY: MERGE-READY"
     );
     let (original, review) = review(&world, &brief).await;
+    assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
     let pushed = std::fs::read_to_string(world.home.join("reviewed-head")).unwrap();
     let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
     assert_eq!(head, pushed.trim());
-    assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
+    assert_eq!(world.store().item(original.id).unwrap().commit_sha, original.commit_sha);
     assert_eq!(review.commit_sha.as_ref(), Some(&head));
     assert_eq!(review.pr_url.as_deref(), Some(PR_URL));
     assert_ne!(Some(&head), original.commit_sha.as_ref());
@@ -90,9 +91,9 @@ async fn check_pushed_review(test: &str, commands: &str) {
     let (ok, merged) = world.agora(&["merge", "2", "--asked", asked]);
     assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
-    assert!(
-        world.gh_log().contains(&format!("pr merge {PR_URL} --squash --match-head-commit {head}"))
-    );
+    let log = world.gh_log();
+    let merges: Vec<_> = log.lines().filter(|line| line.starts_with("pr merge ")).collect();
+    assert_eq!(merges, [format!("pr merge {PR_URL} --squash --match-head-commit {head}")]);
 }
 
 #[tokio::test]
