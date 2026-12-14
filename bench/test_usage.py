@@ -43,6 +43,35 @@ class UsageTests(unittest.TestCase):
     def sample(self, final=False):
         return self.meter.sample(self.home, final=final)
 
+    def test_identical_usage_has_identical_estimate_without_reported_dollars(self):
+        rates = [0.1, 0.5, 0.01, 0.2]
+        claude = self.logs / "claude.first.jsonl"
+        event = result("s", 1_000_000, 0.001)
+        event["modelUsage"]["main"].update(
+            outputTokens=600_000, cacheReadInputTokens=2_000_000, cacheCreationInputTokens=400_000
+        )
+        append(claude, event)
+        reported = Meter(rates).sample(self.home, final=True)
+        self.assertEqual(reported["cost"], 0.001)
+        codex_home = self.home / "codex"
+        sessions = codex_home / ".codex/sessions"
+        sessions.mkdir(parents=True)
+        usage = {
+            "input_tokens": 3_400_000,
+            "output_tokens": 600_000,
+            "cached_input_tokens": 2_000_000,
+            "cache_write_input_tokens": 400_000,
+        }
+        append(
+            sessions / "rollout-a.jsonl",
+            {"payload": {"type": "token_count", "info": {"total_token_usage": usage}}},
+        )
+        unpriced = Meter(rates).sample(codex_home)
+        self.assertIsNone(unpriced["cost"])
+        self.assertEqual(unpriced["tokens"], reported["tokens"])
+        self.assertEqual(unpriced["estimated_usd"], 0.50)
+        self.assertEqual(reported["estimated_usd"], unpriced["estimated_usd"])
+
     def test_claude_resumed_totals_are_order_independent(self):
         append(self.logs / "claude.new.jsonl", result("parent", 330683, 0.0106476))
         append(self.logs / "claude.old.jsonl", result("parent", 128776, 0.00553901))
@@ -50,7 +79,7 @@ class UsageTests(unittest.TestCase):
         totals = self.sample(final=True)
         self.assertEqual(totals["tokens"], 330708)
         self.assertAlmostEqual(totals["cost"], 0.0116476)
-        self.assertEqual(totals["estimated_usd"], totals["cost"])
+        self.assertEqual(totals["estimated_usd"], 0.330708)
 
     def test_interrupted_resume_then_final_result_with_missing_cost(self):
         append(self.logs / "claude.old.jsonl", result("s", 100, 0.005))
@@ -62,11 +91,11 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(partial["observed_tokens"], 150)
         self.assertIsNone(partial["tokens"])
         self.assertIsNone(partial["cost"])
-        self.assertAlmostEqual(partial["estimated_usd"], 0.005005)
+        self.assertAlmostEqual(partial["estimated_usd"], 0.000105)
         append(path, result("s", 170, None))
         total = self.sample(final=True)
         self.assertEqual(total["tokens"], 170)
-        self.assertAlmostEqual(total["estimated_usd"], 0.005070)
+        self.assertAlmostEqual(total["estimated_usd"], 0.000170)
         self.assertIsNone(total["cost"])
 
     def test_claude_cost_without_counts_and_turn_without_cost(self):
@@ -81,7 +110,7 @@ class UsageTests(unittest.TestCase):
         combined = self.sample(final=True)
         self.assertEqual(combined["observed_tokens"], 25)
         self.assertIsNone(combined["cost"])
-        self.assertAlmostEqual(combined["estimated_usd"], 0.0501)
+        self.assertAlmostEqual(combined["estimated_usd"], 0.0001)
 
     def test_codex_wrappers_and_rollout_share_cumulative_thread_counters(self):
         sessions = self.home / ".codex/sessions/retained"
@@ -119,7 +148,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(partial["observed_tokens"], 20)
         self.assertIsNone(partial["tokens"])
         self.assertIsNone(partial["cost"])
-        self.assertEqual(partial["estimated_usd"], 0.002)
+        self.assertEqual(partial["estimated_usd"], 0.000020)
 
     def test_invalid_cost_remains_an_error_on_retry(self):
         append(self.logs / "claude.invalid.jsonl", result("s", 100, -0.001))
@@ -156,7 +185,7 @@ class UsageTests(unittest.TestCase):
         self.assertAlmostEqual(pending["estimated_usd"], 0.002)
         append(path, result("s", 600, 0.0024))
         self.assertEqual(self.sample(final=True)["tokens"], 600)
-        self.assertAlmostEqual(self.sample()["estimated_usd"], 0.0024)
+        self.assertAlmostEqual(self.sample()["estimated_usd"], 0.0006)
 
     def test_partial_counters_never_become_measured_totals(self):
         partial = result("parent", 20, 0.002)

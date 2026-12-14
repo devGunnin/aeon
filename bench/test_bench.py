@@ -1,6 +1,7 @@
 """No provider, network, checkout, or Docker access required."""
 
 import base64
+import contextlib
 import gzip
 import io
 import json
@@ -29,6 +30,34 @@ def options(*extra):
 
 
 class PlanTests(unittest.TestCase):
+    def test_all_arms_receive_the_same_runaway_guard(self):
+        args = options("--reps", "1")
+        tasks = {"fixture": ({}, "prompt")}
+        config = run.settings(args, tasks)
+        rows = run.matrix(config)
+        with (
+            patch.object(run, "trial", side_effect=lambda row, *_: row) as launch,
+            patch.object(run, "output", return_value="runner"),
+            patch("builtins.print"),
+        ):
+            run.schedule(rows, tasks, config, None, None)
+        params = [call.args[2] for call in launch.call_args_list]
+        self.assertCountEqual([p["arm"] for p in params], run.ARMS)
+        self.assertEqual({p["spend"] for p in params}, {0.50})
+        self.assertEqual({tuple(p["rates"]) for p in params}, {(0.1, 0.5, 0.01, 0.2)})
+        for config in params:
+            process, meter = Mock(), Mock()
+            process.poll.return_value = None
+            meter.sample.side_effect = [{"estimated_usd": 0.06}, {"estimated_usd": 0.50}]
+            with (
+                self.subTest(arm=config["arm"]),
+                patch.object(agent, "settled", return_value=False),
+                patch.object(agent.time, "sleep") as pause,
+            ):
+                outcome, _ = agent.monitor(process, None, config, meter)
+                pause.assert_called_once()
+                self.assertEqual(outcome, "spend")
+
     def test_pull_request_and_merge_events_cannot_schedule_trials(self):
         for event in ("pull_request", "pull_request_target", "merge_group", "push"):
             with (
@@ -104,9 +133,11 @@ class PlanTests(unittest.TestCase):
     def test_prices_are_specific_to_the_selected_model(self):
         with self.assertRaisesRegex(ValueError, "claude-rates"):
             settings(options("--claude-model", "new"), ["fixture"])
-        args = options("--claude-model", "new", "--claude-rates", "2", "4", "1", "3")
-        prices = settings(args, ["fixture"])["prices"]
-        self.assertEqual(prices["claude-code"], [2, 4, 1, 3])
+        args = options("--claude-model", "new", "--claude-rates", "2", "4", "1", "0.1")
+        config = settings(args, ["fixture"])
+        self.assertEqual(config["spend_rates"], [2, 4, 1, 0.125])
+        prices = config["prices"]
+        self.assertEqual(prices["claude-code"], [2, 4, 1, 0.1])
         self.assertEqual(prices["codex"], [0.1, 0.5, 0.01, 0.125])
 
     def test_changed_task_is_refused(self):
@@ -175,6 +206,41 @@ class MeterTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_spend_during_follow_up_grades_the_previous_shipment(self):
+        base, shipped = "1" * 40, "3" * 40
+        item = {"id": 1, "state": "running", "commit_sha": shipped, "error": None}
+        process = Mock()
+        process.poll.return_value = None
+        with (
+            patch.object(agent, "stop_agents"),
+            patch.object(agent, "snapshot", return_value=([], [item])),
+            patch.object(agent, "bus_status", return_value=(True, [])),
+            patch.object(agent, "execute") as git,
+        ):
+            git.side_effect = ["", shipped]
+            status, error, work = agent.collect(process, "Agora", "spend", "Stopped", base)
+        self.assertEqual(status, "spend")
+        git.assert_any_call("git", "worktree", "add", "--detach", work, shipped)
+        self.assertIn(shipped, error)
+        self.assertNotIn("No shipped commit", error)
+
+    def test_final_usage_crossing_the_limit_is_counted_on_exit(self):
+        process, meter = Mock(), Mock()
+        process.poll.return_value = 0
+        meter.sample.side_effect = [{"estimated_usd": 0.49}, {"estimated_usd": 0.50}]
+        status, message = agent.monitor(process, None, {"arm": "Codex", "spend": 0.50}, meter)
+        self.assertEqual(status, "spend")
+        self.assertIn("estimated spend", message)
+
+    def test_spend_stop_precedes_a_blocking_status_poll(self):
+        process, meter = Mock(), Mock()
+        process.poll.return_value = None
+        meter.sample.return_value = {"estimated_usd": 0.50}
+        with patch.object(agent, "settled", side_effect=TimeoutError) as poll:
+            status, _ = agent.monitor(process, None, {"arm": "Agora", "spend": 0.50}, meter)
+        self.assertEqual(status, "spend")
+        poll.assert_not_called()
+
     def test_status_poll_failure_is_visible_without_a_retry(self):
         process = Mock()
         process.poll.return_value = None
@@ -228,6 +294,71 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(work, Path("/trial/delivered"))
             self.assertEqual(tip, base)
             git.assert_any_call("git", "worktree", "add", "--detach", work, base)
+
+    def test_interrupted_follow_up_cannot_hide_an_independent_shipment(self):
+        first, second = "a" * 40, "b" * 40
+        items = [
+            {"state": "running", "commit_sha": first},
+            {"state": "succeeded", "commit_sha": second},
+        ]
+        with (
+            patch.object(agent, "execute", return_value=f"{first}\n{second}") as git,
+            self.assertRaisesRegex(agent.IndependentDeliveries, "Independent deliveries"),
+        ):
+            agent.delivery(items, "c" * 40)
+        git.assert_called_once_with("git", "merge-base", "--independent", first, second)
+
+    def test_independent_tips_are_an_agora_error(self):
+        first, second = "a" * 40, "b" * 40
+        items = [
+            {"id": 1, "state": "succeeded", "commit_sha": first, "error": None},
+            {"id": 2, "state": "failed", "commit_sha": None, "error": "branch in use"},
+            {"id": 3, "state": "succeeded", "commit_sha": second, "error": None},
+        ]
+        process = Mock()
+        process.poll.return_value = None
+        with (
+            patch.object(agent, "snapshot", return_value=([], items)),
+            patch.object(agent, "bus_status", return_value=(False, [])),
+            patch.object(agent, "execute", return_value=f"{first}\n{second}"),
+        ):
+            status, error, work = agent.collect(process, "Agora", "finished", "", "c" * 40)
+        self.assertIsNone(work)
+        self.assertEqual(status, "error")
+        self.assertIn("item 2 failed", error)
+        self.assertIn("Independent deliveries", error)
+        self.assertIn(first, error)
+        self.assertIn(second, error)
+
+    def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
+        config = {"arm": "Agora", "engine": "claude-code", "prompt": "test"}
+        row = {"id": "test", "arm": "Agora", "error": ""}
+        data = {
+            "status": "error",
+            "error": "Independent deliveries",
+            "work": None,
+            "seconds": 40,
+            "estimated_usd": 0.08,
+        }
+        container = contextlib.nullcontext(("id", [], "image"))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(trial, "container", return_value=container),
+            patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
+            patch.object(trial, "logs") as logs,
+            patch.object(trial, "transfer") as transfer,
+            patch.object(trial, "grade") as grade,
+        ):
+            logs.side_effect = lambda _, __, dest: (dest / "agent.json").write_text(
+                json.dumps(data)
+            )
+            result = trial.trial(row, {"environment": {}}, config, None, Path(tmp))
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["estimated_usd"], 0.08)
+            self.assertEqual(result["seconds"], 40)
+            self.assertNotIn("reward", result)
+            transfer.assert_not_called()
+            grade.assert_not_called()
 
     def test_shipped_tip_is_isolated_from_untracked_operator_files(self):
         item = {"state": "succeeded", "commit_sha": "a" * 40, "worktree": None}

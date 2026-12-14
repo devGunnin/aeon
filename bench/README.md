@@ -4,8 +4,8 @@ Run this manually before releasing **either** Agora or Pneuma. There is no CI
 trigger. The runner also refuses GitHub pull request, merge queue and push
 events. The default panel runs 12 tasks twice in each of four arms, with ten
 trials in parallel. The 96 trials have a planning estimate of $2.05 and a
-combined estimated stop of $4.80. There is no agent deadline or guaranteed
-wall time. Use a dedicated Linux host.
+runaway guard of $0.50 per trial ($48 summed across the panel). There is no
+agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
 [Review evidence](evidence/README.md) covers delivery, accounting, regression
 controls and report screenshots. [baseline.json](baseline.json) preserves
@@ -96,8 +96,11 @@ policy. This is a short release comparison, not a leaderboard submission.
   operator message via `agora chat`. We wait for the reply, queue, workers and
   bus to settle. A single delivered branch tip or the top of a stack is graded
   in a fresh detached worktree, even if the orchestrator also wrote to /app.
-  Independent tips with no single delivery are reported as an error. A trial
-  with no shipped commit submits a clean copy of the starting commit. Changes
+  A stop during a follow-up uses the last shipped commit for diagnostics,
+  even while the item is running again. Independent tips with no single
+  delivery leave the trial ungraded. The report records an Agora error,
+  the competing commits, elapsed time and observed usage.
+  A trial with no shipped commit submits a clean copy of the starting commit. Changes
   in the original checkout or an unfinished worker tree cannot substitute for
   delivery. Pneuma runs on a fresh journaled bus. We wait for its detached
   helpers as well as the foreground process. Native runs call `claude -p` and `codex exec`.
@@ -112,16 +115,29 @@ policy. This is a short release comparison, not a leaderboard submission.
 * The cost forecast assumes 40k input, 12k output, 500k cache-read and 35k
   cache-write tokens per trial. It uses the short-context rates for
   [Haiku](https://platform.claude.com/docs/en/models/haiku-5-5/overview) and
-  [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna). The default
-  `--spend 0.05` USD is a **metered stop**, not a hard billing guarantee.
-  The controller checks reported usage about every 250 ms, using per-message
-  Claude estimates and streamed thinking estimates until a final result.
-  Resumed Claude sessions contribute their cumulative model usage and cost
-  once. Codex rollout and CLI totals for the same thread count once. Distinct
-  helpers count separately. In-flight requests, delayed usage and pricing tiers can overshoot.
-  Claude's reported dollars are list-price equivalents on a subscription.
-  Codex reports no dollars. Estimates never fill the measured dollar column.
-  Interrupted totals are unknown, with observed counts kept separately.
+  [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna).
+
+### Runaway guard
+
+Every arm gets the same `--spend 0.50` threshold and the same four rates.
+For each token category the guard uses the higher of the two configured
+model prices. With the defaults that is $0.10 per million uncached input
+tokens, $0.50 for output, $0.01 for cache reads and $0.20 for cache writes.
+The run records these as `spend_rates`. The controller checks the resulting
+`estimated_usd` about every 250 ms. CLI-reported dollars never affect the stop.
+Only reported dollars enter `cost`. Codex cost remains unknown.
+
+Claude messages and streamed thinking estimates cover work in progress.
+Each resumed session's cumulative result replaces its earlier usage.
+Codex rollout and CLI totals for the same thread count once, with cached
+input split out. Distinct helpers count separately. Interrupted totals
+remain unknown, with observed counts kept separately. This guard depends on
+usage events. Missing or delayed counters and in-flight calls can overshoot.
+
+The default is ten times the old threshold and over twenty times the planned
+per-trial estimate. The [post-sweep run](https://github.com/devGunnin/agora/pull/21)
+stopped 46 of 96 trials at $0.05. Those interrupted runs give lower bounds
+on the work required. Start a fresh reference for this protocol.
 
 ## Results and release decision
 
@@ -134,7 +150,7 @@ can contain sensitive information. Only reviewable measurements and sanitized
 screenshots belong in Git. The harness never retries a trial.
 
 The default gate compares against `bench/release.json`. The task manifest,
-exact prompt hashes, models, prices, effort, spend, repetitions, concurrency
+exact prompt hashes, models, prices, effort, spend threshold and rates, repetitions, concurrency
 and native CLI and Git binaries must match. The runner checks every planned
 pair and rejects incomplete references before spending. It never promotes or
 retries a run. An agent may retry its own operations inside a trial. Its time,

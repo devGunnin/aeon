@@ -1,5 +1,61 @@
 # Release benchmark review
 
+## Shared spend guard and interrupted delivery
+
+The [post-sweep series](https://github.com/devGunnin/agora/pull/21) stopped
+17 Agora, 13 Pneuma, 15 Claude and one Codex trial at $0.05. Codex already
+used token estimates. Its missing dollar field did not exempt it. The old
+meter substituted reported Claude dollars where available and used different
+cache-write rates for the two engines.
+
+* Replaying the retained CLI logs reproduced all 95 available estimates.
+  The largest was $0.059217. None of these snapshots reaches the new $0.50
+  threshold. The stopped Codex trial's live rollout was unavailable for
+  replay. Its recorded estimate was $0.050740. Interrupted logs cannot tell
+  us how much work remained.
+* All 24 Agora estimates reproduced independently of Agora's own counters.
+  In 16 of the 17 stops no Claude session repeated. In `cad-model-agora-1`
+  the latest orchestrator total ($0.00509323), shipped worker total
+  ($0.03637089) and new worker usage ($0.01111380) sum to the recorded
+  $0.05257792. Agora's resume overcount did not inflate the guard.
+* Replaying that trial's `items.json` through the adapter used to select
+  `1f54267` and report “No shipped commit”. It now selects `3653e99` while
+  attempt 2 is running. A temporary Git repository confirmed the detached
+  copy contains the shipped file and excludes the unfinished edit. Spend
+  stops still earn zero.
+* With no reported cost, simulated CLI streams for every arm used 120,000
+  output tokens ($0.06), then 1,000,000 cumulative ($0.50). Previously
+  all stopped on the first sample. Now all stop on the second.
+* In the mixed-token fixture, Claude reports $0.001 and Codex reports no
+  cost. Both reach $0.50 with 1M uncached input, 600k output, 2M cache
+  reads and 400k cache writes. A simulated slow Agora status request no
+  longer delays a stop already due. The monitor samples again at completion
+  to catch usage flushed during the last poll.
+
+Run `python3 -m unittest discover -s bench` for the offline regressions in
+[the adapter](../test_bench.py) and [the meter](../test_usage.py).
+
+One `session-window-debug` smoke (`--reference --reps 1 --jobs 4`, Agora
+`1a90660`, Pneuma `36f4a27`) had **zero spend stops**. Pneuma, Claude and
+Codex each passed 6/9 checks. Codex reported no cost and the guard estimated
+$0.003737. Agora continued past the old cutoff. Its first item shipped
+`77f41b7`, its second failed because the branch was still checked out, and
+its third shipped `05066db` from the same input. The adapter refused to
+choose between independent tips, so Agora was ungraded and the run exited 2.
+Replaying its retained CLI logs gave $0.085720. No trial was retried.
+
+The smoke exposed an Agora follow-up problem. Item 1 left ten uncommitted
+files, blocking a retry. Item 2 tried to reuse its checked-out branch.
+Item 3 started over from `01c0662`. The final chat named item 3, but neither
+delivered commit contained the other. Choosing by chat text or arrival order
+would guess which work to discard. The adapter now records this as an Agora
+error and skips the verifier. Replaying the saved items and CLI logs with
+the recorded independent tips reproduced both SHAs, the failed item and
+1,951,811 observed tokens. Previously an adapter exception lost those details
+from the trial result. The comparison still exits 2.
+
+## Original release review
+
 The [original measurements](../baseline.json) at Agora `29f4491` and Pneuma
 `d53b46b` are unchanged. We replayed retained logs, graded untouched inputs
 and ran one four-arm smoke test. We did not repeat the baseline.

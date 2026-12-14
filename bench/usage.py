@@ -104,7 +104,7 @@ class ClaudeRun:
             messages[message["id"]] = row
 
 
-def claude_session(runs, rates):
+def claude_session(runs):
     # Each result's modelUsage and dollars include prior invocations of the same session.
     snapshots = [(path, run) for path, run in runs if run.lifetime]
     latest = max(snapshots, key=lambda item: sum(item[1].lifetime), default=None)
@@ -136,18 +136,12 @@ def claude_session(runs, rates):
         if all(run.cost is not None or (covered and run.lifetime) for _, run in runs)
         else None
     )
-    estimate = sum(price(row, rates) for row in rows)
     # Streaming usage can lag a long reasoning block. Estimates never enter measured tokens.
     reported_output = sum(row[1] for row in messages.values())
-    estimate += max(0, pending_thinking - reported_output) * rates[1] / 1e6
-    paid = [run for _, run in snapshots if run.cost is not None]
-    if paid:
-        checkpoint = max(paid, key=lambda run: sum(run.lifetime))
-        estimate = checkpoint.cost + max(0, estimate - price(checkpoint.lifetime, rates))
-    subtotal = exact_cost if exact_cost is not None else max(estimate, known or 0)
-    assert subtotal >= 0
-    assert known is None or subtotal >= known
-    return sum(map(sum, rows)), complete, exact_cost, subtotal
+    unreported = max(0, pending_thinking - reported_output)
+    assert not complete or rows
+    assert not complete or unreported == 0
+    return rows, complete, exact_cost, unreported
 
 
 class Meter:
@@ -244,22 +238,26 @@ class Meter:
             if path.name.startswith("codex.") and path not in self.completed:
                 complete = False
         complete &= all(thread in codex for thread in self.threads.values())
-        tokens = sum(map(sum, codex.values()))
-        estimate = sum(price(row, self.rates) for row in codex.values())
+        rows = list(codex.values())
+        thinking = 0
         known = 0
         priced = bool(self.claude) and not self.threads
         groups = defaultdict(list)
         for path, run in self.claude.items():
             groups[run.session or path].append((path, run))
         for runs in groups.values():
-            count, done, cost, subtotal = claude_session(runs, self.rates)
-            tokens += count
-            estimate += subtotal
+            session_rows, done, cost, unreported = claude_session(runs)
+            rows.extend(session_rows)
+            thinking += unreported
             complete &= done
             priced &= cost is not None
             known += cost or 0
-        assert estimate >= 0 and tokens >= 0
-        assert not priced or math.isclose(estimate, known)
+        totals = tuple(map(sum, zip(*rows, strict=True))) if rows else (0, 0, 0, 0)
+        tokens = sum(totals)
+        inputs, outputs, reads, writes = totals
+        estimate = price((inputs, outputs + thinking, reads, writes), self.rates)
+        assert math.isfinite(estimate) and estimate >= 0
+        assert not priced or math.isfinite(known)
         result = {
             "tokens": tokens or None,
             "cost": known if priced else None,
