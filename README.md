@@ -72,7 +72,7 @@ shell:
 
 | Command | What it does |
 | --- | --- |
-| `agora queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N` (work on an existing branch or on pull request N's; never the base branch), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `agora queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N\|SHA` (work on an existing branch or PR, or start a new branch at a commit), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `agora list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `agora cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `agora retry ID --message TEXT` | Resume a succeeded worker in its own session on the same branch and update its open PR. |
@@ -257,7 +257,13 @@ Agora pushes the commit it checked and opens the pull request with
 `gh` (`push` delivery only pushes, `local` leaves the branch in your repository). The
 commit it records is the SHA it shipped.
 
-An `--onto` item starts from the branch as you and `origin` have it. Divergent
+With `--onto SHA`, Agora resolves a local commit (full or unambiguous abbreviated
+SHA) when queuing and starts the item's own branch at that commit. A matching
+local or origin-tracking branch name takes precedence. Upgrade the daemon and CLI
+together before using commit targets: an older daemon fails these items as a missing
+branch, and an older CLI queues the SHA as a branch name that the daemon then fails.
+
+An `--onto BRANCH` item starts from the branch as you and `origin` have it. Divergent
 histories, operator checkouts and locked worktrees require manual reconciliation.
 If an earlier Agora item still holds the branch, Agora releases it for the next
 worker. A kept worktree stays at its original commit with its index and files intact.

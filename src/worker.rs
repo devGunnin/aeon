@@ -125,11 +125,9 @@ async fn release_unchanged_tree(ctx: &Ctx, item: &Item, checkout: &Path, dir: &P
     ship::check_attached_tree(&ctx.shell, dir, checkout, branch).await?;
     let head = ctx.shell.git(dir, &["rev-parse", "HEAD"]).await?;
     ensure!(Some(head.as_str()) == item.delivery_start(), "worktree HEAD moved to {head}");
-    ensure!(
-        worktree::remove_if_disposable(&ctx.shell, checkout, dir).await?,
-        "worktree {} contains local files or changes",
-        dir.display()
-    );
+    if let Some(why) = worktree::remove_if_disposable(&ctx.shell, checkout, dir).await? {
+        anyhow::bail!("worktree {} {why}", dir.display());
+    }
     Ok(())
 }
 
@@ -594,7 +592,8 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<Pat
         let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);
         (onto.clone(), base.clone(), start)
     } else {
-        (own_branch, repo.base.clone(), remote(&repo.base))
+        let start = item.onto_commit.clone().unwrap_or_else(|| remote(&repo.base));
+        (own_branch, repo.base.clone(), start)
     };
     add_worktree(ctx, repo_dir, item, dir_text, &branch, &start, fresh).await?;
     let sha = match &item.start_sha {
@@ -620,12 +619,17 @@ async fn fetch_origin(shell: &Shell, repo_dir: &Path, pr_head: Option<&str>) -> 
     }
     shell.git(repo_dir, &["fetch", "origin", "--prune"]).await?;
     if let Some(head) = pr_head {
-        let head_ref = format!("refs/heads/{head}");
-        shell.git(repo_dir, &["check-ref-format", &head_ref]).await?;
-        let refspec = format!("+{head_ref}:refs/remotes/origin/{head}");
-        shell.git(repo_dir, &["fetch", "origin", &refspec]).await?;
+        fetch_branch(shell, repo_dir, head).await?;
     }
     Ok(true)
+}
+
+async fn fetch_branch(shell: &Shell, repo_dir: &Path, branch: &str) -> Result<()> {
+    let head = format!("refs/heads/{branch}");
+    shell.git(repo_dir, &["check-ref-format", &head]).await?;
+    let refspec = format!("+{head}:refs/remotes/origin/{branch}");
+    shell.git(repo_dir, &["fetch", "origin", &refspec]).await?;
+    Ok(())
 }
 
 async fn prepare_onto_retry(
@@ -789,7 +793,14 @@ async fn onto_start(
     let local = format!("refs/heads/{branch}");
     let (has_local, has_remote) =
         (exists(&local).await?, remote != branch && exists(remote).await?);
-    ensure!(has_local || has_remote, "there is no branch `{branch}` to work onto");
+    if !has_local && !has_remote {
+        ensure!(remote != branch, "there is no branch `{branch}` to work onto");
+        // A narrow fetch refspec may omit the branch that origin advertised at queue time.
+        fetch_branch(shell, repo_dir, branch)
+            .await
+            .with_context(|| format!("there is no branch `{branch}` to work onto"))?;
+        return Ok(remote.to_string());
+    }
     if !has_remote || (has_local && contains(&local, remote).await?) {
         return Ok(branch.to_string());
     }

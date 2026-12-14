@@ -17,16 +17,17 @@ use crate::ship::compiler_output;
 const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
 const CACHE_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
+/// Remove a disposable tree or return the reason it must stay.
 pub(crate) async fn remove_if_disposable(
     shell: &Shell,
     checkout: &Path,
     dir: &Path,
-) -> Result<bool> {
-    if !disposable_worktree(shell, dir).await? {
-        return Ok(false);
+) -> Result<Option<&'static str>> {
+    if let Some(why) = retention_reason(shell, dir).await? {
+        return Ok(Some(why));
     }
     remove(shell, checkout, dir).await?;
-    Ok(true)
+    Ok(None)
 }
 
 pub(crate) async fn remove(shell: &Shell, checkout: &Path, dir: &Path) -> Result<()> {
@@ -62,7 +63,7 @@ pub(crate) fn check_operation(git_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn disposable_worktree(shell: &Shell, dir: &Path) -> Result<bool> {
+async fn retention_reason(shell: &Shell, dir: &Path) -> Result<Option<&'static str>> {
     // Matching mode summarizes ignored trees without hiding matches under an unignored parent.
     let args = [
         "--no-optional-locks",
@@ -76,21 +77,21 @@ async fn disposable_worktree(shell: &Shell, dir: &Path) -> Result<bool> {
     ];
     let status = shell.git_bytes(dir, &args, None).await?;
     if status.is_empty() {
-        return Ok(true);
+        return Ok(None);
     }
     let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || disposable_status(&dir, &status))
+    tokio::task::spawn_blocking(move || status_retention_reason(&dir, &status))
         .await
         .context("checking ignored worktree output stopped")?
 }
 
-fn disposable_status(dir: &Path, status: &[u8]) -> Result<bool> {
+fn status_retention_reason(dir: &Path, status: &[u8]) -> Result<Option<&'static str>> {
     let status = status.strip_suffix(&[0]).context("incomplete Git status")?;
     let root = open_directory(dir).with_context(|| format!("could not open {}", dir.display()))?;
     for entry in status.split(|&byte| byte == 0) {
         ensure!(entry.len() > 3 && entry[2] == b' ', "invalid Git status entry");
         let Some(name) = entry.strip_prefix(b"!! ") else {
-            return Ok(false);
+            return Ok(Some("contains local files or changes"));
         };
         let directory = name.strip_suffix(b"/");
         let path = Path::new(OsStr::from_bytes(directory.unwrap_or(name)));
@@ -99,16 +100,13 @@ fn disposable_status(dir: &Path, status: &[u8]) -> Result<bool> {
                 && path.components().all(|part| matches!(part, Component::Normal(_))),
             "invalid Git status path"
         );
-        if directory.is_none() && !compiler_output(path) {
-            return Ok(false);
-        }
         if !disposable_ignored(&root, path, directory.is_some())
             .with_context(|| format!("could not classify ignored path {}", path.display()))?
         {
-            return Ok(false);
+            return Ok(Some("contains ignored files that Agora preserves"));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn disposable_ignored(root: &File, path: &Path, directory: bool) -> io::Result<bool> {
@@ -116,7 +114,7 @@ fn disposable_ignored(root: &File, path: &Path, directory: bool) -> io::Result<b
         let dir = open_beneath(root, path, libc::O_DIRECTORY)?;
         disposable_directory(dir)
     } else {
-        Ok(open_beneath(root, path, libc::O_PATH)?.metadata()?.is_file())
+        Ok(compiler_output(path) && open_beneath(root, path, libc::O_PATH)?.metadata()?.is_file())
     }
 }
 
@@ -188,7 +186,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{disposable_status, disposable_worktree};
+    use super::{retention_reason, status_retention_reason};
     use crate::shell::Shell;
     use anyhow::Result;
 
@@ -217,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn disposable_status_requires_recognized_ignored_paths() {
+    fn status_retention_reason_requires_recognized_ignored_paths() {
         let dir = Path::new(".");
         for status in [
             b"?? target/\0".as_slice(),
@@ -229,10 +227,10 @@ mod tests {
             b"!! pkg/.env\0",
             b"!! node_modules/.env\0",
         ] {
-            assert!(!disposable_status(dir, status).unwrap(), "{status:?}");
+            assert!(status_retention_reason(dir, status).unwrap().is_some(), "{status:?}");
         }
-        assert!(disposable_status(dir, b"!! target/").is_err());
-        assert!(disposable_status(dir, b"!! ../target/\0").is_err());
+        assert!(status_retention_reason(dir, b"!! target/").is_err());
+        assert!(status_retention_reason(dir, b"!! ../target/\0").is_err());
     }
 
     #[tokio::test]
@@ -240,7 +238,7 @@ mod tests {
         let shell = Shell::default();
         let fixture = Fixture::new(&shell, "/target/\n/compiler-cache/\n").await?;
         let dir = &fixture.0;
-        assert!(disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_none());
 
         for name in ["target", "compiler-cache"] {
             let cache = dir.join(name);
@@ -248,13 +246,13 @@ mod tests {
             fs::write(cache.join("CACHEDIR.TAG"), CACHE_TAG)?;
             fs::write(cache.join("debug/linker-map"), "arbitrary output")?;
             fs::write(cache.join(".rustc_info.json"), "{}")?;
-            assert!(disposable_worktree(&shell, dir).await?, "{name}");
+            assert!(retention_reason(&shell, dir).await?.is_none(), "{name}");
         }
 
         let untracked = dir.join("untracked-cache");
         fs::create_dir(&untracked)?;
         fs::write(untracked.join("CACHEDIR.TAG"), CACHE_TAG)?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         Ok(())
     }
 
@@ -268,35 +266,35 @@ mod tests {
         let build = dir.join("build");
         fs::create_dir_all(build.join("debug"))?;
         fs::write(build.join("debug/output.o"), "object output")?;
-        assert!(disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_none());
 
         let unusual = dir.join(OsStr::from_bytes(b"pkg\n\xff"));
         fs::create_dir_all(unusual.join("object-output"))?;
         fs::write(unusual.join("object-output/other.o"), "object output")?;
-        assert!(disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_none());
 
         let private = build.join(".env");
         fs::write(&private, "PRIVATE=local\n")?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         assert_eq!(fs::read_to_string(&private)?, "PRIVATE=local\n");
         assert_eq!(fs::read_to_string(build.join("debug/output.o"))?, "object output");
         fs::remove_file(&private)?;
 
         let source = build.join("source.rs");
         fs::write(&source, "fn main() {}\n")?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         fs::remove_file(&source)?;
 
         fs::create_dir(dir.join("nested"))?;
         fs::write(dir.join("nested/output.o"), "")?;
-        assert!(disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_none());
         let private = dir.join("nested/.env");
         fs::write(&private, "")?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         fs::remove_file(&private)?;
 
         shell.git(dir, &["add", "-f", "nested/output.o"]).await?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         Ok(())
     }
 
@@ -310,13 +308,13 @@ mod tests {
         fs::create_dir(dir.join("build"))?;
         fs::write(&private, "PRIVATE=local\n")?;
         fs::write(&tag, format!("# Wrong offset\n{CACHE_TAG}"))?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
 
         fs::remove_file(&tag)?;
         fs::create_dir(dir.join("target"))?;
         fs::write(dir.join("target/CACHEDIR.TAG"), CACHE_TAG)?;
         symlink("../target/CACHEDIR.TAG", &tag)?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         assert!(fs::symlink_metadata(&tag)?.is_symlink());
         assert_eq!(fs::read_to_string(&private)?, "PRIVATE=local\n");
         Ok(())
@@ -330,7 +328,7 @@ mod tests {
         let build = dir.join("build");
         fs::create_dir_all(build.join("nested"))?;
         fs::write(build.join("nested/output.o"), "")?;
-        assert!(disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_none());
 
         for (link, target) in [
             (dir.join("output.o"), "build/nested/output.o"),
@@ -338,14 +336,14 @@ mod tests {
             (build.join("linked-dir"), "nested"),
         ] {
             symlink(target, &link)?;
-            assert!(!disposable_worktree(&shell, dir).await?, "{}", link.display());
+            assert!(retention_reason(&shell, dir).await?.is_some(), "{}", link.display());
             assert_eq!(fs::read_link(&link)?, PathBuf::from(target));
             fs::remove_file(&link)?;
         }
 
         let nested = build.join("nested");
         shell.git(&nested, &["init", "-q", "--template="]).await?;
-        assert!(!disposable_worktree(&shell, dir).await?);
+        assert!(retention_reason(&shell, dir).await?.is_some());
         assert!(nested.join(".git/HEAD").is_file());
         Ok(())
     }

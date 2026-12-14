@@ -33,6 +33,7 @@ problems and messages addressed to `orchestrator`, including its helpers’ fina
 | `state` | `queued`, `running`, `shipping`, `succeeded`, `failed`, `blocked` or `cancelled`. |
 | `waiting` | Why a `queued` or `blocked` item is not running, e.g. `waiting for #3`, `agent cap reached (2 of 2)`, `heavy job #5 is running; one at a time`, `host load is above 8.0`, `dependency #3 failed`. |
 | `depends_on`, `stack_on`, `onto` | Ids that must succeed first, the item whose branch this one builds on, and the existing branch it works on. |
+| `onto_commit` | The full commit SHA selected at queue time for an item starting its own branch at `--onto SHA`. |
 | `onto_pr` | The selected pull request's `number`, `base` and `url`. Present for items queued with `--onto #N`, with the head branch in `onto`. |
 | `engine`, `model`, `effort`, `heavy` | The three required worker choices and whether the item is heavy. Legacy items with no effort show `high`. |
 | `time_limit_secs`, `spend_limit_usd` | Limits of one run, `null` for none. |

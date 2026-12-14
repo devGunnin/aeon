@@ -67,7 +67,15 @@ fn save_session_usage(
 fn validate_item(new: &NewItem) -> Result<()> {
     ensure!(!new.title.trim().is_empty(), "an item needs a title");
     ensure!(!new.brief.trim().is_empty(), "an item needs a brief");
-    ensure!(new.stack_on.is_none() || new.onto.is_none(), "use --stack or --onto, not both");
+    let onto = new.onto.is_some() || new.onto_commit.is_some();
+    ensure!(new.stack_on.is_none() || !onto, "use --stack or --onto, not both");
+    if let Some(sha) = &new.onto_commit {
+        ensure!(new.onto.is_none() && new.onto_pr.is_none(), "a commit target uses its own branch");
+        ensure!(
+            matches!(sha.len(), 40 | 64) && sha.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid commit ID `{sha}`"
+        );
+    }
     ensure!(new.time_limit_secs.is_none_or(|s| s >= 0), "--time-limit must be nonnegative");
     ensure!(
         new.spend_limit_usd.is_none_or(|usd| usd.is_finite() && usd >= 0.0),
@@ -94,17 +102,7 @@ impl Store {
             if let Some(existing) = find_by_key(tx, key)? {
                 return Ok((existing, false));
             }
-            let mut depends_on = new.depends_on.clone();
-            depends_on.extend(new.stack_on);
-            depends_on.sort_unstable();
-            depends_on.dedup();
-            for &id in &depends_on {
-                let parent = load(tx, id)?.with_context(|| format!("item #{id} does not exist"))?;
-                ensure!(
-                    new.stack_on != Some(id) || parent.repo == repo.name,
-                    "cannot stack on item #{id} from a different repository; use --after to order them"
-                );
-            }
+            let depends_on = queue_dependencies(tx, new)?;
             let sql = "INSERT INTO items (key, repo, title, brief, priority, state, depends_on,
                          stack_on, onto, engine, model, effort, heavy, time_limit_secs,
                          spend_limit_usd, created_at)
@@ -120,7 +118,8 @@ impl Store {
                     new.priority,
                     serde_json::to_string(&depends_on)?,
                     new.stack_on,
-                    new.onto,
+                    // Older daemons read a commit here as a missing branch and fail the item.
+                    new.onto.as_deref().or(new.onto_commit.as_deref()),
                     new.engine,
                     new.model,
                     new.effort,
@@ -131,6 +130,12 @@ impl Store {
                 ],
             )?;
             let id = tx.last_insert_rowid();
+            if let Some(sha) = &new.onto_commit {
+                tx.execute(
+                    "INSERT INTO onto_commits (id, onto_commit) VALUES (?1, ?2)",
+                    params![id, sha],
+                )?;
+            }
             if let Some(pr) = &new.onto_pr {
                 insert_pr_target(tx, id, new.onto.as_deref(), pr)?;
             }
@@ -146,6 +151,22 @@ impl Store {
         self.read(|conn| {
             let sql = "SELECT repo FROM items WHERE id = ?1";
             Ok(conn.query_row(sql, [id], |row| row.get(0)).optional()?)
+        })
+    }
+
+    pub(crate) fn reserves_generated_branch(&self, repo: &str, branch: &str) -> Result<bool> {
+        let Some((number, _)) = branch.strip_prefix("agora/").and_then(|s| s.split_once('-'))
+        else {
+            return Ok(false);
+        };
+        let Ok(id) = number.parse::<i64>() else { return Ok(false) };
+        self.read(|conn| {
+            let sql = "SELECT title FROM items WHERE id = ?1 AND repo = ?2
+                       AND (onto IS NULL OR id IN (SELECT id FROM onto_commits))
+                       AND state IN ('queued', 'blocked', 'running', 'shipping')";
+            let title: Option<String> =
+                conn.query_row(sql, params![id, repo], |row| row.get(0)).optional()?;
+            Ok(title.is_some_and(|title| crate::worker::default_branch(id, &title) == branch))
         })
     }
 
@@ -171,7 +192,7 @@ impl Store {
         self.read(|conn| {
             let sql = format!(
                 "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
-                 {filter} ORDER BY priority DESC, id"
+                 LEFT JOIN onto_commits USING (id) {filter} ORDER BY priority DESC, id"
             );
             let mut query = conn.prepare_cached(&sql)?;
             let rows = query.query_map([], |row| Ok(from_row(row)))?;
@@ -655,6 +676,21 @@ impl Store {
     }
 }
 
+fn queue_dependencies(tx: &Transaction, new: &NewItem) -> Result<Vec<i64>> {
+    let mut depends_on = new.depends_on.clone();
+    depends_on.extend(new.stack_on);
+    depends_on.sort_unstable();
+    depends_on.dedup();
+    for &id in &depends_on {
+        let parent = load(tx, id)?.with_context(|| format!("item #{id} does not exist"))?;
+        ensure!(
+            new.stack_on != Some(id) || parent.repo == new.repo,
+            "cannot stack on item #{id} from a different repository; use --after to order them"
+        );
+    }
+    Ok(depends_on)
+}
+
 fn insert_pr_target(
     tx: &Transaction,
     id: i64,
@@ -708,13 +744,15 @@ fn settlement_event(tx: &Transaction, id: i64, state: ItemState) -> Result<Item>
 fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
     let Some(key) = key else { return Ok(None) };
     ensure!(!key.is_empty(), "an idempotency key must not be empty");
-    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id) WHERE key = ?1";
+    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
+               LEFT JOIN onto_commits USING (id) WHERE key = ?1";
     let found = conn.query_row(sql, [key], |row| Ok(from_row(row)));
     found.optional()?.transpose()
 }
 
 fn load(conn: &Connection, id: i64) -> Result<Option<Item>> {
-    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id) WHERE id = ?1";
+    let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
+               LEFT JOIN onto_commits USING (id) WHERE id = ?1";
     let found = conn.query_row(sql, [id], |row| Ok(from_row(row)));
     found.optional()?.transpose()
 }
@@ -792,6 +830,8 @@ fn from_row(row: &Row) -> Result<Item> {
         }),
         None => None,
     };
+    let (onto, onto_commit) = (get_text("onto")?, get_text("onto_commit")?);
+    ensure!(onto_commit.is_none() || onto == onto_commit, "commit target differs from `onto`");
     Ok(Item {
         id: row.get("id")?,
         key: get_text("key")?,
@@ -803,8 +843,9 @@ fn from_row(row: &Row) -> Result<Item> {
         waiting: get_text("waiting")?,
         depends_on: serde_json::from_str(&depends_on).context("depends_on is not a JSON list")?,
         stack_on: row.get("stack_on")?,
-        onto: get_text("onto")?,
+        onto: if onto_commit.is_some() { None } else { onto },
         onto_pr,
+        onto_commit,
         engine: row.get("engine")?,
         model: row.get("model")?,
         effort: get_text("effort")?.unwrap_or_else(|| "high".into()),
