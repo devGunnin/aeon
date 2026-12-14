@@ -165,16 +165,30 @@ async fn an_uncounted_orchestrator_turn_is_reported_and_not_resumed() {
     let world = World::new("orchestrator-uncounted", Delivery::Local);
     let store = world.store();
     let daemon = world.start().await;
-    for message in ["OWN_TOKENS: 500\nTOTAL_TOKENS: 100", "SAY: next"] {
+    let mut totals = Vec::new();
+    for message in [
+        "Record the choice.\nOWN_TOKENS: 500\nCOST: 0.25\nTOTAL_TOKENS: 100\nSAY: Birch selected",
+        "COST: 0.125\nSAY: next",
+        "COST: 0.375\nSAY: last",
+    ] {
         store.post_chat("operator", message, false).unwrap();
         wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+        let agent = &daemon.ctx.agents().unwrap()[0];
+        totals.push((agent.tokens, agent.cost_usd));
     }
     daemon.stop().await.unwrap();
     let chat = store.chat(None, 10).unwrap();
-    let notice = chat.iter().find(|m| m.role == "system").map(|m| m.text.as_str());
-    println!("system notice: {notice:?}");
-    assert!(notice.unwrap_or_default().contains("could not count the orchestrator's usage"));
-    assert_eq!(chat.last().unwrap().text, "next");
+    let notices: Vec<_> = chat.iter().filter(|m| m.role == "system").collect();
+    assert_eq!(notices.len(), 1, "{chat:?}");
+    assert!(notices[0].text.contains("invalid agent or helper token count"));
+    let replies: Vec<_> =
+        chat.iter().filter(|m| m.role == "orchestrator").map(|m| m.text.as_str()).collect();
+    assert_eq!(replies, ["Birch selected", "next", "last"]);
     let prompts = world.orchestrator_prompts();
-    assert!(prompts[1].contains(" resumed= "), "an uncounted session is not resumed");
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains(" resumed= ") && prompts[1].contains("# Session start"));
+    assert!(prompts[1].contains("operator: Record the choice."));
+    assert!(prompts[1].contains("orchestrator: Birch selected"));
+    assert!(prompts[2].contains(" resumed=yes "));
+    assert_eq!(totals, [(500, Some(0.25)), (600, Some(0.375)), (700, Some(0.625))]);
 }

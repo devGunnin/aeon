@@ -2,6 +2,7 @@
 //! its sessions, and starts each from saved state so nothing depends on its context.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -166,10 +167,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     ctx.session.lock().expect("session lock").turn_started_at = Some(now());
     let turn = match attempt_turn(ctx, &inbox, cancel, has_events.then_some(last)).await {
         Ok(turn) => turn,
-        Err(err) => {
-            let done = pneuma::failed(format!("{err:#}"));
-            Turn { done, resumed: false, acted: false, counted: true }
-        }
+        Err(err) => Turn { done: pneuma::failed(format!("{err:#}")), resumed: false, acted: false },
     };
     let done = turn.done;
     // Interrupted engines can exit without a final result, which Pneuma reports as failed.
@@ -191,8 +189,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     }
     {
         let mut session = ctx.session.lock().expect("session lock");
-        // An uncounted turn leaves no valid baseline to reconcile a resumed session against.
-        session.id = done.session.clone().filter(|_| turn.counted);
+        session.id = done.session;
         session.turns += 1;
     }
     ctx.store.answer_chat(last, "orchestrator", Some(&done.final_text))
@@ -217,12 +214,11 @@ fn flag_prior_actions(inbox: &mut [ChatMessage], acted_through: i64) {
     }
 }
 
-/// One turn's outcome: whether it resumed an earlier session, used a tool, and was counted.
+/// One turn's outcome: whether it resumed an earlier session and whether it used a tool.
 struct Turn {
     done: Done,
     resumed: bool,
     acted: bool,
-    counted: bool,
 }
 
 async fn attempt_turn(
@@ -261,20 +257,11 @@ async fn run_turn(
     let resumed = resume.is_some();
     let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
     let mut acted = false;
-    let done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
+    let mut done = pneuma::run(&ctx.pneuma, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
             acted = true;
-            if let Some(last) = event_batch
-                && let Err(err) = ctx.store.mark_chat_action(last)
-            {
-                tell_operator(
-                    ctx,
-                    &format!(
-                        "Agora could not record that the orchestrator started using tools on \
-                         pending events ({err:#}). If Agora restarts before this turn ends, those \
-                         events go to the orchestrator again and its actions may repeat."
-                    ),
-                );
+            if let Some(last) = event_batch {
+                checkpoint_tool_use(ctx, last);
             }
         }
         let mut session = ctx.session.lock().expect("session lock");
@@ -302,31 +289,56 @@ async fn run_turn(
         }
     })
     .await;
+    finish_usage(ctx, &spec, before, prior, &mut done);
+    Ok(Turn { done, resumed, acted })
+}
+
+fn finish_usage(
+    ctx: &Ctx,
+    spec: &RunSpec,
+    before: Usage,
+    mut prior: SessionUsage,
+    done: &mut Done,
+) {
     let counted = {
         let mut session = ctx.session.lock().expect("session lock");
         if done.session.is_some() && done.session != spec.resume {
             prior = SessionUsage::default();
         }
         let streamed = session.tokens - before.tokens;
-        session.record_usage(before, prior.finish(&spec.engine, &done, streamed))
+        session.record_usage(before, prior.finish(&spec.engine, done, streamed))
     };
-    // Keep the turn's answer: replaying the turn could repeat tool calls.
-    if let Err(err) = &counted {
+    if let Err(err) = counted {
+        // Keep the reply, but drop the resume ID so this session's usage cannot be counted again.
+        done.session = None;
         tell_operator(
             ctx,
             &format!(
                 "Agora could not count the orchestrator's usage for this turn ({err:#}), so its \
-                 shown tokens and cost may be wrong. Its next turn starts a fresh session."
+                 shown tokens and cost may be wrong. Its next run starts a fresh session."
             ),
         );
     }
-    Ok(Turn { done, resumed, acted, counted: counted.is_ok() })
+}
+
+fn checkpoint_tool_use(ctx: &Ctx, last: i64) {
+    if let Err(err) = ctx.store.mark_chat_action(last) {
+        tell_operator(
+            ctx,
+            &format!(
+                "Agora could not record that the orchestrator started using tools on pending \
+                 events ({err:#}). If Agora restarts before this turn ends, those events go to \
+                 the orchestrator again and its actions may repeat."
+            ),
+        );
+    }
 }
 
 /// Puts a problem in the operator's chat. Stderr is left only when the store fails too.
 fn tell_operator(ctx: &Ctx, text: &str) {
     if let Err(err) = ctx.store.post_chat("system", text, true) {
-        eprintln!("agora: {text} Could not post this to the chat: {err:#}");
+        let _ =
+            writeln!(std::io::stderr(), "agora: {text} Could not post this to the chat: {err:#}");
     }
 }
 
