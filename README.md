@@ -202,13 +202,17 @@ worktree. A worker can also make its own commits and leave other changes in the
 worktree. The item result reports how many files it kept and where. A worker that
 changed nothing succeeds with its report.
 
-When the worker leaves the index empty, Agora stages tracked edits and deletions
-and skips [common build and cache paths](src/ship/changes.rs) among new files,
-including nested `__pycache__`, `node_modules`, `target`, `build` and `dist`.
-It leaves those files on disk. A run with only excluded outputs creates no commit.
-Use the repository's Git ignore rules for project-specific outputs. Stage intended
-deliverables explicitly when they match an exclusion. Agora respects the worker's
-own staging and commits.
+When the worker leaves the index empty, Agora stages the tracked edits and
+deletions plus new files from a single Git status check. It leaves common
+[cache directories and compiler outputs](src/ship/changes.rs) on disk, including
+`node_modules`, `.pytest_cache`, Python bytecode and Java class files.
+An output-only run creates no commit. Stage or commit intended outputs explicitly.
+
+Use Git ignore rules for project-specific builds. Agora includes new files in
+`build`, `target`, `coverage` and `dist` unless they match an output rule.
+These directories can contain source, lockfiles and assets. After a push,
+if Git cannot check the remaining changes, Agora reports the pushed commit
+and the inspection error and skips cleanup.
 
 Automatic commits use a detached Git HEAD before updating the item's branch. If the
 effective Git configuration or hooks directory differs in that context, Agora keeps

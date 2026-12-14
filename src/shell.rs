@@ -105,8 +105,8 @@ impl Shell {
         program: &str,
         dir: &Path,
         args: &[&str],
-        input: Option<&str>,
-    ) -> Result<(bool, String)> {
+        input: Option<&[u8]>,
+    ) -> Result<(bool, Vec<u8>)> {
         let mut command = self.command(program, dir, args)?;
         let output = if let Some(input) = input {
             let mut child = command
@@ -116,7 +116,7 @@ impl Shell {
                 .spawn()
                 .with_context(|| format!("could not start `{program}`"))?;
             let mut stdin = child.stdin.take().expect("stdin is piped");
-            let send = async move { stdin.write_all(input.as_bytes()).await };
+            let send = async move { stdin.write_all(input).await };
             let (sent, output) = tokio::join!(send, child.wait_with_output());
             let output = output.with_context(|| format!("could not wait for `{program}`"))?;
             if output.status.success() {
@@ -127,9 +127,9 @@ impl Shell {
             command.output().await.with_context(|| format!("could not run `{program}`"))?
         };
         if output.status.success() {
-            return Ok((true, String::from_utf8_lossy(&output.stdout).into_owned()));
+            return Ok((true, output.stdout));
         }
-        Ok((false, String::from_utf8_lossy(&output.stderr).trim().to_string()))
+        Ok((false, output.stderr))
     }
 
     /// Runs `git`, keeping at most `max_bytes` of what it prints: past that it is stopped,
@@ -165,7 +165,8 @@ impl Shell {
 
     /// `run` for output whose outer whitespace means something, such as a diff.
     pub async fn run_untrimmed(&self, program: &str, dir: &Path, args: &[&str]) -> Result<String> {
-        self.run_with_input(program, dir, args, None).await
+        let bytes = self.run_with_input(program, dir, args, None).await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// The command's untrimmed stdout after it read `input`, when given, on its stdin.
@@ -174,10 +175,12 @@ impl Shell {
         program: &str,
         dir: &Path,
         args: &[&str],
-        input: Option<&str>,
-    ) -> Result<String> {
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
         let (ok, text) = self.output(program, dir, args, input).await?;
         if !ok {
+            let error = String::from_utf8_lossy(&text);
+            let text = error.trim();
             let shown = args.iter().take(3).copied().collect::<Vec<_>>().join(" ");
             bail!("{}", self.redactor.redact(&format!("`{program} {shown}` failed: {text}")));
         }
@@ -187,7 +190,7 @@ impl Shell {
     /// Like `run` for a command whose failure is an answer: `None` on a non-zero exit.
     pub async fn ask(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Option<String>> {
         let (ok, text) = self.output(program, dir, args, None).await?;
-        Ok(ok.then(|| text.trim().to_string()))
+        Ok(ok.then(|| String::from_utf8_lossy(&text).trim().to_string()))
     }
 
     pub async fn git(&self, dir: &Path, args: &[&str]) -> Result<String> {
@@ -200,7 +203,18 @@ impl Shell {
         args: &[&str],
         input: &str,
     ) -> Result<String> {
-        Ok(self.run_with_input("git", dir, args, Some(input)).await?.trim().to_string())
+        let bytes = self.git_bytes(dir, args, Some(input.as_bytes())).await?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+    }
+
+    /// NUL-delimited Git paths need to round-trip even when they are not UTF-8.
+    pub(crate) async fn git_bytes(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
+        self.run_with_input("git", dir, args, input).await
     }
 }
 

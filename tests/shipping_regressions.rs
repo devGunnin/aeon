@@ -740,33 +740,41 @@ async fn changing_the_registered_base_cannot_redirect_a_local_merge() {
 
 #[tokio::test]
 async fn implicit_staging_preserves_tracked_outputs_and_git_path_semantics() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     let world = World::new("shipping-tracked-build", Delivery::Local);
     let dir = &world.repo;
     fs::create_dir(dir.join("dist")).unwrap();
     fs::create_dir(dir.join("source")).unwrap();
-    fs::write(dir.join("dist/tracked.js"), "old").unwrap();
-    fs::write(dir.join("dist/removed.js"), "old").unwrap();
+    fs::write(dir.join("dist/tracked.pyc"), "old").unwrap();
+    fs::write(dir.join("dist/removed.pyc"), "old").unwrap();
     fs::write(dir.join("source/code"), "code").unwrap();
+    fs::write(dir.join("dist/entry"), "old").unwrap();
     git(dir, &["add", "-f", "dist", "source"]);
     git(dir, &["commit", "-qm", "track distribution"]);
     let item = work(&world, "main");
 
-    fs::write(dir.join("dist/tracked.js"), "new").unwrap();
-    fs::remove_file(dir.join("dist/removed.js")).unwrap();
-    fs::write(dir.join("dist/untracked.js"), "generated").unwrap();
+    fs::write(dir.join("dist/tracked.pyc"), "new").unwrap();
+    fs::remove_file(dir.join("dist/removed.pyc")).unwrap();
+    fs::write(dir.join("dist/untracked.pyc"), "generated").unwrap();
+    fs::remove_file(dir.join("dist/entry")).unwrap();
+    fs::create_dir(dir.join("dist/entry")).unwrap();
+    fs::write(dir.join("dist/entry/new"), "replacement").unwrap();
     fs::rename(dir.join("source"), dir.join("saved")).unwrap();
     symlink("saved", dir.join("source")).unwrap();
     fs::write(dir.join(":(glob)*\nfile"), "literal").unwrap();
+    fs::write(dir.join(OsStr::from_bytes(b"code-\xff.rs")), "raw").unwrap();
 
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!(shipped.uncommitted, 1);
-    assert_eq!(git(dir, &["status", "--porcelain"]), "?? dist/untracked.js");
-    assert_eq!(git(dir, &["show", "HEAD:dist/tracked.js"]), "new");
-    assert_eq!(git(dir, &["ls-files", "dist"]), "dist/tracked.js");
+    assert_eq!(git(dir, &["status", "--porcelain"]), "?? dist/untracked.pyc");
+    assert_eq!(git(dir, &["show", "HEAD:dist/tracked.pyc"]), "new");
+    assert_eq!(git(dir, &["ls-files", "dist"]), "dist/entry/new\ndist/tracked.pyc");
     assert_eq!(git(dir, &["show", "HEAD:source"]), "saved");
     assert_eq!(git(dir, &["show", "HEAD::(glob)*\nfile"]), "literal");
+    assert_eq!(git(dir, &["-c", "core.quotePath=true", "ls-files", "code-*"]), r#""code-\377.rs""#);
 }
 
 #[tokio::test]
@@ -774,12 +782,38 @@ async fn explicit_staging_can_include_a_distribution_file() {
     let world = World::new("shipping-explicit-build", Delivery::Local);
     let item = work(&world, "main");
     fs::create_dir(world.repo.join("dist")).unwrap();
-    fs::write(world.repo.join("dist/site.js"), "published").unwrap();
-    git(&world.repo, &["add", "-f", "dist/site.js"]);
-    fs::write(world.repo.join("dist/other.js"), "generated").unwrap();
+    fs::write(world.repo.join("dist/site.class"), "published").unwrap();
+    git(&world.repo, &["add", "-f", "dist/site.class"]);
+    fs::write(world.repo.join("dist/other.class"), "generated").unwrap();
 
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!(shipped.uncommitted, 1);
-    assert_eq!(git(&world.repo, &["ls-files", "dist"]), "dist/site.js");
-    assert_eq!(git(&world.repo, &["show", "HEAD:dist/site.js"]), "published");
+    assert_eq!(git(&world.repo, &["ls-files", "dist"]), "dist/site.class");
+    assert_eq!(git(&world.repo, &["show", "HEAD:dist/site.class"]), "published");
+}
+
+#[tokio::test]
+async fn a_failed_implicit_add_leaves_no_partial_selection_for_retry() {
+    let world = World::new("shipping-atomic", Delivery::Local);
+    let dir = &world.repo;
+    fs::write(dir.join("tracked.pyc"), "original").unwrap();
+    git(dir, &["add", "-f", "tracked.pyc"]);
+    git(dir, &["commit", "-qm", "tracked output"]);
+    let item = work(&world, "main");
+    fs::write(dir.join(".git/info/attributes"), "tracked.pyc filter=broken\n").unwrap();
+    git(dir, &["config", "add.ignoreErrors", "true"]);
+    git(dir, &["config", "filter.broken.required", "true"]);
+    git(dir, &["config", "filter.broken.clean", "false"]);
+    fs::write(dir.join("tracked.pyc"), "edited output").unwrap();
+    fs::write(dir.join("cache.pyc"), "cache").unwrap();
+    fs::write(dir.join("code"), "source").unwrap();
+
+    let err = deliver(&world, &item).await.unwrap_err();
+    assert!(format!("{err:#}").contains("filter"), "{err:#}");
+    fs::remove_file(dir.join(".git/info/attributes")).unwrap();
+    assert_eq!(git(dir, &["diff", "--cached", "--name-only"]), "");
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.uncommitted, 1);
+    assert_eq!(git(dir, &["show", "HEAD:tracked.pyc"]), "edited output");
+    assert_eq!(git(dir, &["show", "HEAD:code"]), "source");
 }

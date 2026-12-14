@@ -16,6 +16,7 @@ pub(super) async fn worktree(
     common: &Path,
     item: &Item,
     identities: &[String; 2],
+    changes: &changes::Changes,
 ) -> Result<String> {
     let branch = item.branch.as_deref().expect("delivery has a branch");
     let start = item.delivery_start().expect("delivery has a start commit");
@@ -27,7 +28,7 @@ pub(super) async fn worktree(
         "identity refusal: the commit would use a different identity from the registered repository"
     );
     if !has_staged_changes(shell, dir).await? {
-        changes::stage(shell, dir).await?;
+        changes.stage(shell, dir).await.context("could not stage the worker's changes")?;
     }
     check_branch(shell, dir, branch).await?;
     let message = format!("chore: {}", item.title);

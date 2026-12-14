@@ -26,14 +26,21 @@ pub struct Shipped {
     pub pr_url: Option<String>,
     /// Non-ignored changes still present after delivery.
     pub uncommitted: usize,
-    outputs_only: bool,
+    outputs: usize,
+    status_error: Option<String>,
 }
 
 impl Shipped {
     fn new(commit: Option<String>, pr_url: Option<String>, changes: changes::Changes) -> Self {
         assert!(pr_url.is_none() || commit.is_some());
-        assert!(!changes.outputs_only || changes.files > 0);
-        Self { commit, pr_url, uncommitted: changes.files, outputs_only: changes.outputs_only }
+        assert!(changes.outputs <= changes.files);
+        Self {
+            commit,
+            pr_url,
+            uncommitted: changes.files,
+            outputs: changes.outputs,
+            status_error: None,
+        }
     }
 
     pub(crate) fn summary(&self) -> String {
@@ -41,25 +48,40 @@ impl Shipped {
             Some(sha) => format!("Shipped {sha}."),
             None => "No new commit shipped.".to_owned(),
         };
+        if self.status_error.is_some() {
+            return format!("{shipped} Could not verify remaining changes.");
+        }
         match self.uncommitted {
             0 => format!("{shipped} No uncommitted files remain."),
-            1 if self.outputs_only => {
+            1 if self.outputs == 1 => {
                 format!("{shipped} Excluded 1 untracked build or cache file.")
             }
-            n if self.outputs_only => {
+            n if self.outputs == n => {
                 format!("{shipped} Excluded {n} untracked build or cache files.")
             }
             1 => format!("{shipped} 1 uncommitted file remains."),
+            n if self.outputs > 0 => format!(
+                "{shipped} {n} uncommitted files remain ({} excluded as build or cache files).",
+                self.outputs
+            ),
             n => format!("{shipped} {n} uncommitted files remain."),
         }
     }
 
+    pub(crate) fn can_clean_up(&self) -> bool {
+        self.status_error.is_none() && self.uncommitted == 0
+    }
+
     pub(crate) fn report(&self, notes: &str, worktree: Option<&str>) -> String {
         let mut text = self.summary();
-        if self.uncommitted > 0
+        if !self.can_clean_up()
             && let Some(dir) = worktree
         {
-            text.push_str(&format!(" Worktree kept at {dir}."));
+            if let Some(error) = &self.status_error {
+                text.push_str(&format!(" Cleanup skipped for {dir}. {error}"));
+            } else {
+                text.push_str(&format!(" Worktree kept at {dir}."));
+            }
         }
         if !notes.trim().is_empty() {
             text.push_str("\n\n### Worker notes before shipping\n\n");
@@ -197,7 +219,7 @@ pub async fn ship(
     check_branch(&locked, dir, branch).await?;
     let mut head = locked.git(dir, &["rev-parse", "HEAD"]).await?;
     ensure!(saved.head.as_ref().is_none_or(|sha| sha == &head), "the worktree moved after review");
-    if head == start {
+    let pending = if head == start {
         let changes = changes::inspect(&locked, dir).await?;
         if !changes.needs_commit() {
             if follow_up && known_pr {
@@ -205,10 +227,14 @@ pub async fn ship(
             }
             return Ok(Shipped::new(None, None, changes));
         }
-    }
+        Some(changes)
+    } else {
+        None
+    };
     let identities = &git_identities(shell, checkout).await?;
-    if head == start {
-        head = commit::worktree(&locked, dir, &git_dir, &common, item, identities).await?;
+    if let Some(changes) = pending {
+        head =
+            commit::worktree(&locked, dir, &git_dir, &common, item, identities, &changes).await?;
     }
     drop(locked);
     let rewritten = shell.git(dir, &["merge-base", start, &head]).await? != start;
@@ -226,14 +252,38 @@ pub async fn ship(
     let update =
         Update { remote: &remote, head: &head, base: published.base.as_deref(), rewritten, saved };
     let pr_url = push(store, shell, dir, item, update).await?;
-    // A pre-push hook may have changed the worktree.
-    let changes = changes::inspect(shell, dir)
-        .await
-        .with_context(|| format!("pushed {head}, but could not check the remaining changes"))?;
-    let mut shipped = Shipped::new(Some(head), pr_url, changes);
+    after_push(shell, repo, item, report, head, pr_url, &remote).await
+}
+
+async fn after_push(
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+    report: &str,
+    head: String,
+    pr_url: Option<String>,
+    remote: &str,
+) -> Result<Shipped> {
+    let dir = Path::new(item.worktree.as_deref().expect("pushed from a worktree"));
+    let branch = item.branch.as_deref().expect("pushed to a branch");
+    // A pre-push hook can change the worktree. A failed inspection cannot undo the push.
+    let mut shipped = match changes::inspect(shell, dir).await {
+        Ok(changes) => Shipped::new(Some(head), pr_url, changes),
+        Err(err) => Shipped {
+            commit: Some(head),
+            pr_url,
+            status_error: Some(format!("{err:#}")),
+            ..Default::default()
+        },
+    };
     if shipped.pr_url.is_none() && repo.delivery == Delivery::Pr {
         let body = shipped.report(report, None);
-        shipped.pr_url = Some(pull_request(shell, dir, repo, item, branch, &body, &remote).await?);
+        let checkout = Path::new(&repo.path);
+        let head = shipped.commit.as_deref().expect("a push has a commit");
+        let url = pull_request(shell, checkout, repo, item, branch, &body, remote)
+            .await
+            .with_context(|| format!("pushed {head}, but pull request delivery failed"))?;
+        shipped.pr_url = Some(url);
     }
     Ok(shipped)
 }
@@ -284,7 +334,7 @@ async fn push(
     item: &Item,
     update: Update<'_>,
 ) -> Result<Option<String>> {
-    let Update { remote, head, base, rewritten, saved } = update;
+    let Update { remote, head, base, rewritten, ref saved } = update;
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let start = item.delivery_start().context("the item has no start commit")?;
     let expected = item.commit_sha.as_deref().or(saved.remote_start.as_deref()).unwrap_or(start);
@@ -296,10 +346,6 @@ async fn push(
             "stack parent no longer contains {start}"
         );
     }
-    // The commit that was checked, even if the branch moved on meanwhile.
-    let refspec = format!("{head}:refs/heads/{branch}");
-    let mut args = vec!["push", "--no-follow-tags"];
-    let lease;
     if rewritten {
         let pr = pr.as_ref().context("a rebase requires a pull request")?;
         let tip = &pr.status.head_ref_oid;
@@ -313,11 +359,38 @@ async fn push(
             store.verify_delivery(item.id, head, head)?;
         }
         check_push_rewrites(shell, dir, remote).await?;
-        lease = format!("--force-with-lease=refs/heads/{branch}:{tip}");
-        args.push(&lease);
     } else if saved.head.as_deref() == Some(start) {
         // An automatic commit advanced the checkout after the worker finished.
         store.verify_delivery(item.id, start, head)?;
+    }
+    let tip = pr.as_ref().map(|pr| pr.status.head_ref_oid.as_str()).or(item.commit_sha.as_deref());
+    push_head(shell, dir, &update, branch, start, tip).await?;
+    Ok(pr.map(|pr| pr.url))
+}
+
+async fn push_head(
+    shell: &Shell,
+    dir: &Path,
+    update: &Update<'_>,
+    branch: &str,
+    start: &str,
+    tip: Option<&str>,
+) -> Result<()> {
+    let Update { remote, head, rewritten, .. } = *update;
+    ensure!(!rewritten || tip.is_some(), "a rewritten branch needs a verified remote head");
+    let refspec = format!("{head}:refs/heads/{branch}");
+    let mut args = vec!["push", "--no-follow-tags"];
+    let lease;
+    if let Some(tip) = tip {
+        // A lease also rejects deletion or reset between validation and a fast-forward.
+        if !rewritten && tip != head && tip != start {
+            ensure!(
+                shell.git(dir, &["merge-base", tip, head]).await? == tip,
+                "refusing a non-fast-forward push to {branch}"
+            );
+        }
+        lease = format!("--force-with-lease=refs/heads/{branch}:{tip}");
+        args.push(&lease);
     }
     ensure!(
         origin_push_url(shell, dir).await? == remote,
@@ -326,7 +399,7 @@ async fn push(
     let destination = if rewritten { remote } else { "origin" };
     args.extend(["--", destination, &refspec]);
     shell.git(dir, &args).await?;
-    Ok(pr.map(|pr| pr.url))
+    Ok(())
 }
 
 // A direct URL pins the leased push even if another worktree changes origin.

@@ -23,7 +23,9 @@ async fn resumed_claude_worker_only_spends_the_increment() {
     println!("worker {} tokens, ${:.8}, {:?}", last.tokens, last.cost_usd.unwrap(), last.error);
     assert_eq!((last.tokens, last.cost_usd), (2_004_551, Some(0.04138490)));
     assert_eq!(last.error, None);
-    assert_eq!(last.result.as_deref(), Some("updated"));
+    let report = last.result.as_deref().unwrap();
+    assert!(report.starts_with("No new commit shipped."));
+    assert_eq!(common::worker_notes(report), "updated");
     assert!(!world.store().events(0, 100).unwrap().iter().any(|e| e.kind == "limit"));
 }
 
