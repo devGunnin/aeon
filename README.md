@@ -37,6 +37,25 @@ or later, for `serve --state` and reusable run names. Agora starts one local ser
 restarts it if it exits and stops it after the agents. Its URL in `PNEUMA_BUS` grants
 access to run jobs on this machine. Keep it private.
 
+### Upgrading a running daemon
+
+The running `agora serve` decides what ships. An older daemon can still reject a
+verified rebase with “the branch no longer contains its start commit” after a CLI update.
+
+1. From a clean checkout of the merged revision, run `cargo test --locked --test rebase`
+   and `cargo build --locked --release`. Work outside the service. Save its launch
+   command and environment privately first. Stopping a transient systemd unit can
+   remove its definition.
+2. Pause new requests. Using the installed CLI with the service’s home, wait for
+   `agora list` to be empty and the orchestrator and helpers to be idle.
+3. Stop the service and confirm all writers have exited. Back up the entire home
+   and old executable to a private directory outside the home. Verify the backup
+   before installing `target/release/agora` at the service’s executable path.
+4. Relaunch with the same settings and home. For the operator user service, run
+   `pid=$(systemctl --user show agora-operator.service -p MainPID --value)`.
+   Require a live PID, a successful `cmp target/release/agora /proc/$pid/exe`
+   and a responsive web UI before resuming requests. Builds can share a version.
+
 ## The orchestrator and its tools
 
 The orchestrator is one agent in one conversation. Its base system prompt is under 600 tokens

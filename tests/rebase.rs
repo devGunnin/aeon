@@ -45,12 +45,34 @@ async fn review_feature(world: &World, feature: &str, brief: &str) -> (Item, Ite
 
 #[tokio::test]
 async fn a_pushed_rebase_ships_and_only_the_review_can_merge_it() {
-    let world = World::new("pushed-rebase", Delivery::Pr);
-    let brief = "RUN: echo fixed > feature.txt && git commit -qam 'review fix' && \
-                 git rebase origin/main && git push --force-with-lease origin HEAD\nSAY: MERGE-READY";
-    let (original, review) = review(&world, brief).await;
+    let commands =
+        "echo fixed > feature.txt && git commit -qam 'review fix' && git rebase origin/main";
+    check_pushed_review("pushed-rebase", commands).await;
+}
+
+#[tokio::test]
+async fn a_fix_committed_after_the_rebase_is_the_reviewed_merge_head() {
+    let commands =
+        "git rebase origin/main && echo fixed > feature.txt && git commit -qam 'review fix'";
+    check_pushed_review("pushed-rebase-then-fix", commands).await;
+}
+
+async fn check_pushed_review(test: &str, commands: &str) {
+    let world = World::new(test, Delivery::Pr);
+    let brief = format!(
+        "RUN: {commands} && git push --force-with-lease origin HEAD && \
+         git rev-parse HEAD > \"$AGORA_HOME/reviewed-head\"\nSAY: MERGE-READY"
+    );
+    let (original, review) = review(&world, &brief).await;
+    assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
+    let pushed = std::fs::read_to_string(world.home.join("reviewed-head")).unwrap();
     let head = git(&world.remote, &["rev-parse", original.branch.as_deref().unwrap()]);
+    assert_eq!(head, pushed.trim());
+    assert_eq!(world.store().item(original.id).unwrap().commit_sha, original.commit_sha);
+    assert_eq!(review.commit_sha.as_ref(), Some(&head));
+    assert_eq!(review.pr_url.as_deref(), Some(PR_URL));
     assert_ne!(Some(&head), original.commit_sha.as_ref());
+    assert_eq!(git(&world.remote, &["show", &format!("{head}^:feature.txt")]), "content");
     assert_eq!(git(&world.remote, &["show", &format!("{head}:feature.txt")]), "fixed");
     assert_eq!(git(&world.remote, &["show", &format!("{head}:README.md")]), "updated main");
     assert_eq!(
@@ -67,14 +89,11 @@ async fn a_pushed_rebase_ships_and_only_the_review_can_merge_it() {
     let asked = "Please merge item #2";
     world.store().post_chat("operator", asked, true).unwrap();
     let (ok, merged) = world.agora(&["merge", "2", "--asked", asked]);
-    assert!(ok, "shipping: {:?}\noriginal: {stale}\nreview: {merged}", review.error);
-    assert_eq!(review.state, ItemState::Succeeded);
-    assert_eq!(review.commit_sha.as_deref(), Some(head.as_str()));
-    assert_eq!(review.pr_url.as_deref(), Some(PR_URL));
+    assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
-    assert!(
-        world.gh_log().contains(&format!("pr merge {PR_URL} --squash --match-head-commit {head}"))
-    );
+    let log = world.gh_log();
+    let merges: Vec<_> = log.lines().filter(|line| line.starts_with("pr merge ")).collect();
+    assert_eq!(merges, [format!("pr merge {PR_URL} --squash --match-head-commit {head}")]);
 }
 
 #[tokio::test]
