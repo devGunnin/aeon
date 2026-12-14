@@ -4,7 +4,7 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const themes = ["light", "auto", "dark"];
 const page = document.documentElement;
 const themeRequest = new URLSearchParams(location.search).get("theme");
-const still = () => page.dataset.calm === "on" || reduceMotion.matches;
+const still = () => reduceMotion.matches;
 
 function chooseTheme(choice) {
   if (!themes.includes(choice)) throw Error("Unknown appearance");

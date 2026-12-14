@@ -11,7 +11,7 @@ const chat = {
   ],
 };
 const commands = [
-  ["calm", "[on|off]", "Limit updates and pause motion"],
+  ["calm", "[on|off]", "Only outcomes, blockers and decisions in chat"],
   ["status", "", "Summarize the queue"],
   ["agents", "", "See what agents are doing"],
   ["queue", "", "Open the queue"],

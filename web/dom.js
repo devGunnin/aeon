@@ -85,10 +85,9 @@ export function toast(text, tone = "note") {
   window.setTimeout(() => el.remove(), tone === "error" ? 7000 : 3500);
 }
 
-/** True when the view should hold still: calm mode or the system's reduced motion. */
+/** True when the system asks for reduced motion. Calm mode only changes chat replies. */
 export function still() {
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  return reduced || document.documentElement.dataset.calm === "on";
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 const paths = {

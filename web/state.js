@@ -74,7 +74,6 @@ export function putItem(item) {
 
 function setCalm(on) {
   state.calm = on;
-  document.documentElement.dataset.calm = on ? "on" : "off";
   emit("calm", on);
 }
 

@@ -17,7 +17,7 @@ The operator gives one orchestrator a goal and lets agents work independently. C
 - Light / dark pairs are paper `#fff / #181918`, rail `#f6f6f4 / #121312`, ink `#1c1d1b / #f3f3ef` and rules `#e7e7e4 / #30312f`. Orange marks activity and focus (`#e95112 / #ff7338`, text `#b93e06 / #ff8951`). Icons and reasons distinguish failures from activity.
 - Inter carries dialogue, controls and headings (15, 13 and 17–34 px). IBM Plex Mono separates IDs, timestamps and code (11–13 px). [Embedded WOFF2](fonts/type.css) keeps both available inside Lavish. OFL licenses are adjacent.
 - A 4 px grid uses 8, 12, 16, 24, 32 and 48 px steps. Dialogue caps at 744 px for readability.
-- `cubic-bezier(.2,.75,.2,1)` guides view entry (240 ms), navigation (260 ms) and jobs moving from their previous positions (420 ms). Hover and focus take 150 ms. Phrases fade in over 140 ms. Activity marks ease in and out over 1.5 s for tools and 3 s for thinking. Calm and reduced motion both stop animation. Calm also condenses agent details.
+- `cubic-bezier(.2,.75,.2,1)` guides view entry (240 ms), navigation (260 ms) and jobs moving from their previous positions (420 ms). Hover and focus take 150 ms. Phrases fade in over 140 ms. Activity marks ease in and out over 1.5 s for tools and 3 s for thinking. Reduced motion stops animation. Calm only shortens chat replies.
 
 ## Implementation map
 

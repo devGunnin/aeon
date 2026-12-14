@@ -128,8 +128,6 @@ dd {font-variant-numeric: tabular-nums}
 .pending small {display: block; font-weight: 400; margin-top: 2px}
 .pending:hover, .live-worker:hover h3, .work-heading:hover, .waiting-heading:hover {color: var(--accent-ink)}
 .agent-columns > section {min-width: 0}
-[data-calm="on"] :is(.agent-model,.agent-main p,.usage,.live-worker p,.signal) {display: none}
-[data-calm="on"] .agent {padding-block: 14px}
 @media (max-width: 960px) {
   .agent-columns {grid-template-columns: 1fr; gap: 28px}
 }
