@@ -1,0 +1,74 @@
+.usage-page {
+  max-width: 1180px;
+  --series-1: #257de0; --series-2: #00b894; --series-3: #6a4ce2; --series-4: #ee7fac;
+}
+:root[data-theme="dark"] .usage-page {--series-1: #338ced; --series-2: #00a888; --series-3: #9887ef; --series-4: #e24d8b}
+.providers {display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px}
+.provider {
+  display: grid; align-content: start; gap: 22px; padding: 24px;
+  border: 1px solid var(--line); border-radius: 18px; background: var(--paper); box-shadow: var(--shadow);
+  animation: rise 320ms var(--ease) backwards;
+}
+.provider:nth-child(2) {animation-delay: 50ms}
+.provider:nth-child(3) {animation-delay: 100ms}
+.provider header {display: flex; align-items: baseline; gap: 10px}
+.provider h2 {font-size: 20px}
+.plan {font: 11px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .04em}
+.unavailable p {display: grid; gap: 4px}
+.unavailable strong {font-weight: 520; color: var(--muted)}
+.window {display: grid; gap: 8px}
+.reading {display: flex; align-items: baseline; justify-content: space-between; gap: 12px}
+.reading span {color: var(--muted); font-size: 13px}
+.reading strong {font-size: 28px; font-weight: 560; letter-spacing: -.045em; font-variant-numeric: tabular-nums; line-height: 1}
+.meter {position: relative; height: 6px; border-radius: 6px; background: var(--hover); overflow: hidden}
+.meter i {position: absolute; inset: 0 auto 0 0; border-radius: inherit}
+.meter .fill {background: var(--ink); transform-origin: left; animation: fill 700ms var(--ease) backwards 120ms}
+.meter .ahead {
+  border-radius: 0 6px 6px 0; opacity: .5;
+  background: repeating-linear-gradient(135deg, var(--muted) 0 2px, transparent 2px 5px);
+}
+.window.short .fill {background: var(--accent)}
+.window.short .ahead {background: repeating-linear-gradient(135deg, var(--accent) 0 2px, transparent 2px 5px)}
+.window.short small {color: var(--accent-ink); font-weight: 520}
+@keyframes fill {from {transform: scaleX(0)}}
+.settled :is(.provider, .fill) {animation: none}
+.over-time {margin-top: 56px}
+.over-time > .between {padding-bottom: 16px; border-bottom: 1px solid var(--line)}
+.over-time .segmented {width: 200px}
+.stats {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 28px 0 8px}
+.stat {display: grid; gap: 2px; padding-right: 16px}
+.stat + .stat {padding-left: 24px; border-left: 1px solid var(--line)}
+.stat strong {font-size: 30px; font-weight: 560; letter-spacing: -.045em; font-variant-numeric: tabular-nums}
+.chart {margin: 36px 0 0}
+.chart figcaption {display: grid; gap: 2px; margin-bottom: 14px}
+.legend {display: flex; flex-wrap: wrap; gap: 6px 20px; list-style: none; padding: 0; margin-bottom: 10px; font-size: 13px}
+.legend li {display: inline-flex; align-items: center; gap: 8px}
+.legend i {width: 12px; height: 3px; border-radius: 2px; background: var(--series)}
+.legend span {font: 12px var(--mono); color: var(--muted)}
+[data-series="1"] {--series: var(--series-1)}
+[data-series="2"] {--series: var(--series-2)}
+[data-series="3"] {--series: var(--series-3)}
+[data-series="4"] {--series: var(--series-4)}
+.plot {position: relative}
+.plot svg {display: block; overflow: visible}
+.plot text {font: 11px var(--mono); fill: var(--muted); letter-spacing: -.02em}
+.plot .grid {stroke: var(--line); stroke-width: 1}
+.plot .bar {fill: var(--ink); opacity: .82; transition: fill 150ms, opacity 150ms}
+.plot .bar.on {fill: var(--accent); opacity: 1}
+.plot .line {fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round}
+.plot .end {fill: var(--series); stroke: var(--paper); stroke-width: 2}
+.plot .cursor {stroke: var(--edge); stroke-width: 1}
+.plot .hit {fill: transparent}
+.plot .tip {
+  position: absolute; top: -8px; left: 0; z-index: 1; display: grid; gap: 1px; pointer-events: none;
+  padding: 8px 12px; border-radius: 10px; background: var(--ink); color: var(--paper); font-size: 12px;
+  white-space: nowrap; box-shadow: var(--shadow); transform-origin: top;
+}
+@media (max-width: 760px) {
+  .provider {padding: 20px}
+  .over-time {margin-top: 40px}
+  .over-time .segmented {width: 160px}
+  .stats {grid-template-columns: 1fr 1fr}
+  .stat:nth-child(3) {grid-column: 1 / -1; padding: 16px 0 0; border: 0; border-top: 1px solid var(--line); margin-top: 16px}
+  .stat strong {font-size: 24px}
+}

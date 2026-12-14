@@ -6,6 +6,7 @@ import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
 import { mountProfile } from "./profile.js";
 import { mountQueue } from "./queue.js";
+import { mountUsage } from "./usage.js";
 import { addMessages, start, state, subscribe } from "./state.js";
 
 const ROUTES = {
@@ -15,6 +16,7 @@ const ROUTES = {
   memory: mountMemory,
   directives: mountDirectives,
   profile: mountProfile,
+  usage: mountUsage,
 };
 
 function parseRoute(hash) {

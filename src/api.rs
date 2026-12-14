@@ -20,7 +20,7 @@ use crate::daemon::Ctx;
 use crate::orchestrator::stream_message;
 use crate::origin::is_loopback_host;
 use crate::profile::MODE;
-use crate::{chat, diff, web};
+use crate::{chat, diff, quota, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -85,6 +85,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/profile/suggestions/{id}", post(profile_resolve))
         .route("/api/events", get(events))
         .route("/api/repos", get(repos))
+        .route("/api/usage", get(usage))
         .route("/api/ws", get(ws))
         .layer(middleware::from_fn(json_errors))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
@@ -197,7 +198,12 @@ struct Text {
 }
 
 async fn chat_post(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
-    Ok(Json(json!({ "messages": chat::operator_says(&ctx.store, &body.text)? })))
+    Ok(Json(json!({ "messages": chat::operator_says_fresh(&ctx.store, &body.text).await? })))
+}
+
+async fn usage(State(ctx): Shared) -> Reply {
+    let (at, reports) = quota::refresh_if_stale(&ctx.store, quota::FRESH_SECS).await?;
+    Ok(Json(quota::overview(&ctx.store, at, &reports)?))
 }
 
 #[derive(Deserialize)]
@@ -433,7 +439,7 @@ async fn receive(socket: &mut WebSocket, ctx: &Ctx, text: &str) -> anyhow::Resul
         _ => None,
     };
     let outcome = match said {
-        Some(said) => chat::operator_says(&ctx.store, said).map(|_| ()),
+        Some(said) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
         None => Err(anyhow::anyhow!("expected {{\"type\":\"chat\",\"text\":...}}")),
     };
     if let Err(err) = outcome {

@@ -48,6 +48,8 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// When omitted, use the allow_origin setting in this home's database.
     pub allow_origins: Option<Vec<AllowedOrigin>>,
+    /// How often to record subscription usage; `None` records it only when asked.
+    pub usage_every: Option<Duration>,
 }
 
 /// What the daemon's tasks share.
@@ -176,6 +178,7 @@ pub struct Daemon {
     server: JoinHandle<()>,
     stop_bus: tokio::sync::oneshot::Sender<()>,
     bus: JoinHandle<Result<()>>,
+    usage: Option<JoinHandle<()>>,
     /// Held while the daemon lives: one daemon per home.
     _lock: std::fs::File,
 }
@@ -223,8 +226,11 @@ impl Daemon {
         let recovery_url = process.1.clone();
         let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
+        let usage = config.usage_every.map(|every| {
+            tokio::spawn(crate::quota::sample(ctx.store.clone(), every, stopped.clone()))
+        });
         let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped, recovery_url));
-        Ok(Daemon { addr, ctx, stop, queue, server, stop_bus, bus, _lock: lock })
+        Ok(Daemon { addr, ctx, stop, queue, server, stop_bus, bus, usage, _lock: lock })
     }
 
     /// Stops the agents, puts their items back in the queue and ends the tasks.
@@ -234,6 +240,9 @@ impl Daemon {
         let _ = self.stop_bus.send(());
         self.bus.await.context("the bus task panicked")??;
         self.server.await.context("the API task panicked")?;
+        if let Some(usage) = self.usage {
+            usage.await.context("the usage task panicked")?;
+        }
         queue.context("the queue task panicked")
     }
 }

@@ -196,6 +196,7 @@ exec git "$@"
             agora_dir: agora_bin().parent().unwrap().to_path_buf(),
             web_dir,
             allow_origins: None,
+            usage_every: None,
         };
         Daemon::start(config).await.unwrap()
     }

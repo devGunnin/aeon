@@ -806,3 +806,52 @@ async fn helper_during_turn() {
     assert_eq!(world.orchestrator_prompts().len(), 2);
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_answers_from_a_fresh_check_without_asking_the_providers() {
+    use agora::quota::{Report, Window};
+    let world = World::new("web-usage", Delivery::Local);
+    let daemon = world.start().await;
+    let now = agora::store::now();
+    let window = Window {
+        label: "weekly".into(),
+        used: 80.0,
+        resets_at: Some(now + 3 * 86_400),
+        window_secs: 7 * 86_400,
+    };
+    let reports: Vec<Report> = ["claude", "codex", "agy"]
+        .into_iter()
+        .map(|provider| Report {
+            provider: provider.into(),
+            plan: (provider == "claude").then(|| "max".into()),
+            windows: if provider == "agy" { vec![] } else { vec![window.clone()] },
+            error: (provider == "agy").then(|| "agy is not installed".into()),
+        })
+        .collect();
+    world.store().record_usage(now, &reports).unwrap();
+
+    let (status, usage) = http(daemon.addr, "GET", "/api/usage", None).await;
+    assert_eq!(status, 200, "{usage}");
+    assert_eq!(usage["checked_at"], now, "a fresh check is reused, not repeated");
+    let claude = &usage["providers"][0];
+    assert_eq!(
+        (claude["provider"].as_str(), claude["plan"].as_str()),
+        (Some("claude"), Some("max"))
+    );
+    assert!(claude["windows"][0]["pace"]["runs_out_at"].as_i64().unwrap() < now + 3 * 86_400);
+    assert_eq!(usage["providers"][2]["error"], "agy is not installed");
+    assert_eq!(usage["history"].as_array().unwrap().len(), 2);
+
+    let (status, chat) =
+        http(daemon.addr, "POST", "/api/chat", Some(json!({ "text": "/usage" }))).await;
+    assert_eq!(status, 200, "{chat}");
+    let answer = chat["messages"][1]["text"].as_str().unwrap();
+    assert_eq!(chat["messages"][1]["role"], "system");
+    assert!(answer.contains("Claude · max\n  weekly  80%"), "{answer}");
+    assert!(answer.contains("agy: not available (agy is not installed)"), "{answer}");
+    assert!(
+        world.store().undelivered_chat().unwrap().is_empty(),
+        "the orchestrator never sees /usage"
+    );
+    daemon.stop().await.unwrap();
+}

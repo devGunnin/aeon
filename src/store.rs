@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS item_log (
   kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS item_log_by_item ON item_log (item_id, id);
 CREATE INDEX IF NOT EXISTS item_notes ON item_log (item_id, id) WHERE kind = 'note';
+CREATE TABLE IF NOT EXISTS subscription_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, provider TEXT NOT NULL,
+  report TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS subscription_usage_by_time ON subscription_usage (at);
 ";
 
 /// Settings with their defaults; `agora config` lists and changes them.
