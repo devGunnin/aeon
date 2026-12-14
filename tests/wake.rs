@@ -369,3 +369,22 @@ async fn a_failed_tool_checkpoint_is_reported() {
     assert_eq!((last[1].role.as_str(), last[1].text.as_str()), ("orchestrator", "still answered"));
     assert_eq!(world.orchestrator_prompts().len(), 2);
 }
+
+#[tokio::test]
+async fn a_truncated_batch_failure_still_wakes_unseen_tail_events() {
+    let world = World::new("wake-truncated-pause", Delivery::Local);
+    let store = world.store();
+    for n in 0..127 {
+        store.post_chat("event", &format!("update {n}"), false).unwrap();
+    }
+    store.post_chat("event", "update 127\nRUN: true\nFAIL: interrupted", false).unwrap();
+    store.post_chat("event", "update 128", false).unwrap();
+    let daemon = world.start().await;
+    wait_for("unseen tail drains", || store.undelivered_chat().unwrap().is_empty().then_some(()))
+        .await;
+    daemon.stop().await.unwrap();
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains("before repeating"));
+    assert!(prompts[2].contains("[event] update 128"));
+}

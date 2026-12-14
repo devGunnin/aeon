@@ -310,11 +310,10 @@ impl Store {
         self.read(|conn| Ok(conn.prepare_cached(sql)?.query_row([now()], |row| row.get(0))?))
     }
 
-    pub(crate) fn chat_turn_cursors(&self) -> Result<(i64, i64, Option<i64>)> {
-        let sql = "SELECT COALESCE((SELECT MAX(id) FROM chat), 0),
-                          COALESCE((SELECT acted_through FROM chat_retry), 0),
+    pub(crate) fn chat_turn_cursors(&self) -> Result<(i64, Option<i64>)> {
+        let sql = "SELECT COALESCE((SELECT acted_through FROM chat_retry), 0),
                           (SELECT last FROM chat_action)";
-        self.read(|conn| Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?))
+        self.read(|conn| Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?))
     }
 
     /// A crash after a tool call must not trigger automatic replay of the same batch.
@@ -328,15 +327,8 @@ impl Store {
     }
 
     /// Leave events pending. Failed operator requests (2) are neither pending (0) nor history (1).
-    pub(crate) fn defer_event_chat(
-        &self,
-        last: i64,
-        seen_through: i64,
-        acted: bool,
-        why: &str,
-    ) -> Result<()> {
+    pub(crate) fn defer_event_chat(&self, last: i64, acted: bool, why: &str) -> Result<()> {
         assert!(last > 0, "chat IDs start at one");
-        assert!(seen_through >= last, "the attempted prefix has been seen");
         self.write(|tx| {
             tx.execute("DELETE FROM chat_action", [])?;
             let operators = tx.execute(
@@ -359,7 +351,7 @@ impl Store {
                        acted_through = MAX(acted_through, excluded.acted_through),
                        retry_at = excluded.retry_at, delay_secs = excluded.delay_secs";
             let acted_through = if acted { last } else { 0 };
-            tx.execute(sql, params![seen_through, acted_through, now() + delay, delay])?;
+            tx.execute(sql, params![last, acted_through, now() + delay, delay])?;
             if previous.is_none() || operators != 0 || (delay == 0 && previous != Some(0)) {
                 let next = if delay == 0 {
                     "Retries paused until the next event or operator message."

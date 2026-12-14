@@ -152,15 +152,14 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     if cancel.reason().is_some() {
         return Ok(());
     }
-    let (seen, acted_through, interrupted) = ctx.store.chat_turn_cursors()?;
+    let (acted_through, interrupted) = ctx.store.chat_turn_cursors()?;
     if let Some(last) = interrupted {
         ctx.session.lock().expect("session lock").id = None;
-        return ctx.store.defer_event_chat(last, last, true, "interrupted during tool use");
+        return ctx.store.defer_event_chat(last, true, "interrupted during tool use");
     }
     let mut inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
     let has_events = inbox.iter().any(|m| m.role == "event");
-    let seen_through = seen.max(last);
     if acted_through > 0 {
         flag_prior_actions(&mut inbox, acted_through);
     }
@@ -179,7 +178,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
         let why = clip(&ctx.store.redactor.redact(&why), 400);
         ctx.session.lock().expect("session lock").id = None;
         if has_events {
-            return ctx.store.defer_event_chat(last, seen_through, turn.acted, &why);
+            return ctx.store.defer_event_chat(last, turn.acted, &why);
         }
         let text = format!(
             "The orchestrator could not answer ({why}). Your last message was not handled: \
