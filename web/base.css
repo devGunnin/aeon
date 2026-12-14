@@ -192,7 +192,6 @@ nav a[href="#/agents"] small:not(:empty)::before {
 .signal {display: inline-flex; gap: 2px; height: 20px; align-items: center; flex: none; color: var(--accent)}
 .signal i {width: 2px; background: currentColor; border-radius: 2px; animation: activity 1.5s ease-in-out infinite alternate}
 .signal.thinking i {animation-duration: 3s}
-[data-calm="on"] .signal {display: none}
 @keyframes activity {0%,100% {transform: scaleY(.62)} 50% {transform: scaleY(1)}}
 @keyframes appear {from {opacity: 0}}
 @keyframes rise {from {opacity: 0; transform: translateY(6px)}}
@@ -232,7 +231,6 @@ nav a[href="#/agents"] small:not(:empty)::before {
   h1 {font-size: 28px}
   #toasts {bottom: calc(76px + env(safe-area-inset-bottom))}
 }
-[data-calm="on"] *, [data-calm="on"] *::before, [data-calm="on"] *::after {animation: none !important; transition: none !important}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {animation: none !important; transition: none !important}
 }

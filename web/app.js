@@ -60,11 +60,11 @@ function stopMotion() {
   }
 }
 
+// Calm mode only changes what the orchestrator posts to chat, never the activity UI.
 function wireCalm(button) {
   const paint = () => {
     assert(typeof state.calm === "boolean", "calm mode is on or off");
     button.setAttribute("aria-checked", String(state.calm));
-    stopMotion();
   };
   button.prepend(icon("calm"));
   button.disabled = false;
@@ -80,7 +80,6 @@ function wireCalm(button) {
     }
   });
   subscribe("calm", paint);
-  window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", stopMotion);
   paint();
 }
 
@@ -138,6 +137,7 @@ async function boot() {
   }
   wireCalm(calm);
   wireNavigation(nav);
+  window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", stopMotion);
   subscribe("online", (online) => {
     link.hidden = online;
   });

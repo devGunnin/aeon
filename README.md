@@ -342,8 +342,8 @@ only the API below.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
 - **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
-  blockers and decisions. It condenses agent details and stops motion. Threads remain
-  available. The system’s reduced motion preference also stops animation.
+  blockers and decisions in chat. Agent activity, details and motion stay the same.
+  The system’s reduced motion preference stops animation.
 
 Light and dark follow the system until you choose one. On a phone the sections move to
 the bottom of the screen and the agents become a strip above the chat.

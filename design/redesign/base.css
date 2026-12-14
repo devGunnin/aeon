@@ -206,7 +206,6 @@ nav a[href="#/agents"] small:not(:empty)::before {
   h1 {font-size: 28px}
   #notice {bottom: calc(76px + env(safe-area-inset-bottom))}
 }
-[data-calm="on"] *, [data-calm="on"] *::before, [data-calm="on"] *::after {animation: none !important; transition: none !important}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {animation: none !important; transition: none !important}
 }

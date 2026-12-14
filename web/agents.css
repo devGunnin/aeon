@@ -27,8 +27,6 @@
 .pending small {display: block; font-weight: 400; margin-top: 2px}
 .pending:hover, .live-worker:hover h3, .work-heading:hover, .waiting-heading:hover {color: var(--accent-ink)}
 .agent-columns > section {min-width: 0}
-[data-calm="on"] :is(.agent-main p,.agent .usage,.live-worker .usage,.live-worker[data-warning="no"] p) {display: none}
-[data-calm="on"] .agent {padding-block: 14px}
 @media (max-width: 960px) {
   .agent-columns {grid-template-columns: 1fr; gap: 28px}
 }
@@ -66,7 +64,6 @@
 .agent[data-quiet="yes"] .phase, .live-worker[data-warning="yes"] p {color: var(--accent-ink)}
 .thread ol {max-height: 32vh; overflow-y: auto}
 .thread-text {white-space: pre-wrap}
-[data-calm="on"] .live-worker {padding-block: 14px}
 @media (max-width: 960px) {
   .live-list, .work-heading {display: none}
   .live {order: -1; flex: none; padding: 0 var(--pad,24px); border: none; border-bottom: 1px solid var(--line)}

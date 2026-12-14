@@ -11,7 +11,6 @@ function setCalm(on) {
   check(typeof on === "boolean", "Calm is either on or off");
   page.dataset.calm = on ? "on" : "off";
   calmButton.setAttribute("aria-checked",String(on));
-  if (on) stopMoves();
 }
 
 function stopMoves() {

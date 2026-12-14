@@ -128,13 +128,8 @@
   color: var(--muted);
 }
 
-.draft-parts:empty + .draft-still,
-[data-calm="on"] .draft-still {
+.draft-parts:empty + .draft-still {
   display: block;
-}
-
-[data-calm="on"] .draft-parts {
-  display: none;
 }
 
 .tool-call {

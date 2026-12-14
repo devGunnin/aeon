@@ -13,11 +13,11 @@
   import { mountAgentsPage, mountLive } from "../web/agents.js";
   import { mountChat } from "../web/chat.js";
   import { runLocal } from "../web/commands.js";
-  import { assert } from "../web/dom.js";
+  import { assert, still } from "../web/dom.js";
   import { mountItem } from "../web/item.js";
   import { mountProfile } from "../web/profile.js";
   import { mountQueue } from "../web/queue.js";
-  import { addMessages, putItem, start, subscribe } from "../web/state.js";
+  import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
 
   const view = document.querySelector("#view");
   const results = document.querySelector("#results");
@@ -390,7 +390,7 @@
       const thread = card.querySelector(":scope > .agent-thread");
       assert(thread.hidden && !thread.querySelector("li"), "the reconnect snapshot replaces message history");
     },
-    bus_details_wrap_in_a_narrow_calm_view() {
+    bus_details_wrap_in_a_narrow_view() {
       frame({ type: "agents", agents: [worker] });
       const long = "long-id".repeat(60);
       const helper = { ...nestedRun, id: long };
@@ -399,14 +399,13 @@
       ]);
       const phone = document.createElement("section");
       phone.style.width = "280px";
-      phone.dataset.calm = "on";
       view.replaceChildren(phone);
       unmount = mountAgentsPage(phone);
       const card = phone.querySelector(".agent");
       for (const details of card.querySelectorAll(".agent-thread:not([hidden])")) details.open = true;
       for (const selector of [".agent-choices", ".agent-helpers", ".helper-chip strong", ".thread-text"]) {
         const elements = [...card.querySelectorAll(selector)];
-        assert(elements.some((element) => element.clientWidth > 0), `${selector} is visible in calm mode`);
+        assert(elements.some((element) => element.clientWidth > 0), `${selector} is visible in a narrow view`);
         for (const element of elements) {
           assert(element.scrollWidth <= element.clientWidth, `${selector} wraps within the card`);
         }
@@ -667,17 +666,15 @@
       const written = mutations.find(({ path }) => path === "/api/profile/document");
       assert(written.data.text === text && written.data.base === "# Global\r\n", "PUT preserves Markdown and sends the original base");
     },
-    async profile_flags_conflicts_and_reviews_suggestions_in_calm() {
-      document.documentElement.dataset.calm = "on";
+    async profile_flags_conflicts_and_reviews_suggestions_in_a_narrow_view() {
       const phone = document.createElement("section");
       phone.style.width = "280px";
       view.replaceChildren(phone);
-      const stop = mountProfile(phone);
-      unmount = () => { stop(); delete document.documentElement.dataset.calm; };
+      unmount = mountProfile(phone);
       const field = phone.querySelector("#profile-text");
       const mode = phone.querySelector("#profile-mode");
       const scope = phone.querySelector("#profile-scope");
-      await until(() => !field.disabled, "the editor loaded in calm mode");
+      await until(() => !field.disabled, "the editor loaded in a narrow view");
       scope.value = repoName;
       scope.dispatchEvent(new Event("change"));
       await until(() => field.value === "# Repo\n", "the repository document loaded");
@@ -701,7 +698,7 @@
       const diff = phone.querySelector('[data-suggestion="31"] pre');
       assert(diff.textContent === literalDiff && !diff.querySelector("img"), "the card shows a literal diff");
       assert(diff.clientWidth > 0 && diff.scrollWidth <= diff.clientWidth && phone.scrollWidth <= phone.clientWidth,
-        "the long diff is visible and wraps within the narrow calm view");
+        "the long diff is visible and wraps within the narrow view");
       phone.querySelector('[data-suggestion="31"] button').click();
       phone.querySelector('[data-suggestion="32"] button:last-child').click();
       await until(() => !phone.querySelector('[data-suggestion="31"], [data-suggestion="32"]'), "resolved cards disappear");
@@ -735,6 +732,37 @@
       addMessages([fresh, local, local, { ...fresh, id: 1002 }, { ...fresh, id: 1002 }], { fresh: true });
       assert(JSON.stringify(added.map(({ id }) => id)) === "[1001,null,null,1002]",
         "replayed IDs collapse and local notes remain distinct");
+    },
+    calm_mode_changes_no_activity_ui() {
+      // Calm mode only shortens orchestrator replies: agent activity must render identically.
+      const orchestrator = { ...agent, id: "orchestrator", kind: "orchestrator", item_id: null,
+        title: "Orchestrator", phase: "thinking", quiet_secs: 0 };
+      frame({ type: "agents", agents: [orchestrator, worker] });
+      bus(true, [rootRun, { ...helperRun, status: "running" }]);
+      frame({ type: "stream", parts: [{ kind: "text", text: "Checking #1." }, { kind: "tool", text: "agora show 1" }] });
+      const chat = document.createElement("section");
+      const agents = document.createElement("section");
+      view.replaceChildren(chat, agents);
+      const stops = [mountChat(chat), mountAgentsPage(agents)];
+      unmount = () => stops.forEach((stop) => stop());
+      const snapshot = () => [...view.querySelectorAll("*")].map((element) => {
+        const style = getComputedStyle(element);
+        return [element.outerHTML.length, style.display, style.visibility, style.padding,
+          style.animationName, style.animationDuration, style.transitionDuration].join(" ");
+      }).join("\n") + view.innerHTML;
+      const calmOff = snapshot();
+      const signals = [...view.querySelectorAll(".signal i")];
+      assert(signals.length > 0 && signals.every((bar) => getComputedStyle(bar).animationName === "activity"),
+        "working agents show animated signals");
+      frame({ type: "event", event: { id: 40, kind: "setting", data: { key: "calm", value: "on" } } });
+      assert(state.calm === true, "the setting event turned calm mode on");
+      assert(!still(), "calm mode does not hold motion still");
+      assert(snapshot() === calmOff, "calm mode leaves agent activity, details and motion unchanged");
+      frame({ type: "event", event: { id: 41, kind: "setting", data: { key: "calm", value: "off" } } });
+      assert(state.calm === false && snapshot() === calmOff, "turning calm mode off changes nothing either");
+      frame({ type: "stream", parts: [] });
+      frame({ type: "agents", agents: [] });
+      bus(true, []);
     },
   };
 

@@ -59,7 +59,7 @@ function help() {
 
 /** Commands without `local` are sent to the daemon as chat. */
 export const COMMANDS = [
-  { name: "/calm", args: "[on|off]", help: "Limit updates and pause motion" },
+  { name: "/calm", args: "[on|off]", help: "Only outcomes, blockers and decisions in chat" },
   { name: "/status", args: "", help: "Summarize the queue" },
   { name: "/agents", args: "", help: "See what agents are doing", local: go("#/agents") },
   { name: "/queue", args: "", help: "Open the queue", local: go("#/queue") },
