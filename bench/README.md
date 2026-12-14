@@ -7,10 +7,14 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
-[Review evidence](evidence/README.md) covers delivery, accounting, regression
-controls and report screenshots. [baseline.json](baseline.json) preserves
-the original 120 trials as recorded, including the old accounting errors.
-The new protocol requires a fresh reference after the pending changes land.
+The [latest release run](release.json) recorded all 96 trials on Agora
+`7f87c70` and Pneuma `36f4a27`. **Preflight rejects this reference.**
+Two errors and three verifier failures left five trials unscored. Start a
+new full series with `--reference` before using the release gate.
+[Results and screenshots](evidence/release/README.md) cover the release
+panel and all 24 exploratory trials. [baseline.json](baseline.json) keeps
+the original 120 trials unchanged. See [earlier review evidence](evidence/README.md)
+for the regression controls.
 
 ## Run
 
@@ -137,7 +141,8 @@ usage events. Missing or delayed counters and in-flight calls can overshoot.
 The default is ten times the old threshold and over twenty times the planned
 per-trial estimate. The [post-sweep run](https://github.com/devGunnin/agora/pull/21)
 stopped 46 of 96 trials at $0.05. Those interrupted runs give lower bounds
-on the work required. Start a fresh reference for this protocol.
+on the work required. The [new run](evidence/release/README.md) used the
+shared guard and recorded one release spend stop.
 
 ## Results and release decision
 
