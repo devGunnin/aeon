@@ -31,11 +31,18 @@ orchestrator's working directory. Keep the journal private. It contains raw prom
 results and messages.
 `agora serve --pneuma PATH` or `$AGORA_PNEUMA` names a Pneuma that is not on `PATH`.
 
-Agora requires Pneuma R7, from Pneuma main at
-[`d53b46b`](https://github.com/devGunnin/pneuma/commit/d53b46b447f8d3f5de1c7aa768bfcba20def6d76)
-or later, for `serve --state` and reusable run names. Agora starts one local server,
-restarts it if it exits and stops it after the agents. Its URL in `PNEUMA_BUS` grants
-access to run jobs on this machine. Keep it private.
+Agora requires Pneuma main at
+[`5e77713`](https://github.com/devGunnin/pneuma/commit/5e777131adaa3048c45d2a1424abccef3a82d226)
+or later, for `serve --state FILE --cleanup tree`. An older Pneuma rejects the flag
+and Agora refuses to start. Agora starts one local server, restarts it if it exits
+and stops it after the agents. Its URL in `PNEUMA_BUS` grants access to
+run jobs on this machine. Keep it private.
+
+Each worker, helper and orchestrator turn owns its subprocesses until its engine
+exits. Pneuma then kills and reaps any remaining descendants, including background
+servers that started new sessions. Bus helpers have their own lifetimes. This
+requires Linux with `/proc/thread-self/children` in the current PID namespace.
+See the [process cleanup regression](docs/process-cleanup.md).
 
 ### Upgrading a running daemon
 
@@ -49,8 +56,9 @@ verified rebase with “the branch no longer contains its start commit” after 
 2. Pause new requests. Using the installed CLI with the service’s home, wait for
    `agora list` to be empty and the orchestrator and helpers to be idle.
 3. Stop the service and confirm all writers have exited. Back up the entire home
-   and old executable to a private directory outside the home. Verify the backup
-   before installing `target/release/agora` at the service’s executable path.
+   and both executables to a private directory outside the home. Verify the backup.
+   Install the compatible Pneuma first, then `target/release/agora` at the service’s
+   executable path.
 4. Relaunch with the same settings and home. For the operator user service, run
    `pid=$(systemctl --user show agora-operator.service -p MainPID --value)`.
    Require a live PID, a successful `cmp target/release/agora /proc/$pid/exe`
@@ -397,14 +405,14 @@ cargo test
 Run the browser regressions with `node --test tests/web-ui.test.mjs` (Node and Chromium).
 Set `CHROMIUM` to use a different Chromium binary.
 
-The demo and tests use Python 3 for a scripted bus. The tests call no model. `tests/fake/pneuma` stands in for Pneuma and obeys directive
-lines in the prompt, so an end-to-end test is: the operator's chat message makes the
-orchestrator run `agora queue`, the worker commits, the daemon pushes to a local bare
-remote and opens the pull request with a fake `gh`. One ignored test runs the same flow
-through the real Pneuma with a fake `claude`:
+The demo and tests use Python 3 for a scripted bus. The default tests use
+`tests/fake/pneuma` to run commands from a scripted prompt. They exercise queueing,
+local Git delivery and pull requests against a fake `gh`. To include the real
+Pneuma server tests with scripted `claude` and `codex` binaries, run the following
+from a shell outside any agent session.
 
 ```sh
-AGORA_TEST_PNEUMA=/path/to/pneuma cargo test --test e2e -- --ignored
+AGORA_TEST_PNEUMA=/path/to/pneuma cargo test -- --include-ignored
 ```
 
 | File | Holds |

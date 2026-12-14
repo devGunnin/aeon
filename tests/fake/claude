@@ -26,6 +26,7 @@ while IFS= read -r run; do
   sh -c "$run" >> "$log" 2>&1 || echo "a command failed" >> "$log"
 done < "$log.$$.run"
 rm -f "$log.$$.run"
+if printf '%s\n' "$prompt" | grep -qx EXIT; then exit 3; fi
 said=$(directive SAY | head -n 1 | tr -d '"\\')
 printf '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":3}},"session_id":"%s"}\n' "${said:-done}" "$session"
 # Model totals and cost accumulate across completed turns, while usage is per invocation.
@@ -40,3 +41,4 @@ if [ "$resumed" = yes ] && [ -f "$AGORA_HOME/omit-model-usage" ]; then
 fi
 printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"%s","total_cost_usd":%s,"modelUsage":{"fake":{"inputTokens":%s,"cacheCreationInputTokens":%s,"cacheReadInputTokens":%s,"outputTokens":%s}},"usage":{"input_tokens":4,"cache_creation_input_tokens":20,"cache_read_input_tokens":200,"output_tokens":80}}\n' \
   "${said:-done}" "$session" "$cost" "$((4 * turns))" "$((20 * turns))" "$((200 * turns))" "$((80 * turns))"
+if printf '%s\n' "$prompt" | grep -qx HOLD_AFTER_PRICE; then exec sleep 30; fi

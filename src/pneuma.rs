@@ -285,9 +285,7 @@ async fn exchange<R: Clone + Send + Sync + 'static>(
         }
     };
     // Keep the leader unreaped until the last group signal so its ID cannot be recycled.
-    if !matches!(result, Ok(((), Some(_)))) || cancel.reason().is_some() {
-        signal(-(pid as i32), libc::SIGKILL);
-    }
+    signal(-(pid as i32), libc::SIGKILL);
     let status = child.wait().await.context("could not reap pneuma")?;
     let (_, done) = result?;
     done.with_context(|| format!("pneuma ended without a result ({status})"))
@@ -458,21 +456,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stderr_reader_stops_when_the_drain_deadline_expires() {
+    async fn a_successful_client_leaves_no_background_writer() {
         let dir = std::env::temp_dir().join(format!("agora-stderr-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("pneuma");
-        // The helper keeps stderr and writes to it until the pipe breaks, for 3s at most.
         let script = r#"#!/bin/sh
+set -eu
 cat >/dev/null
-( trap '' PIPE
-  i=0
-  while [ $i -lt 30 ]; do
-    sleep 0.1
-    echo x >&2 || { echo closed >"$0.reader"; exit; }
-    i=$((i + 1))
-  done
-  echo open >"$0.reader" ) >/dev/null &
+exec 4>"$0.lock"
+flock 4
+sleep 10 &
 echo '{"type":"done","status":"ok"}'
 "#;
         std::fs::write(&bin, script).unwrap();
@@ -480,16 +473,20 @@ echo '{"type":"done","status":"ok"}'
         let spec = RunSpec { cwd: dir.clone(), prompt: "go".into(), ..RunSpec::default() };
         let done = run(&bin, &spec, &Cancel::<()>::default(), |_| {}).await;
         assert_eq!(done.status, "ok", "{done:?}");
-        let marker = dir.join("pneuma.reader");
-        let seen = tokio::time::timeout(Duration::from_secs(10), async {
+        let lock = std::fs::File::open(bin.with_extension("lock")).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
             loop {
-                match std::fs::read_to_string(&marker) {
-                    Ok(seen) if seen.ends_with('\n') => break seen,
-                    _ => tokio::time::sleep(Duration::from_millis(50)).await,
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
+                    Err(err) => panic!("could not check writer lock: {err}"),
                 }
             }
-        });
-        assert_eq!(seen.await.expect("the helper reports").trim(), "closed");
+        })
+        .await
+        .expect("the client left its writer running");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

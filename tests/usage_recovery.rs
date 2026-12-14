@@ -10,7 +10,7 @@ use common::{World, agora_bin, fake_dir, wait_for};
 use serde_json::json;
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
 async fn a_lost_proxy_recovers_the_completed_helpers_usage_once() {
     let mut world = World::new("lost-proxy-usage", Delivery::Local);
     world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();
@@ -35,7 +35,7 @@ async fn a_lost_proxy_recovers_the_completed_helpers_usage_once() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
 async fn restart_recovers_the_completed_helpers_usage_before_resuming() {
     let mut world = World::new("lost-daemon-usage", Delivery::Local);
     world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").unwrap().into();

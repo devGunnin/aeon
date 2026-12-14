@@ -21,7 +21,7 @@ async fn message_resumes_the_worker_and_pushes_to_the_same_pr() {
 }
 
 #[tokio::test]
-#[ignore = "needs AGORA_TEST_PNEUMA with R7"]
+#[ignore = "needs AGORA_TEST_PNEUMA with --cleanup tree"]
 async fn real_pneuma_resumes_the_same_claude_session() {
     let mut world = World::new("real-follow-up", Delivery::Pr);
     world.pneuma = std::env::var_os("AGORA_TEST_PNEUMA").expect("AGORA_TEST_PNEUMA is set").into();
