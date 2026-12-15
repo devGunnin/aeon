@@ -13,6 +13,9 @@ const REMEMBER_KEY = "aeon.orchestrator.last";
 const STALE_MS = 10_000;
 
 // Shared by every mount, so the control does not flash empty when the chat is reopened.
+const MIN_ROOM = 200;
+// Below this the model list stops scrolling on its own and the whole panel scrolls instead.
+const TIGHT_ROOM = 430;
 const shared = { settings: null, effect: null, engines: null, checkedAt: 0, checking: false };
 
 /** Per engine, the model and effort last chosen, so going back does not lose a typed model. */
@@ -72,6 +75,7 @@ export function statement(selected, effect, engine) {
 export function mountOrchestrator() {
   let open = false;
   let failure = "";
+  let checkFailure = "";
   let editingEffort = false;
   let queue = Promise.resolve();
 
@@ -99,9 +103,11 @@ export function mountOrchestrator() {
   const problem = h("p.orch-problem", { role: "alert", hidden: true });
 
   const section = (title, ...body) => h("section.orch-section", {}, h("h3", {}, title), ...body);
+  const modelSection = section("Model", modelInput, modelList);
+  modelSection.classList.add("model");
   const panel = h("div.orch-panel", { id: "orch-panel", role: "dialog", "aria-label": "Orchestrator", hidden: true },
     section("Engine", engineList),
-    section("Model", modelInput, modelList),
+    modelSection,
     section("Effort", effortList),
     h("div.orch-foot", {}, problem, note));
   const root = h("div.orch", {}, trigger, panel);
@@ -129,7 +135,8 @@ export function mountOrchestrator() {
       } catch (err) {
         failure = `Not changed: ${err.message}`;
         toast(failure, "error");
-        await refresh();
+        shared.settings = before;
+        await refresh({ keepFailure: true });
       }
       paint();
     });
@@ -166,11 +173,12 @@ export function mountOrchestrator() {
 
   // ---- reading ----
 
-  async function refresh() {
+  /** `keepFailure`: a write just failed, so its message outranks a failed re-read. */
+  async function refresh({ keepFailure = false } = {}) {
     try {
       take(await get("/api/settings"));
     } catch (err) {
-      failure = `Could not read the settings: ${err.message}`;
+      if (!keepFailure) failure = `Could not read the settings: ${err.message}`;
     }
     paint();
   }
@@ -182,8 +190,9 @@ export function mountOrchestrator() {
     try {
       shared.engines = await get("/api/engines");
       shared.checkedAt = Date.now();
+      checkFailure = "";
     } catch (err) {
-      failure = `Could not check the engines: ${err.message}`;
+      checkFailure = `Could not check the engines: ${err.message}`;
     }
     shared.checking = false;
     paint();
@@ -215,11 +224,15 @@ export function mountOrchestrator() {
   function paintTrigger(now) {
     const effect = shared.effect;
     model.textContent = now.model;
-    meta.textContent = `${now.engine} · ${now.effort}`;
+    const state = engineFor(now.engine)?.state;
+    const unavailable = state === "not_installed" || state === "not_signed_in";
+    meta.textContent = unavailable ? `${now.engine} · ${STATUS_WORDS[state]}` : `${now.engine} · ${now.effort}`;
+    trigger.dataset.state = state ?? "";
     const pending = effect.busy && effect.running && !same(effect.running, now);
     dot.hidden = !pending;
     trigger.title = pending ? "Applies from the next turn" : "Engine, model and effort";
-    trigger.setAttribute("aria-label", `Orchestrator: ${label(now)}${pending ? ", applies from the next turn" : ""}`);
+    const caution = unavailable ? `, ${STATUS_WORDS[state].toLowerCase()}` : "";
+    trigger.setAttribute("aria-label", `Orchestrator: ${label(now)}${caution}${pending ? ", applies from the next turn" : ""}`);
   }
 
   function paintEngines(now) {
@@ -272,8 +285,9 @@ export function mountOrchestrator() {
   function paintNote(now) {
     const lines = statement(now, shared.effect, engineFor(now.engine));
     note.replaceChildren(...lines.map((line) => h("p", {}, line)));
-    problem.textContent = failure;
-    problem.hidden = !failure;
+    const trouble = failure || checkFailure;
+    problem.textContent = trouble;
+    problem.hidden = !trouble;
     if (shared.engines?.catalog_error) {
       note.append(h("p", {}, `Suggestions are unavailable (${shared.engines.catalog_error}). Type any model name.`));
     }
@@ -297,9 +311,18 @@ export function mountOrchestrator() {
     open = true;
     panel.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
+    fit();
     paint();
     check();
     panel.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+
+  /** Gives the panel the room between the trigger and the bottom of the view, with a floor. */
+  function fit() {
+    const view = root.closest("#view") ?? document.documentElement;
+    const room = view.getBoundingClientRect().bottom - trigger.getBoundingClientRect().bottom - 18;
+    panel.style.setProperty("--orch-room", `${Math.max(room, MIN_ROOM)}px`);
+    panel.classList.toggle("tight", room < TIGHT_ROOM);
   }
 
   function close(refocus) {
@@ -406,6 +429,8 @@ export function mountOrchestrator() {
     if (open && !root.contains(event.target)) close(false);
   };
   document.addEventListener("pointerdown", outside);
+  const onResize = () => open && fit();
+  window.addEventListener("resize", onResize);
 
   // Whether a turn is running decides what the note says: read again when that flips.
   let wasBusy = null;
@@ -421,6 +446,13 @@ export function mountOrchestrator() {
   assert(stops.every((stop) => typeof stop === "function"), "each orchestrator subscription can be removed");
 
   if (shared.settings) paint();
-  refresh();
-  return { el: root, destroy: () => { stops.forEach((stop) => stop()); document.removeEventListener("pointerdown", outside); } };
+  refresh().then(check);
+  return {
+    el: root,
+    destroy: () => {
+      stops.forEach((stop) => stop());
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("resize", onResize);
+    },
+  };
 }

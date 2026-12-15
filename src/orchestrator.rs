@@ -304,21 +304,17 @@ async fn run_turn(
     event_batch: Option<i64>,
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
-    let engine = ctx.store.setting("orchestrator_engine")?;
+    let choice = selected(&ctx.store)?;
     let global_profile = profile_for_prompt(&ctx.store, None);
     let (resume, before, mut prior) = {
         let mut session = ctx.session.lock().expect("session lock");
-        session.prepare(&engine, &global_profile, max_turns.max(1));
+        session.prepare(&choice.engine, &global_profile, max_turns.max(1));
         let before = Usage { tokens: session.tokens, cost_usd: session.cost_usd };
         (session.id.clone(), before, session.own_usage)
     };
     let resumed = resume.is_some();
-    let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
-    ctx.session.lock().expect("session lock").running = Some(Choice {
-        engine: spec.engine.clone(),
-        model: spec.model.clone(),
-        effort: spec.effort.clone(),
-    });
+    let spec = turn_spec(ctx, inbox, resume, choice.clone(), &global_profile)?;
+    ctx.session.lock().expect("session lock").running = Some(choice);
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -410,9 +406,10 @@ fn turn_spec(
     ctx: &Ctx,
     inbox: &[ChatMessage],
     resume: Option<String>,
-    engine: String,
+    choice: Choice,
     global_profile: &str,
 ) -> Result<RunSpec> {
+    let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
@@ -426,8 +423,8 @@ fn turn_spec(
     let url = ctx.bus.lock().unwrap().url()?.to_owned();
     Ok(RunSpec {
         engine,
-        model: ctx.store.setting("orchestrator_model")?,
-        effort: ctx.store.setting("orchestrator_effort")?,
+        model,
+        effort,
         cwd,
         resume,
         extra_system: needs_system.then(|| system_prompt(global_profile)),

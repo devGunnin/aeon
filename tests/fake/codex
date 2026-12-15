@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fake Codex CLI that is installed but signed out, so engine detection is the same on any machine.
+if [ "$1 $2" = "login status" ]; then
+  echo "Not logged in"
+  exit 1
+fi
+exit 2

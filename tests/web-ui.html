@@ -229,6 +229,7 @@
   const picked = { engine: "claude-code", model: "opus", effort: "high" };
   const effect = { busy: false, running: null, turns: 3, max_turns: 40, fresh_because: null };
   let refuseSettings = null;
+  let daemonDown = false;
   const settingsReply = () => ({
     settings: Object.entries(picked).map(([name, value]) => ({ key: `orchestrator_${name}`, value })),
     orchestrator: effect,
@@ -243,6 +244,7 @@
   };
   const usageSample = await fetch("./usage-reply.txt");
   window.fetch = async (path, options) => {
+    if (daemonDown && path.startsWith("/api/")) throw new TypeError("Failed to fetch");
     if (path === "/api/settings" && options.method === "GET") return Response.json(settingsReply());
     if (path === "/api/engines") return Response.json(engineReply);
     if (path === "/api/settings") {
@@ -358,6 +360,40 @@
         panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         assert(panel.hidden && document.activeElement === trigger, "Escape closes the panel and returns focus to the trigger");
       } finally {
+        picker.destroy();
+        Object.assign(picked, { engine: "claude-code", model: "opus", effort: "high" });
+      }
+    },
+    async orchestrator_control_never_shows_a_change_the_daemon_did_not_take() {
+      const host = document.createElement("div");
+      view.replaceChildren(host);
+      const picker = mountOrchestrator();
+      host.append(picker.el);
+      try {
+        const trigger = picker.el.querySelector(".orch-trigger");
+        const panel = picker.el.querySelector(".orch-panel");
+        await until(() => trigger.textContent.includes("opus"), "the trigger shows the current choice");
+        trigger.click();
+        await until(() => panel.querySelector('[data-id="agy"] .orch-reason'), "the engines are checked");
+        daemonDown = true;
+        panel.querySelector('[data-id="codex"]').click();
+        await until(() => panel.querySelector(".orch-problem:not([hidden])"), "the failure is shown");
+        const problem = panel.querySelector(".orch-problem").textContent;
+        assert(problem.includes("Not changed"), `the message says nothing changed, even though the re-read failed too: ${problem}`);
+        assert(trigger.textContent.includes("claude-code") && !trigger.textContent.includes("codex"), "the trigger went back to what the daemon holds");
+        assert(panel.querySelector('[data-id="claude-code"]').getAttribute("aria-selected") === "true", "and so did the list");
+        daemonDown = false;
+
+        // An engine that cannot run is saved like any other, but the closed trigger says so.
+        panel.querySelector('[data-id="agy"]').click();
+        await until(() => picked.engine === "agy", "an unavailable engine can still be chosen");
+        await until(() => trigger.dataset.state === "not_installed", "the trigger marks it");
+        assert(trigger.textContent.includes("agy · Not installed"), `the trigger says why: ${trigger.textContent}`);
+        assert(trigger.getAttribute("aria-label").includes("not installed"), "and so does its label");
+        panel.querySelector('[data-id="codex"]').click();
+        await until(() => trigger.dataset.state === "ready" && trigger.textContent.includes("codex ·") && !trigger.textContent.includes("Not installed"), "a working engine is not marked");
+      } finally {
+        daemonDown = false;
         picker.destroy();
         Object.assign(picked, { engine: "claude-code", model: "opus", effort: "high" });
       }

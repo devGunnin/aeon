@@ -167,24 +167,26 @@ impl Store {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.set_settings(&[(key, value)])
+        self.set_settings(&[(key, value)]).map(drop)
     }
 
     /// Changes several settings together: every pair is checked first, then all land in
-    /// one transaction or none does.
-    pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
-        for (key, value) in changes {
-            validate_setting(key, value)?;
-        }
+    /// one transaction or none does. Returns each value as stored (a model is trimmed).
+    pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<Vec<String>> {
+        let stored = changes
+            .iter()
+            .map(|(key, value)| validate_setting(key, value))
+            .collect::<Result<Vec<_>>>()?;
         self.write(|tx| {
             let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value";
-            for (key, value) in changes {
-                tx.execute(sql, [key, value])?;
+            for ((key, _), value) in changes.iter().zip(&stored) {
+                tx.execute(sql, [key, value.as_str()])?;
                 append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
             }
             Ok(())
-        })
+        })?;
+        Ok(stored)
     }
 
     pub fn calm(&self) -> Result<bool> {
@@ -548,8 +550,29 @@ impl Store {
     }
 }
 
-/// Rejects an unknown key, or a value its setting cannot take.
-fn validate_setting(key: &str, value: &str) -> Result<()> {
+/// Longest model or effort name accepted; real ones are far shorter.
+const MAX_CHOICE_LEN: usize = 128;
+
+/// Mirrors what Tau refuses in a run spec, so a bad choice fails here and not on every turn.
+fn check_choice(key: &str, value: &str) -> Result<()> {
+    let reason = if value.starts_with('-') {
+        "not start with `-`"
+    } else if value.chars().any(char::is_control) {
+        "have no control characters"
+    } else if value.chars().count() > MAX_CHOICE_LEN {
+        "be at most 128 characters"
+    } else if key == "orchestrator_effort"
+        && !value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        "be a single word of letters, digits, `_` or `-`"
+    } else {
+        return Ok(());
+    };
+    bail!("setting `{key}` must {reason}")
+}
+
+/// Rejects an unknown key, or a value its setting cannot take. Returns the value to store.
+fn validate_setting(key: &str, value: &str) -> Result<String> {
     ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
     if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
         AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
@@ -579,7 +602,12 @@ fn validate_setting(key: &str, value: &str) -> Result<()> {
     if let Some(range) = range {
         bail!("setting `{key}` must be {range}");
     }
-    Ok(())
+    if matches!(key, "orchestrator_model" | "orchestrator_effort") {
+        let value = value.trim();
+        check_choice(key, value)?;
+        return Ok(value.to_owned());
+    }
+    Ok(value.to_owned())
 }
 
 pub(crate) fn setting(conn: &Connection, key: &str) -> Result<String> {

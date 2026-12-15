@@ -11,10 +11,11 @@
 .orch-trigger svg {color: var(--muted); transform: rotate(90deg); transition: transform 200ms var(--ease)}
 .orch-trigger[aria-expanded=true] svg {transform: rotate(-90deg)}
 .orch-pending {width: 6px; height: 6px; border-radius: 50%; background: var(--accent)}
+.orch-trigger[data-state=not_installed] .orch-meta, .orch-trigger[data-state=not_signed_in] .orch-meta {color: var(--accent-ink)}
 
 .orch-panel {
   position: absolute; z-index: 3; top: calc(100% + 6px); right: 0; width: min(380px, calc(100vw - 32px));
-  max-height: min(640px, calc(100dvh - 140px)); overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; max-height: var(--orch-room, 520px); overflow: hidden;
   border: 1px solid var(--line); border-radius: 16px; background: var(--paper); box-shadow: var(--shadow);
   transform-origin: top right; animation: orch-in 180ms var(--ease);
 }
@@ -28,7 +29,7 @@
   border-radius: 9px; cursor: pointer; outline: none; transition: background-color 120ms;
 }
 .orch-option:hover {background: var(--soft)}
-.orch-option:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px}
+.orch-option:focus-visible {background: var(--soft); box-shadow: inset 0 0 0 1px var(--edge)}
 .orch-row {display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; flex: 1}
 .orch-row b {font-weight: 520; font-size: 14px}
 .orch-row small, .orch-reason {color: var(--muted)}
@@ -51,7 +52,11 @@
 }
 .orch-input:focus {border-color: var(--accent); outline: 2px solid var(--tint)}
 .orch-input::placeholder {color: var(--muted); opacity: 1}
-.models {max-height: 200px; overflow-y: auto}
+.orch-section, .orch-foot {flex: none}
+.orch-section.model {flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column}
+.models {overflow-y: auto; min-height: 76px; overscroll-behavior: contain}
+.orch-panel.tight {overflow-y: auto; overscroll-behavior: contain}
+.orch-panel.tight .models {overflow: visible}
 
 .orch-segments {
   position: relative; display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); margin: 0 10px;
@@ -75,10 +80,6 @@
 .orch-problem {color: var(--accent-ink)}
 
 @container view (width < 900px) {
-  .chat {grid-template-rows: auto minmax(0, 1fr) auto}
-  .chat-head {display: flex; min-height: 56px; margin: 0 var(--gutter)}
-  .chat-head h1 {display: none}
   .orch-trigger {padding-left: 0}
-  .models {max-height: 112px}
-  .orch-panel {left: 0; right: auto; transform-origin: top left; max-height: calc(100dvh - 290px)}
+  .orch-panel {left: 0; right: auto; transform-origin: top left}
 }

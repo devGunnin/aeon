@@ -280,8 +280,8 @@ async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, S
         );
     }
     let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    ctx.store.set_settings(&pairs)?;
-    for (key, value) in &changes {
+    let written = ctx.store.set_settings(&pairs)?;
+    for ((key, _), value) in pairs.iter().zip(&written) {
         let stored = ctx.store.setting(key)?;
         if stored != *value {
             return Err(anyhow::anyhow!("setting `{key}` did not stick: it is `{stored}`").into());

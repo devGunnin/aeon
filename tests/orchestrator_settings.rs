@@ -62,6 +62,38 @@ async fn only_known_settings_are_written_and_a_batch_lands_whole_or_not_at_all()
     let unchanged = settings(addr).await;
     assert_eq!(unchanged["settings"], first["settings"], "a refused write changes nothing");
 
+    // Values Tau itself refuses would break every later turn, so they stop here.
+    let long = "m".repeat(129);
+    for bad in [
+        json!({ "orchestrator_effort": "very high" }),
+        json!({ "orchestrator_effort": "a\"b" }),
+        json!({ "orchestrator_effort": "-x" }),
+        json!({ "orchestrator_effort": "hi\u{7}gh" }),
+        json!({ "orchestrator_effort": "high".repeat(40) }),
+        json!({ "orchestrator_model": "-opus" }),
+        json!({ "orchestrator_model": "op\nus" }),
+        json!({ "orchestrator_model": "op\u{0}us" }),
+        json!({ "orchestrator_model": long }),
+    ] {
+        let (status, error) = put(addr, bad.clone()).await;
+        assert_eq!(status, 400, "{bad:.60} -> {error}");
+        let message = error["error"].as_str().unwrap();
+        assert!(message.contains("must"), "the reason names the problem: {message}");
+    }
+    assert_eq!(settings(addr).await["settings"], first["settings"], "nothing was stored");
+
+    // A model the engine CLI takes is never refused for being unlisted or unusual.
+    let (status, now) = put(
+        addr,
+        json!({ "orchestrator_model": "  gpt-6.3-astra:preview/x.y_z  ", "orchestrator_effort": " max " }),
+    )
+    .await;
+    assert_eq!(status, 200, "{now}");
+    assert_eq!(value(&now, "orchestrator_model"), "gpt-6.3-astra:preview/x.y_z", "trimmed");
+    assert_eq!(value(&now, "orchestrator_effort"), "max");
+    let (_, _) =
+        put(addr, json!({ "orchestrator_model": "opus", "orchestrator_effort": "high" })).await;
+
     // The UI's idea of what exists never limits a model or effort.
     let (status, now) = put(
         addr,
@@ -148,7 +180,7 @@ async fn a_turn_in_flight_finishes_on_its_own_choices_and_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn engines_report_what_is_installed_and_signed_in_with_suggestions() {
+async fn engines_report_installed_and_signed_in_state_with_suggestions() {
     let world = World::new("engines-api", Delivery::Local);
     let daemon = world.start().await;
     let (status, body) = http(daemon.addr, "GET", "/api/engines", None).await;
@@ -161,10 +193,10 @@ async fn engines_report_what_is_installed_and_signed_in_with_suggestions() {
     assert_eq!(engines[0]["reason"], Value::Null);
     let models = engines[0]["models"].as_array().unwrap();
     assert!(models.iter().any(|m| m == "opus"), "{models:?}");
-    for engine in engines.iter().skip(1) {
-        let state = engine["state"].as_str().unwrap();
-        assert!(["ready", "not_installed", "not_signed_in", "unknown"].contains(&state));
-        assert_eq!(engine["reason"].is_null(), state == "ready", "{engine}");
-    }
+    // tests/fake has a signed-out `codex` and an `agy` with no sign-in check.
+    assert_eq!(engines[1]["state"], "not_signed_in");
+    assert_eq!(engines[1]["reason"], "Run codex once to sign in.");
+    assert_eq!(engines[2]["state"], "unknown");
+    assert_eq!(engines[2]["reason"], "Installed; Aeon cannot check its sign-in.");
     daemon.stop().await.unwrap();
 }

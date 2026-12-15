@@ -308,10 +308,15 @@
 
   .chat {
     flex: 1;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
   .chat-head {
+    min-height: 56px;
+    margin: 0 var(--gutter);
+  }
+
+  .chat-head h1 {
     display: none;
   }
 }
