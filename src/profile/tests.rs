@@ -117,6 +117,41 @@ fn rejecting_a_suggestion_keeps_the_profile() {
 }
 
 #[test]
+fn a_new_suggestion_replaces_only_that_profiles_pending_one() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "demo");
+    store.suggest_profile(Some("demo"), "Repo rule\n", true).unwrap();
+    store.suggest_profile(None, "First\n", true).unwrap();
+    let old = store.profile_suggestions().unwrap()[1].id;
+    store.suggest_profile(None, "Second\n", true).unwrap();
+    let [repo, global]: [Suggestion; 2] = store.profile_suggestions().unwrap().try_into().unwrap();
+    assert_eq!(repo.repo.as_deref(), Some("demo"));
+    assert!(global.diff.contains("+Second"));
+    assert!(store.resolve_profile(old, true).is_err());
+    let withdrawn = format!("Withdrew profile suggestion #{old} for global profile.");
+    assert!(store.chat(None, 10).unwrap().iter().any(|line| line.text == withdrawn));
+}
+
+#[test]
+fn withdrawing_drops_the_pending_suggestion() {
+    let home = Home::new();
+    let store = home.open();
+    assert!(store.withdraw_profile(None).is_err());
+    store.suggest_profile(None, "Unannounced\n", false).unwrap();
+    store.withdraw_profile(None).unwrap();
+    store.write(|tx| store.announce_profile_suggestions(tx)).unwrap();
+    assert!(store.chat(None, 10).unwrap().is_empty(), "the operator never saw it");
+
+    store.suggest_profile(None, "Announced\n", true).unwrap();
+    store.withdraw_profile(None).unwrap();
+    assert!(store.profile_suggestions().unwrap().is_empty());
+    assert!(store.chat(None, 1).unwrap()[0].text.starts_with("Withdrew profile suggestion"));
+    assert_eq!(operator_says(&store, "yes").unwrap().len(), 1);
+    assert_eq!(store.profile(None).unwrap(), "");
+}
+
+#[test]
 fn auto_mode_survives_restart_and_updates_with_one_chat_line() {
     let home = Home::new();
     let store = home.open();

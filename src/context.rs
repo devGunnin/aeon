@@ -29,7 +29,8 @@ or the repo profile's \"Standing merge authority\" line; readiness alone never a
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
-- aeon profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown.
+- aeon profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown, \
+replacing that profile's pending one. profile withdraw [--repo R] drops it.
 - Include relevant repo rules in briefs. Read missing profiles with `aeon profile show --repo R`.
 
 Choose repo, engine, model and effort per item. Workers get only your brief in a new \
@@ -385,6 +386,7 @@ mod tests {
             "directive set",
             "directive clear",
             "profile suggest",
+            "profile withdraw",
             "profile show",
             "wakeup in",
             "wakeup cancel",
