@@ -1,0 +1,235 @@
+//! End to end: what agents publish, and what a published file may do in the operator's browser.
+
+mod common;
+
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use aeon::daemon::{Config, Daemon};
+use aeon::model::{Delivery, ItemState};
+use common::*;
+use futures_util::StreamExt;
+use serde_json::Value;
+use tokio_tungstenite::tungstenite::Message;
+
+/// Puts a finished file on the orchestrator's shelf, which exists without a run.
+fn publish(world: &World, path: &str, content: &[u8]) {
+    let file = world.home.join("assets/orchestrator").join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, content).unwrap();
+    let time = SystemTime::now() - Duration::from_secs(60);
+    fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+}
+
+async fn get(addr: SocketAddr, path: &str, headers: &str) -> (u16, String, String) {
+    exchange(addr, "GET", path, &format!("Host: {addr}\r\n{headers}"), None).await
+}
+
+async fn shelves(daemon: &Daemon, query: &str) -> Value {
+    let (status, body) = http(daemon.addr, "GET", &format!("/api/assets{query}"), None).await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
+    let world = World::new("assets-live", Delivery::Local);
+    let daemon = world.start().await;
+    let url = format!("ws://{}/api/ws", daemon.addr);
+    let mut socket = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    let brief = "RUN: printf first > .aeon/assets/before.txt\n\
+                 RUN: git status --porcelain --untracked-files=all > \"$AEON_HOME/status\"\n\
+                 RUN: git clean -qfdx\n\
+                 RUN: sleep 0.3; printf second > .aeon/assets/after.txt\n\
+                 SAY: shown";
+    let item = world.queue("Show the evidence", brief, |_| {});
+
+    let arrived = async {
+        loop {
+            let message = socket.next().await.expect("the stream goes on").unwrap();
+            let Message::Text(text) = message else { continue };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            let assets = frame["shelf"]["assets"].as_array();
+            if assets.is_some_and(|all| all.len() == 2 && all.iter().all(|a| a["src"].is_string()))
+            {
+                return frame;
+            }
+        }
+    };
+    let frame = tokio::time::timeout(Duration::from_secs(15), arrived).await.unwrap();
+    assert_eq!(frame["type"], "assets");
+    assert_eq!(frame["shelf"]["item_id"], item.id);
+    assert_eq!(frame["shelf"]["title"], "Show the evidence");
+
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    assert_eq!(fs::read_to_string(world.home.join("status")).unwrap(), "", "Git sees no files");
+    let worktree = PathBuf::from(done.worktree.unwrap());
+    wait_for("the worktree to be removed", || (!worktree.exists()).then_some(())).await;
+    let prompt = fs::read_to_string(format!("{}.prompts.log", worktree.display())).unwrap();
+    assert!(prompt.contains("Files you write to `.aeon/assets/`"), "{prompt}");
+
+    let body = shelves(&daemon, &format!("?item={}", item.id)).await;
+    assert_eq!(body["shelves"][0]["assets"], frame["shelf"]["assets"]);
+    let after = &body["shelves"][0]["assets"][0];
+    assert_eq!((&after["path"], &after["excerpt"]), (&"after.txt".into(), &"second".into()));
+    assert_eq!(body["origin"], format!("http://127.0.0.1:{}", daemon.asset_addr.port()));
+    let path = format!("/{}", after["src"].as_str().unwrap());
+    let (status, head, text) = get(daemon.asset_addr, &path, "").await;
+    assert_eq!((status, text.as_str()), (200, "second"));
+    assert!(head.contains("immutable"), "{head}");
+    assert_eq!(http(daemon.addr, "GET", "/api/assets?item=99", None).await.0, 404);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rendered_asset_has_no_authority() {
+    let world = World::new("assets-boundary", Delivery::Local);
+    let names = ["page.html", "drawing.svg", "notes.md", "data.json", "paper.pdf", "odd.bin"];
+    for name in names {
+        publish(&world, name, if name == "odd.bin" { &[0, 1, 2] } else { b"<script>1</script>" });
+    }
+    let daemon = world.start().await;
+    let site = daemon.asset_addr;
+    let own = format!("http://{site}");
+    let app = format!("http://{}", daemon.addr);
+    assert_ne!(site.port(), daemon.addr.port());
+    assert!(site.ip().is_loopback());
+
+    for name in names {
+        let (status, head, _) = get(site, &format!("/orchestrator/{name}"), "").await;
+        assert_eq!(status, 200, "{name}");
+        let policy = head.lines().find(|line| line.starts_with("content-security-policy:"));
+        let policy = policy.unwrap_or_else(|| panic!("{name}: {head}"));
+        assert!(policy.contains(&format!("frame-ancestors {app} ")), "{name}: {policy}");
+        assert!(!policy.contains("allow-same-origin"), "{name}: {policy}");
+        assert!(head.contains("x-content-type-options: nosniff"), "{name}: {head}");
+        assert!(!head.contains("access-control-allow-origin"), "{name}: {head}");
+        assert_eq!(head.contains("content-disposition: attachment"), name == "odd.bin", "{name}");
+        match name {
+            "page.html" => {
+                assert!(policy.contains("sandbox allow-scripts"), "{policy}");
+                assert!(!policy.contains("http: "), "no source reaches loopback: {policy}");
+            }
+            "paper.pdf" => {}
+            _ => assert!(policy.contains(" sandbox; default-src 'none'"), "{name}: {policy}"),
+        }
+    }
+
+    // Only the app may read the bytes, and never a page that has no origin of its own.
+    for (origin, allowed) in
+        [(app.as_str(), true), (own.as_str(), false), ("null", false), ("https://x.example", false)]
+    {
+        let (_, head, _) =
+            get(site, "/orchestrator/data.json", &format!("Origin: {origin}\r\n")).await;
+        let granted = head.contains(&format!("access-control-allow-origin: {origin}\r\n"));
+        assert_eq!(granted, allowed, "{origin}: {head}");
+    }
+
+    // The API takes nothing from the asset origin, and the asset origin has no API.
+    let item = world.queue("Stay queued", "SLEEP: 5", |_| {});
+    let cancel = format!("/api/items/{}/cancel", item.id);
+    for origin in [own.clone(), format!("http://localhost:{}", site.port()), "null".into()] {
+        let headers = format!("Host: {}\r\nOrigin: {origin}\r\n", daemon.addr);
+        let (status, body) = http_with(daemon.addr, "POST", &cancel, &headers, None).await;
+        assert_eq!(status, 403, "{origin}: {body}");
+    }
+    assert_eq!(http(site, "POST", &cancel, None).await.0, 405, "files are only read");
+    assert_eq!(http(site, "GET", "/api/items", None).await.0, 404);
+    let rebound = "Host: rebound.example\r\n";
+    let (status, _, _) = exchange(site, "GET", "/orchestrator/data.json", rebound, None).await;
+    assert_eq!(status, 403);
+
+    let (_, head, _) = get(daemon.addr, "/", "").await;
+    assert!(head.contains(&format!("frame-src {own};")), "{head}");
+    assert!(!head.contains(&format!("script-src {own}")), "{head}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_files_of_a_shelf_are_served_and_ranges_are_exact() {
+    let world = World::new("assets-files", Delivery::Local);
+    publish(&world, "clip one/run.webm", b"0123456789");
+    let daemon = world.start().await;
+    let site = daemon.asset_addr;
+    let path = "/orchestrator/clip%20one/run.webm";
+    let (status, head, body) = get(site, path, "").await;
+    assert_eq!((status, body.as_str()), (200, "0123456789"));
+    assert!(head.contains("accept-ranges: bytes") && head.contains("video/webm"), "{head}");
+    assert!(head.contains("cache-control: no-cache"), "{head}");
+    let (status, head, body) = get(site, path, "Range: bytes=2-5\r\n").await;
+    assert_eq!((status, body.as_str()), (206, "2345"));
+    assert!(head.contains("content-range: bytes 2-5/10"), "{head}");
+    let (status, head, _) = get(site, path, "Range: bytes=10-\r\n").await;
+    assert_eq!(status, 416);
+    assert!(head.contains("content-range: bytes */10"), "{head}");
+    let (_, head, _) = get(site, &format!("{path}?download=1"), "").await;
+    assert!(head.contains("content-disposition: attachment"), "{head}");
+
+    for outside in [
+        "/orchestrator/../../aeon.db",
+        "/orchestrator/..%2F..%2Faeon.db",
+        "/orchestrator/%2e%2e/%2e%2e/aeon.db",
+        "/orchestrator/%2Fetc%2Fpasswd",
+        "/..%2F/aeon.db",
+        "/%2e%2e/aeon.db",
+        "/orchestrator/clip%20one",
+        "/orchestrator/clip%20one/",
+        "/orchestrator/x%00",
+        "/orchestrator/",
+        "/1/run.webm",
+        "/",
+    ] {
+        let (status, _, body) = get(site, outside, "").await;
+        assert_eq!(status, 404, "{outside}: {body}");
+        assert!(!body.contains("SQLite") && !body.contains("root:"), "{outside}");
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxied_app_needs_a_second_origin_for_agent_files() {
+    let world = World::new("assets-proxy", Delivery::Local);
+    publish(&world, "shot.png", b"x");
+    let store = world.store();
+    store.set_setting("allow_origin", "https://aeon.example.ts.net").unwrap();
+    assert!(store.set_setting("asset_origin", "aeon.example.ts.net:8443").is_err());
+    let proxied = "Host: aeon.example.ts.net\r\n";
+
+    let daemon = world.start().await;
+    let (_, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    assert_eq!(body["origin"], Value::Null, "never the app's own origin: {body}");
+    assert_eq!(body["shelves"][0]["assets"][0]["path"], "shot.png");
+    daemon.stop().await.unwrap();
+
+    let files = "https://aeon.example.ts.net:8443";
+    store.set_setting("asset_origin", files).unwrap();
+    let daemon = world.start().await;
+    let (_, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    assert_eq!(body["origin"], files);
+    let headers = "Host: aeon.example.ts.net:8443\r\nOrigin: https://aeon.example.ts.net\r\n";
+    let path = "/orchestrator/shot.png";
+    let (status, head, _) = exchange(daemon.asset_addr, "GET", path, headers, None).await;
+    assert_eq!(status, 200);
+    let allowed = "access-control-allow-origin: https://aeon.example.ts.net\r\n";
+    assert!(head.contains(allowed), "{head}");
+    let posing = format!("{proxied}Origin: {files}\r\n");
+    assert_eq!(http_with(daemon.addr, "GET", "/api/status", &posing, None).await.0, 403);
+    daemon.stop().await.unwrap();
+
+    store.set_setting("asset_origin", "https://aeon.example.ts.net:443").unwrap();
+    let config = Config {
+        home: world.home.clone(),
+        port: 0,
+        tau: world.tau.clone(),
+        tick: Duration::from_millis(30),
+        path_prefix: Vec::new(),
+        aeon_dir: world.bin.clone(),
+        web_dir: None,
+        allow_origins: None,
+        usage_every: None,
+    };
+    let refused = Daemon::start(config).await.err().expect("one origin cannot be both");
+    assert!(format!("{refused:#}").contains("address of the app itself"), "{refused:#}");
+}

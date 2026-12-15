@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -20,7 +21,7 @@ use crate::daemon::Ctx;
 use crate::orchestrator::stream_message;
 use crate::origin::is_loopback_host;
 use crate::profile::MODE;
-use crate::{chat, diff, quota, web};
+use crate::{assets, chat, diff, quota, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -75,6 +76,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/items/{id}/log", get(item_log))
         .route("/api/items/{id}/diff", get(item_diff))
         .route("/api/agents", get(agents))
+        .route("/api/assets", get(shelves))
         .route("/api/memory", get(memory))
         .route("/api/memory/{id}", delete(memory_forget))
         .route("/api/directives", get(directives).post(directive_set))
@@ -102,8 +104,10 @@ async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Respo
     let origin_ok = origins.next().is_none_or(|origin| {
         origin.to_str().ok().and_then(|origin| origin.split_once("://")).is_some_and(
             |(scheme, authority)| {
-                is_loopback_host(authority)
-                    || ctx.allow_origins.iter().any(|origin| origin.matches(scheme, authority))
+                // Agent-written pages come from a loopback port too, and may not call this API.
+                !ctx.site.is_origin(scheme, authority)
+                    && (is_loopback_host(authority)
+                        || ctx.allow_origins.iter().any(|app| app.matches(scheme, authority)))
             },
         )
     });
@@ -170,7 +174,8 @@ async fn web_file(ctx: &Ctx, name: &str, headers: &HeaderMap) -> Result<Response
     let found = web::file(ctx.web_dir.as_deref(), name).await?;
     let mut response = found.ok_or_else(|| anyhow::anyhow!("no web file `{name}`"))?;
     if let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()) {
-        web::allow_proxy_websocket(&mut response, host, &ctx.allow_origins);
+        let site = ctx.site.origin_for(host);
+        web::allow_sources(&mut response, host, &ctx.allow_origins, site.as_deref());
     }
     Ok(response)
 }
@@ -247,6 +252,29 @@ async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
 
 async fn agents(State(ctx): Shared) -> Reply {
     Ok(Json(json!({ "agents": ctx.agents()? })))
+}
+
+#[derive(Deserialize)]
+struct ShelfQuery {
+    item: Option<i64>,
+}
+
+async fn shelves(State(ctx): Shared, Query(query): Query<ShelfQuery>, headers: HeaderMap) -> Reply {
+    if let Some(id) = query.item {
+        ctx.store.item(id)?;
+    }
+    let shared = ctx.clone();
+    let read = tokio::task::spawn_blocking(move || match query.item {
+        Some(id) => {
+            let shelf = assets::shelf(&shared.home, &shared.store, assets::Owner::Item(id))?;
+            Ok((vec![shelf], false))
+        }
+        None => assets::shelves(&shared.home, &shared.store),
+    });
+    let (shelves, more) = read.await.context("reading the shelves stopped")??;
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
+    let origin = host.and_then(|host| ctx.site.origin_for(host));
+    Ok(Json(json!({ "origin": origin, "shelves": shelves, "more": more })))
 }
 
 #[derive(Deserialize)]

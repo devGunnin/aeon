@@ -12,8 +12,7 @@ use crate::origin::AllowedOrigin;
 
 const CSP_CONNECT: &str =
     "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*";
-const CSP_REST: &str =
-    "; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP_REST: &str = "; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 macro_rules! embed {
     ($name:literal) => {
@@ -115,21 +114,29 @@ fn respond(name: &str, bytes: Cow<'static, [u8]>) -> Response {
     ];
     let mut response = (headers, bytes).into_response();
     if name == "index.html" {
-        set_policy(&mut response, "");
+        set_policy(&mut response, "", None);
     }
     response
 }
 
-fn set_policy(response: &mut Response, sources: &str) {
-    let policy = format!("{CSP_CONNECT}{sources}{CSP_REST}");
+/// `site` is the origin of agent files: the page shows them, and never runs them as its own.
+fn set_policy(response: &mut Response, sockets: &str, site: Option<&str>) {
+    let media = match site {
+        Some(site) => {
+            format!(" {site}; img-src 'self' data: {site}; media-src {site}; frame-src {site}")
+        }
+        None => "; img-src 'self' data:".into(),
+    };
+    let policy = format!("{CSP_CONNECT}{sockets}{media}{CSP_REST}");
     let value = header::HeaderValue::from_str(&policy).expect("CSP sources are validated");
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
 }
 
-pub(crate) fn allow_proxy_websocket(
+pub(crate) fn allow_sources(
     response: &mut Response,
     host: &str,
     origins: &[AllowedOrigin],
+    site: Option<&str>,
 ) {
     if !response.headers().contains_key(header::CONTENT_SECURITY_POLICY) {
         return;
@@ -140,9 +147,7 @@ pub(crate) fn allow_proxy_websocket(
         sources.push(' ');
         sources.push_str(&origin.websocket_source());
     }
-    if !sources.is_empty() {
-        set_policy(response, &sources);
-    }
+    set_policy(response, &sources, site);
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde_json::json;
 
+use crate::assets::{self, Owner};
 use crate::context::{
     ContextParts, profile_for_prompt, session_start, system_prompt, turn_prompt,
     turn_repo_profiles, turn_start,
@@ -355,6 +356,9 @@ fn turn_spec(
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
+    if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {
+        eprintln!("aeon: the orchestrator has no asset shelf: {err:#}");
+    }
     // Codex and agy have no system prompt: Tau puts this text before a session's first prompt.
     let needs_system = resume.is_none() || engine == "claude-code";
     let url = ctx.bus.lock().unwrap().url()?.to_owned();
