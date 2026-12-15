@@ -99,33 +99,47 @@ function heading(card) {
 function notice(card, recheck) {
   if (card.state !== "open") return [];
   if (card.work === "composing") return [h("p.card-working", {}, signal("thinking"), card.title ? "Reading it again…" : "Writing this card…")];
-  const said = card.problem ? `The card agent could not write this card: ${card.problem}` : card.stale && `This may be out of date: ${card.stale}.`;
+  const said = card.problem ? `The card agent could not write this card: ${card.problem}`
+    : card.stale ? `This may be out of date: ${card.stale}.` : card.withheld;
   if (!said) return [];
   return [h("p.card-notice", {}, h("span", {}, said), h("button.button", { type: "button", onclick: recheck }, card.problem ? "Try again" : "Check again"))];
 }
 
-function optionRow(option, index, suggested) {
+function optionRow(option, index, { suggested, earlier }) {
   return h("label.option", {},
     h("input", { type: "radio", name: "answer", value: option.label }),
     h("span.option-key", { "aria-hidden": "true" }, h("span", {}, index + 1), icon("check", 14)),
     h("span.option-text", {}, h("span.option-title", {}, h("strong", {}, option.label),
-      suggested && h("span.option-suggested", {}, "Recommended")), option.detail && h("span", {}, option.detail)));
+      earlier && h("span.option-earlier", {}, "Your earlier pick"), suggested && h("span.option-suggested", {}, "Recommended")), option.detail && h("span", {}, option.detail)));
 }
 
-/** The answers as one group of choices: picking one commits nothing, the button under it does. */
-function answerForm(card, resolve) {
+/** Says why the choices are not the ones expected: no merge yet, or a pick that was set aside. */
+function answersNote(card, earlier) {
+  const said = [
+    card.withheld && ["Merge is not on offer. ", card.withheld],
+    earlier !== null && ["This card changed. ", `“${earlier}” is no longer picked: read it again, then choose.`],
+  ].filter(Boolean);
+  return said.map(([what, why]) => h("p.answers-note", { role: "status" }, h("strong", {}, what), why));
+}
+
+/**
+ * The answers as one group of choices: picking one commits nothing, the button under it does.
+ * `earlier` is what was picked, and `refusal` what was said, before the card changed under them.
+ * `onRefused` is called once an answer could not be given.
+ */
+function answerForm(card, { resolve, onRefused, earlier = null, refusal = null }) {
   const submit = h("button.button.primary", { type: "submit", disabled: true }, "Choose an answer");
-  const problem = h("p.problem", { role: "alert", hidden: true });
-  const options = h("div.options", { role: "radiogroup", "aria-label": "Answers" },
-    card.options.map((option, index) => optionRow(option, index, option.label === card.suggest)));
+  const problem = h("p.problem", { role: "alert", hidden: refusal === null }, refusal);
+  const options = h("div.options", { role: "radiogroup", "aria-label": "Answers" }, card.options.map((option, index) =>
+    optionRow(option, index, { suggested: option.label === card.suggest, earlier: option.label === earlier })));
   const picked = () => options.querySelector("input:checked")?.value ?? null;
-  const form = h("form.answers", {}, h("h2", {}, "Your decision"), options, h("div.answer-commit", {}, submit), problem);
+  const el = h("form.answers", {}, h("h2", {}, "Your decision"), answersNote(card, earlier), options, h("div.answer-commit", {}, submit), problem);
   let sending = false;
-  form.addEventListener("change", () => {
+  el.addEventListener("change", () => {
     submit.textContent = picked();
     submit.disabled = false;
   });
-  form.addEventListener("submit", async (event) => {
+  el.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (picked() === null || submit.disabled || sending) return;
     sending = true;
@@ -141,9 +155,19 @@ function answerForm(card, resolve) {
       problem.hidden = false;
       submit.disabled = false;
       if (document.activeElement === document.body) options.querySelector("input:checked")?.focus();
+      onRefused();
     }
   });
-  return form;
+  return {
+    el,
+    sending: () => sending,
+    /** What carries over to the form of the changed card. */
+    left: () => ({ earlier: picked() ?? earlier, refusal: problem.hidden ? null : problem.textContent }),
+    focus() {
+      const inputs = [...options.querySelectorAll("input")];
+      (inputs.find(({ value }) => value === earlier) ?? inputs[0]).focus({ preventScroll: true });
+    },
+  };
 }
 
 function outcome(card, arrivals, next) {
@@ -155,6 +179,7 @@ function outcome(card, arrivals, next) {
 /** Close the space between the answer and the discussion. */
 function settleInto(host, ended) {
   const height = host.offsetHeight;
+  ended.dataset.fresh = "yes";
   host.replaceChildren(ended);
   if (still()) return;
   host.animate([{ height: `${height}px` }, { height: `${host.offsetHeight}px` }], { duration: 240, easing: EASE });
@@ -163,6 +188,18 @@ function settleInto(host, ended) {
 /** A written card that has nothing to see for oneself. A profile card shows its change itself. */
 function lacksEvidence(card) {
   return card.title !== null && !card.backed && card.kind !== "profile";
+}
+
+/** What a card cannot show and the operator would miss, or null. */
+function gapOf(card) {
+  const { unpictured } = card;
+  const writing = card.title === null && card.work === "composing";
+  const others = unpictured?.files > 1 ? ` and ${unpictured.files - 1} more` : "";
+  const unseen = unpictured && !writing && `This changes the interface (${unpictured.first}${others}), and no comparison shows it before and after.`;
+  if (lacksEvidence(card)) {
+    return { title: "No evidence", text: present(["Nothing on this card shows that it is so.", unseen]).join(" ") };
+  }
+  return unseen ? { title: "No before and after", text: unseen } : null;
 }
 
 /** Whether there is a change that no facet on the card leads to. */
@@ -229,11 +266,12 @@ export function cardView(id, { back, next }) {
   const head = part("header.card-head", ({ kind, item_id, repo, pr_url, commit_sha, lands, title, question, blocks, state: status }) =>
     [kind, item_id, repo, pr_url, commit_sha, lands, title, question, blocks, status,
       state.items.get(item_id)?.state, [item_id, ...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading);
-  const notices = part("div.card-notices", ({ state: now, work, problem, stale, title }) => [now, work === "composing", problem, stale, title === null], (now) => notice(now, recheck));
+  const notices = part("div.card-notices", ({ state: now, work, problem, stale, withheld, title }) => [now, work === "composing", problem, stale, withheld, title === null], (now) => notice(now, recheck));
   const strip = part("div", ({ facets }) => facets, ({ facets }) => [facetStrip(facets, toggle)]);
   const facets = h("div.card-facets", {}, strip.el);
   const canvas = canvasView(facets, referencesOf);
-  const gap = part("div.card-gap", (now) => [lacksEvidence(now), now.state === "open" && now.work], (now) => (lacksEvidence(now) ? [gapView(now.state === "open" && !now.work ? findProof : null)] : []));
+  const gap = part("div.card-gap", (now) => [gapOf(now), now.state === "open" && !now.work],
+    (now) => (gapOf(now) ? [gapView(gapOf(now), now.state === "open" && !now.work ? findProof : null)] : []));
   const changeOpener = part("div", (now) => [hidesChange(now), now.change], (now) => (hidesChange(now) ? [changeButton(now, () => toggle(CHANGE))] : []));
   const change = h("div.card-change", {}, changeOpener.el);
   const shelfProblem = h("p.problem", { role: "alert", hidden: true });
@@ -299,13 +337,21 @@ export function cardView(id, { back, next }) {
 
   /** Both the answers and the evidence belong to one revision of one card. */
   let drawn = "";
+  let form = null;
   function drawAnswers() {
-    const now = JSON.stringify([card.state, card.revision, card.options, card.suggest, card.resolution, card.taken_back_by, card.told.length > 0]);
-    if (now === drawn) return;
+    const now = JSON.stringify([card.state, card.revision, card.options, card.withheld, card.suggest, card.resolution, card.taken_back_by, card.told.length > 0]);
+    // An answer on its way hears back on the form that sent it.
+    if (now === drawn || (card.state === "open" && form?.sending())) return;
     const answering = answers.contains(document.activeElement) || !!answers.querySelector(".options[inert]") || talk.sending();
     const first = drawn === "";
     drawn = now;
-    if (card.state === "open") return answers.replaceChildren(answerForm(card, resolve));
+    if (card.state === "open") {
+      const focused = answers.contains(document.activeElement);
+      form = answerForm(card, { resolve, onRefused: drawAnswers, ...form?.left() });
+      answers.replaceChildren(form.el);
+      if (focused) form.focus();
+      return;
+    }
     const ended = outcome(card, arrivals.el, next());
     if (first) return answers.replaceChildren(ended);
     settleInto(answers, ended);

@@ -189,10 +189,10 @@ function frame(asset, url, running) {
   return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
 }
 
-/** A page as it stands, without its scripts: the one way it is shown before it is asked to run. */
+/** A page as it stands, without its scripts and animations: it costs the view around it nothing. */
 export function stillPage(asset) {
   assert(asset.kind === "html" && assetUrl(asset), "only a page that can be reached is shown in place");
-  const page = frame(asset, assetUrl(asset), false);
+  const page = frame(asset, `${assetUrl(asset)}&still=1`, false);
   return revealed(page, "load", () => page.replaceWith(message(`${asset.path} could not be loaded.`)));
 }
 

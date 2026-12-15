@@ -131,10 +131,10 @@ export function canvasView(strip, referencesOf) {
 }
 
 /**
- * Where a card shows nothing to see for oneself, that is said, not passed over. `onFind` asks
- * its agent to look for something; null when nobody can any more.
+ * What a card cannot show for itself is said, not passed over. `onFind` asks its agent to look
+ * for something; null when nobody can any more.
  */
-export function gapView(onFind) {
+export function gapView({ title, text }, onFind) {
   const problem = h("p.problem", { role: "alert", hidden: true });
   const find = onFind && h("button.button", { type: "button", onclick: async () => {
     [find.disabled, problem.hidden] = [true, true];
@@ -146,5 +146,5 @@ export function gapView(onFind) {
       find.disabled = false;
     }
   } }, "Look for some");
-  return h("div.proof-gap", {}, present([h("p", {}, h("strong", {}, "No evidence"), h("span", {}, "Nothing on this card shows that it is so.")), find, problem]));
+  return h("div.proof-gap", {}, present([h("p", {}, h("strong", {}, title), h("span", {}, text)), find, problem]));
 }

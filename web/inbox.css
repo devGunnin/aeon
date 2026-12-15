@@ -52,7 +52,7 @@ kbd {font: 11px/18px var(--mono)}
 
 .inbox-pane {scroll-padding-bottom: 104px}
 .card {min-height: 100%; outline: none; container: card / inline-size; font-size: 15px}
-.card-column {max-width: calc(var(--reading-width) + 12cqi); margin: 0 auto; padding: 32px 6cqi 0; animation: appear 180ms var(--ease)}
+.card-column {max-width: calc(var(--reading-width) + 12cqi); margin: 0 auto; padding: 32px 6cqi 0}
 .card-back {display: none; color: var(--muted); margin: 0 0 16px -4px; font-size: 14px}
 .card-about {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums}
 .card-about a:hover, .item-link:hover {text-decoration: underline; text-underline-offset: 3px}
@@ -235,6 +235,7 @@ button.proof-frame:hover .proof-media {opacity: .93}
 .proof-source q {margin-left: 8px; overflow-wrap: anywhere}
 .proof-gap {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 12px 12px 12px 18px; border: 1.5px dashed var(--edge); border-radius: 14px}
 .proof-gap strong {display: block; font-weight: 560}
+.proof-gap > p:first-child {flex: 1 1 24ch}
 .proof-gap p:first-child {color: var(--muted); font-size: 13.5px}
 .proof-gap p:first-child strong {color: var(--ink); font-size: 14.5px}
 
@@ -268,20 +269,26 @@ button.proof-frame:hover .proof-media {opacity: .93}
 .option:has(:checked) .option-key svg {opacity: 1; transform: none}
 .option:has(:checked) .option-key span {opacity: 0}
 .option-text {flex: 1; line-height: 1.4}
-.option-title {display: flex; gap: 4px 12px; align-items: center; justify-content: space-between; flex-wrap: wrap}
+.option-title {display: flex; gap: 4px 12px; align-items: center; flex-wrap: wrap}
+.option-title strong {margin-right: auto}
 .option-text strong {font-size: 15px; font-weight: 570}
 .option-text > span + span {color: var(--muted); font-size: 13px}
 .option-suggested {font-weight: 540; color: var(--accent-ink); font-size: 12px}
+.option-earlier {font-size: 12px; color: var(--muted)}
+.answers-note {margin: -6px 0 16px; color: var(--muted); font-size: 13.5px; text-wrap: pretty}
+.answers-note strong {color: var(--ink); font-weight: 560}
 .answer-commit {margin-top: 16px}
 .answer-commit .button {min-height: 44px; width: 100%; padding-inline: 20px; font-size: 15px; border-radius: 12px}
 .answer-commit .button:disabled {background: var(--soft); color: var(--muted); opacity: 1}
 .answers .problem {margin-top: 10px}
 .outcome {display: grid; justify-items: start; gap: 8px}
-.outcome-answer {display: flex; align-items: center; gap: 10px; font-size: 19px; letter-spacing: -.03em; animation: rise 200ms var(--ease)}
+.outcome-answer {display: flex; align-items: center; gap: 10px; font-size: 19px; letter-spacing: -.03em}
 .outcome-answer svg {color: var(--accent); stroke-width: 2.2}
 .card:not([data-state="resolved"]) .outcome-answer svg {color: var(--muted)}
 .outcome blockquote {margin: 0; padding-left: 14px; border-left: 2px solid var(--edge); white-space: pre-wrap; max-width: var(--measure)}
-.outcome > :not(.outcome-answer) {animation: appear 200ms 60ms var(--ease) backwards}
+/* Only an answer just given moves: a card that is opened is there in its first frame. */
+.outcome[data-fresh="yes"] .outcome-answer {animation: rise 200ms var(--ease)}
+.outcome[data-fresh="yes"] > :not(.outcome-answer) {animation: appear 200ms 60ms var(--ease) backwards}
 .outcome .button {margin-top: 10px}
 .told {display: grid; gap: 3px; list-style: none; padding: 0; font-size: 13.5px}
 .told li {display: flex; flex-wrap: wrap; gap: 0 12px}
