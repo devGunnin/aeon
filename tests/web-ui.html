@@ -1245,7 +1245,9 @@
       await eventually(() => tiles().every((tile) => tile.querySelector("canvas")), "all are ready");
       tiles().forEach((tile) => tile.querySelector("button").click());
       refusals.querySelector("button").click();
-      await eventually(() => form.querySelector(".attachments").hidden, "the tray closes");
+      const tray = form.querySelector(".attachments");
+      tray.getAnimations({ subtree: true }).forEach((animation) => animation.finish());
+      await until(() => tray.hidden && tray.childElementCount === 0, "the tray closes after removing its tiles");
       assert(form.querySelector(".send").disabled && refusals.hidden, "the composer is empty again");
     },
     async a_failed_send_keeps_the_images() {
@@ -2086,7 +2088,102 @@
         closeShelf();
       }
     },
-    // Last: the shelf's cases start from a page that has loaded no address yet.
+    async chat_previews_the_senders_shelf_and_opens_only_on_a_tap() {
+      const panel = await openShelf();
+      closeShelf();
+      unmount = mountChat(view);
+      const post = (role, text) => {
+        const id = 1 + Math.max(...state.messages.map((message) => message.id ?? 0));
+        addMessages([{ id, role, at: now, text }], { fresh: true });
+        return view.querySelector("[data-id='" + id + "']");
+      };
+      const workerTurn = post("event", "item-1 says (reply with `tau send item-1 TEXT` while it runs): Check shot.png.");
+      const result = post("event", '#1 "' + item.title + '" succeeded: shipped.\nWorker report:\n> Look at [the bundle](.aeon/assets/build.zip).');
+      const reply = post("orchestrator", "![Overview](.aeon/assets/shot.png)\n\n[Release notes](<.aeon/assets/Release notes.pdf>)"
+        + "\n\n`.aeon/assets/walkthrough.mp4` and `.aeon/assets/example.html`"
+        + "\n\n[<b>Résumé</b>](<.aeon/assets/R%C3%A9sum%C3%A9%20%231.txt>) résumé.2"
+        + "\n\n[External](https://example.org/1/shot.png) [Missing](.aeon/assets/missing.png)"
+        + "\n\n[shot.png](docs/guide.md) [Script](javascript:shot.png) \\[Escape](.aeon/assets/shot.png)"
+        + " docs/shot.png shot.png/child shot.png?view=1 shot.png+other [Nested](.aeon/assets/folder/../shot.png)"
+        + "\n\n[Remote](//external.invalid/.aeon/assets/shot.png) [Foreign bytes](.aeon/assets/foreign.png)"
+        + "\n\n![External image](https://example.org/1/shot.png)");
+      assert(panel.hidden && !reply.querySelector(".chat-asset"), "mentioning a file does not open the shelf or invent an asset");
+      const shot = asset("shot.png", "image");
+      const own = (file) => ({ ...file, id: "orchestrator/" + file.path });
+      frame({ type: "assets", shelf: shelf(shot, asset("build.zip", "file")) });
+      frame({ type: "assets", shelf: { ...shelf(own(shot), own(asset("Release notes.pdf", "pdf")),
+        own(asset("Release notes.pdf.preview.png", "image", { src: "orchestrator/Release%20notes.pdf.preview.png?v=1" })),
+        own(asset("walkthrough.mp4", "video")), own(asset("example.html", "html")), own(asset("Résumé #1.txt", "text")),
+        own(asset("résumé.2", "file")), own(asset("foreign.png", "image", { src: "https://external.invalid/foreign.png" }))), item_id: null } });
+      try {
+        const cards = reply.querySelectorAll(".chat-asset");
+        const [image, pdf, video, html, escaped, unicode, foreign] = cards;
+        assert(image?.querySelector("img") && pdf?.querySelector("img"), "the image and the PDF's static first page appear inline");
+        assert([image, pdf].every((card) => card.querySelector("img").src.startsWith(state.shelfLink.origin + "/")),
+          "thumbnail URLs are resolved from shelf metadata");
+        assert(video?.querySelector("video") && !video.querySelector("video").controls, "the video shows a non-interactive thumbnail");
+        assert(html && !html.querySelector(".chat-asset-preview") && !reply.querySelector("iframe"), "HTML is a chip and PDFs never run in chat");
+        assert(escaped?.textContent.includes("<b>Résumé</b>") && !reply.querySelector("b, a[href^='javascript:']"), "names and labels render as text");
+        assert(unicode?.title === "résumé.2", "a bare Unicode filename matches in full");
+        assert(foreign?.title === "foreign.png" && !foreign.querySelector("img"), "foreign thumbnail bytes stay unloaded");
+        assert(cards.length === 7 && reply.querySelectorAll('a[href^="https://example.org/"]').length === 2,
+          "unrelated links and paths keep their fallback");
+        assert(result.querySelector(".chat-asset")?.textContent.includes("the bundle") && !result.textContent.includes("Look at"),
+          "the report's assets are visible in the notice");
+        assert([...cards, workerTurn.querySelector(".chat-asset")].every((card) => {
+          const { left, right, width, height } = card.getBoundingClientRect();
+          return width > 0 && height >= 44 && left >= 0 && right <= innerWidth;
+        }), "each card fits the viewport and has a touch-sized target");
+        assert(panel.hidden && !view.inert, "publication does not move the view");
+        image.click();
+        const shown = () => panel.querySelector(".asset-view:not([data-leaving])")?.dataset.asset;
+        assert(shown() === "orchestrator/shot.png", "the reply's own image opens directly");
+        const cover = matchMedia("(max-width: 1199px)").matches;
+        assert(view.inert === cover && document.body.dataset.shelf === (cover ? "cover" : "dock"), "the shelf uses the layout of the viewport");
+        panel.querySelector('[aria-label="Close assets"]').click();
+        assert(document.activeElement === image, "closing goes back to the message");
+        workerTurn.querySelector(".chat-asset").click();
+        assert(shown() === "1/shot.png", "the same path in a worker message opens the worker's image");
+        panel.querySelector('[aria-label="Close assets"]').click();
+        frame({ type: "assets", shelf: { ...shelf(), item_id: null } });
+        assert(!reply.querySelector(".chat-asset") && panel.hidden, "withdrawn files fall back to the original reference");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: null } });
+        closeShelf();
+      }
+    },
+    async chat_uses_existing_asset_urls_for_older_worker_shelves() {
+      const panel = await openShelf();
+      closeShelf();
+      const origin = "https://assets.example.test";
+      const old = { ...item, id: 88 };
+      const file = asset("previous build.zip", "file", { id: "88/previous build.zip", src: "88/previous%20build.zip?v=1" });
+      putItem(old);
+      replies["/api/assets"] = { origin, shelves: [], more: true };
+      replies["/api/assets?item=88"] = { shelves: [{ ...shelf(file), item_id: old.id }] };
+      frame({ type: "hello" });
+      await until(() => state.shelfLink.origin === origin, "the asset origin is known");
+      unmount = mountChat(view);
+      const id = Math.max(...state.messages.map((message) => message.id ?? 0)) + 1;
+      const url = origin + "/" + file.src;
+      const other = origin + "/other/../" + file.src;
+      const text = `[Earlier build](${url}) [Other path](${other}) [Foreign](https://example.org/${file.src})`;
+      addMessages([{ id, role: "orchestrator", text, at: now }], { fresh: true });
+      try {
+        const card = () => view.querySelector("[data-id='" + id + "'] .chat-asset");
+        await until(card, "the existing asset URL resolves against its older shelf");
+        assert(card().parentElement.parentElement.querySelectorAll(".chat-asset").length === 1,
+          "only the published URL resolves to the file");
+        assert(state.shelves.has(old.id) && panel.hidden, "loading the older shelf leaves the conversation in place");
+        card().click();
+        assert(panel.querySelector(".stage [data-asset='88/previous build.zip']"), "the link opens the older worker's file");
+      } finally {
+        closeShelf();
+        frame({ type: "assets", shelf: { ...shelf(), item_id: old.id } });
+        delete replies["/api/assets?item=88"];
+      }
+    },
+    // Last: these cases change the configured address for asset bytes.
     async an_operators_images_have_their_place_before_they_load() {
       await serveImagesFrom(assetOrigin);
       unmount = mountChat(view);

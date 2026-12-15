@@ -391,6 +391,13 @@ to call and nothing to register: the file appears in the panel while you watch, 
 that made it. The orchestrator has a shelf too. The directory is a link into Aeon's home
 (`assets/<item>`), so the files outlive the worktree, and Git ignores it.
 
+- An agent or the orchestrator can name `.aeon/assets/FILE` or write a Markdown link like
+  `[Sign-in](.aeon/assets/after/sign-in.png)`. Chat shows the file inline and a click or tap
+  opens it in **Assets**. A filename like `sign-in.png` also works for top-level files on
+  the sender's loaded shelf. A file's **Open in a new tab** URL works from any shelf.
+- Images and videos show thumbnails in chat. For a PDF, put a first-page image named
+  `FILE.pdf.preview.png` beside `FILE.pdf` to show it in chat. Other files and PDFs without
+  a thumbnail show a file chip.
 - Images, video, PDF, Markdown, JSON, diffs, plain text and self-contained HTML open in the
   panel. Any other file is listed and can be downloaded.
 - A page is first shown as it looks without its scripts. **Run page** runs it over the view and

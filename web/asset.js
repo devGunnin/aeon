@@ -19,8 +19,10 @@ const POSTER_AT = "#t=0.1";
 /** Where the file is served, or null while it cannot be shown. */
 export function assetUrl(asset) {
   const { origin } = state.shelfLink;
-  if (!asset.src || !origin) return null;
-  return new URL(asset.src, `${origin}/`).href;
+  if (!asset.src || !origin || !URL.canParse(asset.src, `${origin}/`)) return null;
+  const base = new URL(origin);
+  const url = new URL(asset.src, `${origin}/`);
+  return url.protocol === base.protocol && url.origin === base.origin ? url.href : null;
 }
 
 export function assetTitle(asset) {
@@ -57,7 +59,7 @@ function isDrawing(asset) {
   return asset.kind === "image" && kindName(asset) === "SVG";
 }
 
-function glyph(asset) {
+export function assetGlyph(asset) {
   return h("span.glyph", {}, icon(GLYPHS[asset.kind] ?? "file", 26));
 }
 
@@ -74,8 +76,8 @@ function excerpt(asset) {
 export function thumbnail(asset, watch) {
   const url = assetUrl(asset);
   if (asset.excerpt) return excerpt(asset);
-  if (!url || !["image", "video"].includes(asset.kind)) return glyph(asset);
-  const fail = (event) => event.target.replaceWith(glyph(asset));
+  if (!url || !["image", "video"].includes(asset.kind)) return assetGlyph(asset);
+  const fail = (event) => event.target.replaceWith(assetGlyph(asset));
   if (asset.kind === "image") {
     return revealed(h("img", { alt: "", loading: "lazy", decoding: "async", crossorigin: "anonymous", src: url,
       "data-whole": isDrawing(asset) }), "load", fail);
@@ -83,6 +85,26 @@ export function thumbnail(asset, watch) {
   const video = h("video", { muted: true, playsinline: true, preload: "metadata", crossorigin: "anonymous", tabindex: "-1" });
   watch(video, () => { video.src = url + POSTER_AT; });
   return revealed(video, "loadeddata", fail);
+}
+
+/** Starts loading video thumbnails as they come near the screen. */
+export function videoThumbnails() {
+  const starts = new WeakMap();
+  const near = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      near.unobserve(target);
+      if (target.isConnected) starts.get(target)();
+    }
+  }, { rootMargin: "200px" });
+  return {
+    watch(video, start) {
+      starts.set(video, start);
+      near.observe(video);
+    },
+    unwatch(video) { if (video) near.unobserve(video); },
+    disconnect: () => near.disconnect(),
+  };
 }
 
 async function readText(url, signal) {
@@ -172,7 +194,7 @@ function runnable(asset, url, running, onRun, refused) {
   const run = (label) => h("button.button.asset-run", { type: "button", onclick: onRun }, icon("play", 13), label);
   if (asset.kind === "pdf" && !running) {
     const why = h("p", {}, "A PDF can run code, so it opens in a view of its own.");
-    return { nodes: [h("div.asset-message", {}, glyph(asset), why, run("Open"))], ready: Promise.resolve() };
+    return { nodes: [h("div.asset-message", {}, assetGlyph(asset), why, run("Open"))], ready: Promise.resolve() };
   }
   const page = revealed(frame(asset, url, running), "load", refused);
   const note = !running && h("div.still-note", {}, h("p", {}, "Shown without its scripts."), run("Run page"));
@@ -222,7 +244,7 @@ export function assetView(asset, { signal, onFacts, running, onRun }) {
     return { el, ready };
   }
   if (asset.kind === "pdf" || asset.kind === "file") {
-    return done(h("div.asset-message", {}, glyph(asset),
+    return done(h("div.asset-message", {}, assetGlyph(asset),
       h("p", {}, asset.kind === "pdf" ? "This browser shows PDFs in a tab of their own." : "There is no preview for this kind of file.")));
   }
   const pane = h("div.asset-surface.asset-text", {});
