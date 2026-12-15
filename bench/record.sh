@@ -1,6 +1,10 @@
 #!/bin/bash
 set -eo pipefail
 cli=${0##*/}
+if [[ $cli == claude ]]; then
+    CLAUDE_CODE_OAUTH_TOKEN=$(< /trial/.claude/bench-token)
+    export CLAUDE_CODE_OAUTH_TOKEN
+fi
 if [[ $1 != exec && $1 != -p ]]; then
     exec "/tools/$cli.bin" "$@"
 fi

@@ -162,6 +162,17 @@ class MeterTests(unittest.TestCase):
         (self.home / "logs").mkdir()
         self.meter = Meter([0.1, 0.5, 0.01, 0.2])
 
+    def test_only_structured_claude_auth_failures_stop_the_trial(self):
+        path = self.home / "logs/claude.worker.jsonl"
+        event = {"type": "result", "is_error": True, "result": "Example API Error: 401"}
+        path.write_text(json.dumps(event) + "\n")
+        self.assertNotIn("auth_error", self.meter.sample(self.home))
+        with path.open("a") as stream:
+            stream.write(json.dumps(dict(event, api_error_status=401)) + "\n")
+        failure = self.meter.sample(self.home)["auth_error"]
+        self.assertIn(path.name, failure)
+        self.assertEqual(self.meter.sample(self.home, final=True)["auth_error"], failure)
+
     def test_claude_repeated_blocks_and_child_usage(self):
         raw = {"input_tokens": 80, "output_tokens": 50}
         event = {"type": "assistant", "message": {"id": "same", "usage": raw}}
@@ -623,6 +634,34 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(status, "finished")
         self.assertEqual(work, agent.APP)
         self.assertEqual(error, "Bus failures: helper-1 timed_out")
+
+    def test_auth_failure_skips_grading_in_all_claude_arms(self):
+        data = {
+            "status": "error",
+            "error": "Agent process exited with code 1",
+            "auth_error": "Claude authentication failed in claude.worker.jsonl",
+            "work": "/app",
+        }
+        for arm in ("Aeon", "Tau", "Claude"):
+            config = {"arm": arm, "engine": "claude-code", "prompt": "test"}
+            container = contextlib.nullcontext(("id", [], "image"))
+            with (
+                self.subTest(arm=arm),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(trial, "container", return_value=container),
+                patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)) as launch,
+                patch.object(trial, "logs") as logs,
+                patch.object(trial, "grade") as grade,
+            ):
+                logs.side_effect = lambda _, __, dest: (dest / "agent.json").write_text(
+                    json.dumps(data)
+                )
+                row = {"id": "test", "arm": arm, "error": ""}
+                result = trial.trial(row, {"environment": {}}, config, None, Path(tmp))
+                self.assertEqual(launch.call_args.args[0][-1], ".claude/bench-token")
+                self.assertEqual(result["status"], "infra")
+                self.assertIn(data["auth_error"], result["error"])
+                grade.assert_not_called()
 
     def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
         config = {"arm": "Aeon", "engine": "claude-code", "prompt": "test"}

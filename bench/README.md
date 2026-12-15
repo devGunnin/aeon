@@ -29,9 +29,13 @@ for the regression controls.
 Use Python 3.11+, Docker Engine, Git, patchelf, Rust, uv and the native Linux
 Claude Code and Codex executables. Configure Git's user name and email on the
 host. The trial Git repos use that same identity. Use dedicated subscription
-logins for the two CLIs. Confirm them with `claude auth status` and
-`codex login status`. The adapter expects their file-based logins at
-`~/.claude/.credentials.json` and `~/.codex/auth.json`.
+logins for the two CLIs. Confirm `codex login status` uses `~/.codex/auth.json`.
+
+For Claude, run [`claude setup-token`](https://code.claude.com/docs/en/authentication)
+and save only the one-year token in `~/.claude/bench-token` (mode 600).
+Renew it before expiry. All Claude-backed arms use this token so concurrent
+trials never refresh copies of the interactive login. A Claude authentication
+failure stops the trial and counts as infrastructure failure.
 
 From the Aeon checkout, with the desired Tau checkout alongside it, run
 
