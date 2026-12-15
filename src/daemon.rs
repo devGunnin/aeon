@@ -5,7 +5,7 @@ mod snapshot;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,8 @@ use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
+use crate::asset_site::{self, Site};
+use crate::assets::{self, Owner, Scan};
 use crate::bus::{self, Bus};
 use crate::items::Outcome;
 use crate::log::LastOutput;
@@ -29,6 +31,8 @@ use crate::worker::{self, Stop};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
+/// The shelf of an agent that has ended is looked at once in this many ticks.
+const SHELF_TURNS: i64 = 10;
 const LOCK_TRIES: u32 = 40;
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 
@@ -61,6 +65,7 @@ pub struct Ctx {
     pub aeon_dir: PathBuf,
     pub web_dir: Option<PathBuf>,
     pub(crate) allow_origins: Vec<AllowedOrigin>,
+    pub(crate) site: Site,
     pub session: Mutex<Session>,
     pub(crate) bus: Mutex<Bus>,
     /// Held while a worktree is added to or removed from a repository: git's own locks
@@ -175,10 +180,13 @@ fn worker_view(item: &Item, last: Option<&LastOutput>) -> AgentView {
 
 pub struct Daemon {
     pub addr: SocketAddr,
+    /// Serves agents' files, and nothing else.
+    pub asset_addr: SocketAddr,
     pub ctx: Arc<Ctx>,
     stop: watch::Sender<bool>,
     queue: JoinHandle<()>,
     server: JoinHandle<()>,
+    assets: JoinHandle<()>,
     stop_bus: tokio::sync::oneshot::Sender<()>,
     bus: JoinHandle<Result<()>>,
     usage: Option<JoinHandle<()>>,
@@ -201,6 +209,19 @@ impl Daemon {
             None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
                 .context("invalid allow_origin setting")?,
         };
+        let asset_origins = AllowedOrigin::parse_list(&store.setting(origin::ASSET_SETTING)?)
+            .unwrap_or_else(|err| {
+                eprintln!("aeon: ignoring invalid asset_origin: {err:#}");
+                Vec::new()
+            });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await;
+        let listener =
+            listener.with_context(|| format!("could not bind 127.0.0.1:{}", config.port))?;
+        let addr = listener.local_addr()?;
+        assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
+        let asset_listener = asset_site::bind(config.port).await?;
+        let asset_addr = asset_listener.local_addr()?;
+        let site = Site::new(asset_addr.port(), addr.port(), asset_origins, &allow_origins);
         let mut shell = Shell::with_path_prefix(&config.path_prefix)?;
         shell.redactor = store.redactor.clone();
         let (stop, stopped) = watch::channel(false);
@@ -212,28 +233,39 @@ impl Daemon {
             aeon_dir: config.aeon_dir.clone(),
             web_dir: config.web_dir.clone(),
             allow_origins,
+            site,
             session: Mutex::new(Session::default()),
             bus: Mutex::default(),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,
             stopped: stopped.clone(),
         });
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await;
-        let listener =
-            listener.with_context(|| format!("could not bind 127.0.0.1:{}", config.port))?;
-        let addr = listener.local_addr()?;
-        assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
         let (stop_bus, stopping) = tokio::sync::oneshot::channel();
         bus::wait_for_journal(&ctx.home).await?;
         let process = bus::launch(&ctx).await?;
         let recovery_url = process.1.clone();
         let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
+        // Before a page can connect: what changes after its first read has to reach it.
+        let queue = Queue::new(ctx.clone());
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
+        let assets = tokio::spawn(asset_site::serve(asset_listener, ctx.clone(), stopped.clone()));
         let usage = config.usage_every.map(|every| {
             tokio::spawn(crate::quota::sample(ctx.store.clone(), every, stopped.clone()))
         });
-        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped, recovery_url));
-        Ok(Daemon { addr, ctx, stop, queue, server, stop_bus, bus, usage, _lock: lock })
+        let queue = tokio::spawn(queue.run(config.tick, stopped, recovery_url));
+        Ok(Daemon {
+            addr,
+            asset_addr,
+            ctx,
+            stop,
+            queue,
+            server,
+            assets,
+            stop_bus,
+            bus,
+            usage,
+            _lock: lock,
+        })
     }
 
     /// Stops the agents, puts their items back in the queue and ends the tasks.
@@ -243,6 +275,7 @@ impl Daemon {
         let _ = self.stop_bus.send(());
         self.bus.await.context("the bus task panicked")??;
         self.server.await.context("the API task panicked")?;
+        self.assets.await.context("the asset task panicked")?;
         if let Some(usage) = self.usage {
             usage.await.context("the usage task panicked")?;
         }
@@ -258,10 +291,18 @@ struct Queue {
     event_cursor: i64,
     log_cursor: i64,
     agents_sent: String,
+    /// The last look at each shelf, also of agents that have ended: files come and go there too.
+    shelves: HashMap<Owner, Scan>,
+    /// Counts the looks at the shelves.
+    looks: i64,
 }
 
 impl Queue {
     fn new(ctx: Arc<Ctx>) -> Queue {
+        let shelves = known_shelves(&ctx.home).unwrap_or_else(|err| {
+            eprintln!("aeon: only the asset shelves of running agents are watched: {err:#}");
+            HashMap::new()
+        });
         Queue {
             ctx,
             workers: HashMap::new(),
@@ -269,6 +310,8 @@ impl Queue {
             event_cursor: 0,
             log_cursor: 0,
             agents_sent: String::new(),
+            shelves,
+            looks: 0,
         }
     }
 
@@ -289,6 +332,7 @@ impl Queue {
             if let Err(err) = self.tick().await {
                 eprintln!("aeon: queue tick failed: {err:#}");
             }
+            self.watch_shelves();
         }
         self.shut_down().await;
     }
@@ -460,6 +504,27 @@ impl Queue {
         Ok(())
     }
 
+    /// Looks at the shelves of running agents every time, and at each of the others in turn.
+    fn watch_shelves(&mut self) {
+        let running = self.workers.keys().map(|id| Owner::Item(*id));
+        for owner in running.chain([Owner::Orchestrator]) {
+            self.shelves.entry(owner).or_default();
+        }
+        self.looks += 1;
+        for (owner, seen) in &mut self.shelves {
+            let rests = owner.item_id().is_some_and(|id| {
+                let due = (id - self.looks) % SHELF_TURNS == 0;
+                !due && !self.workers.contains_key(&id) && seen.is_settled()
+            });
+            if rests {
+                continue;
+            }
+            if let Err(err) = publish_shelf(&self.ctx, *owner, seen) {
+                eprintln!("aeon: the asset shelf of {owner:?} could not be published: {err:#}");
+            }
+        }
+    }
+
     async fn shut_down(&mut self) {
         let tasks = self.workers.drain().map(|(_, pair)| pair).chain(self.orchestrator.take());
         let tasks: Vec<_> = tasks.collect();
@@ -476,6 +541,24 @@ impl Queue {
             eprintln!("aeon: agents did not stop in time; they are recovered at the next start");
         }
     }
+}
+
+/// What is there at the start is not news: a page reads it when it connects.
+fn known_shelves(home: &Path) -> Result<HashMap<Owner, Scan>> {
+    let owners = assets::owners(home)?.into_iter();
+    owners.map(|owner| Ok((owner, assets::scan(home, owner)?))).collect()
+}
+
+/// Sends an agent's shelf to the live stream when its files changed since `seen`.
+fn publish_shelf(ctx: &Ctx, owner: Owner, seen: &mut Scan) -> Result<()> {
+    let found = assets::scan(&ctx.home, owner)?;
+    if found == *seen {
+        return Ok(());
+    }
+    let shelf = assets::describe(&ctx.home, &ctx.store, owner, &found)?;
+    ctx.publish(None, json!({ "type": "assets", "shelf": shelf }).to_string());
+    *seen = found;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

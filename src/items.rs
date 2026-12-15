@@ -151,7 +151,11 @@ impl Store {
     }
 
     pub fn item(&self, id: i64) -> Result<Item> {
-        self.read(|conn| load(conn, id))?.with_context(|| format!("no item #{id}"))
+        self.find_item(id)?.with_context(|| format!("no item #{id}"))
+    }
+
+    pub(crate) fn find_item(&self, id: i64) -> Result<Option<Item>> {
+        self.read(|conn| load(conn, id))
     }
 
     pub(crate) fn item_repo(&self, id: i64) -> Result<Option<String>> {

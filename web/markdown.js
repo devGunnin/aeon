@@ -9,12 +9,15 @@ const PR_REF = /^(?:PR|pull\s+request)\s*#(\d+)$/i;
 const GITHUB_PR_URL = /^(https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 const GITHUB_PR_URLS = /https?:\/\/[^/\s<>()]+\/[^/\s<>()]+\/[^/\s<>()]+\/pull\/\d+/gi;
 
+// Each pattern has to fail within a bounded number of steps: agents write lines of any length.
+// A label therefore ends at the next bracket of either kind, and an address has a longest size.
 const INLINE = new RegExp(
   [
     "(`[^`\\n]+`)",
+    "(!\\[[^\\[\\]\\n]*\\]\\([^\\s)]{1,2000}\\))",
     "(\\*\\*[^*\\n]+\\*\\*)",
     "(\\*[^*\\s][^*\\n]*\\*)",
-    "(\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]+\\))",
+    "(\\[[^\\[\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]{1,2000}\\))",
     "(https?:\\/\\/[^\\s<>()]*[^\\s<>().,;:!?'\"])",
     "(\\b(?:PR|pull\\s+request)\\s*#\\d+\\b)",
     "((?<![\\w&])#\\d+\\b)",
@@ -29,8 +32,12 @@ const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const QUOTE = /^\s*>\s?(.*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+/** For a trimmed line. */
+const TABLE_DIVIDER = /^(\|\s*)?:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/;
 const MAX_QUOTE_DEPTH = 8;
+/** Source that is rendered in one go: some milliseconds of work, whatever it says. */
+const PART_CHARS = 8 * 1024;
+const LONG_LINE = new RegExp(`.{1,${PART_CHARS}}`, "gsu");
 
 /** A link that leaves the app. Anything but http(s) stays text: no `javascript:` link. */
 function external(href, label) {
@@ -44,16 +51,17 @@ function parsePrUrl(url) {
   return match ? { base: match[1], number: match[2], url: `${match[1]}/pull/${match[2]}` } : null;
 }
 
-/** Resolves a PR number to a GitHub PR URL when unambiguous, else null. */
-function prUrl(number, { repo = null, text = "" } = {}) {
-  const exact = new Set();
+/** Every GitHub PR that the items of `repo` name, or without one those in `text` too. */
+function knownPrs(repo, text) {
+  const urls = new Map();
   const bases = new Set();
   const repos = new Set();
   const record = (url) => {
     const parsed = parsePrUrl(url);
     if (!parsed) return;
     bases.add(parsed.base);
-    if (parsed.number === number) exact.add(parsed.url);
+    if (!urls.has(parsed.number)) urls.set(parsed.number, new Set());
+    urls.get(parsed.number).add(parsed.url);
   };
   for (const item of state.items.values()) {
     if (repo !== null && item.repo !== repo) continue;
@@ -64,14 +72,42 @@ function prUrl(number, { repo = null, text = "" } = {}) {
   if (repo === null) {
     for (const match of text.matchAll(GITHUB_PR_URLS)) record(match[0]);
   }
+  return { urls, bases, repos };
+}
+
+/** Resolves a PR number to a GitHub PR URL when unambiguous, else null. */
+function prUrl(number, context) {
+  const repo = context.repo ?? null;
+  // Looked up once for a whole text: it can hold any number of references.
+  context.prs ??= knownPrs(repo, context.text);
+  const { urls, bases, repos } = context.prs;
+  const exact = urls.get(number) ?? new Set();
   if (exact.size === 1) return [...exact][0];
   if (exact.size > 1) return null;
   if (bases.size === 1 && (repo !== null || repos.size <= 1)) return `${[...bases][0]}/pull/${number}`;
   return null;
 }
 
+/** The options of a whole text, passed on to its parts; made from the caller's at the top. */
+function contextOf(text, options) {
+  return options.text === undefined ? { ...options, text } : options;
+}
+
+/** `options.image` turns a picture's path into an element; without it the picture is a link. */
+function picture(token, options) {
+  const split = token.indexOf("](");
+  const [label, path] = [token.slice(2, split), token.slice(split + 2, -1)];
+  const shown = options.image?.(path, label);
+  if (shown) return shown;
+  if (!/^https?:/i.test(path)) return document.createTextNode(token);
+  const fragment = document.createDocumentFragment();
+  fragment.append("!", external(path, label || path));
+  return fragment;
+}
+
 function inlineToken(token, options) {
   if (token.startsWith("`")) return h("code", {}, token.slice(1, -1));
+  if (token.startsWith("![")) return picture(token, options);
   if (token.startsWith("**")) return h("strong", {}, inline(token.slice(2, -2), options));
   if (token.startsWith("*")) return h("em", {}, inline(token.slice(1, -1), options));
   if (token.startsWith("[")) {
@@ -91,7 +127,7 @@ function inlineToken(token, options) {
 /** One line of text with code, emphasis, links and item references. */
 export function inline(text, options = {}) {
   assert(typeof text === "string", "inline() renders a string");
-  const context = options.text === undefined ? { ...options, text } : options;
+  const context = contextOf(text, options);
   const fragment = document.createDocumentFragment();
   let from = 0;
   for (const match of text.matchAll(INLINE)) {
@@ -125,7 +161,8 @@ function list(lines, start, pattern, tag, options) {
     else break;
     index += 1;
   }
-  return [h(tag, {}, items.map((text) => h("li", {}, inline(text, options)))), index];
+  const first = tag === "ol" ? Number.parseInt(lines[start], 10) : 1;
+  return [h(tag, { start: first === 1 ? null : first }, items.map((text) => h("li", {}, inline(text, options)))), index];
 }
 
 function cells(line) {
@@ -153,7 +190,7 @@ function block(lines, index, depth, options) {
   if (RULE.test(line)) return [h("hr"), index + 1];
   if (BULLET.test(line)) return list(lines, index, BULLET, "ul", options);
   if (NUMBERED.test(line)) return list(lines, index, NUMBERED, "ol", options);
-  if (TABLE_ROW.test(line) && TABLE_DIVIDER.test(lines[index + 1] ?? "")) return table(lines, index, options);
+  if (TABLE_ROW.test(line) && TABLE_DIVIDER.test((lines[index + 1] ?? "").trim())) return table(lines, index, options);
   // Past the depth limit a quote is shown as it was written: recursion stays bounded.
   if (QUOTE.test(line) && depth < MAX_QUOTE_DEPTH) {
     const end = takeWhile(lines, index, (each) => QUOTE.test(each));
@@ -185,6 +222,53 @@ function renderMarkdown(text, depth, options) {
 
 /** Renders Markdown text as a fragment of block elements. */
 export function markdown(text, options = {}) {
-  const context = options.text === undefined ? { ...options, text } : options;
-  return renderMarkdown(text, 0, context);
+  return renderMarkdown(text, 0, contextOf(text, options));
+}
+
+/**
+ * Cuts `text` between blocks, into parts of some PART_CHARS. A block longer than that is cut
+ * between its lines: a table then repeats its head, and code goes on in a block of its own.
+ */
+function* partsOf(text) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n")
+    .flatMap((line) => (line.length > PART_CHARS ? line.match(LONG_LINE) : [line]));
+  let part = [];
+  let size = 0;
+  let fenced = false;
+  let head = [];
+  const add = (line) => {
+    part.push(line);
+    size += line.length + 1;
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const fence = FENCE.test(line);
+    const row = !fenced && TABLE_ROW.test(line);
+    const full = fenced ? size >= 4 * PART_CHARS && !fence
+      : size >= 2 * PART_CHARS || (size >= PART_CHARS && isBlockStart(line));
+    if (full) {
+      if (fenced) part.push("```");
+      yield part.join("\n");
+      part = fenced ? ["```"] : row ? [...head] : [];
+      size = 0;
+    }
+    add(line);
+    if (fence) fenced = !fenced;
+    if (!row) head = [];
+    else if (head.length === 0 && TABLE_DIVIDER.test((lines[index + 1] ?? "").trim())) {
+      index += 1;
+      add(lines[index]);
+      head = [line, lines[index]];
+    }
+  }
+  yield part.join("\n");
+}
+
+/** Adds Markdown of any length to `host` in steps, for the caller to take one at a time. */
+export function* addMarkdown(host, text, options = {}) {
+  const context = contextOf(text, options);
+  for (const part of partsOf(text)) {
+    host.append(renderMarkdown(part, 0, context));
+    yield;
+  }
 }

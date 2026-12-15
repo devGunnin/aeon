@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="../web/chat.css">
 <link rel="stylesheet" href="../web/profile.css">
 <link rel="stylesheet" href="../web/usage.css">
+<link rel="stylesheet" href="../web/shelf.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -16,11 +17,14 @@
   import { mountAgentsPage, mountLive } from "../web/agents.js";
   import { mountChat } from "../web/chat.js";
   import { runLocal } from "../web/commands.js";
+  import { addDiff, diffFiles } from "../web/diff.js";
   import { assert, restoreScroll, still } from "../web/dom.js";
   import { mountItem } from "../web/item.js";
+  import { addMarkdown, markdown } from "../web/markdown.js";
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
-  import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
+  import { mountShelf } from "../web/shelf.js";
+  import { addMessages, loadShelf, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
   import { lineChart } from "../web/usage-charts.js";
 
@@ -133,9 +137,52 @@
     return Response.json({});
   }
 
+  // Agent files come from an origin of their own; here that is a directory that does not exist.
+  const assetOrigin = new URL("no-such-shelf", window.location.href).href;
+  const files = new Map();
+  const asset = (path, kind, more = {}) => ({
+    id: `1/${path}`, path, kind, src: `1/${path}?v=1`, size: 10, modified_at: now, title: null,
+    caption: null, order: null, excerpt: null, writing: false, problem: null, ...more,
+  });
+  const shelf = (...assets) => ({ item_id: item.id, title: item.title, repo: item.repo, assets, truncated: false });
+  let shelfPanel;
+
+  /** The panel stays mounted once made, as in the app; every case gets it closed and empty. */
+  async function openShelf(...assets) {
+    if (!shelfPanel) {
+      // A dumped page draws hardly any frames for the browser to blend.
+      document.startViewTransition = undefined;
+      window.localStorage.removeItem("aeon.shelf");
+      window.localStorage.removeItem("aeon.shelf.versions");
+      shelfPanel = document.createElement("aside");
+      shelfPanel.id = "shelf";
+      const toggle = document.createElement("button");
+      toggle.id = "shelf-toggle";
+      document.body.append(toggle, shelfPanel);
+      mountShelf(shelfPanel, toggle, view);
+    }
+    replies["/api/assets"] = { origin: assetOrigin, shelves: assets.length ? [shelf(...assets)] : [], more: false };
+    frame({ type: "hello" });
+    await until(() => state.shelfLink.loaded && (state.shelves.get(item.id)?.assets.length ?? 0) === assets.length, "the shelves load");
+    if (shelfPanel.hidden) document.querySelector("#shelf-toggle").click();
+    return shelfPanel;
+  }
+
+  function closeShelf() {
+    if (!shelfPanel.hidden) shelfPanel.querySelector('[aria-label="Close assets"]').click();
+    frame({ type: "assets", shelf: shelf() });
+  }
+
+  /** Opens `name` from its tile and returns what the stage holds. */
+  function showFile(panel, name) {
+    panel.querySelector(`[data-asset="1/${name}"]`).click();
+    return panel.querySelector(".asset-view:not([data-leaving])");
+  }
+
   const usageSample = await fetch("./usage-reply.txt");
   window.fetch = async (path, options) => {
     if (path.startsWith("/api/profile")) return profileRequest(path, options);
+    if (files.has(path)) return new Response(files.get(path));
     if (path === "/api/directives" && options.method === "POST") {
       directive = JSON.parse(options.body).text;
       return Response.json({ directive: { id: 1, text: directive } });
@@ -1342,6 +1389,302 @@
         unmount?.();
         unmount = undefined;
         frame({ type: "stream", parts: [] });
+      }
+    },
+    async a_file_arrives_on_the_shelf_without_disturbing_what_is_there() {
+      const panel = await openShelf(asset("after.png", "image"), asset("notes.txt", "text", { excerpt: "12 passed" }));
+      try {
+        const tiles = () => [...panel.querySelectorAll(".tile")];
+        const before = tiles();
+        assert(before.length === 2 && before[1].textContent.includes("12 passed"), "both files have a tile");
+        assert(!panel.querySelector("[data-fresh]"), "nothing stands out on the first visit");
+        before[1].focus();
+        const writing = asset("demo.mp4", "video", { src: null, modified_at: null, writing: true });
+        const listed = state.shelves.get(item.id).assets;
+        const height = before[0].offsetHeight;
+        frame({ type: "assets", shelf: shelf(writing, ...listed) });
+        assert(tiles()[0].closest("li").offsetHeight === height, "a new tile has its full size at once, so nothing below moves twice");
+        assert(tiles().length === 3 && tiles()[1] === before[0] && tiles()[2] === before[1], "the tiles there are kept");
+        assert(document.activeElement === before[1], "and so is the focus");
+        const [arrived] = tiles();
+        assert(arrived.dataset.state === "writing" && "fresh" in arrived.dataset, "a file under way is marked as new");
+        assert(!arrived.querySelector("video"), "a file under way is not loaded");
+        frame({ type: "assets", shelf: shelf(asset("demo.mp4", "video", { modified_at: now + 1 }), ...listed) });
+        assert(tiles()[0] === arrived && arrived.dataset.state === "ready", "the finished file takes its own tile");
+        frame({ type: "assets", shelf: shelf(...listed) });
+        assert(tiles().length === 2, "a withdrawn file goes");
+      } finally {
+        closeShelf();
+      }
+      assert(panel.hidden && !view.inert, "closing the panel gives the view back");
+    },
+    async the_badge_counts_what_was_not_on_the_screen() {
+      const old = Array.from({ length: 3 }, (_, at) => asset(`old-${at}.png`, "image"));
+      const panel = await openShelf(...old);
+      const toggle = document.getElementById("shelf-toggle");
+      const badge = () => toggle.querySelector("small").textContent;
+      const put = (...assets) => frame({ type: "assets", shelf: shelf(...assets) });
+      const shown = () => [...panel.querySelectorAll(".tile")].filter((tile) => tile.offsetWidth > 0);
+      const said = () => panel.querySelector(".group-new").textContent;
+      try {
+        assert(badge() === "", "what was there on the first visit is not new");
+        toggle.click();
+        assert(panel.hidden, "the panel is closed");
+
+        const moved = asset("moved.png", "image", { modified_at: now - 90 * 86400 });
+        put(...old, moved);
+        assert(badge() === "1", `a file moved here with its old time is new: ${badge()}`);
+        put(...old, asset("moved.png", "image", { src: null, writing: true }));
+        assert(badge() === "", "a file under way is not counted yet");
+
+        const many = Array.from({ length: 20 }, (_, at) => asset(`new-${at}.png`, "image"));
+        put(...many, ...old);
+        assert(badge() === "20", `all that arrived are counted: ${badge()}`);
+        toggle.click();
+        const first = shown().length;
+        assert(first > 0 && first < 20, `the overview has room for some: ${first}`);
+        assert(badge() === String(20 - first), `and the rest stays new: ${badge()}`);
+        assert(said() === `${badge()} new`, `and its item says so: ${said()}`);
+        toggle.click();
+        assert(panel.querySelectorAll("[data-fresh]").length === 12 - first, "closing the panel takes the mark off what was seen");
+        toggle.click();
+
+        showFile(panel, "new-0.png");
+        put(asset("later.png", "image"), ...many, ...old);
+        assert(badge() === String(21 - first), `a file that arrives behind an open one is new: ${badge()}`);
+        panel.querySelector(".stage-back").click();
+        panel.querySelector(".group-head").click();
+        assert(shown().length === 24 && badge() === "", "the item's own shelf has room for all");
+        const { length } = panel.querySelectorAll("[data-fresh]");
+        assert(length === 21 - first, `and marks those that are new: ${length}`);
+
+        const remembered = () => JSON.parse(window.localStorage.getItem("aeon.shelf.versions")).length;
+        assert(remembered() === 24, `only what is listed is remembered: ${remembered()}`);
+        // As on a page just opened, where a change can come before the list of shelves.
+        state.shelfLink.loaded = false;
+        put(asset("early.png", "image"));
+        state.shelfLink.loaded = true;
+        assert(remembered() === 24, `nothing is forgotten before every shelf is known: ${remembered()}`);
+
+        toggle.click();
+        replies["/api/assets?item=77"] = { shelves: [{ ...shelf(...old.map((file) => ({ ...file, id: `77/${file.path}`, src: `77/${file.path}?v=1` }))), item_id: 77 }] };
+        put();
+        await loadShelf(77);
+        assert(state.shelves.has(77) && badge() === "", `an old shelf that is asked for holds no news: ${badge()}`);
+      } finally {
+        state.shelves.delete(77);
+        closeShelf();
+      }
+    },
+    async an_open_file_keeps_its_place_while_the_shelf_changes() {
+      const url = (version) => `${assetOrigin}/1/run.log?v=${version}`;
+      const lines = (count) => Array.from({ length: count }, (_, at) => `line ${at}`).join("\n");
+      files.set(url(1), lines(2000));
+      files.set(url(2), lines(3000));
+      files.set(url(3), lines(4000));
+      const log = (version, more) => asset("run.log", "text", { src: `1/run.log?v=${version}`, ...more });
+      const others = [asset("page.html", "html"), asset("clip.mp4", "video")];
+      const panel = await openShelf(log(1), ...others);
+      const put = (...assets) => frame({ type: "assets", shelf: shelf(...assets) });
+      const view = () => panel.querySelector(".asset-view:not([data-leaving], [data-next=waiting])");
+      const loading = () => panel.querySelector(".asset-view[data-next=waiting]") !== null;
+      try {
+        const first = showFile(panel, "run.log");
+        await until(() => first.querySelector(".plain"), "the log is read");
+        first.querySelector(".asset-surface").scrollTop = 5000;
+        assert(first.querySelector(".asset-surface").scrollTop === 5000, "the log is long enough to scroll");
+        put(log(1), asset("new.png", "image"), ...others);
+        assert(view() === first && !loading(), "a new file beside it changes nothing");
+        assert(panel.querySelector(".stage-tools .count").textContent === "1 / 4", "but the place among them is told");
+        put(log(1, { src: null, writing: true }), ...others);
+        assert(view() === first && !loading(), "while it is written its last version stays");
+        put(log(2), ...others);
+        put(log(3), ...others);
+        assert(view() === first && loading(), "and until the next one can be seen");
+        await until(() => view() !== first, "the next version takes over");
+        assert(view().textContent.includes("line 3999") && view().querySelector(".asset-surface").scrollTop === 5000, "the newest, at the place being read");
+        assert(panel.querySelectorAll(".asset-view").length === 1, "nothing is left behind");
+        for (const { path } of others) {
+          panel.querySelector(".stage-back").click();
+          const held = showFile(panel, path).querySelector("iframe, video");
+          put(log(3), asset("new.png", "image"), ...others);
+          put(log(3), ...others);
+          assert(view().contains(held) && !loading(), `${path} is not loaded again`);
+        }
+      } finally {
+        closeShelf();
+        files.clear();
+      }
+    },
+    async agent_code_never_runs_beside_the_composer() {
+      const panel = await openShelf(asset("page.html", "html"), asset("next.html", "html"), asset("drawing.svg", "image"));
+      const frames = () => [...panel.querySelectorAll("iframe")];
+      // Read in the same turn as each step: the page's own process would not wait for a later one.
+      const settled = (when) => {
+        for (const each of frames()) {
+          assert(each.hasAttribute("sandbox") && !each.sandbox.contains("allow-same-origin"), `${when}: a page has no origin`);
+          assert(each.sandbox.value === "" || view.inert, `${when}: a page runs only while the view is out of reach`);
+        }
+        return frames().some((each) => each.sandbox.value !== "");
+      };
+      const run = () => {
+        panel.querySelector(".asset-view:not([data-leaving]) .asset-run").click();
+        assert(settled("running") && document.body.dataset.shelf === "cover", "Run opens the page in a view of its own");
+        const page = panel.querySelector(".asset-view:not([data-leaving]) iframe");
+        assert(page.sandbox.value === "allow-scripts", `it may run scripts and nothing else: ${page.sandbox}`);
+      };
+      const press = (key) => panel.querySelector(".stage").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const docked = document.body.dataset.shelf;
+      try {
+        const page = showFile(panel, "page.html").querySelector("iframe");
+        assert(page.src.startsWith(assetOrigin), "it comes from the asset origin");
+        assert(!settled("opened"), "opening a page does not run it");
+        const leave = {
+          stop: () => panel.querySelector(".stop").click(),
+          escape: () => press("Escape"),
+          next: () => press("ArrowRight"),
+          previous: () => press("ArrowLeft"),
+        };
+        for (const [name, go] of Object.entries(leave)) {
+          run();
+          frame({ type: "assets", shelf: { ...state.shelves.get(item.id), truncated: true } });
+          assert(settled(`an update before ${name}`), "other news does not stop it");
+          go();
+          assert(!settled(name) && frames().length > 0, `${name} stops the page and shows a still`);
+          assert(document.body.dataset.shelf === docked, `${name} gives the view back`);
+        }
+        run();
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+        assert(frames().length === 0 && panel.hidden, "following a link stops it");
+        document.querySelector("#shelf-toggle").click();
+        const drawing = showFile(panel, "drawing.svg");
+        assert(drawing.querySelector("img") && !drawing.querySelector("svg, iframe, object"), "a drawing is an image, where script never runs");
+        panel.querySelector(".stage-back").click();
+        showFile(panel, "page.html");
+        run();
+      } finally {
+        closeShelf();
+      }
+      assert(!panel.querySelector("iframe"), "a closed panel runs nothing");
+    },
+    async text_files_are_read_as_what_they_are() {
+      const names = { "change.diff": "diff", "data.json": "json", "broken.json": "json", "notes.md": "markdown", "log.txt": "text" };
+      const put = (name, text) => files.set(`${assetOrigin}/1/${name}?v=1`, text);
+      put("change.diff", "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1 @@\n-a\n+<img src=x>\n");
+      put("data.json", '{"passed": true, "files": ["<b>"]}');
+      put("broken.json", "{oops");
+      put("notes.md", "# Result\n\n![Later](http://localhost:PORT/shot.png) ![Before](before/a.png) ![Tracker](https://example.test/t.png)\n\n<script>bad()<\/script>");
+      put("log.txt", "<b>12</b> passed");
+      const panel = await openShelf(...Object.entries(names).map(([name, kind]) => asset(name, kind)));
+      const read = async (name, selector) => {
+        if (!panel.querySelector(".stage").hidden) panel.querySelector(".stage-back").click();
+        const shown = showFile(panel, name);
+        await until(() => shown.querySelector(selector), `${name} shows ${selector}`);
+        return shown;
+      };
+      try {
+        const diff = await read("change.diff", ".diff .add");
+        assert(diff.querySelector(".add").textContent === "+<img src=x>" && diff.querySelector(".remove"), "a diff keeps its lines apart");
+        const json = await read("data.json", ".json-branch");
+        assert(json.querySelector(".json-boolean").textContent === "true" && json.textContent.includes('"<b>"'), "JSON is a tree");
+        const broken = await read("broken.json", ".plain");
+        assert(broken.textContent.includes("Not valid JSON") && broken.textContent.includes("{oops"), "broken JSON says so and is shown");
+        const notes = await read("notes.md", "h2, h3, h1");
+        const pictures = [...notes.querySelectorAll("img")].map((image) => image.src);
+        assert(pictures.length === 1 && pictures[0] === `${assetOrigin}/1/before/a.png`, `only pictures beside the file load: ${pictures}`);
+        assert(notes.querySelector('a[href="https://example.test/t.png"]') && !notes.querySelector("script"), "others stay links");
+        assert(notes.textContent.includes("Later"), "an address that is none does not hide the text around it");
+        const log = await read("log.txt", ".plain");
+        assert(log.querySelector(".plain").textContent === "<b>12</b> passed", "text is literal");
+      } finally {
+        closeShelf();
+        files.clear();
+      }
+    },
+    // Takes minutes, past the time limit of the suite, when a pattern rescans what it has read.
+    async text_made_to_be_slow_is_not() {
+      const size = 1024 * 1024;
+      const filled = (unit) => unit.repeat(size / unit.length);
+      for (const text of [filled("["), filled("!["), filled("![a]("), filled("[a](https://"), `| a |\n--${filled(" ")}x`, `| a |\n${filled(" ")}x`]) {
+        assert(markdown(text).textContent.length >= size / 2, `${text.slice(0, 12)} is shown as it is`);
+      }
+      const refs = markdown("PR #1 ".repeat(400_000) + "https://github.com/org/demo/pull/1", { repo: null });
+      assert(refs.textContent.startsWith("PR #1 PR #1"), "references are looked up once");
+    },
+    async a_long_file_is_added_in_steps_and_complete() {
+      const rows = Array.from({ length: 2000 }, (_, at) => `| ${at} | value |`);
+      const code = Array.from({ length: 6000 }, (_, at) => `  line ${at}`);
+      const points = Array.from({ length: 3000 }, (_, at) => `${at + 1}. point ${at + 1}`);
+      const words = Array.from({ length: 9000 }, (_, at) => `word${at}`).join(" ");
+      const text = ["# Long", "", "| at | is |", "|--|--|", ...rows, "", "```", ...code, "```", "", ...points, "", words, "", "The end."].join("\n");
+      const host = document.createElement("div");
+      let before = 0;
+      for (const step of addMarkdown(host, text)) {
+        assert(step === undefined && host.querySelectorAll("*").length - before < 4000, "a step adds only so much");
+        before = host.querySelectorAll("*").length;
+      }
+      const tables = [...host.querySelectorAll("table")];
+      assert(tables.length > 1 && tables.every((table) => table.querySelector("thead").textContent === "atis"), "each part of a table has its head");
+      const firsts = [...host.querySelectorAll("tbody tr")].map((row) => row.firstElementChild.textContent);
+      assert(firsts.length === rows.length && firsts.every((first, at) => first === String(at)), "and no row is lost or doubled");
+      assert([...host.querySelectorAll("pre")].map((block) => block.textContent).join("\n") === code.join("\n"), "code is whole");
+      let counted = 0;
+      for (const list of host.querySelectorAll("ol")) {
+        assert(list.start === counted + 1, `a list goes on counting: ${list.start} after ${counted}`);
+        counted += list.childElementCount;
+      }
+      assert(counted === points.length, "every point is there");
+      assert(host.textContent.replace(/\s/g, "").includes(words.replace(/\s/g, "")) && host.lastElementChild.textContent === "The end.", "and so is the rest");
+
+      const patch = `diff --git a/one b/one\n@@ -1 +1 @@\n${"+new\n-old\n".repeat(1000)}diff --git a/two b/two\n@@ -1 +1 @@\n+last\n`;
+      const steps = document.createElement("div");
+      const count = Array.from(addDiff(steps, patch)).length;
+      assert(count >= 5 && steps.innerHTML === [...diffFiles(patch).children].map((file) => file.outerHTML).join(""), "a diff comes in steps too");
+      assert(steps.children.length === 2 && steps.querySelectorAll(".add, .remove, .context").length === 2005, "with every line, under its file");
+    },
+    async a_file_of_any_kind_can_be_downloaded_and_stepped_past() {
+      const panel = await openShelf(asset("dump.sqlite", "file"), asset("link.txt", "text", { src: null, problem: "links are not followed" }));
+      try {
+        const shown = showFile(panel, "dump.sqlite");
+        assert(shown.textContent.includes("no preview"), "an unknown file says there is no preview");
+        const download = panel.querySelector('[aria-label="Download"]');
+        assert(!download.hidden && download.href === `${assetOrigin}/1/dump.sqlite?v=1&download=1`, `it can be downloaded: ${download.href}`);
+        const press = (key) => panel.querySelector(".stage").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        press("ArrowRight");
+        assert(panel.querySelector(".stage-title").textContent === "link.txt" && download.hidden, "the next file is a key away");
+        assert(panel.querySelector(".asset-view:not([data-leaving])").textContent.includes("links are not followed"), "a refused file says why");
+        press("Escape");
+        assert(panel.querySelector(".stage").hidden && !panel.hidden, "Escape goes back to the shelf");
+        press("Escape");
+        assert(panel.hidden, "and then closes it");
+      } finally {
+        closeShelf();
+      }
+    },
+    async an_items_page_opens_its_own_shelf() {
+      const panel = await openShelf();
+      closeShelf();
+      unmount = mountItem(view, item.id);
+      await until(() => view.querySelector(".item-state"), "the item loaded");
+      const button = view.querySelector(".item-assets");
+      assert(button.hidden, "an item without assets has no button for them");
+      try {
+        frame({ type: "assets", shelf: shelf(asset("after.png", "image")) });
+        frame({ type: "assets", shelf: { ...shelf({ ...asset("other.png", "image"), id: "2/other.png" }), item_id: titled.id } });
+        assert(!button.hidden && button.textContent === "Assets1", `the button counts them: ${button.textContent}`);
+        const page = view.querySelector(".page");
+        assert(button.getBoundingClientRect().right <= page.getBoundingClientRect().right, "the button fits the page");
+        button.click();
+        await until(() => !panel.hidden, "the panel opens");
+        const shown = [...panel.querySelectorAll(".tile")].map((tile) => tile.dataset.asset);
+        assert(shown.join() === "1/after.png", `it shows that item only: ${shown}`);
+        const picker = panel.querySelector(".scope select");
+        picker.value = "all";
+        picker.dispatchEvent(new Event("change"));
+        assert(panel.querySelectorAll(".tile").length === 2, "the picker widens it to every item");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: titled.id } });
+        closeShelf();
       }
     },
   };

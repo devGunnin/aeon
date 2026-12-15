@@ -113,6 +113,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
     ("profile_updates", "ask", "ask for approval or apply profile suggestions automatically"),
     (origin::SETTING, "", "comma-separated reverse proxy origins, read at startup"),
+    (origin::ASSET_SETTING, "", "proxy origins for agent files, never an allow_origin"),
 ];
 
 pub fn now() -> i64 {
@@ -164,8 +165,8 @@ impl Store {
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
-        if key == origin::SETTING {
-            AllowedOrigin::parse_list(value).context("invalid allow_origin setting")?;
+        if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
+            AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
         }
         let range = match key {
             "calm" if !matches!(value, "on" | "off") => Some("on or off"),

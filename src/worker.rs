@@ -9,7 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
-use crate::context::{CLAUDE_WORKER_PROMPT, delivery_note, worker_resume_prompt};
+use crate::assets::{self, Owner};
+use crate::context::{CLAUDE_WORKER_PROMPT, SHELF_NOTE, delivery_note, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{FollowUp, Live, Outcome, RETRY_NOTE, clip};
 use crate::log::{output_line, run_started};
@@ -68,6 +69,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         return Ok(());
     }
     let cwd = prepared?;
+    let has_shelf = attach_shelf(ctx, id, &cwd);
     let resume = item.session.as_ref().filter(|_| !fresh);
     let resuming_delivery = follow_up.is_some();
     let message = match follow_up {
@@ -80,7 +82,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         (Some(_), Some(text)) => format!("{}\n{text}", worker_resume_prompt(&item)),
         (Some(_), None) => worker_resume_prompt(&item),
         (None, Some(_)) => anyhow::bail!("item #{id} lost its session, use `aeon queue --onto`"),
-        (None, None) => fresh_prompt(ctx, &item, &repo)?,
+        (None, None) => fresh_prompt(ctx, &item, &repo, has_shelf)?,
     };
     let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
         return Ok(());
@@ -96,7 +98,9 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         prompt,
         env: ctx.agent_env(format!("item-{id}"), url)?,
     };
-    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, message.is_some()).await?;
+    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, message.is_some()).await;
+    detach_shelf(ctx, id, &spec.cwd);
+    let done = done?;
     if resuming_delivery
         && done.status == "failed"
         && let Err(err) = release_unchanged_tree(ctx, &item, Path::new(&repo.path), &spec.cwd).await
@@ -106,14 +110,39 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
+/// A shelf is for showing work: without one the work itself still goes on.
+fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> bool {
+    if let Err(err) = assets::attach(&ctx.home, Owner::Item(id), dir) {
+        shelf_warning(ctx, id, &format!("no asset shelf for this run: {err:#}"));
+        return false;
+    }
+    true
+}
+
+fn detach_shelf(ctx: &Ctx, id: i64, dir: &Path) {
+    if let Err(err) = assets::detach(&ctx.home, Owner::Item(id), dir) {
+        shelf_warning(ctx, id, &format!("could not clean up the asset link: {err:#}"));
+    }
+}
+
+fn shelf_warning(ctx: &Ctx, id: i64, warning: &str) {
+    if let Err(err) = ctx.store.append_warning(id, warning) {
+        eprintln!("aeon: item #{id}: {warning} (could not record the warning: {err:#})");
+    }
+}
+
 /// A new worker's brief, followed by how this repo wants the work delivered.
-fn fresh_prompt(ctx: &Ctx, item: &Item, repo: &Repo) -> Result<String> {
+fn fresh_prompt(ctx: &Ctx, item: &Item, repo: &Repo, has_shelf: bool) -> Result<String> {
     let ready = ctx.store.item(item.id)?;
     let branch = ready.branch.as_deref().context("the prepared item has no branch")?;
     let base = ready.base_ref.as_deref().unwrap_or(&repo.base);
     ensure!(ready.worktree.is_some(), "item #{} has no prepared worktree", item.id);
     let delivery = ship::delivery(repo, item);
-    Ok(format!("{}\n\n{}", item.brief, delivery_note(delivery, branch, base)))
+    let mut prompt = format!("{}\n\n{}", item.brief, delivery_note(delivery, branch, base));
+    if has_shelf {
+        prompt.push_str(&format!("\n\n{SHELF_NOTE}"));
+    }
+    Ok(prompt)
 }
 
 async fn prepare_claimed(
@@ -123,6 +152,10 @@ async fn prepare_claimed(
     follow_up: Option<&FollowUp>,
     fresh: bool,
 ) -> Result<PathBuf> {
+    // A daemon that was killed left the link behind; the checks below would take it for work.
+    if let Some(dir) = &item.worktree {
+        detach_shelf(ctx, item.id, Path::new(dir));
+    }
     if let Some(branch) = &item.branch {
         ensure!(branch != &repo.base, "{}", on_base(branch));
         worktree::restore(ctx, item, Path::new(&repo.path)).await?;
@@ -203,9 +236,15 @@ async fn run_agent(
     }
     ctx.store.append_log(item.id, "note", &run_started(item.attempt))?;
     let mut write_error = None;
+    let mut has_shelf = assets::is_attached(&spec.cwd);
     let mut done = tau::run(&ctx.tau, spec, cancel, |event| {
         if let Err(err) = run.observe(ctx, item, cancel, event) {
             write_error.get_or_insert(err);
+        }
+        // After `git clean -x` the next file would otherwise land in the tree, not on the shelf.
+        let can_heal = has_shelf && matches!(event, Event::Tool { .. });
+        if can_heal && !assets::is_attached(&spec.cwd) {
+            has_shelf = attach_shelf(ctx, item.id, &spec.cwd);
         }
     })
     .await;
@@ -449,6 +488,9 @@ pub(super) async fn begin_shipping(
 pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let mut item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Shipping, "item #{id} is not shipping");
+    if let Some(dir) = &item.worktree {
+        detach_shelf(ctx, id, Path::new(dir));
+    }
     let report = item.result.take().unwrap_or_default();
     let shipped = match ship::ship(&ctx.shell, repo, &item).await {
         Ok(shipped) => shipped,

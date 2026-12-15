@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/assets/board.css">
   <link rel="stylesheet" href="/assets/profile.css">
   <link rel="stylesheet" href="/assets/usage.css">
+  <link rel="stylesheet" href="/assets/shelf.css">
   <script src="/assets/theme.js"></script>
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -20,12 +21,14 @@
     <a class="brand" href="#/" aria-label="Aeon chat"><img alt="" src="/assets/favicon.svg" width="32" height="32">Aeon</a>
     <nav aria-label="Workspace"></nav>
     <div class="settings">
+      <button id="shelf-toggle" aria-label="Assets" aria-controls="shelf" aria-expanded="false" disabled></button>
       <button id="calm" role="switch" aria-label="Calm" aria-checked="false" disabled
         title="The orchestrator reports only outcomes, blockers and decisions."><span>Calm</span><i></i></button>
       <div class="appearance" role="group" aria-label="Appearance"></div>
     </div>
   </header>
   <main id="view" tabindex="-1"><noscript>Turn on JavaScript to use Aeon.</noscript></main>
+  <aside id="shelf" aria-label="Assets" hidden></aside>
   <div id="link-state" role="status" hidden>Reconnecting…</div>
   <div id="toasts" role="status" aria-live="polite"></div>
 </body>

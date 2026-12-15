@@ -1,0 +1,207 @@
+/* The asset panel. It docks as a third column where two surfaces fit, and covers the view elsewhere. */
+#shelf {
+  --inset: clamp(16px, 3.4cqi, 40px);
+  display: flex; flex-direction: column; position: relative; min-height: 0; overflow: hidden; outline: none;
+  background: var(--rail); border-left: 1px solid var(--line); container: shelf / inline-size;
+}
+@media (min-width: 1200px) {
+  :root:has(> body[data-shelf]:not([data-shelf="closed"])) {
+    --shelf-width: clamp(400px, 36vw, 1200px);
+    --view: calc((100vw - var(--rail-width) - var(--shelf-width)) / 100);
+  }
+  body[data-shelf]:not([data-shelf="closed"]) {grid-template-columns: var(--rail-width) minmax(0,1fr) var(--shelf-width)}
+  /* Expanded, it lies over the docked layout: the view below keeps its width and its place. */
+  body[data-shelf="cover"] #shelf {grid-column: 2 / -1; grid-row: 1; z-index: 3; border-left: 0}
+  body[data-shelf="cover"] #view {grid-column: 2; grid-row: 1}
+}
+@media (min-width: 761px) and (max-width: 1199px) {
+  #shelf {grid-column: 2; grid-row: 1; z-index: 3; border-left: 0}
+  body[data-shelf="cover"] #view {grid-column: 2; grid-row: 1}
+}
+@media (max-width: 760px) {
+  #shelf {position: fixed; inset: 56px 0 calc(61px + env(safe-area-inset-bottom)); z-index: 3; border-left: 0}
+}
+
+#shelf-toggle {font-size: 13px; justify-content: start}
+#shelf-toggle[aria-expanded="true"] {background: var(--hover); color: var(--ink)}
+#shelf-toggle small {margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--paper); font: 11px/20px var(--mono); text-align: center}
+#shelf-toggle small:empty {display: none}
+#shelf-toggle[data-unseen="yes"] small {animation: land 260ms var(--ease)}
+@keyframes land {from {opacity: 0; transform: scale(.6)}}
+@media (max-width: 1080px) {
+  #shelf-toggle {position: relative}
+  #shelf-toggle small {position: absolute; min-width: 8px; height: 8px; padding: 0; font-size: 0; margin: 0}
+}
+@media (min-width: 761px) and (max-width: 1080px) {
+  #shelf-toggle {flex-direction: column; justify-content: center; font-size: 11px; gap: 4px; height: 56px; padding: 0}
+  #shelf-toggle small {top: 8px; left: calc(50% + 10px)}
+}
+@media (max-width: 760px) {
+  #shelf-toggle {width: 34px; height: 34px; padding: 0; justify-content: center}
+  #shelf-toggle .unread {display: none}
+  #shelf-toggle small {top: 5px; right: 4px}
+}
+
+.shelf-bar {flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; padding: 0 calc(var(--inset) - 8px) 0 var(--inset)}
+.shelf-bar .inline {gap: 2px; flex: none}
+.scope, .stage-back {min-height: 36px; font-size: 17px; font-weight: 580; letter-spacing: -.03em}
+.scope {position: relative; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px}
+.scope span, .stage-title {overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.scope svg {transform: rotate(90deg); color: var(--muted); margin-top: 2px}
+.scope select {position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px}
+.scope select option {color: var(--ink); background: var(--paper)}
+.scope:has(:focus-visible) {outline: 2px solid var(--accent); outline-offset: 3px}
+.stage-back {justify-content: start; margin-left: -6px; border-radius: 8px}
+.stage-back svg {color: var(--muted)}
+.stage-back:hover svg, .scope:hover svg {color: var(--ink)}
+
+.shelf-body {position: relative; flex: 1; min-height: 0}
+.shelf-list {height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 4px var(--inset) 40px}
+.shelf-empty {padding: 12vh 0 0; max-width: 40ch}
+.shelf-empty p {color: var(--muted); margin-top: 6px}
+.shelf-about:has(> .shelf-empty) + .shelf-groups:not(:empty) {margin-top: 40px}
+.shelf-item {font-size: 13px; color: var(--muted); gap: 4px; margin-bottom: 16px}
+.shelf-item:hover {color: var(--ink)}
+.shelf-group + .shelf-group {margin-top: 36px}
+[data-scope="one"] .shelf-group h3 {display: none}
+.group-head {width: calc(100% + 16px); margin: 0 -8px 8px; padding: 6px 8px; justify-content: start; border-radius: 8px; font-size: 13px; text-align: left}
+.group-head:hover {background: var(--hover)}
+.group-head:active:not(:disabled) {transform: none}
+.group-title {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550}
+.group-new {margin-left: auto; font-size: 12px; color: var(--accent-ink); white-space: nowrap}
+.group-head .count {font-size: 12px}
+.group-head svg {color: var(--muted)}
+
+/* Two rows per item in the overview: what is past them is a click on the item's name away. */
+.tiles {--columns: 2; list-style: none; padding: 0; display: grid; grid-template-columns: repeat(var(--columns), minmax(0,1fr)); gap: 18px 12px}
+[data-scope="all"] .tiles > :nth-child(n + 5) {display: none}
+@container shelf (width >= 480px) {
+  .tiles {--columns: 3}
+  [data-scope="all"] .tiles > :nth-child(-n + 6) {display: block}
+}
+@container shelf (width >= 900px) {
+  .tiles {--columns: 4; gap: 24px 16px}
+  [data-scope="all"] .tiles > :nth-child(-n + 8) {display: block}
+}
+@container shelf (width >= 1600px) {
+  .tiles {--columns: 6; gap: 28px 20px}
+  [data-scope="all"] .tiles > :nth-child(-n + 12) {display: block}
+}
+.tile {display: grid; grid-template-columns: minmax(0,1fr); place-content: start stretch; place-items: stretch; gap: 2px; width: 100%; text-align: left; font-size: 12.5px; line-height: 18px; border-radius: 11px}
+.tile:active:not(:disabled) {transform: scale(.985)}
+/* Pictures off screen cost nothing. Their box keeps its size, so nothing moves when they are drawn. */
+.thumb {content-visibility: auto; position: relative; isolation: isolate; aspect-ratio: 4/3; margin-bottom: 6px; border-radius: 10px; overflow: hidden; background: var(--paper); box-shadow: 0 0 0 1px var(--line); transition: box-shadow 180ms}
+.tile:hover .thumb {box-shadow: 0 0 0 1px var(--edge), var(--shadow)}
+.thumb-layer {position: absolute; inset: 0; background: var(--paper); display: grid; container-type: inline-size}
+.thumb :is(img, video) {width: 100%; height: 100%; object-fit: cover; object-position: top; opacity: 0; transition: opacity 220ms ease-out; pointer-events: none}
+:is(.thumb, .asset-surface) > :is(img, video, iframe)[data-loaded], .thumb-layer > [data-loaded] {opacity: 1}
+.thumb-layer:has(> video[data-loaded])::after {
+  content: ""; position: absolute; right: 8px; bottom: 8px; width: 24px; height: 24px; border-radius: 50%;
+  background: #000a linear-gradient(white, white) 9px 7px / 0 0 no-repeat;
+}
+.thumb-layer:has(> video[data-loaded])::before {
+  content: ""; position: absolute; z-index: 1; right: 14.5px; bottom: 15px; border: solid transparent; border-width: 5px 0 5px 8px; border-left-color: white;
+}
+/* A drawing is read whole; a screenshot is recognised by its top. */
+.thumb img[data-whole] {object-fit: contain; object-position: center; padding: 8%}
+.glyph {place-self: center; color: var(--muted)}
+.excerpt {margin: 0; padding: 10px 12px; font: clamp(7.5px, 3.8cqi, 12.5px)/1.55 var(--mono); letter-spacing: 0; color: var(--muted); white-space: pre-wrap; overflow: hidden; pointer-events: none}
+.excerpt .add {color: var(--accent-ink)}
+.excerpt.prose {font: clamp(8.5px, 4.2cqi, 14px)/1.5 Inter, sans-serif; color: var(--ink)}
+.excerpt.prose * {font-size: inherit; overflow-wrap: break-word}
+.excerpt.prose h2 {font-size: 1.35em}
+.tile-line {display: flex; align-items: center; gap: 6px}
+.tile-name {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 520}
+.tile-meta {color: var(--muted); font-size: 11.5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden}
+[data-state="problem"] .tile-meta {color: var(--accent-ink)}
+.tile-fresh {display: none; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent)}
+[data-fresh] .tile-fresh {display: block}
+[data-state="writing"] .thumb::after {content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--hover), transparent); animation: sweep 1.4s ease-in-out infinite}
+@keyframes sweep {from {transform: translateX(-100%)} to {transform: translateX(100%)}}
+.item-assets .count {font-size: 12px}
+
+.stage {position: absolute; inset: 0; outline: none; display: flex; flex-direction: column; background: var(--rail)}
+.stage-frame {position: relative; flex: 1; min-height: 0; overflow: hidden}
+.asset-view {position: absolute; inset: 0 var(--inset) 0; display: grid; container-type: size}
+/* The next version of a file takes over without a fade. Until then it is laid out, so its place can be set. */
+.asset-view[data-next="waiting"] {visibility: hidden}
+.asset-view[data-next] .asset-surface, .asset-view[data-next] .asset-surface > * {animation: none; transition: none}
+.asset-view[data-kind="image"] {touch-action: pan-y pinch-zoom; user-select: none}
+.asset-view[data-zoomable] {cursor: zoom-in}
+.asset-view[data-zoom="actual"] {overflow: auto; inset-inline: 0; cursor: zoom-out; touch-action: auto; overscroll-behavior: contain}
+.asset-surface {position: relative; margin: auto; border-radius: 8px}
+.asset-surface > :is(img, video) {max-width: 100cqw; max-height: 100cqh; border-radius: inherit; box-shadow: 0 0 0 1px var(--line)}
+.asset-surface > :is(img, video, iframe) {opacity: 0; transition: opacity 200ms ease-out}
+/* Seen through a transparent picture only. Light in both themes: that is what most are made for. */
+.asset-surface > img {background: repeating-conic-gradient(#f1f1ef 0 25%, #fff 0 50%) 0 0 / 16px 16px}
+img[data-whole] {background: #fff !important; color-scheme: light}
+[data-zoom="actual"] .asset-surface > img {max-width: none; max-height: none}
+/* A drawing has no size of its own to show: it fills the frame, and twice that when zoomed. */
+.asset-surface > img[data-whole] {--fit: min(100cqw, 100cqh * var(--ratio, 1)); width: var(--fit); aspect-ratio: var(--ratio, 1)}
+[data-zoom="actual"] .asset-surface > img[data-whole] {width: calc(2 * var(--fit))}
+.asset-view:is([data-kind="html"], [data-kind="pdf"]) .asset-surface, .asset-text {width: 100%; height: 100%}
+/* A still and the button that runs it: the note takes a row of its own and hides none of the page. */
+.asset-view:has(> .still-note) {grid-template-rows: minmax(0,1fr) auto; gap: 12px}
+.still-note {display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12.5px}
+.asset-run, .stop {min-height: 32px; padding-block: 5px; color: var(--ink); background: var(--paper)}
+.asset-run svg, .stop svg {fill: currentColor}
+.stop {margin-right: 6px}
+.stop svg {color: var(--accent)}
+/* A page that sets no background of its own was made for white. */
+.asset-surface > iframe {display: block; width: 100%; height: 100%; border: 0; border-radius: inherit; background: #fff; color-scheme: light; box-shadow: 0 0 0 1px var(--line)}
+.asset-text {overflow: auto; overscroll-behavior: contain; padding: clamp(16px, 4cqi, 40px); background: var(--paper); box-shadow: inset 0 0 0 1px var(--line); line-height: 1.65; animation: appear 200ms ease-out}
+.asset-text .prose {font-size: 15px}
+.asset-text .prose img {max-width: 100%; border-radius: 8px}
+.asset-text .plain {margin: 0; font: 13px/1.65 var(--mono); white-space: pre-wrap}
+.asset-text .diff + .diff {margin-top: 28px}
+.asset-text .diff header {display: flex; align-items: center; gap: 8px; font-weight: 550; margin-bottom: 12px}
+.asset-text .changes {font-size: 12.5px; line-height: 1.7; content-visibility: auto; contain-intrinsic-size: auto calc(var(--lines, 1) * (1lh + 4px))}
+.asset-note {color: var(--muted); font-size: 12.5px; margin-bottom: 16px}
+.asset-message {place-self: center; display: grid; justify-items: center; gap: 14px; text-align: center; color: var(--muted); max-width: 44ch; animation: appear 200ms ease-out}
+.json {font: 13px/1.75 var(--mono)}
+.json summary {list-style-position: outside; margin-left: 1.2em}
+.json summary:hover {text-decoration: none; color: var(--accent-ink)}
+.json-rows {margin-left: .35em; padding-left: 1.25em; border-left: 1px solid var(--line)}
+.json-row {padding-left: 1.2em; white-space: pre-wrap}
+.json-string {color: var(--accent-ink)}
+.json-null, .json-boolean {color: var(--muted)}
+.json-more {margin-left: 1.2em; font-size: 12px}
+
+.stage-foot {flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px; padding: 12px calc(var(--inset) - 8px) 12px var(--inset)}
+.stage-caption {line-height: 1.45; margin-bottom: 3px; max-height: 5.8em; overflow-y: auto; max-width: var(--measure)}
+.stage-facts {display: flex; flex-wrap: wrap; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums}
+.stage-facts > :not(:empty) + :not(:empty)::before {content: "·"; margin: 0 7px; color: var(--muted)}
+.stage-facts > :empty + *::before {content: "·"; margin: 0 7px}
+.stage-problem {color: var(--accent-ink)}
+.stage-tools {display: flex; align-items: center; flex: none; gap: 2px}
+.stage-tools .count {font-size: 12px; min-width: 5ch; text-align: center; white-space: nowrap}
+.stage-tools i {width: 1px; height: 16px; background: var(--line); margin: 0 8px}
+.stage-tools a.icon-button {display: inline-flex; align-items: center; justify-content: center}
+.stage-tools a.icon-button:hover {background: var(--hover); color: var(--ink)}
+#shelf .icon-button:hover:enabled {background: var(--hover)}
+@container shelf (width < 560px) {
+  .stage-foot {flex-direction: column; align-items: stretch; gap: 10px}
+  .stage-tools i {flex: 1; visibility: hidden}
+  .stage-tools {margin-left: -8px}
+}
+
+/* Moves. The page is laid out once; the browser blends pictures of the two states. */
+::view-transition {pointer-events: none}
+::view-transition-group(*) {animation-duration: 280ms; animation-timing-function: var(--ease)}
+::view-transition-old(root), ::view-transition-new(root) {animation: none}
+::view-transition-old(root) {display: none}
+[data-moving="panel"] #view {view-transition-name: view}
+[data-moving] #shelf {view-transition-name: shelf}
+/* Both surfaces keep their scale while their width changes, so text never stretches. */
+::view-transition-group(view), ::view-transition-group(shelf) {overflow: clip}
+::view-transition-old(view), ::view-transition-new(view), ::view-transition-old(shelf), ::view-transition-new(shelf) {
+  width: 100%; height: 100%; object-fit: none; object-position: left top; animation-duration: 200ms;
+}
+::view-transition-old(view), ::view-transition-old(shelf) {animation-duration: 110ms}
+::view-transition-new(shelf):only-child {animation: shelf-in 280ms var(--ease)}
+::view-transition-old(shelf):only-child {animation: shelf-out 160ms ease-out forwards}
+@keyframes shelf-in {from {opacity: 0; transform: translateX(48px)}}
+@keyframes shelf-out {to {opacity: 0; transform: translateX(32px)}}
+[data-moving="stage"] :is([data-morph], .stage:not([hidden]) .asset-surface) {view-transition-name: asset}
+::view-transition-group(asset) {overflow: clip; border-radius: 9px}
+::view-transition-old(asset), ::view-transition-new(asset) {width: 100%; height: 100%; object-fit: cover; object-position: top; animation-duration: 220ms}

@@ -204,10 +204,14 @@ async fn the_built_in_web_app_is_served_with_its_headers() {
     assert!(head.contains("content-type: text/html; charset=utf-8"), "{head}");
     assert!(head.contains("cache-control: no-cache"), "{head}");
     assert!(head.contains("x-content-type-options: nosniff"), "{head}");
-    let policy = "content-security-policy: default-src 'self'; connect-src 'self' \
-                  ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; \
-                  object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
-    assert!(head.contains(policy), "{head}");
+    let files = format!("http://{}", daemon.asset_addr);
+    let policy = format!(
+        "content-security-policy: default-src 'self'; connect-src 'self' \
+         ws://127.0.0.1:* ws://localhost:* {files}; img-src 'self' data: {files}; \
+         media-src {files}; frame-src {files}; \
+         object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    assert!(head.contains(&policy), "{head}");
 
     let (status, head, body) = get(daemon.addr, "/assets/app.js").await;
     assert_eq!((status, body.as_str()), (200, include_str!("../web/app.js")));

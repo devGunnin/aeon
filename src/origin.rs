@@ -5,6 +5,8 @@ use std::net::Ipv6Addr;
 use anyhow::{Context, Result, ensure};
 
 pub(crate) const SETTING: &str = "allow_origin";
+/// Where a proxy serves agent files. Always another origin than the app's own.
+pub(crate) const ASSET_SETTING: &str = "asset_origin";
 
 #[derive(Debug, Clone)]
 pub struct AllowedOrigin {
@@ -53,9 +55,31 @@ impl AllowedOrigin {
         self.scheme == scheme && self.matches_host(authority)
     }
 
+    /// Whether a browser would treat both as one origin.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.scheme == other.scheme
+            && self.host_name().eq_ignore_ascii_case(other.host_name())
+            && self.port() == other.port()
+    }
+
+    fn port(&self) -> u16 {
+        let default = if self.scheme == "https" { 443 } else { 80 };
+        port_of(&self.authority).unwrap_or(default)
+    }
+
+    pub(crate) fn host_name(&self) -> &str {
+        host_name(&self.authority)
+    }
+
     pub(crate) fn websocket_source(&self) -> String {
         let scheme = if self.scheme == "https" { "wss" } else { "ws" };
         format!("{scheme}://{}", self.authority)
+    }
+}
+
+impl std::fmt::Display for AllowedOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}://{}", self.scheme, self.authority)
     }
 }
 
@@ -67,6 +91,15 @@ pub(crate) fn is_loopback_host(authority: &str) -> bool {
             .strip_prefix(':')
             .is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
     port_ok && matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+pub(crate) fn host_name(authority: &str) -> &str {
+    host_and_suffix(authority).map_or(authority, |(host, _)| host)
+}
+
+pub(crate) fn port_of(authority: &str) -> Option<u16> {
+    let (_, suffix) = host_and_suffix(authority)?;
+    suffix.strip_prefix(':')?.parse().ok()
 }
 
 fn host_and_suffix(authority: &str) -> Option<(&str, &str)> {

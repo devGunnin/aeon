@@ -1,6 +1,8 @@
 //! Aeon: one orchestrator the operator talks to, a work queue, long-term memory.
 
 pub mod api;
+mod asset_site;
+pub mod assets;
 mod bus;
 pub mod chat;
 pub mod cli;

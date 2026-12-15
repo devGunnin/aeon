@@ -45,9 +45,10 @@ async fn run_queued_item(world: &World, id: i64) -> Item {
     item
 }
 
+/// Records what a new worker finds in its tree, apart from Aeon's own link to the asset shelf.
 async fn run_follow_up(world: &World, pr: &str, task: &str) -> Item {
     let brief = format!(
-        "RUN: status=$(git status --porcelain --ignored --untracked-files=all) \
+        "RUN: status=$(git status --porcelain --ignored --untracked-files=all -- . ':!/.aeon') \
          && printf '%s' \"$status\" > \"$AEON_HOME/follow-up-status\"\n{task}"
     );
     queue_on_pr(world, pr, "Follow up", &brief);

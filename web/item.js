@@ -2,10 +2,11 @@
 
 import { get, post } from "./api.js";
 import { choices } from "./agents.js";
+import { diffFiles } from "./diff.js";
 import { assert, clock, cost, duration, h, icon, pageTitle, present, readingPlace, returnToPlace, toast, tokens } from "./dom.js";
 import { active, elapsedTime, story, target, updateSignal } from "./queue.js";
 import { inline, markdown } from "./markdown.js";
-import { putItem, state, subscribe } from "./state.js";
+import { loadShelf, putItem, showAssets, state, subscribe } from "./state.js";
 
 const LOG_PAGE = 500;
 const LOG_RETRY_MS = 3000;
@@ -105,12 +106,25 @@ function itemFacts(item, rows) {
     fact("Waiting", item.waiting), activity);
 }
 
+/** Opens the panel on this item's assets; there is no button while there are none. */
+function assetsButton(id) {
+  const count = h("span.count");
+  const button = h("button.button.item-assets", { type: "button", onclick: () => showAssets(id) }, icon("assets", 16), "Assets", count);
+  const show = () => {
+    const { length } = state.shelves.get(id)?.assets ?? [];
+    count.textContent = length;
+    button.hidden = length === 0;
+  };
+  return { button, show };
+}
+
 function itemView(id) {
   const back = h("a.back.inline", { href: "#/queue" }, icon("back", 14), "Queue");
   const title = h("span");
   const heading = document.createDocumentFragment();
   heading.append(h("span.muted", {}, `#${id}`), " ", title);
   const tools = h("div");
+  const assets = assetsButton(id);
   const badge = h("div.between");
   const meter = h("span");
   const facts = h("div");
@@ -120,7 +134,7 @@ function itemView(id) {
   const report = h("div.item-report");
   const work = h("div");
   const split = h("div.split", {}, info, h("section.run", {}, report, work));
-  const header = pageTitle(heading, tools);
+  const header = pageTitle(heading, h("div.inline", {}, tools, assets.button));
   header.hidden = true;
   const status = h("p.empty.muted", {}, `Loading item #${id}.`);
   const page = h("div.page.detail", {}, back, status, header, split);
@@ -157,7 +171,7 @@ function itemView(id) {
     previous = item;
     return () => updateLiveFacts(info, item, rows, meter);
   }
-  return { page, status, work, show };
+  return { page, status, work, show, showAssetCount: assets.show };
 }
 
 function logLine(entry) {
@@ -285,28 +299,6 @@ function mountLog(host, id, signal) {
   };
 }
 
-function diffFiles(patch) {
-  const files = document.createDocumentFragment();
-  let lines;
-  let header;
-  let inHunk = false;
-  for (const line of patch.replace(/\n$/, "").split("\n")) {
-    const file = line.startsWith("diff --git ");
-    if (file || !lines) {
-      inHunk = false;
-      header = h("span", {}, file ? line.slice(11) : "Changes");
-      lines = h("div.changes");
-      files.append(h("section.diff", {}, h("header", {}, icon("branch", 16), header), lines));
-    }
-    if (!inHunk && line.startsWith("--- a/")) header.textContent = line.slice(6);
-    if (!inHunk && line.startsWith("+++ b/")) header.textContent = line.slice(6);
-    if (line.startsWith("@@")) inHunk = true;
-    const kind = inHunk && line.startsWith("+") ? "add" : inHunk && line.startsWith("-") ? "remove" : "context";
-    lines.append(h(`div.${kind}`, {}, line));
-  }
-  return files;
-}
-
 async function loadDiff(host, id, signal) {
   const pane = h("div", {}, h("p.empty.muted", {}, "Reading the diff."));
   host.replaceChildren(pane);
@@ -373,6 +365,14 @@ export function mountItem(root, id) {
     refreshLive();
     stopTabs ??= mountTabs(view.work, id, signal);
   };
+  let shelfRead = false;
+  const showShelf = () => {
+    view.showAssetCount();
+    // The app holds the newest shelves; an older item's is read when its page is opened.
+    if (shelfRead || !state.shelfLink.more || state.shelves.has(id)) return;
+    shelfRead = true;
+    loadShelf(id).catch((err) => toast(`Could not load the assets of #${id}: ${err.message}`, "error"));
+  };
   get(`/api/items/${id}`, { signal })
     .then(({ item }) => {
       if (signal.aborted) return;
@@ -392,7 +392,9 @@ export function mountItem(root, id) {
       if (changed === id || (state.items.has(id) && related())) render();
     }),
     subscribe("agents", () => refreshLive()),
+    subscribe("assets", showShelf),
   ];
+  showShelf();
   return () => {
     controller.abort();
     stopTabs?.();
