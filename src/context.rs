@@ -337,13 +337,11 @@ pub const CLAUDE_WORKER_PROMPT: &str = "\
 Aeon records your branch when your run exits. Stop monitors and scheduled wakeups you no \
 longer need before finishing; a repeated monitor duplicates its notifications.";
 
-/// How a worker shows its evidence, after its delivery steps.
+/// How a worker shares files with the operator.
 pub const SHELF_NOTE: &str = "\
-Files you write to `.aeon/assets/` appear in the operator’s Assets panel and stay out of Git. \
-The operator judges by what they can see there. For a visible change publish `before-NAME` and \
-`after-NAME` pictures of the same screen at the same width, and a recording where motion \
-matters. Link or name the path in your message to show the file in chat. Put other proof, such \
-as measurements and test results, in your final report.";
+Files you write to `.aeon/assets/` appear in Assets and stay out of Git. Link them in chat. \
+For UI changes, share `before-NAME` and `after-NAME` screenshots of the same screen at the \
+same width and record motion when it matters.";
 
 /// How a worker delivers, after its brief. The worker does its own Git and pull request work.
 pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
