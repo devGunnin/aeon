@@ -9,9 +9,9 @@ agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
 [v0.1.0 try 2](evidence/v0.1.0-try-2/README.md) met the operator's bar
 on the 23 slots scored in item #89. Aeon `3a922aa` and Tau `9927a58`
-completed all 48 new release trials. The operator skipped exploratory
-trials to conserve credits. Two unscored Claude records from item #89
-still prevent the four-arm statistical comparison.
+completed all 48 new release trials. The orchestrator skipped the Haiku
+exploratory trials to save Claude credits. Two unscored Claude records
+from item #89 still prevent the four-arm statistical comparison.
 
 The [v0.1.0 try 1 results](evidence/v0.1.0/README.md) combine a fresh Aeon arm
 on `98d54eb` and Tau `8548c16` with the three comparison arms from item #89.
@@ -152,11 +152,12 @@ Only reported dollars enter `cost`. Codex cost remains unknown.
 
 Claude messages and streamed thinking estimates cover work in progress.
 Claude can restart its counters or resume from an older checkpoint under
-the same session ID. The meter sums the token and dollar increments in
-`model_usage_since_last_result` across results. It keeps any higher totals
-in the session's cumulative counters, including when increments are absent.
-A stopped Claude run stays counted unless the latest result's counter has
-room for it beyond the streamed usage of the invocations it already covers.
+the same session ID. The meter keeps each result separately and adds
+only the increment when it recognizes the starting checkpoint. Otherwise
+it advances the running total by the reported increment and keeps any
+higher cumulative count. A checkpoint can cover earlier interrupted
+streams only with growth beyond the current invocation's own usage.
+Empty results leave earlier measurements intact and coverage partial.
 Codex rollout and CLI totals for the same thread count once, with cached
 input split out. Distinct helpers count separately. Interrupted totals
 remain unknown, with observed counts kept separately. This guard depends on

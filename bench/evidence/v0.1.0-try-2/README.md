@@ -1,6 +1,6 @@
 # v0.1.0 release benchmark, try 2
 
-**Go on the operator's matched release bar.** Across the 23 slots that
+**The reported results meet the matched release bar.** Across the 23 slots that
 scored in item #89, Aeon gained one check (202/278 vs 201/278), kept
 4/23 full passes and reported $6.50 vs $6.72. All 48 new trials were
 graded. There were no engine errors, infrastructure failures, spend stops
@@ -51,8 +51,10 @@ The longest new agent run was Tau layout 2, a 9/9 pass after 7,380.882 s.
 | [Try 1](../v0.1.0/README.md) | 191/278 (68.7%) | 4/23 | 7.391734 | 103,524,745 | — | 27,566 |
 | Try 2 | 202/278 (72.7%) | 4/23 | 6.497871 | 81,742,911 | 6,603,762 | 18,216 |
 
-Matched reported cost fell 3.3% from #89. The 88,346,673 observed
-tokens include both partial counts. The final total is unknown.
+Matching the 23 scored IDs in [agora.csv](../token-cost/agora.csv)
+gives $6.49787123 vs $6.72153711 (down 3.3%) and 88,346,673 observed
+tokens vs 97,016,187. All 23 trials finished and scored. Final spend
+and token totals remain unverified for sound change 1 and layout 1.
 The sample is small and the one-check gain is descriptive.
 
 ## Outcomes and exceptions
@@ -103,8 +105,8 @@ as a stop.
 
 ### Exploratory tasks skipped
 
-The operator stopped the exploratory panel before launch to conserve
-Claude credits. For each of `risk-scorer-replay`, `wal-recovery-ordering`
+The orchestrator skipped the Haiku exploratory panel to save Claude
+credits. For each of `risk-scorer-replay`, `wal-recovery-ordering`
 and `photonic-waveguide-routing`, both repetitions of Aeon and Tau were
 skipped. These 12 slots are outside the counts above. Try 2 does not
 retest the exploratory Haiku spend stop or OAuth failures from

@@ -107,6 +107,51 @@ class UsageTests(unittest.TestCase):
         self.assertAlmostEqual(totals["cost"], 0.0116476)
         self.assertEqual(totals["estimated_usd"], 0.330708)
 
+    def test_restart_after_result_without_increments(self):
+        first = self.logs / "claude.first.jsonl"
+        append(first, result("worker", 100, 0.010))
+        os.utime(first, ns=(1, 1))
+        delta = (40, 0, 0, 0)
+        append(self.logs / "claude.restart.jsonl", snapshot(delta, 0.004, delta, 0.004))
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 140)
+        self.assertAlmostEqual(totals["cost"], 0.014)
+
+    def test_saved_interruption_before_independent_restart(self):
+        invocation(self.logs / "claude.stopped.jsonl", "worker", [10], written=1)
+        resume = self.logs / "claude.resume.jsonl"
+        append(resume, snapshot((40, 0, 0, 0), 0.004, (30, 0, 0, 0), 0.003))
+        os.utime(resume, ns=(2, 2))
+        delta = (5, 0, 0, 0)
+        append(self.logs / "claude.restart.jsonl", snapshot(delta, 0.0005, delta, 0.0005))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertIsNone(totals["cost"])
+        self.assertEqual(totals["observed_tokens"], 45)
+
+    def test_empty_result_preserves_previous_usage_in_same_log(self):
+        path = self.logs / "claude.worker.jsonl"
+        delta = (100, 0, 0, 0)
+        append(path, snapshot(delta, 0.010, delta, 0.010))
+        self.assertEqual(self.sample()["tokens"], 100)
+        append(path, result("worker", 0, 0))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], 100)
+        self.assertAlmostEqual(totals["cost"], 0.010)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.0001)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_zero_increment_repeat_exported_before_original(self):
+        repeat = self.logs / "claude.repeat.jsonl"
+        append(repeat, dict(result("worker", 100, 0.010), model_usage_since_last_result={}))
+        os.utime(repeat, ns=(1, 1))
+        delta = (100, 0, 0, 0)
+        append(self.logs / "claude.first.jsonl", snapshot(delta, 0.010, delta, 0.010))
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 100)
+        self.assertAlmostEqual(totals["cost"], 0.010)
+
     def test_layout_worker_counter_restarts_after_empty_resume(self):
         # Layout 1 had four invocations in one session. File order changed on export.
         first = (74, 24258, 1546475, 48494)

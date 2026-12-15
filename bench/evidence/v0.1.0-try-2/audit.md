@@ -31,11 +31,26 @@ finish without edits. This trial recovered and had no failed item.
 
 The original meter took the largest cumulative counter per session.
 A resumed Claude process can start again at zero or resume from an older
-checkpoint. [The correction](../../usage.py) sums the CLI's per-result
-increments across the session and retains higher cumulative counters.
-It counts each result once, including multiple results from one invocation.
-[Regression tests](../../test_usage.py) cover the layout worker and two
-resumes that share a checkpoint.
+checkpoint. [The meter](../../usage.py) keeps each result separately.
+Subtracting the increment from the counter identifies the starting
+checkpoint, even when exported logs are out of order. A resumed counter
+can cover an interrupted stream only with growth beyond its own usage.
+
+After [review](https://github.com/devGunnin/aeon/pull/61#issuecomment-7728999027),
+the [offline tests](../../test_usage.py) verified the following cases.
+
+| Single-session sequence | Meter result |
+| --- | --- |
+| 100 without increments, then a fresh 40 | 140 tokens, $0.014 |
+| 10 streamed, resume at 40 adding 30, restart at 5 | 45 observed tokens, cost unknown |
+| 100 followed by an empty result in the same log | 100 observed tokens, $0.010 reported, $0.0001 guard estimate at $1/M input |
+| A zero-increment repeat exported before the original 100 | 100 tokens, $0.010 |
+
+Replaying the saved CLI logs against the published records reproduced
+all 96 token counts, reported costs and guard estimates, including
+unknown and partial values. No trials ran again. The three corrections
+below are relative to the original collection and remain unchanged
+from the first review.
 
 | Aeon trial | Reported USD, recorded → corrected | Tokens, recorded → corrected | Guard estimate in USD, recorded → corrected |
 | --- | --- | --- | --- |
