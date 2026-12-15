@@ -1,11 +1,12 @@
 import { post } from "./api.js";
 import { imageForm } from "./attach.js";
-import { choices, mountLive, reportedChoices } from "./agents.js";
+import { mountLive } from "./agents.js";
 import { messageImages } from "./chat-images.js";
 import { refuseImages, runLocal } from "./commands.js";
 import { createComposer } from "./composer.js";
 import { assert, clock, h, icon, readingPlace, returnToPlace, still, toast } from "./dom.js";
 import { inline, markdown } from "./markdown.js";
+import { mountOrchestrator } from "./orchestrator.js";
 import { addMessages, state, subscribe } from "./state.js";
 import { usageReply } from "./usage.js";
 
@@ -230,8 +231,8 @@ function wireDialogue(log, scroll, jump) {
 
 /** Mounts the conversation and its live work panel. */
 export function mountChat(root) {
-  const model = h("span.chat-model");
-  const heading = h("header.chat-head", {}, h("h1", {}, "Chat"), model);
+  const picker = mountOrchestrator();
+  const heading = h("header.chat-head", {}, h("h1", {}, "Chat"), picker.el);
   const log = h("div.dialogue", { role: "log", "aria-label": "Conversation" });
   const parts = h("div.draft-parts");
   const draft = h("article.turn.reply.draft", { hidden: true },
@@ -257,8 +258,6 @@ export function mountChat(root) {
     const orchestrator = state.agents.find((agent) => agent.kind === "orchestrator");
     const latest = runningReply();
     const hidden = (!orchestrator || orchestrator.phase === "idle") && latest.parts.length === 0;
-    const label = orchestrator ? choices(reportedChoices(orchestrator)) : "";
-    if (model.textContent !== label) model.textContent = label;
     // A reconnect sends the new turn before the messages missed while offline: place it every time.
     if (hidden) draft.remove();
     else placeDraft(log, draft, orchestrator?.started_at);
@@ -284,6 +283,7 @@ export function mountChat(root) {
     subscribe("agents", updateLiveTurn),
     subscribe("bus", updateLiveTurn),
     stopLive,
+    picker.destroy,
     dialogue.leave,
   ];
   assert(stops.every((stop) => typeof stop === "function"), "each chat subscription can be removed");

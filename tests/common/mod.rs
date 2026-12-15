@@ -203,6 +203,13 @@ exec git "$@"
         log.split("=== session=").skip(1).map(str::to_string).collect()
     }
 
+    /// The engine, model, effort and `resumed=yes` or `resumed=` of each orchestrator run.
+    pub fn orchestrator_choices(&self) -> Vec<String> {
+        let log =
+            fs::read_to_string(self.home.join("orchestrator-choices.log")).unwrap_or_default();
+        log.lines().map(str::to_string).collect()
+    }
+
     pub fn store(&self) -> Store {
         Store::open(&self.home.join("aeon.db")).unwrap()
     }

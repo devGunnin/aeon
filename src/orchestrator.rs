@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::assets::{self, Owner};
 use crate::context::{
@@ -40,6 +41,8 @@ pub struct Session {
     pub turns: u32,
     global_profile: String,
     engine: String,
+    /// What the running turn was started with; settings changed since apply from the next turn.
+    running: Option<Choice>,
     own_usage: SessionUsage,
     pub tokens: i64,
     pub cost_usd: Option<f64>,
@@ -52,9 +55,22 @@ pub struct Session {
     pub sent_parts: Vec<StreamPart>,
 }
 
+/// The engine, model and effort one turn runs with.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Choice {
+    pub engine: String,
+    pub model: String,
+    pub effort: String,
+}
+
 impl Session {
-    pub fn view(&self, engine: String, model: String, effort: String) -> AgentView {
+    /// `selected` is what the settings say now; a running turn shows what it started with.
+    pub fn view(&self, selected: Choice) -> AgentView {
         let busy = self.turn_started_at.is_some();
+        let Choice { engine, model, effort } = match &self.running {
+            Some(running) if busy => running.clone(),
+            _ => selected,
+        };
         let phase = match self.parts.last() {
             _ if !busy => "idle",
             Some(part) if part.kind == "tool" => "tool",
@@ -81,11 +97,26 @@ impl Session {
         }
     }
 
+    /// Why the next turn with `engine` starts a fresh session; `None` when it resumes this one.
+    /// Only the engine decides this among the choices: a new model or effort resumes.
+    fn fresh_because(&self, engine: &str, profile: &str, max_turns: u32) -> Option<&'static str> {
+        let profile_changed = engine != "claude-code" && self.global_profile != profile;
+        if self.id.is_none() {
+            Some("no conversation is open")
+        } else if self.engine != engine {
+            Some("the engine changed")
+        } else if self.turns >= max_turns {
+            Some("the session reached its turn limit")
+        } else if profile_changed {
+            Some("the profile changed")
+        } else {
+            None
+        }
+    }
+
     fn prepare(&mut self, engine: &str, profile: &str, max_turns: u32) {
         self.begin_run();
-        let profile_changed = engine != "claude-code" && self.global_profile != profile;
-        if self.id.is_none() || self.engine != engine || self.turns >= max_turns || profile_changed
-        {
+        if self.fresh_because(engine, profile, max_turns).is_some() {
             self.id = None;
             self.turns = 0;
             self.own_usage = SessionUsage::default();
@@ -112,6 +143,7 @@ impl Session {
 
     fn end_turn(&mut self) {
         self.begin_run();
+        self.running = None;
         self.turn_started_at = None;
         self.activity = None;
     }
@@ -131,6 +163,31 @@ impl Session {
 /// The WebSocket message that carries a turn's parts.
 pub fn stream_message(parts: &[StreamPart]) -> String {
     json!({ "type": "stream", "parts": parts }).to_string()
+}
+
+/// The choices the settings hold now.
+pub fn selected(store: &crate::store::Store) -> Result<Choice> {
+    Ok(Choice {
+        engine: store.setting("orchestrator_engine")?,
+        model: store.setting("orchestrator_model")?,
+        effort: store.setting("orchestrator_effort")?,
+    })
+}
+
+/// What the settings picker needs to say when a change takes effect: whether a turn is
+/// running and with which choices (`running` is null until it has read the settings), and whether the next turn resumes or starts afresh.
+pub fn takes_effect(ctx: &Ctx) -> Result<Value> {
+    let max_turns = (ctx.store.setting_number("max_session_turns")? as u32).max(1);
+    let engine = ctx.store.setting("orchestrator_engine")?;
+    let profile = profile_for_prompt(&ctx.store, None);
+    let session = ctx.session.lock().expect("session lock");
+    Ok(json!({
+        "busy": session.turn_started_at.is_some(),
+        "running": session.running,
+        "turns": session.turns,
+        "max_turns": max_turns,
+        "fresh_because": session.fresh_because(&engine, &profile, max_turns),
+    }))
 }
 
 /// Answers everything waiting in the orchestrator's inbox with one turn.
@@ -257,6 +314,11 @@ async fn run_turn(
     };
     let resumed = resume.is_some();
     let spec = turn_spec(ctx, inbox, resume, engine, &global_profile)?;
+    ctx.session.lock().expect("session lock").running = Some(Choice {
+        engine: spec.engine.clone(),
+        model: spec.model.clone(),
+        effort: spec.effort.clone(),
+    });
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {

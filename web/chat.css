@@ -27,12 +27,6 @@
   letter-spacing: -.04em;
 }
 
-.chat-model {
-  color: var(--muted);
-  font-size: 12px;
-  text-align: right;
-}
-
 .chat-scroll {
   overflow-y: auto;
   overscroll-behavior: contain;

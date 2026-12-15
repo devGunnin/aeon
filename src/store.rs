@@ -167,42 +167,23 @@ impl Store {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
-        if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
-            AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
-        }
-        let range = match key {
-            "calm" if !matches!(value, "on" | "off") => Some("on or off"),
-            "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
-                Some("squash, merge or rebase")
-            }
-            "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
-                Some("claude-code, codex or agy")
-            }
-            "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
-            "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
-                Some("nonempty")
-            }
-            "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
-            "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
-                Some("a finite nonnegative number")
-            }
-            "time_limit_secs" if !value.parse::<i64>().is_ok_and(|n| n >= 0) => {
-                Some("a nonnegative integer in seconds")
-            }
-            "max_session_turns" if !value.parse::<u32>().is_ok_and(|n| n > 0) => {
-                Some("a positive integer up to 4294967295")
-            }
-            _ => None,
-        };
-        if let Some(range) = range {
-            bail!("setting `{key}` must be {range}");
+        self.set_settings(&[(key, value)])
+    }
+
+    /// Changes several settings together: every pair is checked first, then all land in
+    /// one transaction or none does.
+    pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
+        for (key, value) in changes {
+            validate_setting(key, value)?;
         }
         self.write(|tx| {
             let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value";
-            tx.execute(sql, [key, value])?;
-            append_event(tx, "setting", None, json!({ "key": key, "value": value }))
+            for (key, value) in changes {
+                tx.execute(sql, [key, value])?;
+                append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
+            }
+            Ok(())
         })
     }
 
@@ -565,6 +546,40 @@ impl Store {
     pub fn log_event(&self, kind: &str, item_id: Option<i64>, data: Value) -> Result<()> {
         self.write(|tx| append_event(tx, kind, item_id, data))
     }
+}
+
+/// Rejects an unknown key, or a value its setting cannot take.
+fn validate_setting(key: &str, value: &str) -> Result<()> {
+    ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
+    if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
+        AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
+    }
+    let range = match key {
+        "calm" if !matches!(value, "on" | "off") => Some("on or off"),
+        "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
+            Some("squash, merge or rebase")
+        }
+        "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
+            Some("claude-code, codex or agy")
+        }
+        "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
+        "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => Some("nonempty"),
+        "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
+        "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
+            Some("a finite nonnegative number")
+        }
+        "time_limit_secs" if !value.parse::<i64>().is_ok_and(|n| n >= 0) => {
+            Some("a nonnegative integer in seconds")
+        }
+        "max_session_turns" if !value.parse::<u32>().is_ok_and(|n| n > 0) => {
+            Some("a positive integer up to 4294967295")
+        }
+        _ => None,
+    };
+    if let Some(range) = range {
+        bail!("setting `{key}` must be {range}");
+    }
+    Ok(())
 }
 
 pub(crate) fn setting(conn: &Connection, key: &str) -> Result<String> {
