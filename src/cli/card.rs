@@ -96,7 +96,7 @@ pub(super) fn run(store: &Store, home: &Path, action: CardAction) -> Result<()> 
         CardAction::Write => {
             let id = own_card().context("only the agent Aeon started for a card writes it")?;
             let card = store.write_card(id, home, &argument_text("-", "card")?)?;
-            println!("saved{}", unchecked(&card));
+            println!("saved{}", lacking(&store.card_gaps(&card, home)?));
         }
     }
     Ok(())
@@ -108,15 +108,16 @@ fn own_card() -> Option<i64> {
     names.filter_map(|name| name.strip_prefix(cards::NAME_PREFIX)?.parse().ok()).next()
 }
 
-/// Names the facets left out, so that one the agent merely forgot gets a look.
-fn unchecked(card: &Card) -> String {
-    let left = card.facets.iter().filter(|facet| facet.level.is_none());
-    let keys: Vec<_> = left.map(|facet| facet.key).collect();
-    if keys.is_empty() {
+/// Names what was left out, so that a part the agent merely forgot gets a look.
+fn lacking(gaps: &[String]) -> String {
+    if gaps.is_empty() {
         return String::new();
     }
-    let keys = keys.join(", ");
-    format!(". Not checked: {keys}. Look for them in the diff and save again, or leave them so")
+    format!(
+        ". Not on it yet:\n- {}\nLook for these and save again. Leave out what the material does \
+         not have: never make it up",
+        gaps.join("\n- ")
+    )
 }
 
 /// One card on one line.
@@ -141,14 +142,23 @@ fn line(card: &Card) -> String {
 fn show(store: &Store, id: i64) -> Result<()> {
     let card = store.card(id)?;
     println!("{}\nasked: {}", line(&card), card.question);
-    card.points.iter().for_each(|point| println!("- {point}"));
+    if let Some(about) = &card.about {
+        println!("{about}");
+    }
+    print_sides("", &card.pros, &card.cons);
     for choice in &card.options {
         println!("[{}] {}", choice.label, choice.detail);
+        print_sides("  ", &choice.pros, &choice.cons);
     }
     for message in store.card_messages(id)? {
         println!("{}: {}", message.role, message.text);
     }
     Ok(())
+}
+
+fn print_sides(indent: &str, pros: &[String], cons: &[String]) {
+    pros.iter().for_each(|reason| println!("{indent}+ {reason}"));
+    cons.iter().for_each(|reason| println!("{indent}- {reason}"));
 }
 
 /// Aeon's own state is all a card agent may read, and its card all it may write.

@@ -89,7 +89,9 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
         &world,
         &json!({
             "title": "Merge the new schema?",
-            "points": ["One table more"],
+            "about": "Adds the table that sign-ins will be kept in.",
+            "pros": ["Sign-ins survive a restart"],
+            "cons": ["One table more"],
             "suggest": "Merge",
             "facets": {
                 "data": { "level": 2, "value": "1 file of schema",
@@ -106,6 +108,11 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
     let written = settled_card(addr, 1).await["card"].clone();
     assert_eq!(written["title"], "Merge the new schema?", "{written:#}");
     assert_eq!((&written["kind"], &written["pr_url"]), (&json!("merge"), &json!(PR_URL)));
+    assert_eq!(written["about"], "Adds the table that sign-ins will be kept in.");
+    assert_eq!(
+        (&written["pros"], &written["cons"]),
+        (&json!(["Sign-ins survive a restart"]), &json!(["One table more"]))
+    );
     let labels: Vec<_> =
         written["options"].as_array().unwrap().iter().map(|o| &o["label"]).collect();
     assert_eq!(labels, ["Merge", "Not yet"]);
@@ -168,6 +175,66 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
     let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
     assert!(ok && said.contains("merged"), "{said}");
     assert!(world.store().item(1).unwrap().merged_at.is_some());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_card_shows_the_pictures_and_the_numbers_its_worker_left() {
+    let world = World::new("inbox-proof", Delivery::Pr);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    // The smallest PNG there is.
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let brief = format!(
+        "RUN: cd .aeon/assets && echo {pixel} | base64 -d | tee before-login.png > after-login.png\n\
+         {}\nSAY: Sign-in went from 12 ms to 4 ms.",
+        pr_brief("login.css").replace("SAY:", "NOTE:")
+    );
+    world.queue("Ship it", &brief, |_| {});
+    world.wait_item(1, ItemState::Succeeded).await;
+
+    let proof = json!([
+        { "before": "before-login.png", "after": "after-login.png", "caption": "Login" },
+        { "measure": "Sign-in", "before": 12, "after": 4, "unit": "ms", "quote": "from 12 ms to 4 ms" },
+        { "quote": "128 passed", "caption": "All tests" },
+    ]);
+    let note = writes(&world, &json!({ "title": "Merge the login page?", "proof": proof }));
+    let args = ["ask", "--merge", "--item", "1", "--note", &note];
+    assert!(as_agent(&world, "orchestrator", &args, "").0);
+
+    let written = settled_card(addr, 1).await["card"].clone();
+    let picture = |path: &str| json!({ "path": path, "width": 1, "height": 1, "moves": false });
+    assert_eq!(
+        written["proof"],
+        json!([
+            { "kind": "pair", "before": picture("before-login.png"),
+              "after": picture("after-login.png"), "caption": "Login" },
+            { "kind": "measure", "label": "Sign-in", "before": 12.0, "after": 4.0, "unit": "ms",
+              "quote": "from 12 ms to 4 ms", "source": "report" },
+            // Nobody but the card agent says so: shown, and shown as that.
+            { "kind": "quote", "text": "128 passed", "caption": "All tests", "source": null },
+        ]),
+        "{written:#}"
+    );
+    let shelf = world.home.join("cards/1/.aeon/assets");
+    assert!(
+        shelf.join("before-login.png").is_file(),
+        "the item's shelf is in the card's directory"
+    );
+    let prompts = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
+    assert!(prompts.contains("before-login.png"), "the agent is told of the pair: {prompts}");
+
+    // A thin card is saved like any other, and its agent told what to look for.
+    let thin = json!({ "title": "Merge?" }).to_string();
+    let (ok, said) = as_agent(&world, "card-1", &["card", "write"], &thin);
+    assert!(ok && said.starts_with("saved. Not on it yet:"), "{said}");
+    for part in ["about", "pros and cons", "before-login.png"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    let lost = json!({ "title": "Merge?", "proof": [{ "file": "../1.prompts.log" }] }).to_string();
+    let (ok, said) = as_agent(&world, "card-1", &["card", "write"], &lost);
+    assert!(!ok && said.contains("not on the asset shelf"), "{said}");
+    assert_eq!(card(addr, 1).await["card"]["title"], "Merge?", "a refused card changes nothing");
     daemon.stop().await.unwrap();
 }
 
@@ -283,7 +350,7 @@ async fn only_the_orchestrator_asks_and_a_card_agent_only_writes_its_card() {
     }
     let card = json!({ "title": "Two.", "options": [{ "label": "Left" }, { "label": "Right" }] });
     let (ok, said) = as_agent(&world, "card-2", &["card", "write"], &card.to_string());
-    assert!(ok && said == "saved", "{said}");
+    assert!(ok && said.starts_with("saved"), "{said}");
     let (_, said) = as_agent(&world, "card-2", &["card", "write"], "{\"title\": 1}");
     assert!(said.contains("not the JSON object described"), "{said}");
     let (ok, said) = as_agent(&world, "orchestrator", &["card", "write"], &card.to_string());
@@ -371,7 +438,8 @@ async fn checking_again_reads_the_new_diff_and_forgets_what_was_read_in_the_old(
     let data = |card: &Value| card["facets"][2].clone();
     assert_eq!(data(&before)["value"], "1 line", "{before:#}");
     let (_, said) = as_agent(&world, "card-1", &["card", "write"], &claim.to_string());
-    assert!(said.starts_with("saved. Not checked: api, access, network, prompts, deps."), "{said}");
+    let unread = "facets not checked: api, access, network, prompts, deps";
+    assert!(said.starts_with("saved") && said.contains(unread), "{said}");
 
     // The worker goes on, and the card agent has nothing new to say about it.
     let worktree = world.store().item(1).unwrap().worktree.unwrap();

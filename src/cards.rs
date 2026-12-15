@@ -6,6 +6,7 @@ mod draft;
 mod evidence;
 mod facets;
 mod patch;
+mod proof;
 mod pulls;
 mod record;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub(crate) use agent::{NAME_PREFIX, run};
 use draft::{Draft, Rules};
 pub(crate) use evidence::evidence;
 use patch::Patch;
+use proof::{Proof, Source, Sources};
 pub(crate) use pulls::watch as watch_pulls;
 use record::{Record, Seen, Waiting};
 
@@ -34,6 +36,8 @@ const QUESTION_CHARS: usize = 300;
 const NOTE_CHARS: usize = 1500;
 const WORDS_CHARS: usize = 4000;
 const MESSAGE_CHARS: usize = 4000;
+/// The latest lines of an item's log that a quote is looked for in.
+const LOG_SEARCHED: i64 = 1000;
 /// Settled cards a list still shows.
 const SETTLED_SHOWN: i64 = 100;
 
@@ -130,6 +134,8 @@ pub enum Effect {
 pub struct Choice {
     pub label: String,
     pub detail: String,
+    pub pros: Vec<String>,
+    pub cons: Vec<String>,
     pub effect: Effect,
 }
 
@@ -197,12 +203,17 @@ pub struct Card {
     /// Set for a merge card once Aeon has read what the merge brings.
     pub lands: Option<Lands>,
     pub title: Option<String>,
-    pub points: Vec<String>,
+    /// What this is, in a line or two.
+    pub about: Option<String>,
+    /// For and against what the title asks; an option can have its own.
+    pub pros: Vec<String>,
+    pub cons: Vec<String>,
     pub options: Vec<Choice>,
     pub suggest: Option<String>,
     /// Empty when the card is about no change.
     pub facets: Vec<FacetView>,
-    pub show: Vec<String>,
+    /// The evidence. A written card without any says so.
+    pub proof: Vec<Proof>,
     /// Counts the times the card was written. An answer names the one the operator read.
     pub revision: i64,
     /// `composing` or `replying` while the card agent has work to do.
@@ -282,6 +293,11 @@ pub enum Answer {
 pub(crate) fn card_dir(home: &Path, id: i64) -> PathBuf {
     assert!(id > 0, "card ids start at 1");
     home.join("cards").join(id.to_string())
+}
+
+/// Whose asset shelf has the pictures of a card.
+fn shelf_of(item: Option<i64>) -> Owner {
+    item.map_or(Owner::Orchestrator, Owner::Item)
 }
 
 impl Store {
@@ -581,16 +597,18 @@ impl Store {
         let patch = diff.as_ref().map(|diff| Patch::parse(&diff.diff, !diff.truncated));
         let fixed: Vec<&str> = record.kind.fixed().iter().map(|(label, ..)| *label).collect();
         let (min_options, max_options) = record.kind.offers();
-        let on_shelf = |path: &str| match record.item_id {
-            Some(item) => Ok(assets::open(home, Owner::Item(item), path)?.is_some()),
-            None => Ok(false),
+        let item = record.item_id.map(|id| self.item(id)).transpose()?;
+        let shelf = |path: &str| assets::open(home, shelf_of(record.item_id), path);
+        let said = |quote: &str| match &item {
+            Some(item) => self.worker_said(item, quote),
+            None => Ok(None),
         };
         let rules = Rules {
             fixed: &fixed,
             min_options,
             max_options,
             patch: patch.as_ref(),
-            on_shelf: &on_shelf,
+            sources: Sources { shelf: &shelf, said: &said },
         };
         let body = draft
             .check(&rules)
@@ -605,6 +623,47 @@ impl Store {
             tx.execute(sql, params![id, serde_json::to_string(&body)?, seen])?;
             self.card_changed(tx, id)
         })
+    }
+
+    /// Finds `quote` in what the item's worker said, its report first.
+    fn worker_said(&self, item: &Item, quote: &str) -> Result<Option<Source>> {
+        if item.result.as_ref().is_some_and(|report| proof::holds(report, quote)) {
+            return Ok(Some(Source::Report));
+        }
+        let log = self.item_log(item.id, None, LOG_SEARCHED)?;
+        Ok(log.iter().any(|entry| proof::holds(&entry.text, quote)).then_some(Source::Log))
+    }
+
+    /// What a saved card still lacks, for its agent: a thin card is accepted, not passed over.
+    pub(crate) fn card_gaps(&self, card: &Card, home: &Path) -> Result<Vec<String>> {
+        let mut gaps = Vec::new();
+        if card.about.is_none() {
+            gaps.push("about: what this is, for an operator who has not heard of it".into());
+        }
+        let sides = card.options.iter().flat_map(|option| [&option.pros, &option.cons]);
+        if sides.chain([&card.pros, &card.cons]).all(|side| side.is_empty()) {
+            gaps.push("pros and cons: what speaks for it and what against".into());
+        }
+        // A profile card shows the change itself.
+        if card.proof.is_empty() && card.kind != Kind::Profile {
+            let shelf = assets::shelf(home, self, shelf_of(card.item_id))?;
+            let visual = shelf.assets.iter().filter(|asset| asset.kind.is_visual()).count();
+            gaps.push(match (proof::pairs(&shelf.assets).first(), visual) {
+                (Some((before, after)), _) => {
+                    format!("proof: the shelf has `{before}` and `{after}`")
+                }
+                (None, 0) => "proof: a picture from the pull request, a measurement or test \
+                              output; the operator sees an empty place for it"
+                    .into(),
+                (None, _) => format!("proof: {visual} pictures or recordings are on the shelf"),
+            });
+        }
+        let unread = card.facets.iter().filter(|facet| facet.level.is_none());
+        let unread: Vec<_> = unread.map(|facet| facet.key).collect();
+        if !unread.is_empty() {
+            gaps.push(format!("facets not checked: {}", unread.join(", ")));
+        }
+        Ok(gaps)
     }
 
     /// Says under a card what Aeon could not do for it.

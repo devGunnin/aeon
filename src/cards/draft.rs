@@ -1,5 +1,5 @@
-//! What the card agent writes. Every limit is here, and a refusal names all of them at once,
-//! so that a short card takes one try and a long one cannot be saved.
+//! What the card agent writes. A refusal names everything wrong at once, so that a short card
+//! takes one try and a long one cannot be saved. What is merely missing is never refused.
 
 use std::collections::BTreeMap;
 
@@ -7,14 +7,16 @@ use serde::{Deserialize, Serialize};
 
 use super::facets::{self, Claim, Readings};
 use super::patch::Patch;
+use super::proof::{self, Piece, Proof, Sources};
 
 pub(crate) const TITLE_CHARS: usize = 72;
-pub(crate) const POINT_CHARS: usize = 96;
+pub(crate) const ABOUT_CHARS: usize = 160;
+pub(crate) const REASON_CHARS: usize = 80;
 pub(crate) const LABEL_CHARS: usize = 28;
 pub(crate) const DETAIL_CHARS: usize = 80;
-pub(crate) const MAX_POINTS: usize = 3;
+/// On each side.
+pub(crate) const MAX_REASONS: usize = 3;
 pub(crate) const MAX_OPTIONS: usize = 4;
-pub(crate) const MAX_SHOWN: usize = 4;
 pub(crate) const VALUE_CHARS: usize = 28;
 
 #[derive(Debug, Deserialize)]
@@ -22,7 +24,11 @@ pub(crate) const VALUE_CHARS: usize = 28;
 pub(crate) struct Draft {
     title: String,
     #[serde(default)]
-    points: Vec<String>,
+    about: String,
+    #[serde(default)]
+    pros: Vec<String>,
+    #[serde(default)]
+    cons: Vec<String>,
     #[serde(default)]
     options: Vec<Offer>,
     #[serde(default)]
@@ -30,7 +36,7 @@ pub(crate) struct Draft {
     #[serde(default)]
     facets: BTreeMap<String, Claim>,
     #[serde(default)]
-    show: Vec<String>,
+    proof: Vec<Piece>,
 }
 
 /// One answer the card agent offers.
@@ -40,18 +46,25 @@ pub(crate) struct Offer {
     pub label: String,
     #[serde(default)]
     pub detail: String,
+    #[serde(default)]
+    pub pros: Vec<String>,
+    #[serde(default)]
+    pub cons: Vec<String>,
 }
 
 /// A card as the card agent wrote it and Aeon checked it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Body {
     pub title: String,
-    pub points: Vec<String>,
+    /// What this is, for somebody who has not heard of it.
+    pub about: Option<String>,
+    /// For and against going ahead with what the title asks.
+    pub pros: Vec<String>,
+    pub cons: Vec<String>,
     pub options: Vec<Offer>,
     pub suggest: Option<String>,
     pub facets: Readings,
-    /// Files on the item's asset shelf.
-    pub show: Vec<String>,
+    pub proof: Vec<Proof>,
 }
 
 /// What a card of this kind allows.
@@ -61,11 +74,11 @@ pub(crate) struct Rules<'a> {
     pub min_options: usize,
     pub max_options: usize,
     pub patch: Option<&'a Patch<'a>>,
-    pub on_shelf: &'a dyn Fn(&str) -> std::io::Result<bool>,
+    pub sources: Sources<'a>,
 }
 
 /// Characters that show nothing, or turn around the text that follows them.
-fn is_hidden(c: char) -> bool {
+pub(super) fn is_hidden(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
@@ -87,37 +100,57 @@ pub(crate) fn line(text: &str, max: usize) -> Result<String, String> {
     Ok(text.to_string())
 }
 
+/// A line that is read as prose ends as prose does.
+fn sentence(line: String) -> String {
+    if line.ends_with(['.', '!', '?', '…']) { line } else { line + "." }
+}
+
+/// Checks the card's lines, keeping what is wrong with any of them.
+struct Lines {
+    errors: Vec<String>,
+}
+
+impl Lines {
+    fn take(&mut self, what: &str, text: &str, max: usize) -> String {
+        line(text, max).unwrap_or_else(|why| {
+            self.errors.push(format!("{what} {why}"));
+            String::new()
+        })
+    }
+
+    /// As `take`, for a text that may be left out.
+    fn take_any(&mut self, what: &str, text: &str, max: usize) -> Option<String> {
+        (!text.trim().is_empty()).then(|| self.take(what, text, max))
+    }
+
+    fn reasons(&mut self, what: &str, reasons: &[String]) -> Vec<String> {
+        if reasons.len() > MAX_REASONS {
+            self.errors.push(format!("{what}: at most {MAX_REASONS}, the ones that weigh most"));
+        }
+        let taken = reasons.iter().enumerate();
+        taken.map(|(at, text)| self.take(&format!("{what}[{at}]"), text, REASON_CHARS)).collect()
+    }
+}
+
 impl Draft {
     pub fn check(self, rules: &Rules) -> Result<Body, Vec<String>> {
-        let mut errors = Vec::new();
-        let mut take = |what: &str, text: &str, max: usize| {
-            line(text, max).unwrap_or_else(|why| {
-                errors.push(format!("{what} {why}"));
-                String::new()
-            })
-        };
-        let title = take("title", &self.title, TITLE_CHARS);
-        let points: Vec<_> = self
-            .points
-            .iter()
-            .enumerate()
-            .map(|(index, text)| take(&format!("points[{index}]"), text, POINT_CHARS))
-            .collect();
-        let options: Vec<_> = self
-            .options
-            .iter()
-            .enumerate()
-            .map(|(index, offer)| Offer {
-                label: take(&format!("options[{index}].label"), &offer.label, LABEL_CHARS),
-                detail: match offer.detail.trim() {
-                    "" => String::new(),
-                    text => take(&format!("options[{index}].detail"), text, DETAIL_CHARS),
-                },
-            })
-            .collect();
-        if points.len() > MAX_POINTS {
-            errors.push(format!("points: at most {MAX_POINTS}"));
+        let mut lines = Lines { errors: Vec::new() };
+        let title = lines.take("title", &self.title, TITLE_CHARS);
+        let about = lines.take_any("about", &self.about, ABOUT_CHARS).map(sentence);
+        let pros = lines.reasons("pros", &self.pros);
+        let cons = lines.reasons("cons", &self.cons);
+        let mut options = Vec::new();
+        for (index, offer) in self.options.iter().enumerate() {
+            let name = |part: &str| format!("options[{index}].{part}");
+            let detail = lines.take_any(&name("detail"), &offer.detail, DETAIL_CHARS);
+            options.push(Offer {
+                label: lines.take(&name("label"), &offer.label, LABEL_CHARS),
+                detail: detail.unwrap_or_default(),
+                pros: lines.reasons(&name("pros"), &offer.pros),
+                cons: lines.reasons(&name("cons"), &offer.cons),
+            });
         }
+        let mut errors = lines.errors;
         check_options(&options, rules, &mut errors);
         let suggest = self.suggest.map(|label| label.trim().to_string());
         if let Some(label) = &suggest
@@ -126,21 +159,12 @@ impl Draft {
         {
             errors.push(format!("suggest: `{label}` is not the label of an option"));
         }
-        if self.show.len() > MAX_SHOWN {
-            errors.push(format!("show: at most {MAX_SHOWN} files"));
-        }
-        for path in &self.show {
-            match (rules.on_shelf)(path) {
-                Ok(true) => {}
-                Ok(false) => errors.push(format!("show: `{path}` is not on the asset shelf")),
-                Err(err) => errors.push(format!("show: `{path}` cannot be read: {err}")),
-            }
-        }
+        let proof = proof::check(self.proof, &rules.sources, &mut errors);
         let facets = facets::check(&self.facets, rules.patch, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
-        Ok(Body { title, points, options, suggest, facets, show: self.show })
+        Ok(Body { title, about, pros, cons, options, suggest, facets, proof })
     }
 }
 

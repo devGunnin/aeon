@@ -392,6 +392,11 @@ impl Kind {
         if text && !head.contains(&0) { Kind::Text } else { Kind::File }
     }
 
+    /// Seen at a glance, without being opened.
+    pub(crate) fn is_visual(self) -> bool {
+        matches!(self, Kind::Image | Kind::Video)
+    }
+
     fn has_excerpt(self) -> bool {
         matches!(self, Kind::Markdown | Kind::Json | Kind::Diff | Kind::Text)
     }

@@ -1,11 +1,15 @@
+use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use super::draft::{Body, Draft, MAX_OPTIONS, Rules};
+use super::draft::{Body, Draft, MAX_OPTIONS, Offer, Rules};
 use super::facets::{Basis, Evidence, measure};
 use super::patch::Patch;
+use super::proof::{Proof, Shown, Source, Sources, holds};
 use super::{Answer, Card, Effect, Kind, MergeVerdict, Referent, State};
+use crate::chat_images::tests::png;
 use crate::items::Outcome;
 use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
 use crate::store::Store;
@@ -31,9 +35,149 @@ Binary files /dev/null and b/logo.png differ
 fn check_as(kind: Kind, card: Value, patch: Option<&Patch>) -> Result<Body, Vec<String>> {
     let fixed: Vec<&str> = kind.fixed().iter().map(|(label, ..)| *label).collect();
     let (min_options, max_options) = kind.offers();
-    let on_shelf = |path: &str| Ok(path == "after.webp");
-    let rules = Rules { fixed: &fixed, min_options, max_options, patch, on_shelf: &on_shelf };
+    let shelf = Shelf::new();
+    let sources = Sources {
+        shelf: &|path| shelf.open(path),
+        said: &|quote| Ok(holds(REPORT, quote).then_some(Source::Report)),
+    };
+    let rules = Rules { fixed: &fixed, min_options, max_options, patch, sources };
     serde_json::from_value::<Draft>(card).unwrap().check(&rules)
+}
+
+const REPORT: &str = "First paint fell from 1,240 ms\nto 90 ms.\n\ntest result: ok. 128 passed";
+
+/// Two pictures, a recording, an error page saved as a picture, and a page.
+struct Shelf(std::path::PathBuf);
+
+impl Shelf {
+    fn new() -> Shelf {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let name =
+            format!("aeon-proof-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        for (name, content) in [
+            ("before-login.png", png(1440, 900)),
+            ("after-login.png", png(1440, 960)),
+            ("login.webm", b"frames".to_vec()),
+            ("lost.png", b"<!DOCTYPE html>Not Found".to_vec()),
+            ("page.html", b"<script>".to_vec()),
+        ] {
+            fs::write(dir.join(name), content).unwrap();
+        }
+        Shelf(dir)
+    }
+
+    fn open(&self, path: &str) -> std::io::Result<Option<fs::File>> {
+        crate::assets::open_below(&self.0, path)
+    }
+}
+
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        if let Err(err) = fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove the proof fixture: {err}");
+        }
+    }
+}
+
+fn prove(proof: Value) -> Result<Vec<Proof>, String> {
+    let card = json!({ "title": "Ship it?", "proof": proof });
+    check_as(Kind::Merge, card, None).map(|body| body.proof).map_err(|errors| errors.join("\n"))
+}
+
+#[test]
+fn evidence_is_files_that_are_there_and_words_that_say_where_they_are_from() {
+    let proof = prove(json!([
+        { "before": "before-login.png", "after": "after-login.png", "caption": "The inbox, 1440 px." },
+        { "file": "login.webm" },
+        { "measure": "First paint", "before": 1240, "after": 90, "unit": "ms",
+          "quote": "from 1,240 ms to 90 ms" },
+        { "quote": "test result: ok. 129 passed\n" },
+    ]))
+    .unwrap();
+    let shown = |path: &str, size: Option<(usize, usize)>| Shown {
+        path: path.into(),
+        width: size.map(|size| size.0),
+        height: size.map(|size| size.1),
+        moves: false,
+    };
+    let expected = [
+        Proof::Pair {
+            before: shown("before-login.png", Some((1440, 900))),
+            after: shown("after-login.png", Some((1440, 960))),
+            caption: Some("The inbox, 1440 px".into()),
+        },
+        Proof::File { file: shown("login.webm", None), caption: None },
+        Proof::Measure {
+            label: "First paint".into(),
+            before: Some(1240.0),
+            after: 90.0,
+            unit: "ms".into(),
+            quote: Some("from 1,240 ms to 90 ms".into()),
+            source: Some(Source::Report),
+        },
+        // One digit off: accepted, but not as the worker's words.
+        Proof::Quote { text: "test result: ok. 129 passed".into(), caption: None, source: None },
+    ];
+    assert_eq!(proof, expected);
+    assert_eq!(prove(json!([])).unwrap(), [], "a card without evidence is still a card");
+}
+
+#[test]
+fn evidence_that_cannot_be_shown_is_sent_back_with_the_reason() {
+    for (piece, part) in [
+        (json!({ "file": "gone.png" }), "`gone.png` is not on the asset shelf"),
+        (json!({ "file": "../cards/1/evidence.patch" }), "is not on the asset shelf"),
+        (json!({ "file": "/etc/passwd" }), "is not on the asset shelf"),
+        (json!({ "file": "lost.png" }), "`lost.png` is no picture"),
+        (json!({ "before": "before-login.png", "after": "before-login.png" }), "are the same file"),
+        (
+            json!({ "before": "before-login.png", "after": "login.webm" }),
+            "two pictures or two recordings",
+        ),
+        (json!({ "before": "before-login.png" }), "give `before` and `after` files"),
+        (json!({ "file": "login.webm", "quote": "ok" }), "give `before` and `after` files"),
+        (json!({ "measure": "Speed", "before": 2 }), "with the number `after`"),
+        (json!({ "measure": "Speed", "after": 1e300 }), "no measurement is that large"),
+        (
+            json!({ "measure": "Paint", "before": 1240, "after": 9, "quote": "from 1,240 ms to 90 ms" }),
+            ".quote: does not say 9; copy the words that do",
+        ),
+        (json!({ "quote": "\n".repeat(3) }), ".quote is empty"),
+        (json!({ "quote": "x\n".repeat(9) }), ".quote has 9 lines, at most 8"),
+        (json!({ "quote": "\u{1b}[31mfailed" }), ".quote must be plain text"),
+        (json!({ "quote": "ok \u{202e}deliaf" }), ".quote must be plain text"),
+        (json!({ "file": "login.webm", "caption": "c".repeat(81) }), ".caption has 81 characters"),
+    ] {
+        let told = prove(json!([piece])).unwrap_err();
+        assert!(told.starts_with("proof[0]") && told.contains(part), "`{part}` is not in: {told}");
+    }
+    let many = prove(json!([{ "quote": "a" }, { "quote": "b" }, { "quote": "c" },
+        { "quote": "d" }, { "quote": "e" }]));
+    assert!(many.unwrap_err().contains("at most 4 pieces"));
+}
+
+#[test]
+fn reasons_stand_on_the_card_or_on_each_way_to_go() {
+    let card = json!({
+        "title": "Per key, or per plan?",
+        "about": " What a client may send in a minute. ",
+        "options": [
+            { "label": "Per key", "pros": ["Ships today."], "cons": ["Big plans hit it first"] },
+            { "label": "Per plan", "detail": "a day more" },
+        ],
+    });
+    let body = check_as(Kind::Decision, card, None).unwrap();
+    assert_eq!(body.about.as_deref(), Some("What a client may send in a minute."));
+    let per_key = Offer {
+        label: "Per key".into(),
+        detail: String::new(),
+        pros: vec!["Ships today".into()],
+        cons: vec!["Big plans hit it first".into()],
+    };
+    assert_eq!(body.options[0], per_key);
+    assert!(body.pros.is_empty() && body.cons.is_empty() && body.proof.is_empty());
 }
 
 /// The facets of a merge card that claims `facets` about [`PATCH`].
@@ -50,22 +194,26 @@ fn refusal(result: Result<Body, Vec<String>>) -> String {
 fn a_refused_card_is_told_everything_that_is_wrong_with_it_at_once() {
     let card = json!({
         "title": "t".repeat(90),
-        "points": ["fine.", "two\nlines", "", "\u{202e}gnp.exe"],
-        "options": [{ "label": "You decide" }, { "label": "Wait", "detail": "d".repeat(81) }],
+        "about": "a".repeat(161),
+        "pros": ["fine.", "two\nlines", "", "\u{202e}gnp.exe"],
+        "options": [{ "label": "You decide", "cons": ["c".repeat(81)] },
+                    { "label": "Wait", "detail": "d".repeat(81) }],
         "suggest": "Nothing",
-        "show": ["before.webp"],
+        "proof": [{ "file": "gone.webp" }],
     });
     let told = refusal(check_as(Kind::Decision, card, None));
     for part in [
         "title has 90 characters, at most 72",
-        "points[1] must be one line of plain text",
-        "points[2] is empty",
-        "points[3] must be one line of plain text",
-        "points: at most 3",
+        "about has 161 characters, at most 160",
+        "pros[1] must be one line of plain text",
+        "pros[2] is empty",
+        "pros[3] must be one line of plain text",
+        "pros: at most 3",
+        "options[0].cons[0] has 81 characters, at most 80",
         "options[1].detail has 81 characters, at most 80",
         "options: `You decide` is there already",
         "suggest: `Nothing` is not the label of an option",
-        "show: `before.webp` is not on the asset shelf",
+        "proof[0]: `gone.webp` is not on the asset shelf",
     ] {
         assert!(told.contains(part), "missing `{part}` in:\n{told}");
     }

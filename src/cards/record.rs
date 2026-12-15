@@ -163,12 +163,16 @@ impl Record {
         let fixed = self.kind.fixed().iter().map(|&(label, detail, effect)| Choice {
             label: label.into(),
             detail: detail.into(),
+            pros: Vec::new(),
+            cons: Vec::new(),
             effect,
         });
         let offered = self.body.iter().flat_map(|body| &body.options);
-        let offered = offered.map(|Offer { label, detail }| Choice {
-            label: label.clone(),
-            detail: detail.clone(),
+        let offered = offered.cloned().map(|Offer { label, detail, pros, cons }| Choice {
+            label,
+            detail,
+            pros,
+            cons,
             effect: Effect::Answer,
         });
         match self.kind {
@@ -204,12 +208,15 @@ impl Record {
 
     pub fn view(self, work: Option<&'static str>, blocks: Vec<i64>, stale: Option<String>) -> Card {
         let (options, facets) = (self.choices(), self.facets());
-        let body = self.body.as_ref();
+        let title = self.body.as_ref().map(|body| body.title.clone());
+        let body = self.body.unwrap_or_default();
         Card {
-            title: body.map(|body| body.title.clone()),
-            points: body.map(|body| body.points.clone()).unwrap_or_default(),
-            suggest: body.and_then(|body| body.suggest.clone()),
-            show: body.map(|body| body.show.clone()).unwrap_or_default(),
+            title,
+            about: body.about,
+            pros: body.pros,
+            cons: body.cons,
+            proof: body.proof,
+            suggest: body.suggest,
             options,
             facets,
             id: self.id,
