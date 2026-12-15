@@ -19,8 +19,10 @@ const POSTER_AT = "#t=0.1";
 /** Where the file is served, or null while it cannot be shown. */
 export function assetUrl(asset) {
   const { origin } = state.shelfLink;
-  if (!asset.src || !origin) return null;
-  return new URL(asset.src, `${origin}/`).href;
+  if (!asset.src || !origin || !URL.canParse(asset.src, `${origin}/`)) return null;
+  const base = new URL(origin);
+  const url = new URL(asset.src, `${origin}/`);
+  return url.protocol === base.protocol && url.origin === base.origin ? url.href : null;
 }
 
 export function assetTitle(asset) {

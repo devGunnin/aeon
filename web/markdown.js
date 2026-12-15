@@ -22,15 +22,17 @@ const INLINE_PATTERNS = [
   "((?<![\\w&])#\\d+\\b)",
 ];
 const INLINE = new RegExp(INLINE_PATTERNS.join("|"), "gi");
-const SHELF_PATH = "(?:\\./|/[^<>\\n)]{1,2000}/)?\\.aeon/assets/";
 const BARE_SHELF_PATH = "(?:\\./|/[^\\s<>()`\\[\\]]{1,2000}/)?\\.aeon/assets/";
-const FILE_NAME = "[\\w-][\\w.-]{0,255}\\.[a-z][\\w-]{0,15}";
+const FILE_CHAR = "\\p{L}\\p{M}\\p{N}_\\-";
+const FILE_NAME = `[${FILE_CHAR}][${FILE_CHAR}.]{0,255}\\.[${FILE_CHAR}]{1,32}`;
+const NAME_START = "(?<![^\\s([{<>'\"*])";
+const NAME_END = "(?=$|[\\s)\\]}<>'\"*]|[.,;:!?]{1,3}(?:$|[\\s)\\]}<>'\"*]))";
 const INLINE_ASSETS = new RegExp([
-  "!?\\[[^\\[\\]\\n]*\\]\\((?:<" + SHELF_PATH + "[^<>\\n]{1,2000}>|" + BARE_SHELF_PATH + "[^\\s)]{1,2000}|" + FILE_NAME + ")\\)",
+  "!?\\[[^\\[\\]\\n]*\\]\\((?:<[^<>\\n]{1,2000}>|[^)\\n]{0,2000})\\)",
   ...INLINE_PATTERNS,
-  "(?<![\\w./])" + BARE_SHELF_PATH + "[^\\s<>()`\\[\\]]{0,1999}[^\\s<>()`\\[\\].,;:!?'\"*]",
-  "(?<![\\w./@])" + FILE_NAME + "(?![\\w/@-]|\\.[\\w-])",
-].join("|"), "gi");
+  NAME_START + BARE_SHELF_PATH + "[^\\s<>()`\\[\\]]{0,1999}[^\\s<>()`\\[\\].,;:!?'\"*]" + NAME_END,
+  NAME_START + FILE_NAME + NAME_END,
+].join("|"), "giu");
 
 const FENCE = /^\s*```/;
 const HEADING = /^(#{1,4})\s+(.*)$/;
@@ -103,15 +105,14 @@ function contextOf(text, options) {
 /** `options.image` turns a picture's path into an element; without it the picture is a link. */
 function picture(token, options) {
   const split = token.indexOf("](");
-  const [label, path] = [token.slice(2, split), token.slice(split + 2, -1)];
-  const asset = options.asset?.(path.replace(/^<(.*)>$/, "$1"), label, document.createTextNode(token), true);
-  if (asset) return asset;
+  const label = token.slice(2, split);
+  const target = token.slice(split + 2, -1);
+  const path = options.asset ? target.replace(/^<(.*)>$/, "$1") : target;
   const shown = options.image?.(path, label);
   if (shown) return shown;
-  if (!/^https?:/i.test(path)) return document.createTextNode(token);
-  const fragment = document.createDocumentFragment();
-  fragment.append("!", external(path, label || path));
-  return fragment;
+  const fallback = /^https?:\/\/[^\s]+$/i.test(path)
+    ? h("span", {}, "!", external(path, label || path)) : document.createTextNode(token);
+  return options.asset?.(path, label, fallback, true) ?? fallback;
 }
 
 function inlineToken(token, options) {
@@ -148,7 +149,10 @@ export function inline(text, options = {}) {
   const fragment = document.createDocumentFragment();
   let from = 0;
   for (const match of text.matchAll(context.asset ? INLINE_ASSETS : INLINE)) {
-    fragment.append(text.slice(from, match.index), inlineToken(match[0], context));
+    let start = match.index;
+    while (context.asset && text[start - 1] === "\\") start -= 1;
+    const escaped = (match.index - start) % 2 === 1;
+    fragment.append(text.slice(from, match.index), escaped ? match[0] : inlineToken(match[0], context));
     from = match.index + match[0].length;
   }
   fragment.append(text.slice(from));

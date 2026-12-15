@@ -59,6 +59,8 @@
 .chat-asset-name {overflow-wrap: anywhere}
 .chat-asset-kind {margin-left: auto; padding-left: 4px; font-size: 11px; color: var(--muted)}
 .chat-report-assets:has(.chat-asset) {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px}
+.chat-report-assets > .chat-asset-ref {min-width: 0; max-width: 100%}
+.chat .event .said:has(.chat-asset) {min-width: 0; overflow-wrap: anywhere}
 .chat .event:has(.chat-asset-preview) {align-items: flex-start}
 .chat .event:has(.chat-asset-preview) > svg {margin-top: 2px; flex: none}
 

@@ -1,12 +1,13 @@
-import { assetGlyph, assetTitle, kindName, thumbnail, videoThumbnails } from "./asset.js";
+import { assetGlyph, assetTitle, assetUrl, kindName, thumbnail, videoThumbnails } from "./asset.js";
 import { assert, h, icon } from "./dom.js";
 import { loadShelf, showAssets, state, subscribe } from "./state.js";
 
-const LOCAL = /^(?:\.\/|\/.*\/)?\.aeon\/assets\/(.+)$/;
-const PUBLISHED = /^\/(orchestrator|[1-9]\d*)\/(.+)$/;
+const LOCAL = /^(?:\.\/|\/(?!\/).*\/)?\.aeon\/assets\/(.+)$/;
+const PUBLISHED = /^https?:\/\/[^/\\\s?#]+\/(orchestrator|[1-9]\d*)\/([^?#]+)(?:[?#]|$)/i;
 const indexed = new WeakMap();
 
 function decoded(path) {
+  if (/%2f/i.test(path)) return null;
   try {
     return decodeURIComponent(path);
   } catch (err) {
@@ -16,15 +17,16 @@ function decoded(path) {
 }
 
 function reference(target, owner, encoded) {
-  const local = typeof owner !== "undefined" && LOCAL.exec(target);
-  if (local) return { owner, path: encoded ? decoded(local[1]) : local[1], explicit: true };
-  if (owner !== undefined && /^[^.\/][^:/\\<>\n]*\.[^./]+$/.test(target)) {
-    return { owner, path: encoded ? decoded(target) : target, explicit: false };
+  if (owner !== undefined && !(encoded && /[?#]/.test(target))) {
+    const local = LOCAL.exec(target);
+    if (local) return { owner, path: encoded ? decoded(local[1]) : local[1], explicit: true };
+    const path = encoded ? decoded(target) : target;
+    if (path && /^[^.\/][^:/\\<>\n]*\.[^./]+$/.test(path)) return { owner, path, explicit: false };
   }
-  if (!/^https?:\/\//i.test(target) || !URL.canParse(target)) return null;
+  const published = PUBLISHED.exec(target);
+  if (!published || !URL.canParse(target)) return null;
   const url = new URL(target);
-  const published = PUBLISHED.exec(url.pathname);
-  if (!published || url.username || url.password) return null;
+  if (url.username || url.password) return null;
   const itemId = published[1] === "orchestrator" ? null : Number(published[1]);
   if (itemId !== null && !Number.isSafeInteger(itemId)) return null;
   return { owner: itemId, path: decoded(published[2]), explicit: true, origin: url.origin };
@@ -67,8 +69,9 @@ function findShelf(ref, asked) {
 function update(ref, shelf, videos) {
   const files = shelf && filesOf(shelf);
   const asset = files?.get(ref.path);
-  const candidate = asset?.kind === "pdf" ? files.get(asset.path + ".preview.png") : asset;
-  const preview = ["image", "video"].includes(candidate?.kind) && candidate.src && state.shelfLink.origin ? candidate : null;
+  const page = asset?.kind === "pdf" ? files.get(asset.path + ".preview.png") : null;
+  const candidate = page?.kind === "image" ? page : asset;
+  const preview = ["image", "video"].includes(candidate?.kind) && assetUrl(candidate) ? candidate : null;
   const version = asset ? JSON.stringify([asset.id, asset.kind, asset.title, preview?.src, state.shelfLink.origin]) : null;
   if (version === ref.version) return;
   ref.version = version;
