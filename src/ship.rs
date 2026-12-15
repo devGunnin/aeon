@@ -38,7 +38,7 @@ impl Shipped {
     pub fn summary(&self, branch: &str) -> String {
         let mut text = match &self.commit {
             Some(sha) => format!("Recorded {sha} on `{branch}`."),
-            None => "No new commit.".to_owned(),
+            None => format!("No new commit. Branch `{branch}`."),
         };
         if let Some(url) = &self.pr_url {
             text.push_str(&format!(" Pull request {url}."));
@@ -189,6 +189,11 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item) -> Result<Shipped> {
     };
     if let Err(err) = checked {
         shipped.note(format!("Could not check origin: {err:#}."));
+    }
+    if shipped.pr_url.is_none()
+        && let Some(url) = &item.pr_url
+    {
+        shipped.note(format!("Previously recorded pull request: {url}."));
     }
     Ok(shipped)
 }

@@ -107,7 +107,9 @@ async fn three_spaced_helper_registrations_only_run_the_outcome_turn() {
     daemon.stop().await.unwrap();
     let prompts = world.orchestrator_prompts();
     let registrations = prompts.iter().filter(|p| p.contains("registered helper")).count();
-    let outcomes = prompts.iter().filter(|p| p.contains(&outcome_line(&done))).count();
+    let branch = done.branch.as_deref().unwrap();
+    let notice = format!("#{} \"Review\" succeeded: No new commit. Branch `{branch}`.", done.id);
+    let outcomes = prompts.iter().filter(|p| p.contains(&notice)).count();
     println!("turns={} registrations={registrations} outcomes={outcomes}", prompts.len());
     assert_eq!((prompts.len(), registrations, outcomes), (1, 0, 1));
     let log = store.item_log(item.id, None, 100).unwrap();

@@ -142,6 +142,14 @@ class PlanTests(unittest.TestCase):
             stored = {"config": config, "trials": rows, "versions": versions, "seconds": 1}
             args.baseline.write_text(json.dumps(stored))
             self.assertEqual(run.previous(args, config), rows)
+            effort = rows[0].pop("effort")
+            args.baseline.write_text(json.dumps(stored))
+            self.assertEqual(run.previous(args, config)[0]["effort"], effort)
+            rows[0]["effort"] = "high"
+            args.baseline.write_text(json.dumps(stored))
+            with self.assertRaisesRegex(ValueError, "selected effort"):
+                run.previous(args, config)
+            rows[0]["effort"] = effort
             with self.assertRaisesRegex(ValueError, "conditions differ"):
                 run.previous(args, dict(config, limit=900))
             versions["codex SHA256"] = "changed"
@@ -814,6 +822,20 @@ class BoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "worktree"):
                 trial.transfer("fixture", "/trial/aeon/worktrees/task/../../", ["/app"], stream)
 
+    def test_reports_include_requested_effort_for_legacy_rows_and_retries(self):
+        run_data = {
+            "config": {"effort": "medium"},
+            "trials": [{"id": "first", "model": "sol"}, {"id": "second", "effort": "low"}],
+            "prior_attempts": [{"id": "earlier", "model": "sol"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            render(run_data, Path(tmp))
+            html = (Path(tmp) / "report.html").read_text()
+        data = json.loads(html.split('id="report-data">', 1)[1].split("</script>", 1)[0])
+        self.assertEqual([row["effort"] for row in data["trials"]], ["medium", "low"])
+        self.assertEqual(data["prior_attempts"][0]["effort"], "medium")
+        self.assertNotIn("effort", run_data["trials"][0])
+
     def test_error_is_retained_and_report_data_cannot_end_the_script(self):
         config = settings(options(), ["fixture"])
         row = run.matrix(config)[0]
@@ -825,6 +847,9 @@ class BoundaryTests(unittest.TestCase):
                 invoke.assert_called_once()
             self.assertEqual(result["status"], "infra")
             self.assertIsNone(result["seconds"])
+            saved = json.loads((root / row["id"] / "result.json").read_text())
+            self.assertEqual(saved["model"], config["models"][row["engine"]])
+            self.assertEqual(saved["effort"], config["effort"])
             self.assertIn(prompt, result["error"])
             render(
                 {"trials": [result], "baseline": [], "config": {}, "versions": {}, "seconds": 1},

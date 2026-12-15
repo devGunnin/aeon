@@ -185,11 +185,14 @@ def previous(args, config):
         raise ValueError("Task manifest changed. Select a matching --baseline or --reference")
     if stored["config"] != config:
         raise ValueError("Baseline conditions differ. Select a matching --baseline or --reference")
-    fields = ("task", "arm", "rep", "engine", "model")
+    # Older references recorded the requested effort only in the run config.
+    for row in stored["trials"]:
+        row.setdefault("effort", stored["config"]["effort"])
+    fields = ("task", "arm", "rep", "engine", "model", "effort")
     expected = [tuple(row[key] for key in fields) for row in matrix(config)]
     actual = [tuple(row[key] for key in fields) for row in stored["trials"]]
     if sorted(actual) != sorted(expected):
-        raise ValueError("Baseline does not contain the planned trial pairs and models")
+        raise ValueError("Baseline differs from planned trial pairs and models or selected effort")
     summary, code = summarize(dict(stored, baseline=[]))
     if code:
         raise ValueError(f"Invalid baseline: {summary}")

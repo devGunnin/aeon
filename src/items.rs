@@ -430,11 +430,10 @@ impl Store {
         assert!(!state.is_open());
         assert!(delivery.is_none_or(|(summary, _)| summary.lines().count() == 1));
         let item = settlement_event(tx, id, state)?;
-        let mut line = outcome_line(&item);
-        if let Some((summary, _)) = delivery {
-            line.push(' ');
-            line.push_str(summary);
-        }
+        let mut line = match delivery {
+            Some((summary, _)) => format!("{}: {summary}", outcome_status(&item)),
+            None => outcome_line(&item),
+        };
         let sql = "DELETE FROM pending_warnings WHERE item_id = ?1
                    RETURNING (SELECT text FROM item_log WHERE id = log_id)";
         let mut query = tx.prepare(sql)?;
@@ -759,8 +758,7 @@ fn item_event(tx: &Transaction, id: i64, what: &str) -> Result<Item> {
     Ok(item)
 }
 
-/// The item and its status, before any delivery details for this attempt.
-pub fn outcome_line(item: &Item) -> String {
+fn outcome_status(item: &Item) -> String {
     let status = match (item.state, &item.error) {
         (ItemState::Succeeded, Some(error)) => {
             format!("{} (previous delivery kept)", clip(error, 300))
@@ -768,7 +766,12 @@ pub fn outcome_line(item: &Item) -> String {
         _ => item.state.as_str().to_owned(),
     };
     let title = clip(item.title.lines().next().unwrap_or_default(), 140);
-    let mut line = format!("#{} \"{title}\" {status}", item.id);
+    format!("#{} \"{title}\" {status}", item.id)
+}
+
+/// The item and its status, before any delivery details for this attempt.
+pub fn outcome_line(item: &Item) -> String {
+    let mut line = outcome_status(item);
     let detail = match item.state {
         ItemState::Succeeded => item.pr_url.clone().or_else(|| item.branch.clone()),
         ItemState::Blocked => item.waiting.clone(),
