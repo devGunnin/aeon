@@ -15,16 +15,35 @@ you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ─�
                      └──── outcome, one line ◀──── daemon: records the head, notes gaps ────┘
 ```
 
-## Start
+## Install
 
-Needs Linux, Rust 1.89+, `git`, `gh` (for pull requests) and `tau` on `PATH`.
+On Linux x86_64 (glibc) or macOS arm64, install Aeon and Tau v0.1.0 together.
+The script checks both SHA-256 sums before replacing either binary in
+`~/.local/bin`. It needs `curl` and either `sha256sum` or `shasum`.
 
 ```sh
-cargo install --path .
-aeon repo add web ~/code/web --base main --delivery pr   # pr | push | local
-aeon serve                                                # http://127.0.0.1:7420
-aeon chat "Add a dark mode toggle to web"                 # or POST /api/chat, or the web app
+curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.0/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+Add the `export` line to your shell profile to keep it across sessions.
+To build Aeon from source, use Rust 1.89+ and `cargo install --locked --path .`
+with Tau v0.1.0 on `PATH`.
+
+## Quickstart
+
+Install Git and sign in to Claude Code (the default orchestrator). For pull
+requests, also sign in with `gh auth login`. Use a trusted checkout where agents
+can run commands unattended. Replace `~/code/web` with its path.
+
+```sh
+tau models
+aeon repo add web ~/code/web --base main --delivery pr
+aeon serve
+```
+
+Open <http://127.0.0.1:7420> or run `aeon chat "Summarize the web repository"`
+in a second terminal. Use `--delivery local` during setup to keep work local.
 
 State lives in one directory, `$AEON_HOME` (default `~/.local/share/aeon`): the SQLite
 file `aeon.db`, Tau's private `bus.jsonl` journal, the items' worktrees and the
@@ -32,18 +51,18 @@ orchestrator's working directory. Keep the journal private. It contains raw prom
 results and messages.
 Use `aeon serve --tau PATH` or `$AEON_TAU` to select a specific Tau binary.
 
-Aeon requires Tau at
-[`2cdefcd`](https://github.com/devGunnin/tau/commit/2cdefcdd2bfb7efac8cdd75d4f3c890c33ded2ff)
-or later for the `tau` CLI and its `TAU_*` environment variables. Aeon runs
-`tau serve --state FILE --cleanup tree`, restarts the server if it exits
-and stops it after the agents. Its URL in `TAU_BUS` grants access to
-run jobs on this machine. Keep it private.
+Aeon starts `tau serve --state FILE`, restarts the server if it exits and stops
+it after the agents. Its URL in `TAU_BUS` grants access to run jobs on this
+machine. Keep it private.
 
-Each worker, helper and orchestrator turn owns its subprocesses until its engine
-exits. Tau then kills and reaps any remaining descendants, including background
-servers that started new sessions. Bus helpers have their own lifetimes. This
-requires Linux with `/proc/thread-self/children` in the current PID namespace.
+On Linux, Aeon adds `--cleanup tree`. Tau kills and reaps remaining descendants
+when each engine exits, including background servers in new sessions. This
+requires `/proc/thread-self/children` in the current PID namespace.
 See the [process cleanup regression](docs/process-cleanup.md).
+
+On macOS, Tau uses process groups. Detached processes can outlive a run,
+and a daemon crash may leave Tau running. Stop Aeon with Ctrl-C before
+restarting. Aeon keeps worktrees containing ignored files on macOS.
 
 ## The orchestrator and its tools
 
