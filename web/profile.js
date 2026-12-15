@@ -249,8 +249,8 @@ export function mountProfile(root) {
   const pending = pendingSuggestions(refresh);
   const status = h("p.muted", { role: "status" }, "Loading profile…");
   const retry = h("button.button", { type: "button", hidden: true, onclick: refresh }, "Retry");
-  const content = h("div", { hidden: true }, mode.element, editor.element, pending.element);
-  root.replaceChildren(h("div.page.context.profile", {},
+  const content = h("div.profile-parts", { hidden: true }, mode.element, editor.element, pending.element);
+  root.replaceChildren(h("div.page.profile", {},
     pageTitle("Profile", null, "Global preferences apply to every turn. Repository rules apply when that project comes up."),
     status, retry, content));
 

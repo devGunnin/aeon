@@ -16,9 +16,9 @@ export function mountMemory(root) {
   const label = "Search memory";
   const search = h("input", { type: "search", name: "q", placeholder: label, "aria-label": label });
   const list = h("ul.notes");
-  root.replaceChildren(h("div.page.context", {},
-    pageTitle("Memory", null, "The orchestrator reads these notes at the start of every turn."),
-    h("label.search.field", {}, icon("search"), search), list));
+  root.replaceChildren(h("div.page", {},
+    pageTitle("Memory", h("label.search.field", {}, icon("search"), search),
+      "The orchestrator reads these notes at the start of every turn."), list));
 
   let timer;
   let latest = 0;
@@ -93,9 +93,9 @@ function directiveForm(load) {
 
 export function mountDirectives(root) {
   const list = h("ul.notes");
-  root.replaceChildren(h("div.page.context", {},
+  root.replaceChildren(h("div.page", {},
     pageTitle("Directives", null, "Standing instructions the orchestrator reads word for word before each turn."),
-    directiveForm(load), list));
+    h("div.directives", {}, directiveForm(load), list)));
 
   let latest = 0;
   async function load() {

@@ -90,6 +90,57 @@ export function still() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** The first row in view and its distance from the top edge, to find again in a rebuilt list. */
+export function readingPlace(scroller) {
+  const top = scroller.getBoundingClientRect().top;
+  for (const row of scroller.querySelectorAll("[data-id]")) {
+    const box = row.getBoundingClientRect();
+    if (row.dataset.id && box.bottom > top) return { id: row.dataset.id, offset: box.top - top };
+  }
+  return null;
+}
+
+/** Scrolls a rebuilt list to a `readingPlace`; false when that row is no longer there. */
+export function returnToPlace(scroller, place) {
+  const row = scroller.querySelector(`[data-id="${CSS.escape(place.id)}"]`);
+  if (!row) return false;
+  scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - place.offset;
+  return true;
+}
+
+const RESTORE_MS = 5000;
+
+/**
+ * Scrolls a view back to `top`, retrying for a while as its content loads, until it fits
+ * or the operator takes over. The returned function stops that and gives the place to remember.
+ */
+export function restoreScroll(scroller, top) {
+  assert(Number.isFinite(top) && top >= 0, "a remembered place is a distance from the top");
+  const takeovers = ["wheel", "touchmove", "pointerdown", "keydown"];
+  let waiting = true;
+  const settle = () => {
+    waiting = false;
+    window.clearTimeout(timeout);
+    grown.disconnect();
+    for (const type of takeovers) scroller.removeEventListener(type, settle);
+  };
+  const apply = () => {
+    scroller.scrollTop = top;
+    // Fractional scroll positions can land just short of the target.
+    if (scroller.scrollTop >= top - 1) settle();
+  };
+  const grown = new ResizeObserver(apply);
+  const timeout = window.setTimeout(settle, RESTORE_MS);
+  for (const type of takeovers) scroller.addEventListener(type, settle, { passive: true });
+  if (scroller.firstElementChild) grown.observe(scroller.firstElementChild);
+  apply();
+  return () => {
+    const place = waiting ? top : scroller.scrollTop;
+    settle();
+    return place;
+  };
+}
+
 const paths = {
   chat: "M20.5 11.5a8.5 8.5 0 0 1-8.7 8.4c-1.5 0-2.9-.3-4.1-.9L3 20.4l1.4-4.5A8.6 8.6 0 1 1 20.5 11.5Z",
   agents: "M5 10a3.5 3.5 0 1 0 7 0 3.5 3.5 0 0 0-7 0ZM2 20a6.5 5 0 0 1 13 0M15 6a3.5 3.5 0 0 1 0 7M17 15a6 5 0 0 1 5 5",
@@ -107,6 +158,7 @@ const paths = {
   search: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6",
   list: "M4 5h.5M4 12h.5M4 19h.5M9 5h11M9 12h11M9 19h11",
   board: "M3 5h4v14H3zM10 5h4v9h-4zM17 5h4v11h-4z",
+  tree: "M3 4h6v5H3zM15 4h6v5h-6zM15 15h6v5h-6zM9 6.5h6M12 6.5v11h3",
   blocked: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM6 18 18 6",
   failed: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm6-3 6 6m0-6-6 6",
   cancelled: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm5 0h8",
@@ -138,8 +190,8 @@ export function pageTitle(title, tools = null, subtitle = null) {
   return h("header.page-title", {}, h("div", {}, h("h1", {}, title), subtitle && h("p", {}, subtitle)), tools);
 }
 
-const THINKING = [2, 4, 6, 9, 12, 10, 6, 3, 3, 5, 9, 14, 17, 14, 9, 5, 3, 2];
-const WORKING = [2, 6, 11, 5, 14, 20, 10, 4, 9, 14, 6, 12, 18, 8, 4, 9, 5, 2];
+const THINKING = [5, 9, 13, 9, 5];
+const WORKING = [7, 14, 9, 18, 10];
 
 export function signal(phase) {
   assert(["starting", "thinking", "tool", "shipping"].includes(phase), "only active phases have signals");
@@ -147,7 +199,7 @@ export function signal(phase) {
   const bars = heights.map((height, index) => {
     const bar = h("i");
     bar.style.height = `${height}px`;
-    bar.style.animationDelay = `${index * -90}ms`;
+    bar.style.animationDelay = `${index * -280}ms`;
     return bar;
   });
   return h(`span.signal.${phase}`, { "aria-hidden": "true" }, bars);

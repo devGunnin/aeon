@@ -14,10 +14,17 @@
   --shadow: 0 2px 5px #19191508, 0 8px 28px #1919150a;
   --mono: Plex, monospace;
   --ease: cubic-bezier(.2,.75,.2,1);
-  --gutter: clamp(28px, 4.5vw, 80px);
+  /* Layout: a view fills its room in lanes; only running text is held to a measure.
+     Every view changes shape at the same widths of #view: 600, 900, 1600 and 2200px. */
+  --gutter: clamp(20px, 4.6cqi, 136px);
+  --gap: clamp(24px, 2.4cqi, 56px);
+  --lane: 360px;
+  --measure: 68ch;
+  --text: clamp(15px, 13.6px + .16cqi, 19px);
   font: 14px/1.5 Inter, sans-serif;
   letter-spacing: -.015em;
   -webkit-font-smoothing: antialiased;
+  interpolate-size: allow-keywords;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -64,7 +71,7 @@ button:active:not(:disabled), .button:active {transform: scale(.97)}
 svg, img {flex: none; display: block}
 [hidden] {display: none !important}
 h1, h2, h3, strong, b {font-weight: 580}
-h1 {font-size: 34px; line-height: 1.18; letter-spacing: -.052em}
+h1 {font-size: clamp(28px, 25px + .75cqi, 44px); line-height: 1.18; letter-spacing: -.052em}
 h2 {font-size: 18px; letter-spacing: -.032em}
 h3 {font-size: 15px; letter-spacing: -.021em}
 small, .muted {color: var(--muted)}
@@ -148,10 +155,12 @@ nav a[href="#/agents"] small:not(:empty)::before {
 .appearance {margin: 0 8px}
 .appearance button, .segmented button {flex: 1; height: 30px; border-radius: 7px}
 .appearance [aria-pressed=true], .segmented [aria-pressed=true] {background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px #0001}
-#view {overflow-y: auto; outline: none; position: relative}
-.page {padding: 48px var(--gutter) 72px; margin-inline: auto; max-width: 1392px}
+#view {overflow-y: auto; outline: none; position: relative; container: view / inline-size}
+.page {padding: clamp(24px, 4cqi, 60px) var(--gutter) 72px; container: page / inline-size}
+.lanes {display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--lane)), 1fr)); column-gap: var(--gap); align-items: start}
 .page-title {display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 36px}
-.page-title p {color: var(--muted); margin-top: 8px}
+.page-title .button {white-space: nowrap}
+.page-title p {color: var(--muted); margin-top: 8px; max-width: var(--measure)}
 #toasts, #link-state {
   position: fixed; z-index: 5; left: 50%; transform: translateX(-50%); max-width: 86vw;
   width: max-content; font-size: 13px; pointer-events: none;
@@ -174,6 +183,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
 .changes .add {background: var(--tint)}
 .changes .remove {color: var(--muted); text-decoration: line-through}
 .prose > * {margin: 0}
+.prose > :not(pre, .table-scroll) {max-width: var(--measure)}
 .prose > * + * {margin-top: .8em}
 .prose p {white-space: pre-line}
 .prose :is(h2,h3,h4,h5) {font-size: 1.05em; font-weight: 580; line-height: 1.3}
@@ -189,7 +199,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
 .prose th, .prose td {text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--line)}
 .prose a, .said a {color: var(--accent-ink)}
 .prose a:hover, .said a:hover {text-decoration: underline; text-underline-offset: 3px}
-.signal {display: inline-flex; gap: 2px; height: 20px; align-items: center; flex: none; color: var(--accent)}
+.signal {display: inline-flex; gap: 2px; height: 18px; align-items: center; flex: none; color: var(--accent)}
 .signal i {width: 2px; background: currentColor; border-radius: 2px; animation: activity 1.5s ease-in-out infinite alternate}
 .signal.thinking i {animation-duration: 3s}
 @keyframes activity {0%,100% {transform: scaleY(.62)} 50% {transform: scaleY(1)}}
@@ -207,7 +217,6 @@ nav a[href="#/agents"] small:not(:empty)::before {
   .appearance button {flex: none}
 }
 @media (max-width: 760px) {
-  :root {--gutter: 20px}
   body {display: flex; flex-direction: column}
   .rail {flex: none; padding: 0 16px; flex-direction: row; align-items: center; justify-content: space-between; height: 56px; border: none; border-bottom: 1px solid var(--line)}
   .brand {font-size: 18px; align-self: center; padding: 0; gap: 8px}
@@ -226,11 +235,14 @@ nav a[href="#/agents"] small:not(:empty)::before {
   nav a[aria-current] {box-shadow: none; color: var(--accent-ink); background: none}
   nav small, nav a:nth-child(4)::before {display: none}
   #view {flex: 1; margin-bottom: calc(61px + env(safe-area-inset-bottom))}
-  .page {padding: 24px var(--gutter) 40px}
-  .page-title {margin-bottom: 24px; flex-wrap: wrap}
-  h1 {font-size: 28px}
+  .page {padding-bottom: 40px}
   #toasts {bottom: calc(76px + env(safe-area-inset-bottom))}
+}
+@container view (width < 600px) {
+  .page-title {margin-bottom: 24px; flex-wrap: wrap}
+  .page-title:has(> .button) {flex-wrap: nowrap; align-items: start}
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {animation: none !important; transition: none !important}
+  *::details-content {transition: none !important}
 }

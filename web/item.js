@@ -2,14 +2,18 @@
 
 import { get, post } from "./api.js";
 import { choices } from "./agents.js";
-import { assert, clock, cost, duration, h, icon, pageTitle, present, toast, tokens } from "./dom.js";
-import { active, elapsedTime, story, updateSignal } from "./queue.js";
+import { assert, clock, cost, duration, h, icon, pageTitle, present, readingPlace, returnToPlace, toast, tokens } from "./dom.js";
+import { active, elapsedTime, story, target, updateSignal } from "./queue.js";
 import { inline, markdown } from "./markdown.js";
 import { putItem, state, subscribe } from "./state.js";
 
 const LOG_PAGE = 500;
 const LOG_RETRY_MS = 3000;
 const NEAR_BOTTOM_PX = 60;
+// From this page width the brief has room beside the log and starts open.
+const ROOMY_PX = 1400;
+/** Where the operator left each item's log when they had scrolled up, by item id. */
+const logPlaces = new Map();
 
 function fact(label, value) {
   if (value === null || value === undefined || value === "") return null;
@@ -64,6 +68,21 @@ function actions(item) {
   );
 }
 
+function relations(label, ids) {
+  if (ids.length === 0) return null;
+  return fact(label, h("ul.relations", {}, ids.map((id) => {
+    const item = state.items.get(id);
+    return h("li", {}, h("a", { href: `#/item/${id}` }, h("span.ref", {}, `#${id}`), item && ` ${item.title}`),
+      item && h(`span.relation-state.${item.state}`, { title: item.state, "aria-label": item.state, role: "img" }, icon(item.state, 14)));
+  })));
+}
+
+/** Open items that cannot start before this one succeeds. */
+function dependents(id) {
+  return [...state.items.values()].filter((item) => (item.state === "queued" || item.state === "blocked") &&
+    item.depends_on?.includes(id)).map((item) => item.id);
+}
+
 function itemFacts(item, rows) {
   assert(rows.length === 4, "the facts include time, usage, spend and activity");
   const [time, usage, spend, activity] = rows;
@@ -75,6 +94,10 @@ function itemFacts(item, rows) {
     fact("Agent", choices(item)),
     fact("Run", item.attempt > 0 ? String(item.attempt) : null),
     time, usage, spend,
+    relations("Builds on", item.stack_on ? [item.stack_on] : []),
+    relations("After", (item.depends_on ?? []).filter((id) => id !== item.stack_on)),
+    relations("Unblocks", dependents(item.id)),
+    fact("Works", target(item)),
     fact("Branch", item.branch),
     fact("Commit", item.commit_sha?.slice(0, 12)),
     fact("Pull request", pr),
@@ -122,7 +145,7 @@ function itemView(id) {
     const focusedPR = facts.contains(document.activeElement);
     facts.replaceChildren(itemFacts(item, rows));
     if (focusedPR) (facts.querySelector("a") ?? back).focus({ preventScroll: true });
-    if (previous?.brief == null) brief.open = ["queued", "blocked"].includes(item.state);
+    if (previous?.brief == null) brief.open = ["queued", "blocked"].includes(item.state) || page.clientWidth >= ROOMY_PX;
     if (item.brief !== previous?.brief) brief.lastElementChild.replaceChildren(markdown(item.brief ?? "", { repo: item.repo }));
     brief.hidden = !item.brief;
     if (item.error !== previous?.error || item.result !== previous?.result) {
@@ -142,7 +165,7 @@ function logLine(entry) {
   assert(["tool", "text", "note"].includes(entry.kind), "a log row has a recognized kind");
   return h(
     "div.log-line",
-    { dataset: { kind: entry.kind } },
+    { dataset: { kind: entry.kind, id: entry.id } },
     h("time", {}, clock(entry.at)),
     entry.kind === "tool" ? icon("terminal", 16) : h("i", { "aria-hidden": "true" }),
     h(entry.kind === "tool" ? "span.log-text.mono" : "span.log-text.prose", {}, entry.kind === "text" ? inline(entry.text) : entry.text),
@@ -153,7 +176,7 @@ function followingLog(host) {
   return host.scrollHeight - host.scrollTop - host.clientHeight < NEAR_BOTTOM_PX;
 }
 
-function logRows(host) {
+function logRows(host, place) {
   let last = 0;
   const add = (entries, { cut = false } = {}) => {
     assert(Array.isArray(entries), "log rows come as a list");
@@ -161,10 +184,12 @@ function logRows(host) {
       (index === 0 || entry.id > entries[index - 1].id)), "log row ids are ordered");
     const fresh = entries.filter((entry) => entry.id > last);
     if (fresh.length === 0) return;
-    const follow = !host.hidden && (last === 0 || followingLog(host));
-    if (last === 0) host.replaceChildren(...present([cut && h("p.empty.muted", {}, "Earlier rows are not shown.")]));
+    const first = last === 0;
+    const follow = !host.hidden && (first || followingLog(host));
+    if (first) host.replaceChildren(...present([cut && h("p.empty.muted", {}, "Earlier rows are not shown.")]));
     host.append(...fresh.map(logLine));
     last = fresh[fresh.length - 1].id;
+    if (first && place && returnToPlace(host, place)) return;
     if (follow) host.scrollTop = host.scrollHeight;
   };
   return { add, last: () => last };
@@ -196,7 +221,7 @@ async function readLog(id, rows, tail, signal) {
 
 /** Loads the item's log and keeps appending what the live stream brings. */
 function mountLog(host, id, signal) {
-  const rows = logRows(host);
+  const rows = logRows(host, logPlaces.get(id));
   // Live rows wait in `held` while a load reads the older ones: shown first, they would
   // move the cursor past rows the load has yet to bring.
   let held = [];
@@ -244,6 +269,11 @@ function mountLog(host, id, signal) {
   return () => {
     window.clearTimeout(retry);
     stops.forEach((stop) => stop());
+    // A hidden log, behind the diff, has no place to read: keep the last one.
+    if (host.hidden || rows.last() === 0) return;
+    const place = followingLog(host) ? null : readingPlace(host);
+    if (place) logPlaces.set(id, place);
+    else logPlaces.delete(id);
   };
 }
 
@@ -350,7 +380,10 @@ export function mountItem(root, id) {
       view.status.textContent = err.message;
     });
   const stops = [
-    subscribe("items", (changed) => changed === id && render()),
+    subscribe("items", (changed) => {
+      const related = () => state.items.get(changed)?.depends_on?.includes(id) || state.items.get(id)?.depends_on?.includes(changed);
+      if (changed === id || (state.items.has(id) && related())) render();
+    }),
     subscribe("agents", () => refreshLive()),
   ];
   return () => {

@@ -1,7 +1,7 @@
 import { post } from "./api.js";
 import { mountAgentsPage, workingCount } from "./agents.js";
 import { mountChat } from "./chat.js";
-import { assert, h, icon, iconButton, pageTitle, still, toast } from "./dom.js";
+import { assert, h, icon, iconButton, pageTitle, restoreScroll, still, toast } from "./dom.js";
 import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
 import { mountProfile } from "./profile.js";
@@ -42,15 +42,21 @@ function selectSection(nav, section) {
 }
 
 function mountRouter(view, nav) {
+  const places = new Map();
   let unmount = () => {};
   function show() {
     const route = parseRoute(window.location.hash);
     unmount();
-    view.scrollTop = 0;
     selectSection(nav, route.name === "item" ? "queue" : route.name);
-    unmount = route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view);
+    const leave = route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view);
     assert(view.firstElementChild, `the ${route.name} view has content`);
-    assert(typeof unmount === "function", `the ${route.name} view returns its unmount`);
+    assert(typeof leave === "function", `the ${route.name} view returns its unmount`);
+    const key = route.name === "item" ? `item/${route.id}` : route.name;
+    const stopRestoring = restoreScroll(view, places.get(key) ?? 0);
+    unmount = () => {
+      places.set(key, stopRestoring());
+      leave();
+    };
   }
   window.addEventListener("hashchange", show);
   show();
