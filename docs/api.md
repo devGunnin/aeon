@@ -15,8 +15,9 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   operator access, except Aeon's own agents.
 - Aeon's agents may read, but a change or a chat message from one is refused with `403`: here it
   would pass for the operator's word. On Linux Aeon looks up the process at the other end of the
-  connection. It cannot tell one that comes through a proxy or hides where it came from, and on
-  macOS it tells none.
+  connection, whichever spelling of the address it used, and refuses a change when it cannot tell
+  whose connection it is. It cannot tell one that comes through a proxy or hides where it came from,
+  and on macOS it tells none.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, card, memory, directive,
   pending profile suggestion, web file or path. Invalid requests return `400`, including
   unreadable bodies or queries. A failed settings transaction returns `500`.
@@ -96,6 +97,7 @@ the card agent composed to show this decision.
              "missed": {"files": 1, "places": [{"file": "db/seed.sql", "at": 97}]}},
             {"key": "network", "label": "Network", "level": null, "value": "not checked",
              "basis": null, "evidence": [], "missed": {"files": 0, "places": []}}],
+ "withheld": null, "unpictured": null,
  "revision": 1, "work": null, "problem": null, "blocks": [3], "told": [],
  "stale": null, "resolution": null, "settled_why": null, "taken_back_by": null,
  "agent": {"model": "haiku", "runs": 1, "tokens": 178787, "cost_usd": 0.0065},
@@ -105,17 +107,19 @@ the card agent composed to show this decision.
 | Field | Meaning |
 | --- | --- |
 | `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. The kind says nothing about `canvas`. Show a kind you do not know like any other card: its options work the same. |
-| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, has newer work than a merge card, or the pull request of a merge card ended on GitHub). Only an open card changes. |
+| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, has newer work than a merge card, or the pull request of a merge card ended on GitHub). While other items wait for its answer, a card stays open and says so in `stale`: only a merge decides them too. Only an open card changes. |
 | `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
-| `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit. |
+| `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit, and no branch but `lands.into`. |
 | `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
 | `change` | The size of the change behind the card, in words, or `null`. |
 | `canvas` | What the card agent composed, top to bottom: a list of blocks, described below. Can be empty. |
 | `backed` | Whether the canvas has something the operator can see for themselves: a file, a comparison, a measurement, a quote, a diff or facets read from one. A view has to say when it does not. |
 | `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
+| `withheld` | Why an open merge card does not offer Merge: Aeon has not read yet what the merge brings, could not read it, or the card no longer fits its item. Otherwise `null`. |
+| `unpictured` | For a merge that changes an interface while `canvas` compares no before with its after: `{"files", "first"}`, how many such files and one of them. Otherwise `null`. Aeon goes by the names of the files. A view has to say it. |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
 | `facets` | What the change does, the known ones always all of them in the same order; empty when the card agent drew none. A `key` that starts with `own:` is a facet of the card agent's own. They stand where `canvas` has its `facets` block. `level` is 0 (nothing found, which is no proof) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `cited` (the card agent's reading of lines it cites; Aeon checked only that the diff has them) or `inferred` (its judgement; always so for level 0). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. `missed` counts the files where Aeon's search found signs that the card agent did not cite, with a place in each of the first 12. |
-| `revision` | Counts how often the card was written. An answer names it. |
+| `revision` | Counts the changes to what the card shows: its words, the evidence kept for it and what waits for it. An answer names the one it was read at. |
 | `work` | `composing` or `replying` while the card agent has work to do, else `null`. |
 | `blocks` | Open items that cannot go on before the answer. Those in the queue are not started. |
 | `told` | Once answered, the items the answer is for: `{"item", "read"}`, `read` once a worker has read it. A running worker gets it over the bus, any other in the prompt of its next run. |
@@ -130,7 +134,7 @@ the card agent composed to show this decision.
 | `kind` | Fields |
 | --- | --- |
 | `text` | `text`: Markdown. |
-| `file` | `file`, `caption`. With `height` it is a page the card agent built, to be shown that many pixels tall in a frame with an empty `sandbox`; `scripted` says that it does more once it may run scripts. Without `height`, a file like any other on the shelf. |
+| `file` | `file`, `caption`. With `height` it is a page the card agent built, to be shown that many pixels tall in a frame with an empty `sandbox`, asked for with `&still=1`; `scripted` says that it does more once it may run scripts. Without `height`, a file like any other on the shelf. |
 | `pair` | `before`, `after`, `caption`: the same thing without and with the change. |
 | `measure` | `label`, `before` (`null` for a single number), `after`, `unit`, `quote`, `source`. |
 | `quote` | `text`, `caption`, `source`: copied output. |
@@ -223,7 +227,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/cards/{id}/evidence` | The Diff the card's facets were read from, kept when it was written. For a `profile` card the suggested change. Empty when the card is about no change. |
 | `POST /api/cards/{id}/messages` `{"text": "..."}` | The operator asks the card agent something, in at most 4000 characters. `{"message": ...}`; the reply arrives later, as an event. |
 | `POST /api/cards/{id}/recheck` | Has the card agent read everything again and write the card anew. `{"card": ...}` |
-| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"words": "..."}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, was written anew since `revision`, or no longer fits its item. Words never merge or approve: on a `profile` card they reject. |
+| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"words": "..."}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. Words never merge or approve: on a `profile` card they reject. |
 | `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
@@ -260,7 +264,8 @@ Every file is served with `Cache-Control: no-cache` and `X-Content-Type-Options:
 A second loopback listener serves what agents published, at `GET /{item id or orchestrator}/{path}`
 on the `origin` above. It knows no other request, reads only regular files inside the shelf and
 follows no link. `?v=` (part of `src`) lets a browser cache that version for good, `&download=1`
-asks for a download, and single byte ranges are answered.
+asks for a download, and single byte ranges are answered. `&still=1` gives a page with its animations
+and transitions ended at once, for showing it in the middle of something else.
 
 Agents write these files, so a page among them must never act for the operator:
 

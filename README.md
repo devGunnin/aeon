@@ -78,9 +78,9 @@ shell:
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
-| `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. `--blocks` names other items that need the answer: those still in the queue wait for it. Open items that depend on the item are found without it. The same open question twice is one card. |
+| `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. `--blocks` names other items that need the answer: those still in the queue wait for it. Open items that depend on the item are found without it. The same open question twice is one card: what the second adds to `--blocks` and `--note` goes on it. |
 | `aeon cards [--all]`, `card show ID`, `card withdraw ID [WHY]` | List the open cards, read one, or take back one that stopped mattering. |
-| `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
+| `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit. After a Merge on a card it has to go into the branch the card showed; on quoted words a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
@@ -134,7 +134,7 @@ answer does, and nothing about what the card shows:
 | --- | --- |
 | Direction: which way to go | Reaches the items that wait for it. They stay in the queue until then. |
 | Question from a running worker | Goes back to that worker. |
-| Merge | Merge authorizes the commit the card shows, and no other. |
+| Merge | Merge authorizes the commit the card shows, into the branch it shows, and no other. |
 | Change to a profile | Approve applies it, Reject drops it. |
 
 The orchestrator hears every answer too. To add a kind, see `src/cards/kind.rs`.
@@ -165,11 +165,13 @@ best, in any order. No part is required, and a thin card simply looks thin:
 - Reasons for and against, of the change or of each way to go; lines of the change.
 - A page it builds itself, for what none of these can show: a chart, a timeline, a mock-up. The
   page is a file on the asset shelf and stands on the card in the [same sandbox](#assets), without
-  its scripts. **Open** runs it in the asset panel.
+  its scripts and with its animations at their end. **Open** runs it in the asset panel.
 - Facets, below.
 
 What the agent meant to show and could not says so on the card. So does a card without anything
-to see for yourself, with a button to have some looked for; it can be answered all the same.
+to see for yourself, with a button to have some looked for; it can be answered all the same. A
+merge that changes an interface (Aeon goes by the names of the files) and compares no before with
+its after says that too.
 
 **Facets** are the shape of a change at a glance:
 
@@ -199,7 +201,10 @@ weighed. Without a line of the diff they are marked as its judgement.
   you: on Linux Aeon refuses what they send to its [API](docs/api.md).
 - **Where the answer went** is on the card: the items it was told to, and whether each has read it.
   A running worker gets it at its next step, any other with its next run.
-- **Merge** on a merge card is your authorization, for the commit the card shows and no other.
+- A card that changes while you read it names what you had picked and asks you to pick again: an
+  answer counts only for what the card showed when you gave it.
+- **Merge** on a merge card is your authorization, for the commit the card shows, into the branch it
+  shows, and no other. It is offered once Aeon has read what the merge brings.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
   counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
   card, and the authorization does not carry over. Words never authorize a merge. If the item
@@ -207,7 +212,9 @@ weighed. Without a line of the diff they are marked as its judgement.
 - **What waits** for a card is listed on it, and cards that hold up work come first.
 - A card says when its item moved on since it was written, and offers to check again. A card
   whose item was merged or cancelled closes by itself, as does a merge card whose pull request
-  was merged or closed on GitHub (Aeon looks once a minute). The orchestrator can withdraw one.
+  was merged or closed on GitHub (Aeon looks once a minute). While other items wait for its answer
+  it stays open unless the merge happened, and the orchestrator is told. The orchestrator can
+  withdraw a card, which lets them go on.
 - If the card agent fails, the card shows the bare question and the reason, and can be answered.
 
 Nothing limits how many cards the orchestrator raises. Up to three card agents run at once, and
