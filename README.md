@@ -458,16 +458,27 @@ listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Aeon to t
 public internet, and Aeon has no login. Restrict Serve access to trusted devices.
 [Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
 
-To see [assets](#assets) and images in chat there too, forward their port to an address of its
-own and name it:
+To see [assets](#assets) and images in chat there too, configure a second HTTPS origin and
+forward it to the address printed by `aeon serve` on its `serving assets at` line. With the
+default app port of `7420`, the asset listener normally uses `17420`:
 
 ```sh
 aeon config asset_origin https://aeon.example.ts.net:8443
 tailscale serve --https=8443 17420
 ```
 
-Restart Aeon after changing `asset_origin`. It must differ from every address of the app.
-Without a separate proxy origin, the Assets panel lists files without previews and the chat
+If the app already uses HTTPS port `8443`, choose another free HTTPS port for assets. For
+example, with `https://aeon.example.ts.net:8443` forwarded to app port `7430`:
+
+```sh
+aeon config asset_origin https://aeon.example.ts.net:10000
+tailscale serve --https=10000 17430
+```
+
+Use the printed asset address if the usual port is occupied. Restart Aeon after changing
+`asset_origin`, keeping the app's existing `--allow-origin` value. The asset origin must be
+separate from every app origin so that agent-written pages cannot use the app's authority.
+Without it, the Assets panel can list files but cannot preview or download them, and chat
 shows placeholders for attachments. The orchestrator can still open the attached images.
 
 Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
