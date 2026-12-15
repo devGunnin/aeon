@@ -1,0 +1,24 @@
+-- preview 6,000,000
+{"messages":[{"at":1797342744,"id":86,"images":[{"height":10,"name":"a.png","preview":"chat/4ec44d09f7be021aafe0c9e182c716b3.preview.png","size":29,"src":"chat/4ec44d09f7be021aafe0c9e182c716b3.png","w
+-- preview 6,000,001
+{"error":"the preview of “a.png” is too large: it can have up to 6 MB"} [400] 0.014043s
+-- preview 30,000,000
+{"error":"the preview of “a.png” is too large: it can have up to 6 MB"} [400] 0.086631s
+-- image 20,000,000
+{"messages":[{"at":1797342744,"id":88,"images":[{"height":10,"name":"a.png","preview":null,"size":20000000,"src":"chat/9965a3da0907523f1182f393a417339e.png","width":10}],"role":"operator","text":"x"}]
+-- image 20,000,001
+{"error":"“a.png” is too large: an image can have up to 20 MB"} [400] 0.056801s
+-- 12000x10000 (120 MP)
+{"messages":[{"at":1797342744,"id":89,"images":[{"height":10000,"name":"a.png","preview":null,"size":29,"src":"chat/d4e55ffda0bd59e2bf1a99335a0182fe.png","width":12000}],"role":"operator","text":"x"}]
+-- 12001x10000
+{"error":"“a.png” was refused: an image can have up to 120 megapixels"} [400] 0.001383s
+-- 8 images
+{"messages":[{"at":1797342744,"id":90,"images":[{"height":10,"name":"i1.png","preview":null,"size":29,"src":"chat/48bb36d49e67cfa2467593e95ea18de6.png","width":10},{"height":10,"name":"i2.png","previe
+-- 9 images
+{"error":"a message takes up to 8 images"} [400] 0.000937s
+-- TEXT 5 MB + one tiny image (the plain /api/chat route allows 2 MB)
+{"messages":[{"at":1797342744,"id":91,"images":[{"height":10,"name":"a.png","preview":null,"size":29,"src":"chat/d3bfd7381bc870eb37d18881511430aa.png","width":10}],"role":"operator","text":"TTTTTTTTTT
+-- TEXT 40 MB + one tiny image
+{"messages":[{"at":1797342750,"id":94,"images":[{"height":10,"name":"a.png","preview":null,"size":29,"src":"chat/7157e290182a76959b060e06516db4a9.png","width":10}],"role":"operator","text":"TTTTTTTTTT
+-- plain /api/chat, 5 MB text
+{"error":"Failed to buffer the request body: length limit exceeded"} [413] 0.002302s

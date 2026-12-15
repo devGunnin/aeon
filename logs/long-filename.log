@@ -1,0 +1,6 @@
+ok image, 5 KB name              {"dropToFrameMs":14,"refusalChars":0,"trayTitle":5004,"hScroll":false,"refusalBox":null} longtasks(ms): []
+ok image, 400 KB name            {"dropToFrameMs":7,"refusalChars":0,"trayTitle":400004,"hScroll":false,"refusalBox":null} longtasks(ms): []
+pdf, 400 KB name                 {"dropToFrameMs":118,"refusalChars":400064,"trayTitle":0,"hScroll":false,"refusalBox":[736,94022]} longtasks(ms): [114]
+pdf, 400 KB name with spaces     {"dropToFrameMs":117,"refusalChars":400064,"trayTitle":0,"hScroll":false,"refusalBox":[736,78032]} longtasks(ms): [113]
+ok image, 3 MB name              {"dropToFrameMs":20,"refusalChars":0,"trayTitle":3000004,"hScroll":false,"refusalBox":null} longtasks(ms): []
+3 pdfs, 400 KB names each        {"dropToFrameMs":357,"refusalChars":1200080,"trayTitle":0,"hScroll":false,"refusalBox":[736,235767]} longtasks(ms): [361]

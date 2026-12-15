@@ -1,0 +1,14 @@
+BASE
+gap=10 {"posts":[["a.png","c.png"]],"refusal":"","log":["d.png"],"toasts":[],"errors":[]}
+gap=40 {"posts":[["a.png","c.png"]],"refusal":"","log":["d.png"],"toasts":[],"errors":[]}
+gap=80 {"posts":[["a.png","c.png"]],"refusal":"","log":["d.png"],"toasts":[],"errors":[]}
+gap=150 {"posts":[["a.png","c.png"]],"refusal":"","log":["d.png"],"toasts":[],"errors":[]}
+gap=300 {"posts":[],"refusal":"","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+gap=600 {"posts":[],"refusal":"","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+PR
+gap=10 {"posts":[],"refusal":"“bad.png” cannot be opened: it is damaged, or too large for ","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+gap=40 {"posts":[],"refusal":"“bad.png” cannot be opened: it is damaged, or too large for ","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+gap=80 {"posts":[],"refusal":"“bad.png” cannot be opened: it is damaged, or too large for ","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+gap=150 {"posts":[],"refusal":"“bad.png” cannot be opened: it is damaged, or too large for ","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+gap=300 {"posts":[],"refusal":"","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}
+gap=600 {"posts":[],"refusal":"","log":["a.png","c.png","d.png"],"toasts":[],"errors":[]}

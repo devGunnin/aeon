@@ -1,0 +1,18 @@
+import fs from "node:fs";
+import { open } from "./cdp.mjs";
+const port = process.argv[2] || 7433;
+const lib = fs.readFileSync(new URL("./lib.js", import.meta.url), "utf8");
+const p = await open(`http://127.0.0.1:${port}/`);
+await p.eval(lib);
+await p.eval(`(async()=>{ T.field().value='look'; T.field().dispatchEvent(new Event('input')); T.drop([await T.ok('sent.png', 800, 600)]); await T.sleep(300); T.send(); })()`);
+await p.sleep(2500);
+console.log("shots", await p.eval(`document.querySelectorAll('.shot').length`), "origin", await p.eval(`!!document.querySelector('.shot img')`));
+const pasteAt = (sel) => `(async()=>{ const dt=new DataTransfer(); dt.items.add(await T.ok('pasted.png')); const t=${sel}; const e=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}); t.dispatchEvent(e); await T.sleep(600); return {prevented:e.defaultPrevented, tray:T.tray()}})()`;
+console.log("heading paste", JSON.stringify(await p.eval(pasteAt("document.querySelector('.chat h1, .chat h2, .chat header')||document.body"))));
+await p.eval(`document.querySelectorAll('.attachments li button').forEach(b=>b.click())`); await p.sleep(500);
+await p.eval(`document.querySelector('.shot').click()`); await p.sleep(600);
+console.log("viewer open", await p.eval(`document.querySelector('dialog.viewer')?.open`), "active", await p.eval(`document.activeElement.tagName+'.'+document.activeElement.className`));
+console.log("paste while viewer open (target active el):", JSON.stringify(await p.eval(pasteAt("document.activeElement"))));
+console.log("paste while viewer open (target body):", JSON.stringify(await p.eval(pasteAt("document.body"))));
+await p.shot("/home/mengsig/scratch/r83/s/viewer-paste.png");
+await p.close();

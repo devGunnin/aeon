@@ -1,0 +1,5 @@
+shots 50 origin true
+heading paste {"prevented":true,"tray":["pasted.png"]}
+viewer open true active A.icon-button
+paste while viewer open (target active el): {"prevented":true,"tray":["pasted.png"]}
+paste while viewer open (target body): {"prevented":true,"tray":["pasted.png","pasted.png"]}

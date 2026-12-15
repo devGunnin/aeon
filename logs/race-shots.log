@@ -1,0 +1,4 @@
+base 1440 light {"tray":["photo-c.png"],"refusal":"","field":"","posts":[{"text":"Both of these","images":["photo-a.png","photo-b.png"],"pv":[7974,9428]}],"toasts":[],"errors":[]}
+base 390 dark {"tray":["photo-c.png"],"refusal":"","field":"","posts":[{"text":"Both of these","images":["photo-a.png","photo-b.png"],"pv":[7388,8934]}],"toasts":[],"errors":[]}
+pr 1440 light {"tray":["photo-a.png","photo-b.png","photo-c.png"],"refusal":"“damaged.png” cannot be opened: it is damaged, or too large for this browser.","field":"Both of these","posts":[],"toasts":[],"errors":[]}
+pr 390 dark {"tray":["photo-a.png","photo-b.png","photo-c.png"],"refusal":"“damaged.png” cannot be opened: it is damaged, or too large for this browser.","field":"Both of these","posts":[],"toasts":[],"errors":[]}

@@ -1,0 +1,13 @@
+121MP png bytes 2280211
+type (pdf)                 no second attach         posts: [] | reason: "Only PNG, JPEG, WebP and GIF images can be attached, not “notes.pdf”." | field: msg | tray: ["good.png"] [] []
+type (pdf)                 second attach in flight  posts: [] | reason: "Only PNG, JPEG, WebP and GIF images can be attached, not “notes.pdf”." | field: msg | tray: ["good.png","second.png"] [] []
+size (21 MB)               no second attach         posts: [] | reason: "An image can have up to 20 MB. Too large: “big.png” (21.0 MB)." | field: msg | tray: ["good.png"] [] []
+size (21 MB)               second attach in flight  posts: [] | reason: "An image can have up to 20 MB. Too large: “big.png” (21.0 MB)." | field: msg | tray: ["good.png","second.png"] [] []
+damaged                    no second attach         posts: [] | reason: "“cut.png” cannot be opened: it is damaged, or too large for this browser." | field: msg | tray: ["good.png"] [] []
+damaged                    second attach in flight  posts: [] | reason: "“cut.png” cannot be opened: it is damaged, or too large for this browser." | field: msg | tray: ["good.png","second.png"] [] []
+121 MP (worker)            no second attach         posts: [] | reason: "“pano.png” is too large. Images can have up to 120 megapixels." | field: msg | tray: ["good.png"] [] []
+121 MP (worker)            second attach in flight  posts: [] | reason: "“pano.png” is too large. Images can have up to 120 megapixels." | field: msg | tray: ["good.png","second.png"] [] []
+9 images (count)           no second attach         posts: [] | reason: "A message takes up to 8 images. Left out: “n7.png”, “n8.png”." | field: msg | tray: ["good.png","n0.png","n1.png","n2.png","n3.png","n4.png","n5.png","n6.png"] [] []
+9 images (count)           second attach in flight  posts: [] | reason: "A message takes up to 8 images. Left out: “n7.png”, “n8.png”.A message takes up to 8 images. Left out: “second" | field: msg | tray: ["good.png","n0.png","n1.png","n2.png","n3.png","n4.png","n5.png","n6.png"] [] []
+folder-like unreadable     no second attach         posts: [] | reason: "Only PNG, JPEG, WebP and GIF images can be attached, not “dir”." | field: msg | tray: ["good.png"] [] []
+folder-like unreadable     second attach in flight  posts: [] | reason: "Only PNG, JPEG, WebP and GIF images can be attached, not “dir”." | field: msg | tray: ["good.png","second.png"] [] []
