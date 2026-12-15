@@ -1,0 +1,25 @@
+--- r1: file truncated between attach and Send ---
+   369 ms  reason box HIDDEN
+  1005 ms  file truncated on disk; Send #1
+  1052 ms  reason box HIDDEN
+  1053 ms  POST 2 images
+  1728 ms  after Send #1: posts 1 toasts [] reason "" tiles [] field ""
+  2629 ms  after Send #2: posts [["mockup-truncated.png","kept-truncated.png"]] toasts [] tiles []
+--- r1: file rewritten between attach and Send ---
+    95 ms  reason box HIDDEN
+   229 ms  file rewritten on disk; Send #1
+   231 ms  reason box HIDDEN
+   231 ms  POST 2 images
+   630 ms  after Send #1: posts 1 toasts [] reason "" tiles [] field ""
+  1531 ms  after Send #2: posts [["mockup-rewritten.png","kept-rewritten.png"]] toasts [] tiles []
+--- r1: file touched between attach and Send ---
+    56 ms  reason box HIDDEN
+   396 ms  file touched on disk; Send #1
+   399 ms  reason box HIDDEN
+   399 ms  POST 2 images
+   456 ms  TOAST Not sent: Failed to fetch
+   802 ms  after Send #1: posts 1 toasts ["Not sent: Failed to fetch"] reason "" tiles ["mockup-touched.png","kept-touched.png"] field "look at these"
+   805 ms  reason box HIDDEN
+   805 ms  POST 2 images
+   860 ms  TOAST Not sent: Failed to fetch
+  1706 ms  after Send #2: posts [["mockup-touched.png","kept-touched.png"],["mockup-touched.png","kept-touched.png"]] toasts ["Not sent: Failed to fetch","Not sent: Failed to fetch"] tiles ["mockup-touched.png","kept-touched.png"]

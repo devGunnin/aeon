@@ -1,0 +1,14 @@
+seed message 200
+r1 tray before 0
+viewer open (:modal): true active: A.icon-button
+r1 Ctrl+V with viewer open -> tiles in composer: 1
+viewer gone: true
+r1 tray cleared 0
+r1 Ctrl+V after closing viewer -> tiles: 1
+seed message 200
+head tray before 0
+viewer open (:modal): true active: A.icon-button
+head Ctrl+V with viewer open -> tiles in composer: 0
+viewer gone: true
+head tray cleared 0
+head Ctrl+V after closing viewer -> tiles: 1

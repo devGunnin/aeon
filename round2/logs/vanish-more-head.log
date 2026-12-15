@@ -1,0 +1,27 @@
+--- head: file truncated between attach and Send ---
+    22 ms  reason box HIDDEN
+    73 ms  file truncated on disk; Send #1
+    78 ms  reason box HIDDEN
+    90 ms  reason box shown: “mockup-truncated.png” was changed or removed after it was attached. Attach it again to se
+   404 ms  after Send #1: posts 0 toasts [] reason "“mockup-truncated.png” was changed or removed after it was attached. Attach it again to send it." tiles ["kept-truncated.png"] field "look at these"
+   408 ms  reason box HIDDEN
+   410 ms  POST 1 images
+  1314 ms  after Send #2: posts [["kept-truncated.png"]] toasts [] tiles []
+--- head: file rewritten between attach and Send ---
+     9 ms  reason box HIDDEN
+    56 ms  file rewritten on disk; Send #1
+    58 ms  reason box HIDDEN
+    59 ms  reason box shown: “mockup-rewritten.png” was changed or removed after it was attached. Attach it again to se
+   364 ms  after Send #1: posts 0 toasts [] reason "“mockup-rewritten.png” was changed or removed after it was attached. Attach it again to send it." tiles ["kept-rewritten.png"] field "look at these"
+   365 ms  reason box HIDDEN
+   370 ms  POST 1 images
+  1271 ms  after Send #2: posts [["kept-rewritten.png"]] toasts [] tiles []
+--- head: file touched between attach and Send ---
+     8 ms  reason box HIDDEN
+    51 ms  file touched on disk; Send #1
+    53 ms  reason box HIDDEN
+    55 ms  reason box shown: “mockup-touched.png” was changed or removed after it was attached. Attach it again to send
+   366 ms  after Send #1: posts 0 toasts [] reason "“mockup-touched.png” was changed or removed after it was attached. Attach it again to send it." tiles ["kept-touched.png"] field "look at these"
+   369 ms  reason box HIDDEN
+   379 ms  POST 1 images
+  1284 ms  after Send #2: posts [["kept-touched.png"]] toasts [] tiles []
