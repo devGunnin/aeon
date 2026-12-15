@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use anyhow::Context;
+use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -17,6 +18,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
+use crate::chat_images::{MAX_MESSAGE_BYTES, Upload};
 use crate::daemon::Ctx;
 use crate::orchestrator::stream_message;
 use crate::origin::is_loopback_host;
@@ -69,6 +71,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/assets/{name}", get(asset))
         .route("/api/status", get(status))
         .route("/api/chat", get(chat_list).post(chat_post))
+        .route("/api/chat/images", post(chat_show).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/api/items", get(items))
         .route("/api/items/{id}", get(item))
         .route("/api/items/{id}/cancel", post(item_cancel))
@@ -210,6 +213,38 @@ struct Text {
 
 async fn chat_post(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
     Ok(Json(json!({ "messages": chat::operator_says_fresh(&ctx.store, &body.text).await? })))
+}
+
+/// A message with images, as a form: `text`, then each `image` with its `preview` after it.
+async fn chat_show(State(ctx): Shared, mut form: Multipart) -> Reply {
+    let mut text = String::new();
+    let mut uploads: Vec<Upload> = Vec::new();
+    while let Some(field) = form.next_field().await.map_err(upload_error)? {
+        let name = field.file_name().unwrap_or_default().to_owned();
+        match field.name().unwrap_or_default() {
+            "text" => text = field.text().await.map_err(upload_error)?,
+            "image" => {
+                let bytes = field.bytes().await.map_err(upload_error)?;
+                uploads.push(Upload { name, bytes, preview: None });
+            }
+            "preview" => {
+                let image = uploads.last_mut().context("a preview comes after its image")?;
+                image.preview = Some(field.bytes().await.map_err(upload_error)?);
+            }
+            other => return Err(anyhow::anyhow!("unknown form field `{other}`").into()),
+        }
+    }
+    let posted = tokio::task::spawn_blocking(move || {
+        chat::operator_shows(&ctx.store, &ctx.home, &text, &uploads)
+    });
+    Ok(Json(json!({ "messages": posted.await.context("storing the images stopped")?? })))
+}
+
+fn upload_error(err: MultipartError) -> anyhow::Error {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return anyhow::anyhow!("the images are too large to send together; send fewer at once");
+    }
+    anyhow::anyhow!("the upload could not be read: {}", err.body_text())
 }
 
 async fn usage(State(ctx): Shared) -> Reply {

@@ -203,6 +203,7 @@ const paths = {
   shipping: "M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6",
   link: "M6 18 18 6M7 6h11v11",
   assets: "M3 8h13v13H3zM7 8V3h14v14h-5M3 18l4-4 3 3 2-2 4 4",
+  image: "M3 5h18v14H3zM3 16l5-5 4.5 4.5L15.5 13 21 18M14.5 9.2a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 0 0-2.6 0Z",
   close: "M6 6l12 12M18 6 6 18",
   expand: "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7",
   shrink: "M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7",

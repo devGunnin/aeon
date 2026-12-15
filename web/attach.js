@@ -1,0 +1,236 @@
+// Images on their way out: picked, pasted or dropped, shown small in the composer until sent.
+
+import { assert, EASE, fileSize, h, iconButton, still } from "./dom.js";
+
+/** The daemon refuses with the same limits (src/chat_images.rs). */
+const MAX_IMAGES = 8;
+const MAX_BYTES = 20e6;
+const TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/** "“a.pdf”, “b.svg”, “c.txt” and 4 more". */
+function listed(names) {
+  const shown = names.slice(0, 3).join(", ");
+  return names.length > 3 ? `${shown} and ${names.length - 3} more` : shown;
+}
+
+/** Goes by the first bytes: a name or a type from the system can be wrong. */
+async function isImage(file) {
+  try {
+    const head = String.fromCharCode(...new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+    return ["\x89PNG", "\xff\xd8\xff", "GIF8"].some((magic) => head.startsWith(magic)) ||
+      (head.startsWith("RIFF") && head.endsWith("WEBP"));
+  } catch {
+    // A dropped folder arrives as a file that cannot be read: it is refused like one.
+    return false;
+  }
+}
+
+/** Small copies of the image. A worker of its own frees the memory a large photo took. */
+async function shrink(file) {
+  const worker = new Worker(new URL("shrink.js", import.meta.url));
+  try {
+    const { error, preview, tile } = await new Promise((resolve, reject) => {
+      worker.onmessage = (event) => resolve(event.data);
+      worker.onerror = () => reject(new Error("could not be prepared by this browser."));
+      worker.postMessage(file);
+    });
+    if (error) throw new Error(error);
+    const canvas = h("canvas", { width: tile.width, height: tile.height });
+    canvas.getContext("bitmaprenderer").transferFromImageBitmap(tile);
+    return { preview, canvas };
+  } finally {
+    worker.terminate();
+  }
+}
+
+/** The images a paste carries. Text copied from an office app brings a picture of itself along. */
+function pastedFiles(data) {
+  const files = [...data.files];
+  const text = data.getData("text/plain").trim();
+  return text && !files.some((file) => text.includes(file.name)) ? [] : files;
+}
+
+const carriesFiles = (event) => event.dataTransfer?.types.includes("Files") ?? false;
+
+/** Opens the system's file picker and hands over what was chosen. */
+export function attachButton(onFiles) {
+  const picker = h("input", { type: "file", accept: TYPES.join(","), multiple: true, hidden: true, onchange: () => {
+    onFiles([...picker.files]);
+    // Choosing the same file again is a change too.
+    picker.value = "";
+  } });
+  return h("span.attach", {}, iconButton("image", "Attach images", { onclick: () => picker.click() }), picker);
+}
+
+/** The images the message in `field` carries. `onChange` runs when one comes or goes. */
+export function createAttachments(field, onChange) {
+  const tray = h("ul.attachments", { "aria-label": "Attached images", hidden: true });
+  const reasons = h("div", { role: "alert" });
+  const refusals = h("div.refusals", { hidden: true }, reasons, iconButton("close", "Dismiss", { onclick: () => {
+    excuse();
+    focusField();
+  } }));
+  let items = [];
+  let adding = Promise.resolve();
+  let sorting = 0;
+  let preparing = Promise.resolve();
+
+  function changed() {
+    tray.hidden = items.length === 0;
+    onChange();
+  }
+
+  function refuse(reason) {
+    refusals.hidden = false;
+    reasons.append(h("p", {}, reason));
+  }
+
+  function excuse() {
+    refusals.hidden = true;
+    reasons.replaceChildren();
+  }
+
+  /** Typing goes on after a click or a drop. On touch this would raise the keyboard. */
+  function focusField() {
+    if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
+  }
+
+  function remove(item) {
+    items = items.filter((each) => each !== item);
+    const drop = () => {
+      item.el.remove();
+      changed();
+    };
+    // Still there for its fade, but no longer part of the message.
+    item.el.inert = true;
+    if (still() || !item.el.isConnected) return drop();
+    const fade = item.el.animate([{}, { opacity: 0, transform: "scale(.9)", width: 0, marginRight: "-10px" }], { duration: 160, easing: EASE });
+    fade.finished.then(drop, drop);
+    onChange();
+  }
+
+  async function prepare(item) {
+    if (!items.includes(item)) return;
+    try {
+      const { preview, canvas } = await shrink(item.file);
+      item.preview = preview;
+      item.el.prepend(canvas);
+    } catch (err) {
+      refuse(`“${item.file.name}” ${err.message}`);
+      remove(item);
+    }
+  }
+
+  function place(file) {
+    const item = { file, preview: null };
+    item.el = h("li", { title: file.name }, iconButton("close", `Remove ${file.name}`, { onclick: (event) => {
+      remove(item);
+      // From the keyboard, the next one can go at once.
+      const next = event.detail === 0 && tray.querySelector("li:not([inert]) button");
+      if (next) next.focus();
+      else focusField();
+    } }));
+    items.push(item);
+    tray.append(item.el);
+    // One at a time: several large photos decoded at once can exhaust a phone.
+    item.ready = preparing.then(() => prepare(item));
+    preparing = item.ready;
+  }
+
+  async function sort(files) {
+    const known = await Promise.all(files.map(isImage));
+    const refused = { type: [], size: [], count: [] };
+    files.forEach((file, index) => {
+      const name = `“${file.name}”`;
+      if (!known[index]) refused.type.push(name);
+      else if (file.size > MAX_BYTES) refused.size.push(`${name} (${fileSize(file.size)})`);
+      else if (items.length < MAX_IMAGES) place(file);
+      else refused.count.push(name);
+    });
+    if (refused.type.length > 0) refuse(`Only PNG, JPEG, WebP and GIF images can be attached, not ${listed(refused.type)}.`);
+    if (refused.size.length > 0) refuse(`An image can have up to 20 MB. Too large: ${listed(refused.size)}.`);
+    if (refused.count.length > 0) refuse(`A message takes up to ${MAX_IMAGES} images. Left out: ${listed(refused.count)}.`);
+  }
+
+  function add(files) {
+    if (files.length === 0) return;
+    excuse();
+    focusField();
+    sorting += 1;
+    adding = adding.then(() => sort(files)).finally(() => {
+      sorting -= 1;
+      changed();
+    });
+  }
+
+  return {
+    tray, refusals, add, excuse,
+    isEmpty: () => items.length === 0 && sorting === 0,
+    /** The images once all are ready to go, or null when one was refused since `excuse`. */
+    async ready() {
+      await adding;
+      await Promise.all(items.map((item) => item.ready));
+      return refusals.hidden ? [...items] : null;
+    },
+    /** Shows `sent` as on their way; images added meanwhile wait for the next message. */
+    sending(sent, on) {
+      for (const { el } of sent) {
+        el.inert = on;
+        el.toggleAttribute("data-sending", on);
+      }
+    },
+    clear(sent) {
+      items = items.filter((item) => !sent.includes(item));
+      for (const { el } of sent) el.remove();
+      changed();
+    },
+    onPaste(event) {
+      const files = pastedFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      add(files);
+    },
+    /** Takes files dropped anywhere on `area`; `mark` shows where they will land. */
+    acceptDrops(area, mark) {
+      const lit = (on) => mark.toggleAttribute("data-drop", on);
+      area.addEventListener("dragover", (event) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        lit(true);
+      });
+      area.addEventListener("dragleave", (event) => {
+        if (!area.contains(event.relatedTarget)) lit(false);
+      });
+      area.addEventListener("drop", (event) => {
+        lit(false);
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        add([...event.dataTransfer.files]);
+      });
+    },
+  };
+}
+
+/** The message as the daemon takes it: each image followed by its small copy. */
+export function imageForm(text, images) {
+  assert(images.length > 0 && images.every((image) => image.preview), "every image is ready to send");
+  const form = new FormData();
+  form.append("text", text);
+  for (const { file, preview } of images) {
+    form.append("image", file, file.name);
+    form.append("preview", preview, "preview");
+  }
+  return form;
+}
+
+/** A file dropped beside the target would otherwise replace the app, and the draft with it. */
+export function ignoreStrayDrops() {
+  for (const type of ["dragover", "drop"]) {
+    window.addEventListener(type, (event) => {
+      if (event.defaultPrevented || !carriesFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
+}

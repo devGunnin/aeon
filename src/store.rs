@@ -6,10 +6,11 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use crate::model::{ChatMessage, Delivery, Event, Repo};
+use crate::model::{ChatImage, ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
 use crate::redact::Redactor;
 
@@ -71,6 +72,8 @@ CREATE TABLE IF NOT EXISTS directives (
 CREATE TABLE IF NOT EXISTS chat (
   id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL,
   at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS chat_images (
+  chat_id INTEGER PRIMARY KEY REFERENCES chat(id), images TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS pending_chat ON chat (id) WHERE delivered = 0;
 CREATE INDEX IF NOT EXISTS pending_operator ON chat (id) WHERE delivered = 0 AND role = 'operator';
 CREATE TABLE IF NOT EXISTS chat_turn (
@@ -268,6 +271,19 @@ impl Store {
         self.write(|tx| self.insert_chat(tx, role, text, delivered))
     }
 
+    /// Adds an operator message with images already stored in Aeon's home. The images may be
+    /// all it says.
+    pub(crate) fn post_images(&self, text: &str, images: &[ChatImage]) -> Result<ChatMessage> {
+        ensure!(!images.is_empty(), "a message with images needs one");
+        self.write(|tx| self.insert_chat_record(tx, "operator", text, images, false, false))
+    }
+
+    /// Text nobody can guess, fit for a file name.
+    pub(crate) fn random_name(&self) -> Result<String> {
+        let sql = "SELECT lower(hex(randomblob(16)))";
+        self.read(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
+    }
+
     pub(crate) fn insert_chat(
         &self,
         tx: &Transaction,
@@ -275,11 +291,11 @@ impl Store {
         text: &str,
         delivered: bool,
     ) -> Result<ChatMessage> {
-        self.insert_chat_record(tx, role, text, delivered, false)
+        self.insert_chat_record(tx, role, text, &[], delivered, false)
     }
 
     pub(crate) fn insert_profile_reply(&self, tx: &Transaction, text: &str) -> Result<ChatMessage> {
-        self.insert_chat_record(tx, "operator", text, true, true)
+        self.insert_chat_record(tx, "operator", text, &[], true, true)
     }
 
     fn insert_chat_record(
@@ -287,6 +303,7 @@ impl Store {
         tx: &Transaction,
         role: &str,
         text: &str,
+        images: &[ChatImage],
         delivered: bool,
         profile_reply: bool,
     ) -> Result<ChatMessage> {
@@ -295,7 +312,16 @@ impl Store {
         let at = now();
         let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
         tx.execute(sql, params![role, text, at, delivered])?;
-        let message = ChatMessage { id: tx.last_insert_rowid(), role: role.into(), text, at };
+        let id = tx.last_insert_rowid();
+        let mut images = images.to_vec();
+        for image in &mut images {
+            image.name = self.redactor.redact(&image.name);
+        }
+        if !images.is_empty() {
+            let sql = "INSERT INTO chat_images (chat_id, images) VALUES (?1, ?2)";
+            tx.execute(sql, params![id, serde_json::to_string(&images)?])?;
+        }
+        let message = ChatMessage { id, role: role.into(), text, at, images };
         let mut data = serde_json::to_value(&message)?;
         if profile_reply {
             data["command"] = json!(true);
@@ -399,7 +425,8 @@ impl Store {
     pub fn undelivered_chat(&self) -> Result<Vec<ChatMessage>> {
         const BATCH_BYTES: usize = 64 * 1024;
         const BATCH_MESSAGES: usize = 128;
-        let sql = "SELECT id, role, text, at FROM chat
+        let sql = "SELECT id, role, text, at, images FROM chat
+                   LEFT JOIN chat_images ON chat_id = id
                    WHERE delivered = 0 AND role IN ('operator', 'event') ORDER BY id LIMIT ?1";
         self.read(|conn| {
             let mut query = conn.prepare(sql)?;
@@ -444,13 +471,15 @@ impl Store {
         self.read(|conn| match after {
             Some(after) => chat_rows(
                 conn,
-                "SELECT id, role, text, at FROM chat WHERE id > ?1 ORDER BY id LIMIT ?2",
+                "SELECT id, role, text, at, images FROM chat
+                 LEFT JOIN chat_images ON chat_id = id WHERE id > ?1 ORDER BY id LIMIT ?2",
                 &[after, limit],
             ),
             None => chat_rows(
                 conn,
-                "SELECT id, role, text, at FROM (
-                     SELECT * FROM chat ORDER BY id DESC LIMIT ?1) ORDER BY id",
+                "SELECT id, role, text, at, images FROM (
+                     SELECT * FROM chat ORDER BY id DESC LIMIT ?1)
+                 LEFT JOIN chat_images ON chat_id = id ORDER BY id",
                 &[limit],
             ),
         })
@@ -460,10 +489,10 @@ impl Store {
     /// Chat commands and messages the orchestrator has yet to read are left out.
     pub fn recent_conversation(&self, limit: i64) -> Result<Vec<ChatMessage>> {
         ensure!(limit > 0, "limit must be positive");
-        let sql = "SELECT id, role, text, at FROM (
+        let sql = "SELECT id, role, text, at, images FROM (
                      SELECT * FROM chat WHERE delivered = 1 AND text NOT LIKE '/%'
                        AND role IN ('operator', 'orchestrator') ORDER BY id DESC LIMIT ?1)
-                   ORDER BY id";
+                   LEFT JOIN chat_images ON chat_id = id ORDER BY id";
         self.read(|conn| chat_rows(conn, sql, &[limit]))
     }
 
@@ -567,5 +596,12 @@ fn chat_rows(conn: &Connection, sql: &str, args: &[i64]) -> Result<Vec<ChatMessa
 }
 
 fn chat_row(row: &rusqlite::Row) -> rusqlite::Result<ChatMessage> {
-    Ok(ChatMessage { id: row.get(0)?, role: row.get(1)?, text: row.get(2)?, at: row.get(3)? })
+    let images = match row.get::<_, Option<String>>(4)? {
+        Some(images) => serde_json::from_str(&images).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(4, Type::Text, Box::new(err))
+        })?,
+        None => Vec::new(),
+    };
+    let (id, role, text, at) = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+    Ok(ChatMessage { id, role, text, at, images })
 }

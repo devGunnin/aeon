@@ -1,4 +1,4 @@
-// The daemon's API (docs/api.md): JSON over HTTP, and one WebSocket for everything live.
+// The daemon's API (docs/api.md): JSON over HTTP, forms for uploads, and one WebSocket for everything live.
 
 import { assert } from "./dom.js";
 
@@ -8,7 +8,8 @@ const RETRY_MAX_MS = 10000;
 async function request(method, path, body, signal) {
   assert(path.startsWith("/api/"), `${path} is not an API path`);
   const options = { method, headers: {}, signal };
-  if (body !== undefined) {
+  if (body instanceof FormData) options.body = body;
+  else if (body !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }

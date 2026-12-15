@@ -231,7 +231,7 @@ fn a_suggestion_made_before_an_interrupted_turn_is_announced_once() {
 }
 
 fn message(role: &str, text: &str) -> ChatMessage {
-    ChatMessage { id: 1, role: role.into(), text: text.into(), at: 0 }
+    ChatMessage { id: 1, role: role.into(), text: text.into(), at: 0, images: vec![] }
 }
 
 #[test]

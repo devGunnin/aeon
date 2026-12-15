@@ -5,6 +5,7 @@ mod asset_site;
 pub mod assets;
 mod bus;
 pub mod chat;
+mod chat_images;
 pub mod cli;
 pub mod context;
 pub mod daemon;

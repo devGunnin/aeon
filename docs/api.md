@@ -25,6 +25,9 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
 `role` is `operator`, `orchestrator`, `system` (the harness: answers to chat commands,
 failed turns) or `event` (item success, failure, blocking or cancellation, shipping
 problems and messages addressed to `orchestrator`, including its helpers’ final reports).
+A message with images also has `images`: `[{"name", "size", "width", "height", "src", "preview"}]`.
+`src` is the picture as it was sent and `preview` a smaller copy, or `null`; both are paths on the
+[asset origin](#chat-images). `name` comes from outside: show it as text only. `text` may be empty.
 
 **Item**:
 
@@ -132,6 +135,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/status` | `{"version", "calm", "items": {"queued": 2, ...}, "max_agents", "last_event_id", "text"}`; `text` is what `/status` prints. |
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
+| `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |
 | `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
@@ -180,6 +184,21 @@ Agents write these files, so a page among them must never act for the operator:
 - A PDF can carry scripts and has no `sandbox`, because Chrome's viewer refuses to run in one:
   treat it like a running page. The API's `Origin` and `Sec-Fetch-Site` checks do not depend on it.
 - Only the app's own origins may read the bytes across origins or frame a file.
+
+### Chat images
+
+- PNG, JPEG, WebP and GIF, told by their bytes and not by name or claimed type. Up to 8 in a
+  message, each up to 20 MB (20,000,000 bytes) and 120 megapixels.
+- A message is stored with all its images or refused with `400` and the reason, which names the
+  file. Nothing is converted or shrunk: the sender makes the `preview` (the app's has a long side
+  of 1280 pixels), which is checked like an image.
+- The files are in `chat/` in Aeon's home under random names, and stay as long as the chat does.
+- The asset origin serves them at `GET /chat/{file}` under the rules of agent files. An address
+  never gets other bytes, so a browser may cache it for good. A missing file is a `404` there and
+  changes nothing about the message.
+- The orchestrator's turn gets the path of each original as `@"/path"`, which Claude Code turns
+  into an image the model sees; Codex opens the file itself. For a missing file it says so.
+- Chat commands take no images.
 
 ### Chat commands
 

@@ -1,4 +1,5 @@
 import { post } from "./api.js";
+import { ignoreStrayDrops } from "./attach.js";
 import { mountAgentsPage, workingCount } from "./agents.js";
 import { mountChat } from "./chat.js";
 import { assert, h, icon, iconButton, pageTitle, restoreScroll, still, toast } from "./dom.js";
@@ -156,6 +157,7 @@ async function boot() {
   subscribe("online", (online) => {
     link.hidden = online;
   });
+  ignoreStrayDrops();
   mountRouter(view, nav);
 }
 

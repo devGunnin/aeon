@@ -342,7 +342,8 @@ only the API below.
 
 - **Chat** with the orchestrator is the main view. Messages and tool calls appear
   as the turn unfolds. Type `/` for commands
-  (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`).
+  (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`). Paste, drop or pick
+  images to show the orchestrator something (see below).
 - **Live work** beside Chat shows active workers, their running subagents and the reasons
   other items are waiting. Open a worker to see its item, or open **Agents** for one line
   per agent with its subagents below it. Click an agent for its activity, model, usage
@@ -361,6 +362,19 @@ only the API below.
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
   blockers and decisions in chat. Agent activity, details and motion stay the same.
   The system’s reduced motion preference stops animation.
+
+### Images in chat
+
+![A message with images](docs/screenshots/chat-images/after/sent-1440-light.webp)
+
+Paste an image into the message, drop files anywhere on the chat, or pick them with the button
+beside **Commands**. They wait above the text until you send, and each can be removed. A message
+takes up to 8 PNG, JPEG, WebP or GIF images of up to 20 MB and 120 megapixels each. Anything else
+is refused in the composer, by name and with the reason, while the rest stays attached.
+
+The orchestrator gets the originals, not a file name: Claude Code puts them before the model and
+Codex opens them. They are kept in `chat/` in Aeon's home and stay with the conversation. If one
+is deleted there, its place in the chat says so and the orchestrator is told that it is missing.
 
 ### Assets
 
@@ -438,7 +452,8 @@ listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Aeon to t
 public internet, and Aeon has no login. Restrict Serve access to trusted devices.
 [Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
 
-To see [assets](#assets) there too, forward their port to an address of its own and name it:
+To see [assets](#assets) and images in chat there too, forward their port to an address of its
+own and name it:
 
 ```sh
 aeon config asset_origin https://aeon.example.ts.net:8443
@@ -446,7 +461,8 @@ tailscale serve --https=8443 17420
 ```
 
 Restart Aeon after changing `asset_origin`. It must differ from every address of the app.
-The panel lists files without previews when no separate proxy origin is configured.
+Without a separate proxy origin, the Assets panel lists files without previews and the chat
+shows placeholders for attachments. The orchestrator can still open the attached images.
 
 Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
 list in `AEON_ALLOW_ORIGIN` or save it with
@@ -499,5 +515,6 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `aeon` command. |
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
 | `src/assets.rs`, `src/asset_site.rs`, `src/origin.rs` | Agents' shelves; serving them from their own origin. |
+| `src/chat_images.rs` | Images the operator attaches: checked, stored and named in a turn's prompt. |
 | `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel. |
 | `scripts/demo.sh`, `scripts/demo-tau` | The demo: a scripted stand-in for Tau. |
