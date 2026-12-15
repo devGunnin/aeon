@@ -1,0 +1,474 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/aeon-c1b6d1fab36b11a6)
+
+running 111 tests
+test asset_site::tests::a_range_is_clipped_to_the_file_and_refused_past_its_end ... ok
+test asset_site::tests::every_app_port_has_one_beside_it ... ok
+test api::tests::only_this_machine_with_at_most_a_port_is_a_loopback_host ... ok
+test asset_site::tests::agent_files_never_share_an_origin_with_the_app ... ok
+test assets::tests::only_canonical_owner_names_are_known ... ok
+test chat_images::tests::a_photo_stored_sideways_takes_the_shape_of_its_preview ... ok
+test context::tests::each_delivery_note_says_whether_to_push_and_open_a_pull_request ... ok
+test chat_images::tests::a_name_cannot_leave_its_line_in_the_prompt ... ok
+test context::tests::the_orchestrator_prompt_fits_600_tokens ... ok
+test assets::tests::scanning_counts_hidden_entries_against_the_walk_budget ... ok
+test engines::tests::claude_signed_in_out_or_not_understood ... ok
+test engines::tests::codex_signed_in_out_or_not_understood ... ok
+test engines::tests::failed_probes_do_not_reveal_output_or_guess_a_login ... ok
+test engines::tests::only_subscription_logins_are_ready ... ok
+test diff::tests::a_long_diff_is_cut_at_a_line_end ... ok
+test engines::tests::tau_models_lines_become_suggestions ... ok
+test new_file::tests::a_new_file_reads_as_git_would_print_it ... ok
+test orchestrator::tests::a_turn_keeps_its_latest_parts_redacted_and_clipped ... ok
+test planner::tests::a_blocked_chain_unblocks_one_step_per_pass ... ok
+test planner::tests::a_blocked_item_returns_to_the_queue_when_its_dependency_is_retried ... ok
+test planner::tests::a_failed_cancelled_or_missing_dependency_blocks ... ok
+test planner::tests::a_loaded_host_starts_nothing_more_while_an_agent_runs ... ok
+test new_file::tests::a_binary_file_stops_at_the_probe_limit ... ok
+test planner::tests::a_waiting_item_does_not_hold_back_the_ones_behind_it ... ok
+test planner::tests::a_zero_cap_starts_nothing ... ok
+test planner::tests::a_loaded_host_still_starts_one_agent_when_none_runs ... ok
+test planner::tests::active_items_count_against_the_cap ... ok
+test planner::tests::an_item_starts_once_every_dependency_succeeded ... ok
+test planner::tests::an_item_waits_for_its_dependencies_and_names_them ... ok
+test planner::tests::higher_priority_starts_first_then_the_oldest ... ok
+test planner::tests::items_on_the_same_branch_run_one_after_the_other ... ok
+test planner::tests::only_one_heavy_job_runs_at_a_time ... ok
+test planner::tests::planning_is_deterministic ... ok
+test planner::tests::settled_and_active_items_get_no_decision ... ok
+test planner::tests::the_lowest_priority_there_is_still_comes_last ... ok
+test planner::tests::starts_queued_items_up_to_the_agent_cap ... ok
+test planner::tests::two_queued_heavy_jobs_do_not_start_in_the_same_pass ... ok
+test assets::tests::a_shelf_outlives_the_tree_and_foreign_files_stay_in_it ... ok
+test context::tests::memories_are_superseded_recalled_and_forgotten ... ok
+test assets::tests::a_dropped_file_is_listed_by_kind_without_ceremony ... ok
+test assets::tests::a_growing_file_is_one_change_until_it_settles ... ok
+test assets::tests::a_sidecar_names_and_orders_its_file_and_a_broken_one_says_so ... ok
+test assets::tests::nothing_outside_the_shelf_opens_and_links_are_listed_as_a_problem ... ok
+test context::tests::a_directive_that_would_break_the_budget_is_refused_with_advice ... ok
+test context::tests::a_turn_prompt_starts_from_the_saved_state ... ok
+test profile::tests::a_stale_suggestion_does_not_overwrite_a_manual_edit ... ok
+test context::tests::an_empty_session_start_is_tiny ... ok
+test profile::tests::a_new_suggestion_replaces_only_that_profiles_pending_one ... ok
+test quota::tests::colors_by_pace_and_share_left ... ok
+test quota::tests::history_keeps_each_hours_peak ... ok
+test quota::tests::parses_rfc3339_times ... ok
+test quota::tests::projects_the_pace_to_the_reset ... ok
+test quota::tests::reads_agy_groups ... ok
+test quota::tests::reads_claude_windows ... ok
+test quota::tests::reads_codex_windows ... ok
+test chat_images::tests::the_bytes_decide_what_an_image_is ... ok
+test profile::tests::withdrawing_drops_the_pending_suggestion ... ok
+test redact::tests::leaves_ordinary_text_alone ... ok
+test redact::tests::masks_bus_tokens_in_truncated_and_formatted_output ... ok
+test redact::tests::masks_the_active_credential_with_or_without_a_url ... ok
+test redact::tests::masks_tokens_and_keeps_the_rest ... ok
+test profile::tests::a_yes_to_a_later_orchestrator_question_stays_in_chat ... ok
+test profile::tests::a_yes_after_another_operator_message_needs_an_explicit_approval ... ok
+test shell::tests::errors_past_the_limit_keep_only_whole_lines ... ok
+test shell::tests::a_long_answer_is_cut_and_a_short_one_is_whole ... ok
+test profile::tests::ask_mode_posts_a_diff_and_waits_for_the_operator ... ok
+test profile::tests::global_profile_uses_a_fixed_system_position_across_repo_turns ... ok
+test shell::tests::no_child_is_given_a_provider_key ... ok
+test profile::tests::profile_budgets_are_advisory_to_the_orchestrator ... ok
+test ship::tests::gh_receives_clone_urls_without_user_info ... ok
+test shell::tests::input_reaches_git_and_only_an_untrimmed_run_keeps_the_line_end ... ok
+test ship::tests::words_that_name_an_item_speak_for_that_item_only ... ok
+test assets::tests::an_unreadable_directory_is_listed_and_hides_nothing_else ... ok
+test ship::tests::a_merge_needs_the_operators_own_words ... ok
+test ship::tests::a_url_fragment_does_not_name_a_merge_item ... ok
+test tau::tests::parses_every_line_of_the_contract ... ok
+test tau::tests::stderr_tail_drops_a_split_token_and_masks_a_complete_one ... ok
+test quota::tests::usage_text_shows_windows_pace_and_unavailable_providers ... ok
+test usage::tests::a_counter_that_saved_the_stopped_run_is_not_counted_again ... ok
+test tau::tests::stderr_tail_is_read_in_bounded_memory ... ok
+test tau::tests::the_first_cancel_reason_wins ... ok
+test usage::tests::an_old_database_session_follows_the_counter_after_one_report ... ok
+test usage::tests::codex_sessions_never_carry_unreported_tokens ... ok
+test usage::tests::a_restarted_counter_is_counted_whole_and_becomes_the_reference ... ok
+test wakeup::tests::a_recurring_wakeup_skips_missed_intervals ... ok
+test wakeup::tests::spans_parse_and_print ... ok
+test profile::tests::rejecting_a_suggestion_keeps_the_profile ... ok
+test profile::tests::auto_mode_survives_restart_and_updates_with_one_chat_line ... ok
+test quota::tests::records_latest_per_provider_and_drops_old_checks ... ok
+test web::tests::every_file_of_the_web_app_is_built_in ... ok
+test worker::tests::a_different_session_cannot_replace_the_worker_or_ship_its_work ... ok
+test web::tests::only_plain_names_are_looked_up ... ok
+test worker::tests::a_slug_is_a_short_branch_safe_name ... ok
+test usage::tests::a_counter_without_the_stopped_run_still_subtracts_the_finished_ones ... ok
+test worker::tests::an_activity_line_is_masked_before_it_is_cut ... ok
+test wakeup::tests::a_time_of_day_is_the_next_one ... ok
+test worktree::cleanup::tests::status_retention_reason_requires_recognized_ignored_paths ... ok
+test usage::tests::live_messages_are_unreported_until_the_priced_result ... ok
+test profile::tests::a_suggestion_made_before_an_interrupted_turn_is_announced_once ... ok
+test tau::tests::a_successful_client_leaves_no_background_writer ... ok
+test wakeup::tests::due_wakeups_become_events_once ... ok
+test shell::tests::many_errors_neither_stop_git_nor_pass_the_limit ... ok
+test worktree::cleanup::tests::invalid_and_symlinked_cache_tags_leave_ignored_directories_intact ... ok
+test worktree::cleanup::tests::ignored_cache_tags_apply_to_any_directory_name ... ok
+test profile::tests::the_turn_loads_one_or_three_touched_repos_and_indexes_the_rest ... ok
+test worktree::cleanup::tests::untagged_outputs_reject_symlinks_and_nested_repositories ... ok
+test worktree::cleanup::tests::untagged_ignored_directories_preserve_private_files ... ok
+test assets::tests::a_long_shelf_keeps_what_arrived_last_with_its_sidecar ... ok
+test redact::tests::redacts_a_large_diff_line_within_two_seconds ... ok
+test context::tests::the_session_start_stays_in_budget_whatever_is_stored ... ok
+test engines::tests::a_missing_cli_is_not_installed_and_a_silent_one_is_unknown ... ok
+
+test result: ok. 111 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running unittests src/main.rs (target/debug/deps/aeon-8a358bd2a9b57a8d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/agent_regressions.rs (target/debug/deps/agent_regressions-197e9e869b9b0d4b)
+
+running 28 tests
+test a_stop_after_done_still_reaps_the_engine ... ok
+test a_run_without_done_counts_its_last_usage_once ... ok
+test a_large_prompt_and_engine_output_can_cross_in_flight ... ok
+test a_new_worker_reserves_its_destination_branch_before_preparation ... ok
+test a_legacy_fresh_retry_does_not_continue_discarded_work ... ok
+test an_operator_cancel_during_preparation_prevents_agent_start ... ok
+test both_live_agent_endpoints_mask_secrets_in_orchestrator_text_and_tools ... ok
+test an_ordinary_retry_checks_the_saved_branch_before_starting_the_worker ... ok
+test an_unrecorded_worktree_cannot_reset_an_existing_branch ... ok
+test both_live_agent_endpoints_mask_secrets_in_worker_text_and_tools ... ok
+test a_resumed_worker_gets_the_previous_failure_reason ... ok
+test an_untracked_file_created_during_cleanup_keeps_the_worktree ... ok
+test an_accepted_fresh_onto_retry_starts_a_new_session ... ok
+test a_rejected_push_is_a_note_and_a_message_retries_it ... ok
+test an_ordinary_retry_resumes_after_a_fresh_onto_retry_is_refused ... ok
+test cleanup_keeps_ignored_local_files_out_of_the_commit_and_on_disk ... ok
+test a_checkout_failure_after_reset_cannot_resume_the_discarded_session ... ok
+test cleanup_keeps_tracked_edits_hidden_by_the_index ... ok
+aeon: serving http://127.0.0.1:44399 (home ~/.cache/pr78/pr/target/tmp/cleanup-after-crash/home)
+aeon: serving http://127.0.0.1:41285 (home ~/.cache/pr78/pr/target/tmp/repurposed-tree/home)
+aeon: serving http://127.0.0.1:45333 (home ~/.cache/pr78/pr/target/tmp/shipping-report-after-crash/home)
+127.0.0.1 - - [15/Dec/2026 16:45:57] code 400, message Bad Request
+127.0.0.1 - - [15/Dec/2026 16:45:57] "POST /wait HTTP/1.1" 400 -
+test shutdown_requeues_a_worker_when_tau_exits_without_a_result ... ok
+test restart_can_finish_an_unrecorded_checkout_after_the_base_advances ... ok
+test fresh_retry_preserves_untracked_work_and_the_session_for_a_normal_retry ... ok
+test failed_follow_up_cleanup_keeps_files_created_during_removal ... ok
+test shutdown_without_a_result_replays_the_inbox_in_order ... ok
+test an_inherited_stdout_cannot_hide_engine_exit ... ok
+test cancelled_leader_cannot_leave_a_writer_behind ... ok
+test restart_ships_the_current_redacted_report_after_a_crash_while_recording ... ok
+test restart_does_not_remove_a_repurposed_worktree ... ok
+test restart_removes_a_worktree_after_a_crash_between_success_and_cleanup ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+
+     Running tests/assets.rs (target/debug/deps/assets-daa6dd8d19eb5cc2)
+
+running 5 tests
+test only_files_of_a_shelf_are_served_and_ranges_are_exact ... ok
+test a_rendered_asset_has_no_authority ... ok
+test a_proxied_app_needs_a_second_origin_for_agent_files ... ok
+test the_shelf_of_a_finished_item_stays_live ... ok
+test a_workers_file_arrives_live_and_outlives_its_worktree ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.23s
+
+     Running tests/chat_images.rs (target/debug/deps/chat_images-49d2b10bac71babc)
+
+running 3 tests
+test only_stored_images_are_served ... ok
+test an_upload_that_cannot_be_kept_is_refused_whole ... ok
+test attached_images_reach_the_turn_and_survive_a_restart ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/daemon_regressions.rs (target/debug/deps/daemon_regressions-87e8095ad4a90cef)
+
+running 9 tests
+test outcome_uses_a_bounded_single_line_title_and_leaves_details_in_show ... ok
+test invalid_limits_cannot_silently_disable_the_guard ... ok
+test shutdown_releases_idle_websocket_clients ... ok
+test replay_skips_old_writes_but_records_new_helper_registrations ... ok
+test status_counts_history_and_lists_only_open_items_in_priority_order ... ok
+test agy_orchestrator_resumes_without_the_system_prompt_and_adds_each_turn ... ok
+test codex_orchestrator_counts_prior_turns_and_helpers_once ... ok
+test recovery_starts_the_turn_budget_over ... ok
+test changing_engines_starts_a_new_session_with_the_system_prompt ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+
+     Running tests/e2e.rs (target/debug/deps/e2e-b510881c9b96febf)
+
+running 46 tests
+test a_stuck_worker_asks_the_orchestrator_through_the_real_tau ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test a_late_cancel_wins_over_delivery_and_bad_names_are_refused ... ok
+test api_snapshot_instructions_save_the_cursor_before_snapshots_and_deduplicate_replay ... ok
+test an_existing_queue_key_skips_a_now_closed_pr_lookup ... ok
+test a_turn_that_cannot_run_is_reported_in_the_chat ... ok
+test a_cli_worker_can_message_the_orchestrator_before_its_first_turn ... ok
+test a_commit_by_another_identity_is_delivered_as_the_worker_made_it ... ok
+test a_standing_merge_authority_in_the_repo_profile_allows_the_merge ... ok
+test a_fresh_retry_refuses_to_open_a_worktree_on_the_base_branch ... ok
+test a_fresh_retry_resets_its_branch_when_the_worktree_is_gone ... ok
+test calm_and_status_are_answered_by_the_harness ... ok
+test chat_after_zero_gets_the_first_page_and_no_cursor_gets_the_latest ... ok
+test invalid_settings_leave_the_last_valid_values_and_events_intact ... ok
+test an_item_onto_an_existing_branch_adds_its_commits_there ... ok
+test cross_repo_ordering_is_allowed_but_cross_repo_stacking_is_refused ... ok
+test a_stopped_daemon_requeues_its_items_and_the_next_one_resumes_them ... ok
+test onto_pr_rejects_a_fork_even_when_origin_has_the_same_branch ... ok
+test a_local_merge_fast_forwards_the_base_checked_out_or_not ... ok
+test a_failed_dependency_blocks_and_a_stacked_item_builds_on_its_parent ... ok
+test queue_requires_every_worker_choice ... ok
+test a_stuck_worker_asks_the_orchestrator_and_continues_on_its_answer ... ok
+test the_first_worker_follow_up_works_through_the_real_tau ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test the_flow_works_through_the_real_tau ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test startup_names_the_required_tau_revision_if_serve_exits ... ok
+test cancel_stops_a_running_agent_and_retry_continues_its_session ... ok
+127.0.0.1 - - [15/Dec/2026 16:46:02] code 400, message Bad Request
+127.0.0.1 - - [15/Dec/2026 16:46:02] "POST /wait HTTP/1.1" 400 -
+test queueing_the_same_key_twice_makes_one_item ... ok
+test completed_work_reports_spend_breach_and_missing_cost_to_orchestrator ... ok
+test a_merge_happens_only_on_the_operators_words ... ok
+test the_websocket_replays_from_zero_and_unreadable_input_gets_a_json_error ... ok
+test a_killed_daemon_leaves_agents_that_the_next_daemon_stops_and_resumes ... ok
+test items_left_active_by_a_dead_daemon_are_recovered ... ok
+test onto_pr_delivers_to_the_selected_pull_request_and_base ... ok
+test claude_gets_the_brief_and_its_delivery_steps ... ok
+test onto_pr_fetches_the_selected_head_in_a_single_branch_checkout ... ok
+test onto_pr_keeps_the_workers_push_when_the_base_changes_after_queueing ... ok
+test a_timed_out_item_reports_its_notes_and_a_retry_continues_its_work ... ok
+test the_api_serves_only_this_machine_and_stores_no_credentials ... ok
+test the_websocket_takes_chat_and_agents_cannot_speak_as_the_operator ... ok
+test worker_cannot_queue_and_usage_includes_helpers ... ok
+test worker_reports_mask_the_active_bus_token_before_storage ... ok
+test the_cap_makes_an_item_wait_with_a_reason_and_a_fresh_retry_starts_over ... ok
+test the_harness_starts_a_new_session_when_one_is_lost_or_long ... ok
+test work_onto_a_branch_keeps_commits_that_exist_only_locally ... ok
+test memory_is_injected_at_every_session_start_and_survives_a_restart ... ok
+test the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr ... ok
+test time_and_spend_limits_stop_a_run_and_are_recorded ... ok
+
+test result: ok. 43 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 3.59s
+
+     Running tests/follow_up.rs (target/debug/deps/follow_up-5ccf09d962839f06)
+
+running 12 tests
+test real_tau_resumes_the_same_claude_session ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test a_message_requires_failure_or_success_and_a_saved_session ... ok
+127.0.0.1 - - [15/Dec/2026 16:46:04] code 400, message Bad Request
+127.0.0.1 - - [15/Dec/2026 16:46:04] "POST /wait HTTP/1.1" 400 -
+test refuses_invalid_requests_without_requeueing ... ok
+test a_previous_merge_request_does_not_authorize_a_later_follow_up ... ok
+test a_failed_follow_up_keeps_the_delivered_pr_mergeable ... ok
+test cancelled_follow_ups_can_be_replaced_or_retried ... ok
+test a_lost_session_fails_without_pushing_or_starting_a_fresh_worker ... ok
+test message_resumes_the_worker_and_pushes_to_the_same_pr ... ok
+test a_changed_session_is_accepted_only_for_an_ordinary_retry ... ok
+test a_pr_closed_under_a_follow_up_is_a_note_the_orchestrator_resolves ... ok
+test follow_up_usage_sums_run_totals_once_and_limits_each_run ... ok
+test follow_up_during_cleanup_resumes_from_the_last_delivery ... ok
+
+test result: ok. 11 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.57s
+
+     Running tests/follow_up_recovery.rs (target/debug/deps/follow_up_recovery-0c867658ab2a0194)
+
+running 8 tests
+test local_merge_only_merges_the_last_success ... ok
+test a_review_only_item_on_a_pr_records_the_head_it_confirmed_and_can_merge ... ok
+test resumed_codex_lifetime_usage_excludes_prior_worker_but_keeps_helpers ... ok
+test restart_after_push_finishes_shipping_without_another_worker ... ok
+test final_helper_usage_is_durable_before_tau_exits ... ok
+test stacking_does_not_ship_a_failed_follow_up ... ok
+test restart_continues_an_acknowledged_request_once ... ok
+test a_missing_session_does_not_block_a_new_worker_on_the_pr ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+     Running tests/operator_profile.rs (target/debug/deps/operator_profile-3e0daccc478deae8)
+
+running 2 tests
+test queue_prints_repo_rules_and_the_worker_only_gets_the_authored_brief ... ok
+test profile_http_edits_mode_and_approvals_survive_a_daemon_restart ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/orchestrator_settings.rs (target/debug/deps/orchestrator_settings-def51a6258de70ef)
+
+running 6 tests
+test a_failed_readback_is_a_server_error_and_rolls_back_the_batch ... ok
+test only_known_settings_are_written_and_a_batch_lands_whole_or_not_at_all ... ok
+test engines_report_installed_and_signed_in_state_with_suggestions ... ok
+test a_change_reaches_the_next_turn_and_only_a_new_engine_starts_a_fresh_session ... ok
+test a_turn_in_flight_finishes_on_its_own_choices_and_says_so ... ok
+test a_failed_resume_retries_with_the_original_choices ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.63s
+
+     Running tests/process_lifetime.rs (target/debug/deps/process_lifetime-5dd952a322ff4f95)
+
+running 2 tests
+test a_finished_helper_and_item_leave_no_processes_in_a_live_bus ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test failure_and_live_spend_stop_drain_descendants ... ignored, needs AEON_TEST_TAU with --cleanup tree
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/queue_chat.rs (target/debug/deps/queue_chat-2438087a111638da)
+
+running 6 tests
+test stacking_on_an_unchanged_existing_branch_keeps_that_target ... ok
+test a_review_can_finish_with_just_a_report_in_a_pr_repo ... ok
+test the_worker_gets_the_turns_words_and_scope_but_no_other_chat ... ok
+test split_items_have_distinct_scopes_and_can_omit_unrelated_chat ... ok
+test an_event_cannot_pick_up_a_request_that_arrives_during_its_turn ... ok
+test corrections_reach_both_resumed_sessions_in_the_operators_words ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests/queue_target.rs (target/debug/deps/queue_target-fac72cd5ad7d12f7)
+
+running 4 tests
+test a_follow_up_can_name_a_queued_items_reserved_branch ... ok
+test local_targets_queue_without_contacting_origin_and_branches_take_precedence ... ok
+test a_new_origin_branch_can_queue_before_it_has_been_fetched ... ok
+test an_invalid_target_leaves_the_queue_and_key_available_for_a_corrected_commit ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/session_usage.rs (target/debug/deps/session_usage-d8697e9bacc7f2f7)
+
+running 8 tests
+test claude_message_usage_exposes_a_missing_model_total_on_resume ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test claude_orchestrator_keeps_helpers_separate_across_resumes_and_rotation ... ok
+test a_turn_local_claude_token_fallback_still_has_cumulative_cost ... ok
+test an_uncounted_orchestrator_turn_is_reported_and_not_resumed ... ok
+test an_unsaved_interrupted_claude_run_is_counted_once_across_resumes ... ok
+test resumed_agy_worker_adds_each_runs_own_tokens ... ok
+test resumed_claude_worker_only_spends_the_increment ... ok
+test an_older_item_uses_the_workers_last_bus_result_without_helpers ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.60s
+
+     Running tests/shipping_regressions.rs (target/debug/deps/shipping_regressions-77aa9c1a35f21c8b)
+
+running 17 tests
+test an_ssh_alias_is_resolved_for_the_pr_lookup ... ok
+test a_local_commit_is_recorded_and_leftover_files_are_counted ... ok
+test an_unpushed_branch_is_a_note_not_a_failure ... ok
+test a_closed_pr_is_refused_even_with_the_shipped_head ... ok
+test a_pr_item_without_a_recorded_pr_gets_the_next_step ... ok
+test changing_the_registered_base_cannot_redirect_a_local_merge ... ok
+test local_merge_checks_branches_even_when_tags_share_their_names ... ok
+test an_already_merged_pr_with_a_different_head_is_refused ... ok
+test an_already_merged_pr_at_the_shipped_head_is_recorded_without_gh_merge ... ok
+test a_retargeted_pr_merges_and_says_where_it_went ... ok
+test a_queued_merge_is_not_recorded_until_confirmed ... ok
+test an_open_pr_with_a_different_head_is_refused_before_merge ... ok
+test local_merge_does_not_overwrite_ignored_files_in_the_operator_checkout ... ok
+test changing_delivery_cannot_bypass_a_shipped_pull_requests_merge_guard ... ok
+test push_merge_leaves_ahead_local_base_commits_unpublished ... ok
+test work_left_on_another_branch_is_reported ... ok
+test a_missing_or_stale_pull_request_is_a_note ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/usage_recovery.rs (target/debug/deps/usage_recovery-ce54444fd66fad3b)
+
+running 19 tests
+test a_lost_proxy_recovers_the_completed_helpers_usage_once ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test restart_recovers_the_completed_helpers_usage_before_resuming ... ignored, needs AEON_TEST_TAU with --cleanup tree
+test recovery_keeps_the_tokens_missing_from_the_claude_counter ... ok
+127.0.0.1 - - [15/Dec/2026 16:46:13] code 400, message Bad Request
+127.0.0.1 - - [15/Dec/2026 16:46:13] "POST /wait HTTP/1.1" 400 -
+test a_partial_lifetime_reading_cannot_lower_the_codex_baseline ... ok
+test missing_legacy_history_charges_the_result_and_seeds_an_own_checkpoint ... ok
+test an_unavailable_bus_result_does_not_erase_a_live_limit_trip ... ok
+test recovering_a_priced_claude_result_uses_the_pre_run_session_checkpoint ... ok
+test a_resumed_run_that_exactly_reaches_the_spend_limit_is_stopped ... ok
+test interrupted_upgrade_replays_only_prior_own_session_usage ... ok
+test an_unpriced_result_keeps_the_interrupted_runs_known_spend ... ok
+test cancellation_during_recovery_keeps_the_totals_and_wakes_once ... ok
+test a_recovered_completed_worker_still_honors_cancellation ... ok
+test a_recovered_completed_worker_result_ships_and_keeps_checks ... ok
+test restart_recovery_settles_a_completed_worker_without_requeueing ... ok
+test restart_recovery_keeps_a_cancel_of_a_completed_run ... ok
+test restart_recovery_keeps_the_delivery_notes_and_reports_the_spend ... ok
+test legacy_codex_checkpoint_combines_turns_and_flagged_cumulative_reports ... ok
+test legacy_follow_up_recovers_earlier_spend_after_an_unpriced_stop ... ok
+test several_legacy_runs_can_end_with_a_priced_turn_local_token_report ... ok
+
+test result: ok. 17 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests/wake.rs (target/debug/deps/wake-f44e91d9b9c263e3)
+
+running 13 tests
+test each_cancellation_path_queues_one_outcome_in_order ... ok
+test the_batch_limit_never_skips_or_splits_a_message ... ok
+test shipping_recovery_reports_a_removed_repo ... ok
+aeon: Aeon could not record that the orchestrator started using tools on pending events (disk I/O error: Error code 1811: constraint failed). If Aeon restarts before this turn ends, those events go to the orchestrator again and its actions may repeat. Could not post this to the chat: warning write failed: Error code 1811: constraint failed
+test restart_holds_an_unacknowledged_tool_batch_for_review ... ok
+test a_completed_reply_survives_a_lost_foreground_result ... ok
+test a_failed_tool_checkpoint_is_reported ... ok
+test a_truncated_batch_failure_still_wakes_unseen_tail_events ... ok
+test a_large_backlog_drains_in_bounded_ordered_turns ... ok
+test failed_event_actions_do_not_repeat_automatically ... ok
+test a_new_outcome_wakes_the_inbox_after_automatic_retries_pause ... ok
+test mixed_failure_retries_events_and_leaves_later_arrivals_in_order ... ok
+test three_spaced_helper_registrations_only_run_the_outcome_turn ... ok
+test event_retries_survive_auth_failure_and_restart ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.12s
+
+     Running tests/wakeups.rs (target/debug/deps/wakeups-8857c7a627b32382)
+
+running 3 tests
+test a_wakeup_survives_a_restart ... ok
+test a_wakeup_set_during_a_turn_fires_as_the_next_turn ... ok
+test a_recurring_wakeup_fires_until_cancelled ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.81s
+
+     Running tests/web.rs (target/debug/deps/web-a2f3734e8c71c7ea)
+
+running 18 tests
+test no_link_leads_the_read_of_a_new_file_out_of_its_root ... ok
+test the_built_in_web_app_is_served_with_its_headers ... ok
+test a_web_directory_is_read_on_each_request_and_cannot_be_left ... ok
+test an_unreadable_new_file_does_not_hide_the_rest_of_the_diff ... ok
+test serve_flags_and_environment_override_saved_origins ... ok
+test an_item_directory_must_not_be_opened_through_a_link ... ok
+test a_new_file_marked_binary_uses_only_its_git_summary ... ok
+test proxy_access_is_opt_in_and_exact_across_routes ... ok
+test usage_answers_from_a_fresh_check_without_asking_the_providers ... ok
+test a_running_item_shows_its_phase_and_uncommitted_change ... ok
+test a_run_is_logged_streamed_and_its_commit_shown_as_a_diff ... ok
+test a_refused_fresh_retry_still_shows_the_changes_left_in_its_worktree ... ok
+test registry_supplies_helper_status_without_exposing_prompts ... ok
+test a_running_turn_keeps_its_helpers_inbox_report ... ok
+test a_worktree_being_made_again_is_not_shown_as_the_items_changes ... ok
+test a_worker_prepared_during_a_bus_restart_waits_and_runs ... ok
+test bus_wakes_the_orchestrator_and_replays_threads_only_to_the_web ... ok
+test an_orchestrator_turn_is_streamed_while_it_runs ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s
+
+     Running tests/worktree_follow_up.rs (target/debug/deps/worktree_follow_up-7f530d7608e0ccd7)
+
+running 9 tests
+test a_manually_created_worktree_keeps_its_branch_and_edits ... ok
+test a_locked_aeon_worktree_keeps_its_branch ... ok
+test a_clean_cancelled_worktree_does_not_block_a_new_item_on_the_pr ... ok
+test a_deleted_aeon_worktree_does_not_block_a_new_item_on_the_pr ... ok
+test a_new_item_on_the_pr_preserves_real_edits_in_a_previously_kept_worktree ... ok
+test a_clean_succeeded_worktree_with_an_initialized_submodule_allows_a_new_item ... ok
+test shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr ... ok
+test a_new_item_releases_an_unmerged_worktree_and_retry_restores_it_for_the_worker ... ok
+test an_ordinary_retry_reclaims_the_failed_items_worktree_and_session ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+
+   Doc-tests aeon
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

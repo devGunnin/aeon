@@ -1,0 +1,33 @@
+   Compiling aeon v0.1.0 (/tmp/pr78/pr)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.53s
+     Running tests/review_probe.rs (target/debug/deps/review_probe-49ba84457604b9ca)
+
+running 5 tests
+test p1_concurrent_requests_share_one_probe ... P1 30 concurrent: slowest request 16.131996ms; claude spawned 1 time(s); settled 11 polls 1.026577869s
+P1 oauth_token verdict: {"efforts":[],"id":"claude-code","models":["opus","sonnet","haiku"],"reason":null,"state":"ready"}
+P1 after 10.5s: checking=true (spawns 1)
+ok
+test p2_timed_out_probe_and_its_child ... P2 "claude-code" "unknown" "`claude auth status` did not answer within 4s"
+P2 "codex" "unknown" "Could not confirm codex sign-in (exit status: 0)."
+P2 "agy" "unknown" "Could not confirm agy sign-in (exit status: 2)."
+P2 settled in 4.096557518s; wrapper alive=false its child alive=true
+P2 after daemon.stop: child alive=true
+ok
+test p3_serve_process_stopped_mid_probe ... aeon: serving http://127.0.0.1:40563 (home /tmp/pr78/pr/target/tmp/rv-stop/home)
+aeon: stopping; running items go back to the queue
+P3 -TERM: daemon exit exit status: 0 in 205.760969ms; wrapper alive=false child alive=true
+aeon: serving http://127.0.0.1:32841 (home /tmp/pr78/pr/target/tmp/rv-stop/home)
+aeon: stopping; running items go back to the queue
+P3 -INT: daemon exit exit status: 0 in 204.812593ms; wrapper alive=false child alive=true
+ok
+test p4_settings_batches ... P4 ignore-model: 500 "could not save settings: setting `orchestrator_model` did not stick" -> claude-code/opus/high events+0
+P4 abort-model: 500 "could not save settings: disk gone: Error code 1811: constraint failed" -> claude-code/opus/high events+0
+P4 rewrite-model: 500 "could not save settings: setting `orchestrator_model` did not stick" -> claude-code/opus/high events+0
+P4 event-log-fails: 500 "could not save settings: no log: Error code 1811: constraint failed" -> claude-code/opus/high events+0
+ok
+test p5_restart_mid_turn ... P5 mid-turn: {"busy":true,"fresh_because":"no conversation is open","max_turns":40,"running":{"effort":"high","engine":"claude-code","model":"opus"},"turns":0}
+P5 choices across restart: ["claude-code opus high resumed=", "codex m high resumed="]
+ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.58s
+
