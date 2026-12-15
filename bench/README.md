@@ -7,6 +7,10 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
+[Aeon Sol rerun after PRs #68 and #72](evidence/v0.1.0-sol-rerun/README.md)
+scored 282/288 checks and 18/24 passes. It matched #161 native Codex on
+checks and trailed both comparison arms by one full pass.
+
 [v0.1.0 reference summary](evidence/v0.1.0-sol/README.md) compares the
 Haiku and GPT-6.2 Sol runs and links their trial records.
 
