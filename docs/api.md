@@ -92,6 +92,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried`, `follow_up` (a CLI request requeued a succeeded item), `follow_up_failed`, `follow_up_cancelled` or `waiting` (the reason a queued item waits changed). |
 | `memory` | `{"what": "remembered" or "forgotten", "id": ..}` |
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
+| `wakeup` | `{"what": "scheduled" or "cancelled", "id": ..}`. A firing wakeup posts an `event` chat message. |
 | `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh the document and pending suggestions. |
 | `merge` | `{"asked": "the operator's words"}` for `item_id`. |
 | `worktree` | `{"kept": "/path", "files": 2}` or `{"kept": "/path", "why": "..."}`: a shipped item's worktree was kept, for its uncommitted files or because it could not be removed. |

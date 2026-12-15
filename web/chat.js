@@ -49,8 +49,8 @@ function replyHeader(time = null) {
 function turn(message, fresh) {
   assert(ROLES.includes(message.role), `unknown chat role ${message.role}`);
   assert(typeof message.text === "string" && Number.isFinite(message.at), "a message has text and a timestamp");
-  const { role, text, at } = message;
-  const dataset = { role, fresh: fresh && !still() ? "yes" : "no" };
+  const { id, role, text, at } = message;
+  const dataset = { id: id ?? "", at, role, fresh: fresh && !still() ? "yes" : "no" };
   const time = h("time", {}, clock(at));
   switch (role) {
     case "operator":
@@ -111,6 +111,34 @@ async function send(text) {
   }
 }
 
+/** The rendered message a late arrival with this id goes before; null appends it. */
+function laterSibling(log, id) {
+  if (id === null) return null;
+  assert(Number.isInteger(id), "a stored chat message has an integer id");
+  let later = null;
+  for (let node = log.lastElementChild; node?.dataset.id; node = node.previousElementSibling) {
+    if (Number(node.dataset.id) < id) break;
+    later = node;
+  }
+  assert(later === null || Number(later.dataset.id) > id, "only later messages move down");
+  return later;
+}
+
+/** Keeps the running turn after what came before it, so later messages follow it. */
+function placeDraft(log, draft, startedAt) {
+  const started = Number.isFinite(startedAt);
+  if (!started && draft.parentElement === log) return;
+  let later = null;
+  for (let node = log.lastElementChild; started && node; node = node.previousElementSibling) {
+    if (node === draft) continue;
+    if (!(Number(node.dataset.at) > startedAt)) break;
+    later = node;
+  }
+  if (draft.parentElement !== log || draft.nextElementSibling !== later) log.insertBefore(draft, later);
+  assert(draft.parentElement === log, "the draft is in the dialogue");
+  assert(later === null || Number(later.dataset.at) > startedAt, "only later messages follow the turn");
+}
+
 function wireDialogue(log, scroll, jump) {
   assert(log.parentElement === scroll, "the dialogue is in its scrolling region");
   assert(jump.hidden, "the jump button starts hidden");
@@ -130,7 +158,7 @@ function wireDialogue(log, scroll, jump) {
     if (messages.length === 0) return;
     const follow = nearBottom() || messages.some((message) => message.role === "operator");
     log.querySelector(".chat-empty")?.remove();
-    for (const message of messages) log.append(turn(message, fresh));
+    for (const message of messages) log.insertBefore(turn(message, fresh), laterSibling(log, message.id));
     if (follow) toBottom();
     else jump.hidden = false;
   }
@@ -159,7 +187,7 @@ export function mountChat(root) {
   const draft = h("article.turn.reply.draft", { hidden: true },
     replyHeader(), parts, h("p.draft-still", {}, "Working."),
   );
-  const scroll = h("div.chat-scroll", {}, log, draft);
+  const scroll = h("div.chat-scroll", {}, log);
   const jump = h("button.button.jump", { type: "button", hidden: true }, "New messages ↓");
   const composer = composers.get(root) ?? createComposer(send);
   composers.set(root, composer);
@@ -179,6 +207,9 @@ export function mountChat(root) {
     const hidden = (!orchestrator || orchestrator.phase === "idle") && stream.length === 0;
     const label = orchestrator ? choices(reportedChoices(orchestrator)) : "";
     if (model.textContent !== label) model.textContent = label;
+    // A reconnect sends the new turn before the messages missed while offline: place it every time.
+    if (hidden) draft.remove();
+    else placeDraft(log, draft, orchestrator?.started_at);
     if (stream === rendered && draft.hidden === hidden) return;
     const follow = dialogue.nearBottom();
     const changed = syncDraft(draft, parts, rendered, stream, hidden);
@@ -193,7 +224,10 @@ export function mountChat(root) {
   if (!window.matchMedia("(pointer: coarse)").matches) composer.field.focus({ preventScroll: true });
   dialogue.toBottom();
   const stops = [
-    subscribe("chat", ({ added, fresh }) => dialogue.append(added, fresh)),
+    subscribe("chat", ({ added, fresh }) => {
+      dialogue.append(added, fresh);
+      updateLiveTurn();
+    }),
     subscribe("stream", updateLiveTurn),
     subscribe("agents", updateLiveTurn),
     subscribe("bus", updateLiveTurn),

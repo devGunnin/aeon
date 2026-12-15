@@ -28,6 +28,7 @@ export const state = {
 const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile"];
 const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));
 const messageIds = new Set();
+let newestId = 0;
 
 export function subscribe(topic, listener) {
   assert(listeners.has(topic), `unknown topic ${topic}`);
@@ -54,8 +55,23 @@ export function addMessages(messages, { fresh }) {
     added.push(message);
   }
   if (added.length === 0) return;
-  state.messages.push(...added);
+  for (const message of added) insertInOrder(state.messages, message);
   emit("chat", { added, fresh });
+}
+
+// A reply to a post can arrive before earlier events the live stream has yet to send.
+function insertInOrder(messages, message) {
+  const { id } = message;
+  if (id === null || id > newestId) {
+    newestId = Math.max(newestId, id ?? 0);
+    messages.push(message);
+    return;
+  }
+  let at = messages.length;
+  while (at > 0 && messages[at - 1].id !== null && messages[at - 1].id > id) at -= 1;
+  messages.splice(at, 0, message);
+  assert(at === messages.length - 1 || messages[at + 1].id === null || messages[at + 1].id > id,
+    "a late message goes before the later ones");
 }
 
 /** A line the app itself adds to the conversation; it is not stored by the daemon. */
