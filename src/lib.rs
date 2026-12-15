@@ -4,6 +4,7 @@ pub mod api;
 mod asset_site;
 pub mod assets;
 mod bus;
+pub mod cards;
 pub mod chat;
 mod chat_images;
 pub mod cli;

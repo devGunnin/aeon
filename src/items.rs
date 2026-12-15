@@ -746,7 +746,7 @@ fn find_by_key(conn: &Connection, key: Option<&str>) -> Result<Option<Item>> {
     found.optional()?.transpose()
 }
 
-fn load(conn: &Connection, id: i64) -> Result<Option<Item>> {
+pub(crate) fn load(conn: &Connection, id: i64) -> Result<Option<Item>> {
     let sql = "SELECT * FROM items LEFT JOIN onto_pull_requests USING (id)
                LEFT JOIN onto_commits USING (id) WHERE id = ?1";
     let found = conn.query_row(sql, [id], |row| Ok(from_row(row)));

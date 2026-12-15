@@ -101,6 +101,23 @@ CREATE TABLE IF NOT EXISTS wakeups (
   id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL, due_at INTEGER NOT NULL,
   every_secs INTEGER, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS wakeups_by_due ON wakeups (due_at);
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+  question TEXT NOT NULL, note TEXT, repo TEXT, item_id INTEGER, pr_url TEXT,
+  suggestion_id INTEGER UNIQUE, commit_sha TEXT, seen TEXT, blocks TEXT,
+  body TEXT, evidence TEXT, reach TEXT, revision INTEGER NOT NULL DEFAULT 0,
+  compose INTEGER NOT NULL DEFAULT 1, tries INTEGER NOT NULL DEFAULT 0, problem TEXT,
+  resolution TEXT, settled_why TEXT, session TEXT,
+  model TEXT, runs INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
+  created_at INTEGER NOT NULL, settled_at INTEGER);
+CREATE INDEX IF NOT EXISTS open_cards ON cards (id) WHERE state = 'open';
+CREATE INDEX IF NOT EXISTS settled_cards ON cards (settled_at, id) WHERE state != 'open';
+CREATE INDEX IF NOT EXISTS merge_cards ON cards (item_id) WHERE kind = 'merge';
+CREATE TABLE IF NOT EXISTS card_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, card_id INTEGER NOT NULL REFERENCES cards(id),
+  at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, answered INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS card_talk ON card_messages (card_id, id);
+CREATE INDEX IF NOT EXISTS card_questions ON card_messages (card_id) WHERE answered = 0;
 ";
 
 /// Settings with their defaults; `aeon config` lists and changes them.
@@ -110,6 +127,9 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("orchestrator_engine", "claude-code", "claude-code, codex or agy"),
     ("orchestrator_model", "opus", "model of the orchestrator"),
     ("orchestrator_effort", "high", "effort of the orchestrator"),
+    ("card_engine", "claude-code", "engine of the agent that writes and discusses inbox cards"),
+    ("card_model", "haiku", "its model: a small one reads and summarizes well enough"),
+    ("card_effort", "low", "its effort"),
     ("time_limit_secs", "0", "default runaway guard per item run (0 = none)"),
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
@@ -560,7 +580,7 @@ fn check_choice(key: &str, value: &str) -> Result<()> {
         "have no control characters"
     } else if value.chars().count() > MAX_CHOICE_LEN {
         "be at most 128 characters"
-    } else if key == "orchestrator_effort"
+    } else if matches!(key, "orchestrator_effort" | "card_effort")
         && !value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
     {
         "be a single word of letters, digits, `_` or `-`"
@@ -581,11 +601,17 @@ fn validate_setting(key: &str, value: &str) -> Result<String> {
         "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
             Some("squash, merge or rebase")
         }
-        "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
+        "orchestrator_engine" | "card_engine"
+            if !matches!(value, "claude-code" | "codex" | "agy") =>
+        {
             Some("claude-code, codex or agy")
         }
         "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
-        "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => Some("nonempty"),
+        "orchestrator_model" | "orchestrator_effort" | "card_model" | "card_effort"
+            if value.trim().is_empty() =>
+        {
+            Some("nonempty")
+        }
         "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
         "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
             Some("a finite nonnegative number")
@@ -601,7 +627,7 @@ fn validate_setting(key: &str, value: &str) -> Result<String> {
     if let Some(range) = range {
         bail!("setting `{key}` must be {range}");
     }
-    if matches!(key, "orchestrator_model" | "orchestrator_effort") {
+    if matches!(key, "orchestrator_model" | "orchestrator_effort" | "card_model" | "card_effort") {
         let value = value.trim();
         check_choice(key, value)?;
         return Ok(value.to_owned());

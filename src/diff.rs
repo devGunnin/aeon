@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::daemon::Ctx;
-use crate::model::{Item, ItemState};
+use crate::model::{Item, ItemState, Repo};
 use crate::new_file::{DiffKind, new_file, open_worktree};
 use crate::redact::Redactor;
 use crate::shell::Shell;
@@ -43,6 +43,27 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     };
     let patch = git_diff(&ctx.shell, &File::open(dir)?, &[&from, &rev]).await?;
     Ok(finished(patch, from, to, &ctx.store.redactor))
+}
+
+/// The commits the item delivered, without what its worktree holds beside them.
+pub(crate) async fn committed_diff(ctx: &Ctx, item: &Item) -> Result<Diff> {
+    let commit = item.commit_sha.clone().context("the item recorded no commit")?;
+    let Some(from) = item.start_sha.clone() else { return Ok(Diff::default()) };
+    let repo = ctx.store.repo(&item.repo)?;
+    let dir = File::open(&repo.path).with_context(|| format!("could not open {}", repo.path))?;
+    let patch = git_diff(&ctx.shell, &dir, &[&from, &commit]).await?;
+    Ok(finished(patch, from, commit, &ctx.store.redactor))
+}
+
+/// A pull request's diff as GitHub has it, for work that is no item of ours.
+pub(crate) async fn pull_request_diff(ctx: &Ctx, repo: &Repo, url: &str) -> Result<Diff> {
+    let dir = Path::new(&repo.path);
+    let text = ctx.shell.run_untrimmed("gh", dir, &["pr", "diff", url, "--color=never"]).await?;
+    let mut text = text.into_bytes();
+    let incomplete = text.len() > MAX_BYTES;
+    text.truncate(MAX_BYTES);
+    let patch = Patch { text, incomplete };
+    Ok(finished(patch, repo.base.clone(), url.into(), &ctx.store.redactor))
 }
 
 /// Where the item's worktree is, if it may be read: a run still preparing one owns it. An
