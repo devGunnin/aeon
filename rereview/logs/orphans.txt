@@ -1,0 +1,10 @@
+Real `aeon serve` binary, a `claude` wrapper that starts `sleep 120` and waits, check times out at 4 s.
+Script: ../orphan-probe.sh BIN MODE. The "child" is the wrapper's `sleep 120`.
+
+PR bfaf32c   timeout: child gone after the timeout, daemon still up
+PR bfaf32c   SIGTERM to daemon mid-probe: child gone within 1.5 s
+PR bfaf32c   SIGINT  to daemon mid-probe: child gone within 1.5 s
+PR bfaf32c   SIGKILL to daemon mid-probe: child STILL ALIVE (grandchild of a wrapper; PR body states this limit)
+PR bfaf32c   SIGKILL to daemon, hung CLI started directly (exec sleep): gone within 1.5 s
+main 384b0cd timeout: child STILL ALIVE after the timeout
+main 384b0cd SIGTERM to daemon mid-probe: child STILL ALIVE

@@ -1,0 +1,11 @@
+Each mutation applied to a detached checkout of bfaf32c, one at a time, then restored.
+
+src/engines.rs  oauth_token accepted as Ready again   -> lib test only_subscription_logins_are_ready FAILS
+src/engines.rs  killpg replaced by kill (leader only)  -> lib a_timed_out_probe_leaves_no_child_behind, a_dropped_probe_leaves_no_child_behind FAIL;
+                                                          tests/orchestrator_settings a_probe_that_times_out_leaves_no_process_behind, stopping_the_daemon_ends_a_probe_in_flight FAIL
+src/store.rs    pair_problem check removed            -> an_engine_and_a_model_that_cannot_go_together_are_refused_where_they_are_written FAILS (200 with codex + opus stored)
+web/orchestrator.js polling loop disabled            -> orchestrator_control_waits_for_the_engine_check_and_never_guesses_a_model FAILS (at "it says to wait"), both widths, 2 of 2
+web/orchestrator.js pending guard disabled           -> same case FAILS (at "it says to wait"), both widths
+web/orchestrator.js no-model guard disabled          -> same case FAILS (at "the switch is refused"), both widths
+web/orchestrator.js failed check drops earlier suggestions -> same case FAILS (at "the earlier suggestions still let the switch through")
+Unmodified: both browser cases pass in 5 of 5 runs (load 19 to 23 in the last three).
