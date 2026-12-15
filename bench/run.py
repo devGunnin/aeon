@@ -161,6 +161,7 @@ def matrix(config):
                         "rep": rep,
                         "engine": engine,
                         "model": config["models"][engine],
+                        "effort": config["effort"],
                         "status": "infra",
                         "tokens": None,
                         "cost": None,
@@ -203,7 +204,6 @@ def schedule(rows, selected, config, tools, root):
     common = {
         "spend": config["spend"],
         "rates": config["spend_rates"],
-        "effort": config["effort"],
         "name": output("git", "config", "user.name"),
         "email": output("git", "config", "user.email"),
     }
@@ -218,6 +218,7 @@ def schedule(rows, selected, config, tools, root):
                 arm=row["arm"],
                 engine=row["engine"],
                 model=row["model"],
+                effort=row["effort"],
                 prompt=prompt,
             )
             future = pool.submit(trial, row.copy(), spec, params, tools, root)

@@ -21,7 +21,7 @@ verify_settings() {
         shift
     done
     if [[ $cli != "${TRIAL_ENGINE%-code}" || $model != "$TRIAL_MODEL" || ${effort//\"/} != "$TRIAL_EFFORT" ]]; then
-        printf 'Rejected %s %s %s\n' "$cli" "$model" "$effort" >> /trial/logs/mismatch.txt
+        printf 'Rejected %s: %s %s %s\n' "${TAU_RUN:-native}" "$cli" "$model" "$effort" >> /trial/logs/mismatch.txt
         exit 2
     fi
 }

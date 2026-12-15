@@ -108,6 +108,13 @@ policy. This is a short release comparison, not a leaderboard submission.
   relative to the agent’s working copy and asks for a complete, verified
   solution without clarifying questions. Native system prompts and the agents'
   own orchestration remain intact. Launch order rotates by task and repetition.
+* Aeon sets the orchestrator configuration and a standing directive. Tau
+  receives the same delegation rule via `--extra-system`. Both specify the
+  exact engine, model and effort for all descendants. The CLI wrapper
+  rejects mismatched launches. Each trial records its pin and the Aeon and
+  Tau trials list every bus registration in `agent_runs`, excluding Aeon's
+  expired inbox reservation. A mismatch or incomplete journal blocks grading
+  and appears in the text summary and HTML trial details.
 * Each trial starts from a clean image, private home and Git history. The trial
   receives a read-only tool bundle and the selected CLI login. It has no mount
   of the checkout, Docker socket, grader, solution, other trials or host home.

@@ -44,6 +44,8 @@ class PlanTests(unittest.TestCase):
             run.schedule(rows, tasks, config, None, None)
         params = [call.args[2] for call in launch.call_args_list]
         self.assertCountEqual([p["arm"] for p in params], run.ARMS)
+        self.assertEqual({p["prompt"] for p in params}, {"prompt"})
+        self.assertEqual({row["effort"] for row in rows}, {"low"})
         self.assertEqual({p["spend"] for p in params}, {0.50})
         self.assertEqual({tuple(p["rates"]) for p in params}, {(0.1, 0.5, 0.01, 0.2)})
         for config in params:
@@ -58,6 +60,31 @@ class PlanTests(unittest.TestCase):
                 outcome, _ = agent.monitor(process, None, config, meter)
                 pause.assert_called_once()
                 self.assertEqual(outcome, "spend")
+
+    def test_delegation_settings_are_separate_from_the_task(self):
+        for engine, model, effort in (
+            ("codex", "gpt-6.2-sol", "medium"),
+            ("claude-code", "claude-haiku-5-5", "low"),
+        ):
+            config = {"engine": engine, "model": model, "effort": effort, "prompt": "task"}
+            with (
+                self.subTest(engine=engine),
+                patch.dict(agent.os.environ),
+                patch.object(agent, "execute") as execute,
+                patch.object(agent, "api"),
+                patch.object(agent, "start_bus"),
+                patch.object(agent.subprocess, "Popen") as launch,
+            ):
+                launch.return_value.poll.return_value = None
+                agent.launch({**config, "arm": "Aeon"}, None)
+                rule = agent.delegation_rule(config)
+                self.assertIn(f"engine {engine}, model {model}, effort {effort}", rule)
+                execute.assert_any_call("aeon", "directive", "set", rule)
+                execute.assert_any_call("aeon", "chat", "task")
+                agent.launch({**config, "arm": "Tau"}, None)
+                self.assertEqual(
+                    launch.call_args.args[0][-4:], ["--extra-system", rule, "--", "task"]
+                )
 
     def test_pull_request_and_merge_events_cannot_schedule_trials(self):
         for event in ("pull_request", "pull_request_target", "merge_group", "push"):
@@ -656,16 +683,40 @@ class BoundaryTests(unittest.TestCase):
                 logs.side_effect = lambda _, __, dest: (dest / "agent.json").write_text(
                     json.dumps(data)
                 )
-                row = {"id": "test", "arm": arm, "error": ""}
+                row = {**config, "id": "test", "model": "haiku", "effort": "low", "error": ""}
                 result = trial.trial(row, {"environment": {}}, config, None, Path(tmp))
                 self.assertEqual(launch.call_args.args[0][-1], ".claude/bench-token")
                 self.assertEqual(result["status"], "infra")
                 self.assertIn(data["auth_error"], result["error"])
                 grade.assert_not_called()
 
+    def test_mismatched_tau_child_blocks_a_finished_submission(self):
+        config = {"arm": "Tau", "engine": "codex", "model": "sol", "effort": "medium"}
+        row = {**config, "id": "test", "error": ""}
+        data = {"status": "finished", "error": "", "work": "/app"}
+        child = {**config, "id": "helper", "prompt": "verify", "effort": "high"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                trial, "container", return_value=contextlib.nullcontext(("id", [], "image"))
+            ),
+            patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
+            patch.object(trial, "logs"),
+            patch.object(trial, "transfer") as transfer,
+        ):
+            directory = Path(tmp)
+            (directory / "agent.json").write_text(json.dumps(data))
+            event = {"type": "register", "job": child}
+            (directory / "bus.jsonl").write_text(json.dumps(event) + "\n")
+            submitted = trial.agent(row, config, None, {"environment": {}}, directory, io.BytesIO())
+            self.assertFalse(submitted)
+            self.assertEqual(row["status"], "error")
+            self.assertIn("helper requested codex sol high", row["settings_error"])
+            transfer.assert_not_called()
+
     def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
         config = {"arm": "Aeon", "engine": "claude-code", "prompt": "test"}
-        row = {"id": "test", "arm": "Aeon", "error": ""}
+        row = {**config, "id": "test", "model": "haiku", "effort": "low", "error": ""}
         data = {
             "status": "error",
             "error": "Independent deliveries",
@@ -679,6 +730,7 @@ class BoundaryTests(unittest.TestCase):
             patch.object(trial, "container", return_value=container),
             patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
             patch.object(trial, "logs") as logs,
+            patch.object(trial, "audit_settings"),
             patch.object(trial, "transfer") as transfer,
             patch.object(trial, "grade") as grade,
         ):

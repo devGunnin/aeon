@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, "/tools")
+from journal import bus_status
 from usage import Meter
 
 LOG = Path("/trial/logs")
@@ -64,12 +65,22 @@ def snapshot():
     return chat, items
 
 
+def delegation_rule(config):
+    assert config["engine"] in ("claude-code", "codex")
+    assert config["model"] and config["effort"]
+    return (
+        f"Use exactly engine {config['engine']}, model {config['model']}, "
+        f"effort {config['effort']} for every run, including workers, retries and "
+        "nested sub-agents. Pass these settings explicitly and require every worker "
+        "to use the same settings for any helpers. Never substitute other settings."
+    )
+
+
 def start_aeon(config, output):
     execute("aeon", "repo", "add", "task", "/app", "--base", "main", "--delivery", "local")
     for key in ("model", "engine", "effort"):
         execute("aeon", "config", "orchestrator_" + key, config[key])
-    choice = " ".join(config[k] for k in ("engine", "model", "effort"))
-    execute("aeon", "directive", "set", f"Use {choice} for all work, including helpers.")
+    execute("aeon", "directive", "set", delegation_rule(config))
     execute("aeon", "directive", "set", NO_OPERATOR)
     process = subprocess.Popen(["aeon", "serve"], stdout=output)
     for _ in range(100):
@@ -119,6 +130,8 @@ def launch(config, output):
             model,
             "--effort",
             effort,
+            "--extra-system",
+            delegation_rule(config),
             "--",
             prompt,
         ]
@@ -151,33 +164,6 @@ def launch(config, output):
     else:
         raise ValueError(f"Unsupported arm {arm}")
     return subprocess.Popen(args, stdout=output, stdin=subprocess.DEVNULL), bus
-
-
-def bus_status(journal):
-    active = set()
-    failures = []
-    if not journal.exists():
-        return False, failures
-    with journal.open("rb") as stream:
-        for line in stream:
-            if not line.endswith(b"\n"):
-                return True, failures
-            event = json.loads(line)
-            if event["type"] == "register":
-                job = event["job"]
-                # Aeon reserves the inbox with a deliberately expired placeholder.
-                if (
-                    job["id"] == "orchestrator"
-                    and job["prompt"] == "Reserve the orchestrator inbox."
-                ):
-                    continue
-                active.add(job["id"])
-            if event["type"] == "finished" and event["id"] in active:
-                active.remove(event["id"])
-                status = event["done"]["status"]
-                if status != "ok":
-                    failures.append(f"{event['id']} {status}")
-    return bool(active), failures
 
 
 def chat_state(db):

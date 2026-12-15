@@ -19,6 +19,9 @@ def _trial_issues(label, trials, index):
         raise ValueError(f"{label} has unknown trial statuses: {sorted(unexpected)}")
 
     issues = []
+    for row in trials:
+        if row.get("settings_error"):
+            issues.append(f"{label} {row['id']} agent settings: {row['settings_error']}")
     duplicates = len(trials) - len(index)
     if duplicates:
         issues.append(f"{label} has {duplicates} duplicate trial keys")
