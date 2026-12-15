@@ -99,7 +99,7 @@ async fn a_local_commit_is_recorded_and_leftover_files_are_counted() {
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
     assert!(!shipped.can_clean_up(), "the worktree keeps the uncommitted file");
-    let summary = shipped.summary(item.id, BRANCH);
+    let summary = shipped.summary(BRANCH);
     assert!(summary.contains("1 uncommitted file remains"), "{summary}");
     assert!(!summary.contains("aeon retry"), "nothing is missing: {summary}");
 }
@@ -112,12 +112,12 @@ async fn an_unpushed_branch_is_a_note_not_a_failure() {
 
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!(shipped.commit.as_deref(), Some(head.as_str()), "the work is recorded");
-    let summary = shipped.summary(item.id, BRANCH);
+    let summary = shipped.summary(BRANCH);
     assert!(summary.contains(&format!("origin's `{BRANCH}` is missing")), "{summary}");
-    assert!(summary.contains("aeon retry 1 --message"), "{summary}");
+    assert!(summary.contains("The work is kept."), "{summary}");
 
     git(&world.repo, &["push", "-q", "origin", BRANCH]);
-    let summary = deliver(&world, &item).await.unwrap().summary(item.id, BRANCH);
+    let summary = deliver(&world, &item).await.unwrap().summary(BRANCH);
     assert_eq!(summary, format!("Recorded {head} on `{BRANCH}`."));
 }
 
@@ -130,18 +130,18 @@ async fn a_missing_or_stale_pull_request_is_a_note() {
 
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!((shipped.commit.as_deref(), shipped.pr_url.as_deref()), (Some(head.as_str()), None));
-    let summary = shipped.summary(item.id, BRANCH);
+    let summary = shipped.summary(BRANCH);
     assert!(summary.contains(&format!("No open pull request for `{BRANCH}`")), "{summary}");
 
     let stale = json!([{"url": PR_URL, "headRefOid": item.start_sha}]);
     fs::write(world.root.join("gh-list.json"), stale.to_string()).unwrap();
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
-    assert!(shipped.summary(item.id, BRANCH).contains("Not pushed: pull request"));
+    assert!(shipped.summary(BRANCH).contains("Not pushed: pull request"));
 
     let current = json!([{"url": PR_URL, "headRefOid": head}]);
     fs::write(world.root.join("gh-list.json"), current.to_string()).unwrap();
-    let summary = deliver(&world, &item).await.unwrap().summary(item.id, BRANCH);
+    let summary = deliver(&world, &item).await.unwrap().summary(BRANCH);
     assert_eq!(summary, format!("Recorded {head} on `{BRANCH}`. Pull request {PR_URL}."));
     let list = world.gh_log().lines().last().unwrap().to_owned();
     assert!(list.contains(&format!("--head {BRANCH} ")), "{list}");
@@ -156,7 +156,7 @@ async fn work_left_on_another_branch_is_reported() {
 
     let shipped = deliver(&world, &item).await.unwrap();
     assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
-    let summary = shipped.summary(item.id, BRANCH);
+    let summary = shipped.summary(BRANCH);
     assert!(summary.contains("on `unrelated`, not on the item's branch"), "{summary}");
 }
 

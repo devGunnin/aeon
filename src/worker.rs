@@ -465,7 +465,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let left = shipped.uncommitted();
     let clean = shipped.can_clean_up();
-    let summary = shipped.summary(id, branch);
+    let summary = shipped.summary(branch);
     let result = shipped.report(&summary, &report, dir);
     let outcome = Outcome {
         commit_sha: shipped.commit,
@@ -580,17 +580,17 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<Pat
         return Ok(workspace);
     }
     let dir_text = dir.to_str().context("the worktree path is not UTF-8")?;
-    let (branch, base, start) = if let Some(parent) = item.stack_on {
-        let parent = ctx.store.item(parent)?;
-        ensure!(
-            parent.repo == item.repo,
-            "stack parent #{} is from a different repository",
-            parent.id
-        );
+    let (branch, base, start) = if let Some(id) = item.stack_on {
+        let parent = ctx.store.item(id)?;
+        ensure!(parent.repo == item.repo, "stack parent #{id} is from a different repository");
         // The branch can also contain commits from an unsuccessful follow-up.
         let start = parent.delivery_start().context("stack parent has no start commit")?.to_owned();
-        let on = parent.branch.with_context(|| format!("parent #{} has no branch", parent.id))?;
-        (own_branch, on, start)
+        let base = if parent.commit_sha.is_none() {
+            parent.onto.or(parent.base_ref)
+        } else {
+            parent.branch
+        };
+        (own_branch, base.unwrap_or_else(|| repo.base.clone()), start)
     } else if let Some(onto) = &item.onto {
         let start = onto_start(ctx, repo_dir, onto, &remote(onto)).await?;
         let base = item.onto_pr.as_ref().map_or(&repo.base, |pr| &pr.base);

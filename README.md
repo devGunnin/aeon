@@ -73,7 +73,7 @@ shell:
 
 | Command | What it does |
 | --- | --- |
-| `aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X` | Queue an item with an explicit worker choice. A brief is optional when the orchestrator has operator input this turn. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N\|SHA` (work on an existing branch or PR, or start a new branch at a commit), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X` | Queue an item with an explicit worker choice. The title supplies the scope if the brief is empty. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (start at that item's recorded commit), `--onto BRANCH\|#N\|SHA` (work on an existing branch or PR, or start a new branch at a commit), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `aeon list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
@@ -85,11 +85,12 @@ shell:
 | `aeon profile show\|set\|suggest\|withdraw [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin; `withdraw` drops the pending suggestion. |
 | `aeon context` | Print the session start again. |
 
-When the orchestrator queues work, Aeon includes the current turn's operator
-messages in order, exactly as stored after redaction. The worker sees separate
-headings for the operator's words and any brief the orchestrator adds. Each item
-keeps that text across retries. Items queued from the terminal or during a turn
-with only events use the supplied brief alone.
+When the orchestrator runs `queue` or `retry --message`, the worker receives all
+operator messages from the current turn in order, exactly as stored after
+redaction. `--operator 1,3` selects the first and third operator messages
+in this turn. `--operator 0` leaves them out for unrelated work. The brief, title
+or follow-up appears separately. Terminal commands and event-only turns include
+no chat. A fresh retry reuses the original assignment.
 
 If a login shell changes which tools are available, agents can use
 `PATH="$AEON_PATH" aeon help` to run the server's version.
@@ -200,9 +201,8 @@ For requested repository changes, the worker commits to the item's branch, pushe
 The line says plainly what to skip: a `local` worker only commits, a `push` worker
 opens no pull request. Orchestrator briefs leave delivery to this line.
 Merging stays with the orchestrator.
-A worker that cannot fix a failed step tells the orchestrator with
-`tau send orchestrator TEXT` and waits for the answer with `tau inbox --wait`;
-the message starts an orchestrator turn at once, as
+Workers can message the orchestrator with `tau send orchestrator TEXT` and
+wait for a reply with `tau inbox --wait`. Each message starts a turn as
 ``[event] item-ID says (reply with `tau send item-ID TEXT` while it runs): TEXT``.
 `aeon retry --message` is for items that have already failed or succeeded.
 The orchestrator's `tau send item-ID TEXT` reaches a running worker when its current
@@ -212,10 +212,14 @@ they see a message only if they run `tau inbox` themselves.
 
 When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head
-(`pr`, and any item on a pull request). A gap is a note in the outcome, never a failure: the work is kept and the note
-says what is missing and that `aeon retry ID --message TEXT` sends the fix. The
-outcome also counts files left uncommitted. The worker's report follows under
-“Worker report”. A follow-up with no new commit keeps the previous `commit_sha`.
+(`pr`, and any item on a pull request). Aeon keeps the work and reports
+any missing delivery steps and the number of uncommitted files. The worker's
+report follows under “Worker report”. A follow-up with no new commit keeps
+the previous `commit_sha`.
+
+When a review leaves a generated branch unchanged, a stacked item starts at
+the review's recorded SHA and targets the review's base branch. Reviews on an
+existing branch or PR keep that branch as the child's target.
 
 A fresh retry on a generated branch resets its commits after checking the worktree.
 Resolve uncommitted changes, including ignored and untracked files, before starting

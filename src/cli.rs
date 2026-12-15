@@ -53,7 +53,7 @@ enum Command {
         usage_every: u64,
     },
     /// Delegate a review, tests, investigation or coding without waiting for the worker
-    Queue(QueueArgs),
+    Queue(Box<QueueArgs>),
     /// List open items, one line each
     List {
         /// Include settled items
@@ -73,6 +73,9 @@ enum Command {
         /// Resume a failed or succeeded worker with instructions in the same session and branch
         #[arg(long, value_name = "TEXT", conflicts_with = "fresh")]
         message: Option<String>,
+        /// Operator messages from this turn (1-based, default all, 0 for none)
+        #[arg(long, value_delimiter = ',', value_name = "N")]
+        operator: Vec<usize>,
     },
     /// Merge a shipped item. Only when the operator asked for it or granted standing authority
     Merge {
@@ -133,9 +136,12 @@ struct QueueArgs {
     repo: String,
     #[arg(long)]
     title: String,
-    /// Task or extra context. Optional with operator input this turn. `-` reads stdin
+    /// Scope or extra context (defaults to the title). `-` reads stdin
     #[arg(long, default_value = "")]
     brief: String,
+    /// Operator messages from this turn (1-based, default all, 0 for none)
+    #[arg(long, value_delimiter = ',', value_name = "N")]
+    operator: Vec<usize>,
     /// Higher runs first
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     priority: i64,
@@ -289,15 +295,15 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
     let caller = agent_role();
     match command {
         Command::Serve { .. } => unreachable!("handled above"),
-        Command::Queue(args) => queue(&store, args, caller.as_deref()).await?,
+        Command::Queue(args) => queue(&store, *args, caller.as_deref()).await?,
         Command::List { all } => {
             store.items(all)?.iter().for_each(|item| println!("{}", line(item)))
         }
         Command::Show { id } => show(&store, id)?,
         Command::Cancel { id } => println!("{}", line(&store.cancel_item(id)?)),
-        Command::Retry { id, message, fresh } => {
+        Command::Retry { id, message, fresh, operator } => {
             let _lock = delivery_lock(home, id)?;
-            let item = retry(&store, id, fresh, message.as_deref(), caller.as_deref()).await?;
+            let item = retry(&store, id, fresh, message, &operator, caller.as_deref())?;
             println!("{}", line(&item));
         }
         Command::Merge { id, asked } => {
@@ -365,11 +371,12 @@ fn delivery_lock(home: &Path, id: i64) -> Result<std::fs::File> {
     Ok(lock)
 }
 
-async fn retry(
+fn retry(
     store: &Store,
     id: i64,
     fresh: bool,
-    message: Option<&str>,
+    message: Option<String>,
+    operator: &[usize],
     caller: Option<&str>,
 ) -> Result<Item> {
     let item = store.item(id)?;
@@ -378,7 +385,7 @@ async fn retry(
     }
     ensure!(caller != Some("worker"), "ask the orchestrator to follow up");
     ensure!(
-        message.is_none_or(|text| !text.trim().is_empty()),
+        message.as_deref().is_none_or(|text| !text.trim().is_empty()),
         "--message needs a nonempty follow-up"
     );
     ensure!(
@@ -391,15 +398,18 @@ async fn retry(
         item.session.as_deref().is_some_and(|id| !id.trim().is_empty()),
         "item #{id} has no saved session to resume, use `aeon queue --onto`"
     );
+    let message = message
+        .map(|text| crate::context::worker_brief(store, caller, operator, text))
+        .transpose()?;
     if item.state == ItemState::Failed {
-        return store.queue_retry(id, fresh, message);
+        return store.queue_retry(id, fresh, message.as_deref());
     }
     if message.is_none() {
         store
             .follow_up(id)?
             .with_context(|| format!("item #{id} succeeded, use --message TEXT to follow up"))?;
     }
-    store.queue_follow_up(&item, message)
+    store.queue_follow_up(&item, message.as_deref())
 }
 
 async fn serve(
@@ -469,9 +479,10 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
         return Ok(());
     }
     let mut brief = argument_text(&args.brief, "brief")?;
-    if caller == Some("orchestrator") {
-        brief = crate::context::worker_brief(&store.turn_requests()?, brief);
+    if brief.trim().is_empty() {
+        brief = args.title.clone();
     }
+    let brief = crate::context::worker_brief(store, caller, &args.operator, brief)?;
     let mut new = NewItem {
         key: args.key,
         repo: args.repo,

@@ -21,7 +21,7 @@ Shell tools (`aeon help`, server PATH in $AEON_PATH)
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
 [--key K]
 - aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- aeon retry ID --message TEXT resumes a failed or succeeded worker on its branch.
+- PATH=\"$AEON_PATH\" aeon retry ID --message TEXT resumes a failed or succeeded worker on its branch.
 - tau send item-ID TEXT answers a running worker.
 - aeon notify TEXT messages the operator now.
 - aeon merge ID --asked QUOTE only if repo rules allow it. Quote the operator asking for that merge \
@@ -32,8 +32,9 @@ or the repo profile's \"Standing merge authority\" line. Readiness never authori
 - aeon profile suggest [--repo R] TEXT replaces the pending suggestion with full revised Markdown. \
 profile withdraw [--repo R] drops it.
 
-Workers automatically receive this turn's operator messages verbatim. --brief adds \
-scope, context or applicable rules, or supplies the task on event-only turns. \
+Queue and retry --message include this turn's operator messages verbatim. \
+Select relevant messages with --operator 1,3 (count from 1) or omit all with --operator 0. \
+The item's scope is --brief or the title. \
 `aeon profile show --repo R` reads indexed profiles missing from the turn.
 Aeon adds delivery instructions and reports the result. Local delivery is the recorded \
 commit on the worker's branch, separate from the operator's checkout.
@@ -295,24 +296,29 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
     prompt
 }
 
-/// Keep the turn's requests and the orchestrator's scope distinct across retries.
-pub(crate) fn worker_brief(requests: &[String], brief: String) -> String {
-    if requests.is_empty() {
-        return brief;
+pub(crate) fn worker_brief(
+    store: &Store,
+    caller: Option<&str>,
+    operator: &[usize],
+    brief: String,
+) -> Result<String> {
+    if caller != Some("orchestrator") || operator == [0] {
+        return Ok(brief);
     }
     let mut text = String::new();
-    for request in requests {
-        if !text.is_empty() {
+    for (index, request) in store.turn_requests()?.iter().enumerate() {
+        if operator.is_empty() || operator.contains(&(index + 1)) {
+            text.push_str("# Operator's words\n\n");
+            text.push_str(request);
             text.push_str("\n\n");
         }
-        text.push_str("# Operator's words\n\n");
-        text.push_str(request);
     }
-    if !brief.trim().is_empty() {
-        text.push_str("\n\n# Orchestrator's brief\n\n");
-        text.push_str(&brief);
+    if text.is_empty() {
+        return Ok(brief);
     }
-    text
+    text.push_str("# Orchestrator's brief\n\n");
+    text.push_str(&brief);
+    Ok(text)
 }
 
 pub const CLAUDE_WORKER_PROMPT: &str = "\
@@ -337,8 +343,8 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     };
     format!(
         "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
-         Merging is the orchestrator's. If blocked, explain why with `tau send orchestrator TEXT` \
-         and wait for the reply with `tau inbox --wait`. Aeon's tool path is `$AEON_PATH`."
+         Merging is the orchestrator's. `tau send orchestrator TEXT` sends a message. \
+         `tau inbox --wait` waits for one. Aeon's tool path is `$AEON_PATH`."
     )
 }
 

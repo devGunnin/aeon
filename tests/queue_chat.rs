@@ -5,7 +5,7 @@ use std::fs;
 use aeon::model::{Delivery, ItemState};
 use common::{World, git, wait_for};
 
-const QUEUE: &str = "PATH=/missing; PATH=\"$AEON_PATH\" aeon queue --repo demo --title Edit \
+const QUEUE: &str = "PATH=/missing; PATH=\"$AEON_PATH\" aeon queue \
                      --engine codex --model m --effort high";
 
 #[tokio::test]
@@ -16,7 +16,7 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
     let scope = "SAY: checked the result";
     store.post_chat("operator", "old request", true).unwrap();
     store.post_chat("operator", task, false).unwrap();
-    let event = format!("ready\nRUN: {QUEUE} --brief '{scope}'");
+    let event = format!("ready\nRUN: {QUEUE} --repo demo --title Edit --brief '{scope}'");
     store.post_chat("event", &event, false).unwrap();
     store.post_chat("operator", "Check both files.", false).unwrap();
 
@@ -49,20 +49,25 @@ async fn an_event_cannot_pick_up_a_request_that_arrives_during_its_turn() {
     let event = format!(
         "ready\nRUN: touch \"$AEON_HOME/started\"; \
          timeout 10 sh -c 'until test -e \"$AEON_HOME/go\"; do sleep 0.02; done' && \
-         {QUEUE} --brief independent"
+         {QUEUE} --repo demo --title Edit --brief independent"
     );
     store.post_chat("event", &event, false).unwrap();
     let daemon = world.start().await;
     wait_for("running turn", || world.home.join("started").exists().then_some(())).await;
     store.post_chat("operator", "Next request", false).unwrap();
-    store.post_chat("event", &format!("new\nRUN: {QUEUE}"), false).unwrap();
+    store
+        .post_chat("event", &format!("new\nRUN: {QUEUE} --repo demo --title Edit"), false)
+        .unwrap();
     fs::write(world.home.join("go"), "").unwrap();
     let first = world.wait_item(1, ItemState::Succeeded).await;
     let second = world.wait_item(2, ItemState::Succeeded).await;
     daemon.stop().await.unwrap();
 
     assert_eq!(first.brief, "independent");
-    assert_eq!(second.brief, "# Operator's words\n\nNext request");
+    assert_eq!(
+        second.brief,
+        "# Operator's words\n\nNext request\n\n# Orchestrator's brief\n\nEdit"
+    );
     assert_eq!(first.attempt, 1);
     assert_eq!(second.attempt, 1);
 }
@@ -74,6 +79,12 @@ async fn a_review_can_finish_with_just_a_report_in_a_pr_repo() {
     let item = world.queue("Review", review, |_| {});
     let daemon = world.start().await;
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    let child = world.queue("Child", "SAY: checked", |new| new.stack_on = Some(item.id));
+    let child = world.wait_item(child.id, ItemState::Succeeded).await;
+    assert_eq!(child.start_sha, done.start_sha);
+    assert_eq!(child.base_ref.as_deref(), Some("main"));
+    let log = fs::read_to_string(format!("{}.prompts.log", child.worktree.unwrap())).unwrap();
+    assert!(log.contains("pull request into `main` with gh"), "{log}");
     daemon.stop().await.unwrap();
 
     let prompt = fs::read_to_string(format!("{}.prompts.log", done.worktree.unwrap())).unwrap();
@@ -85,4 +96,87 @@ async fn a_review_can_finish_with_just_a_report_in_a_pr_repo() {
     assert!(done.commit_sha.is_none() && done.pr_url.is_none());
     assert!(world.gh_log().is_empty());
     assert_eq!(git(&world.remote, &["branch", "--format=%(refname:short)"]), "main");
+}
+
+#[tokio::test]
+async fn split_items_have_distinct_scopes_and_can_omit_unrelated_chat() {
+    let world = World::new("split-turn", Delivery::Local);
+    let store = world.store();
+    git(&world.root, &["clone", "-q", "remote.git", "docs"]);
+    let mut docs = store.repo("demo").unwrap();
+    docs.name = "docs".into();
+    docs.path = world.root.join("docs").to_str().unwrap().into();
+    store.add_repo(&docs).unwrap();
+
+    let task = "Implement the API then review it without changes in a separate item.";
+    store.post_chat("operator", task, false).unwrap();
+    store.post_chat("operator", "Unrelated message", false).unwrap();
+    let event = format!(
+        "ready\nRUN: {QUEUE} --repo demo --title Implement --operator 1\n\
+         RUN: {QUEUE} --repo demo --title Review --stack 1 --operator 1\n\
+         RUN: {QUEUE} --repo docs --title Docs --brief 'Check links' --operator 0"
+    );
+    store.post_chat("event", &event, false).unwrap();
+    let daemon = world.start().await;
+    for (id, title) in [(1, "Implement"), (2, "Review")] {
+        let item = world.wait_item(id, ItemState::Succeeded).await;
+        assert_eq!(
+            item.brief,
+            format!("# Operator's words\n\n{task}\n\n# Orchestrator's brief\n\n{title}")
+        );
+    }
+    let docs = world.wait_item(3, ItemState::Succeeded).await;
+    assert_eq!(docs.brief, "Check links");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn corrections_reach_both_resumed_sessions_in_the_operators_words() {
+    let world = World::new("resume-turn", Delivery::Local);
+    let store = world.store();
+    world.queue("Review", "SAY: ready", |_| {});
+    world.queue("Edit", "FAIL: interrupted", |_| {});
+    let daemon = world.start().await;
+    let review = world.wait_item(1, ItemState::Succeeded).await;
+    let edit = world.wait_item(2, ItemState::Failed).await;
+    daemon.stop().await.unwrap();
+
+    let correction = "Also check for a trailing newline in CRLF files.\nKeep `λ`.";
+    store.post_chat("operator", "Unrelated message", false).unwrap();
+    store.post_chat("operator", correction, false).unwrap();
+    let event = "ready\nRUN: aeon retry 1 --message 'Check endings' --operator 2\n\
+                 RUN: aeon retry 2 --message 'Check endings' --operator 2";
+    store.post_chat("event", event, false).unwrap();
+    let daemon = world.start().await;
+    for original in [review, edit] {
+        let done = wait_for("resumed worker", || {
+            let item = store.item(original.id).unwrap();
+            (item.attempt == 2 && item.state == ItemState::Succeeded).then_some(item)
+        })
+        .await;
+        assert_eq!(done.session, original.session);
+        assert_eq!(done.brief, original.brief);
+        let log = fs::read_to_string(format!("{}.prompts.log", done.worktree.unwrap())).unwrap();
+        let expected = format!(
+            "# Operator's words\n\n{correction}\n\n# Orchestrator's brief\n\nCheck endings"
+        );
+        assert!(log.contains(&expected), "{log}");
+        assert!(!log.contains("Unrelated message"), "{log}");
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn stacking_on_an_unchanged_existing_branch_keeps_that_target() {
+    let world = World::new("review-onto", Delivery::Pr);
+    git(&world.repo, &["push", "-q", "origin", "main:refs/heads/feature"]);
+    let review = world.queue("Review", "SAY: ok", |new| new.onto = Some("feature".into()));
+    let child = world.queue("Child", "SAY: checked", |new| new.stack_on = Some(review.id));
+    let daemon = world.start().await;
+    let parent = world.wait_item(review.id, ItemState::Succeeded).await;
+    let child = world.wait_item(child.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert!(parent.commit_sha.is_none());
+    assert_eq!(child.start_sha, parent.start_sha);
+    assert_eq!(child.base_ref.as_deref(), Some("feature"));
 }

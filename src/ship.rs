@@ -35,7 +35,7 @@ impl Shipped {
     }
 
     /// One line for the outcome event: what was recorded and what is still missing.
-    pub fn summary(&self, id: i64, branch: &str) -> String {
+    pub fn summary(&self, branch: &str) -> String {
         let mut text = match &self.commit {
             Some(sha) => format!("Recorded {sha} on `{branch}`."),
             None => "No new commit.".to_owned(),
@@ -54,9 +54,7 @@ impl Shipped {
             text.push_str(note);
         }
         if !self.notes.is_empty() {
-            text.push_str(&format!(
-                " The work is kept; send fixes with `aeon retry {id} --message TEXT`."
-            ));
+            text.push_str(" The work is kept.");
         }
         assert_eq!(text.lines().count(), 1, "the summary goes into a one-line event");
         text
@@ -455,7 +453,7 @@ async fn pr_status(
 }
 
 fn check_local_base(store: &Store, repo: &Repo, item: &Item) -> Result<()> {
-    // A stacked item's immediate base is its parent's branch. The root names the merge target.
+    // The root of the stack names the merge target.
     let mut current = item;
     let mut parent;
     while let Some(id) = current.stack_on {

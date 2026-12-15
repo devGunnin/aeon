@@ -449,7 +449,7 @@ impl Store {
             line.push_str("\nWorker report:\n> ");
             line.push_str(&preview.replace('\n', "\n> "));
             if preview != report {
-                line.push_str(&format!("\nFull report: aeon show {id}"));
+                line.push_str(&format!("\nMore: aeon show {id}"));
             }
         }
         self.insert_chat(tx, "event", &line, false)?;
@@ -780,11 +780,9 @@ pub fn outcome_line(item: &Item) -> String {
     if item.state == ItemState::Failed
         && item.worktree.is_some()
         && item.session.as_deref().is_some_and(|id| !id.trim().is_empty())
+        && !line.ends_with(RETRY_NOTE)
     {
-        if !line.ends_with(RETRY_NOTE) {
-            line.push_str(&format!("; {RETRY_NOTE}"));
-        }
-        line.push_str(&format!(". Resume with aeon retry {} --message TEXT", item.id));
+        line.push_str(&format!("; {RETRY_NOTE}"));
     }
     if item.state != ItemState::Succeeded || item.error.is_some() {
         line.push_str(&format!(" (aeon show {})", item.id));

@@ -85,7 +85,7 @@ async fn worker_reports_mask_the_active_bus_token_before_storage() {
     assert!(result.ends_with(&ending), "the clipped result should end in the mask");
     let notice = chat_texts(&world, "event").remove(0);
     assert!(notice.contains(&expected) && !notice.contains(token), "{notice}");
-    assert!(notice.ends_with("…\nFull report: aeon show 1"), "{notice}");
+    assert!(notice.ends_with("…\nMore: aeon show 1"), "{notice}");
     assert!(!result.contains(token));
 }
 
@@ -1322,7 +1322,10 @@ async fn stuck_worker(world: World) {
     fs::remove_file(&hook).unwrap();
     // One chat line, so the fake orchestrator runs it; the message it sends has two lines.
     let answer = "The freeze is over, push again.\\nRUN: git push -q origin HEAD";
-    let reply = format!("RUN: aeon retry {} --message \"$(printf '{answer}')\"", item.id);
+    let reply = format!(
+        "RUN: PATH=\"$AEON_PATH\" aeon retry {} --operator 0 --message \"$(printf '{answer}')\"",
+        item.id
+    );
     say(daemon.addr, &reply).await;
     let done = wait_for("the worker's second run", || {
         let item = world.store().item(item.id).unwrap();
