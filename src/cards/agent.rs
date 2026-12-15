@@ -310,8 +310,9 @@ if chosen. Each is a real course of action, different from the others.
 - facets: what the diff does, read by you. Look for each one listed with the diff. level 1 small \
 and easy to undo, 2 needs care, 3 breaks others or cannot be undone. value: at most {VALUE_CHARS} \
 characters. evidence: the file and part of one changed line, copied exactly. Add \"inferred\": true \
-when it is your judgement and not what the line says. You looked and the diff does not touch it: \
-{{\"level\": 0}} and nothing else. You did not look, or cannot tell: leave it out, it shows as \
+when it is your judgement and not what the line says. Throwing data away is 3. You looked and saw \
+nothing of it: {{\"level\": 0}} without a value, citing every file listed under it; it shows as \
+\"none seen\", your judgement. You did not look, or cannot tell: leave it out, it shows as \
 \"not checked\". A wrong 0 is worse than none.
 - show: up to {MAX_SHOWN} files of the asset shelf that show the result, if there are any.
 Clipped fragments, no filler, no full sentences: \"Breaks API clients older than 2.3\".

@@ -193,6 +193,7 @@ impl Record {
                 value: reading.map_or("not checked".into(), |reading| reading.value.clone()),
                 basis: reading.map(|reading| reading.basis),
                 evidence: reading.map(|reading| reading.evidence.clone()).unwrap_or_default(),
+                missed: reading.map(|reading| reading.missed.clone()).unwrap_or_default(),
             }
         };
         FACETS.iter().map(view).collect()

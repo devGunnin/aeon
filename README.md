@@ -158,12 +158,14 @@ what it does:
 | Prompts | Text that agents read. |
 | Packages | Dependencies added, removed or moved. |
 
-Each has a level from 0 (untouched) to 3 (breaks others or cannot be undone). Click one for the
-lines of the diff it was read from. Aeon refuses a facet whose quoted line is not in the diff,
-and a "none" where its own search found a sign of the facet. A facet nobody looked at reads
-**not checked**, and a judgement reads **inferred**. "None" on any other facet means the agent
-found nothing and neither did Aeon's search, which knows only the usual names. To add a facet,
-add a row to `FACETS` in `src/cards/facets.rs`.
+Each has a level from 0 (nothing found) to 3 (breaks others or cannot be undone). Click one for
+the lines of the diff it was read from. Aeon checks that these lines are in the diff, not that
+the agent's words fit them. It also searches the diff itself for signs of each facet, by the
+usual names: the card counts the files with a sign that the agent did not cite, and "none seen"
+is refused until the agent has accounted for each of them. Even then it is a judgement, not proof.
+A line that drops a table or deletes rows must be cited, at level 3 unless marked as a
+judgement. Those read **≈**, and a facet nobody looked at reads **not checked**. To add a
+facet, add a row to `FACETS` in `src/cards/facets.rs`.
 
 - **Answer** with an option, or in your own words. An answer is final.
 - **Merge** on a merge card is your authorization, for the commit the card shows and no other.

@@ -139,7 +139,8 @@
 
   // Cards, as the daemon sends them. Each case makes its own, under ids no other case uses.
   let lastEvent = 1000;
-  const facet = (key, level, value, basis, evidence = []) => ({ key, label: key, level, value, basis, evidence });
+  const facet = (key, level, value, basis, evidence = [], places = []) =>
+    ({ key, label: key, level, value, basis, evidence, missed: { files: places.length, places } });
   const option = (label, effect = "answer") => ({ label, detail: null, effect });
   const card = (id, more = {}) => ({
     id, kind: "decision", state: "open", question: `Question ${id}?`, repo: "demo", item_id: null, pr_url: null,
@@ -2140,21 +2141,25 @@
         "+route <img src=x>\u202e", " two", "diff --git a/gone.sql b/gone.sql", "--- a/gone.sql", "+++ /dev/null", "@@ -1 +0,0 @@", "-drop"];
       replies["/api/cards/131/evidence"] = { diff: patch.join("\n") + "\n", from: "a", to: "b", truncated: false };
       const inbox = openInbox(view, [card(131, { kind: "merge", has_diff: true, facets: [
-        facet("reach", 1, "2 files, 2 lines", "measured"), facet("api", 2, "1 route", "checked", [{ file: "api.rs", at: 6 }]),
+        facet("reach", 1, "2 files, 2 lines", "measured"), facet("api", 2, "1 route", "cited", [{ file: "api.rs", at: 6 }], [{ file: "gone.sql", at: 12 }]),
         facet("data", 3, "a table goes", "inferred", [{ file: "gone.sql", at: 12 }]), facet("network", null, "not checked", null),
-        facet("prompts", 0, "none", "checked")] })], 131);
+        facet("prompts", 0, "none seen", "inferred")] })], 131);
       const button = (key) => inbox.querySelector(`.facet[data-facet="${key}"]`);
       const cells = (key) => button(key).querySelectorAll(".facet-meter i[data-on]").length;
       assert(cells("api") === 2 && cells("data") === 3 && cells("prompts") === 0, "the meter shows the level");
       assert(button("network").querySelectorAll(".facet-meter i").length === 0 && button("network").textContent.includes("not checked"),
         "what nobody checked has no meter at all");
       assert(button("data").textContent.includes("≈"), "a judgement is marked as one");
+      assert(button("prompts").textContent.endsWith("none seen") && button("prompts").title.includes("not proof"), "nothing seen is no proof of nothing");
+      assert(button("api").textContent.includes("1 more file to look at") && !button("data").textContent.includes("more file"), "a facet says where else there are signs of it");
       assert(button("network").dataset.basis === "unchecked" && inbox.querySelector(".facet-keys").textContent.includes("not checked"), "and the strip says how it is drawn");
       const evidence = inbox.querySelector(".evidence");
       button("api").click();
       await until(() => evidence.querySelector("[data-cited]"), "one click shows the lines");
       assert(evidence.querySelector("[data-cited]").textContent === "+route <img src=x>⟨U+202E⟩" && !evidence.querySelector("img"), "the cited line is marked, as text");
-      assert(evidence.querySelectorAll("[data-cited]").length === 1 && !evidence.textContent.includes("-drop"), "and only what was cited");
+      const [cited, uncited] = evidence.querySelectorAll(".diff");
+      assert(cited.querySelectorAll("[data-cited]").length === 1 && !cited.textContent.includes("-drop"), "and only what was cited");
+      assert(uncited.textContent.includes("-drop") && uncited.previousElementSibling.textContent.includes("did not cite"), "what was not is shown apart");
       button("data").click();
       await until(() => evidence.textContent.includes("-drop"), "another facet shows its own lines");
       replies["/api/cards/131/messages"] = { message: { id: 5101, card_id: 131, role: "operator", text: "Check it", at: now } };

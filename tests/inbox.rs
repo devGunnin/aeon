@@ -116,8 +116,11 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
         (&facet("reach")["value"], &facet("reach")["basis"]),
         (&json!("1 file, 1 line"), &json!("measured"))
     );
-    assert_eq!((&facet("data")["level"], &facet("data")["basis"]), (&json!(2), &json!("checked")));
-    assert_eq!(facet("network")["value"], "none");
+    assert_eq!((&facet("data")["level"], &facet("data")["basis"]), (&json!(2), &json!("cited")));
+    assert_eq!(
+        (&facet("network")["value"], &facet("network")["basis"]),
+        (&json!("none seen"), &json!("inferred"))
+    );
     for unread in ["api", "access", "prompts", "deps"] {
         assert_eq!(facet(unread)["value"], "not checked");
         assert!(facet(unread)["level"].is_null() && facet(unread)["basis"].is_null());

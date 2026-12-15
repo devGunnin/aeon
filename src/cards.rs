@@ -149,6 +149,7 @@ pub struct FacetView {
     pub value: String,
     basis: Option<facets::Basis>,
     evidence: Vec<facets::Evidence>,
+    missed: facets::Missed,
 }
 
 /// What a merge puts into its base branch. For work built on other work that is more than what

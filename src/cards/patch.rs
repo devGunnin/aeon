@@ -3,7 +3,16 @@
 /// One changed line: where it stands in the patch text, counted from 1, and what it says.
 pub(crate) struct Change<'a> {
     pub at: usize,
+    pub added: bool,
     pub text: &'a str,
+}
+
+impl Change<'_> {
+    /// Whether the line holds one of `parts`, which are in lower case.
+    pub fn holds(&self, parts: &[&str]) -> bool {
+        let text = self.text.to_lowercase();
+        parts.iter().any(|part| text.contains(part))
+    }
 }
 
 #[derive(Default)]
@@ -72,7 +81,11 @@ impl<'a> Patch<'a> {
                 if hunk.take(line)
                     && let Some(file) = files.last_mut()
                 {
-                    file.changes.push(Change { at, text: &line[1..] });
+                    file.changes.push(Change {
+                        at,
+                        added: line.starts_with('+'),
+                        text: &line[1..],
+                    });
                 }
             } else if let Some(names) = line.strip_prefix("diff --git ") {
                 let path = header_path(names).unwrap_or(names).to_string();

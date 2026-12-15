@@ -79,9 +79,10 @@ since the daemon started) or `worker` (state `running` or `shipping`).
              {"label": "Not yet", "detail": "nothing is merged", "effect": "answer"}],
  "suggest": "Merge",
  "facets": [{"key": "data", "label": "Data", "level": 2, "value": "1 index added",
-             "basis": "checked", "evidence": [{"file": "db/0007_audit.sql", "at": 41}]},
+             "basis": "cited", "evidence": [{"file": "db/0007_audit.sql", "at": 41}],
+             "missed": {"files": 1, "places": [{"file": "db/seed.sql", "at": 97}]}},
             {"key": "network", "label": "Network", "level": null, "value": "not checked",
-             "basis": null, "evidence": []}],
+             "basis": null, "evidence": [], "missed": {"files": 0, "places": []}}],
  "show": ["export.png"], "revision": 1, "work": null, "problem": null, "blocks": [3],
  "stale": null, "resolution": null, "settled_why": null, "taken_back_by": null,
  "agent": {"model": "haiku", "runs": 1, "tokens": 178787, "cost_usd": 0.0065},
@@ -97,7 +98,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 | `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
 | `options` | What can be chosen. `effect` is `answer` (only tells the orchestrator), `defer` (tells it to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
-| `facets` | What the change does, always all of them in the same order; empty when the card is about no change. `level` is 0 (untouched) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `checked` (read by the card agent in lines that Aeon found in the diff, or for level 0 in a diff where Aeon's own search found no sign) or `inferred` (its judgement). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. |
+| `facets` | What the change does, always all of them in the same order; empty when the card is about no change. `level` is 0 (nothing found, which is no proof) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `cited` (the card agent's reading of lines it cites; Aeon checked only that the diff has them) or `inferred` (its judgement; always so for level 0). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. `missed` counts the files where Aeon's search found signs that the card agent did not cite, with a place in each of the first 12. |
 | `show` | Paths on the item's shelf that show the result. |
 | `revision` | Counts how often the card was written. An answer names it. |
 | `work` | `composing` or `replying` while the card agent has work to do, else `null`. |

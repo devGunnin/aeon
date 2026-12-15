@@ -87,6 +87,7 @@ kbd {font: 11px/18px var(--mono)}
 [data-basis="unchecked"] .facet-meter {border: 1.5px dashed var(--edge); border-radius: 5px}
 .facet strong {font-size: 13px; font-weight: 570}
 .facet-value {color: var(--muted); font-size: 12px; text-wrap: pretty}
+.facet-missed {display: block; margin-top: 2px; color: var(--accent-ink)}
 .facet-keys {display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; color: var(--muted); font-size: 12px}
 .facet-keys span {display: inline-flex; align-items: center; gap: 7px}
 .facet-keys i {width: 12px; height: 12px; border-radius: 3px}
@@ -101,7 +102,8 @@ kbd {font: 11px/18px var(--mono)}
 .evidence .icon-button {margin: -4px -8px 0 0}
 .evidence-body {margin-top: 12px; max-height: min(60dvh, 560px); overflow-y: auto; overscroll-behavior: contain; transition: opacity 120ms}
 .evidence-body[aria-busy] {opacity: .5}
-.evidence .diff + .diff, .evidence .changes + .changes {margin-top: 12px}
+.evidence :is(.diff, .muted) + .diff, .evidence .changes + .changes {margin-top: 12px}
+.evidence .diff + .muted {margin-top: 22px}
 .evidence .diff header {display: flex; align-items: center; gap: 8px; min-height: 34px; font-size: 13px; font-weight: 530}
 .evidence .diff header .button {margin-left: auto; flex: none}
 .evidence .changes {margin: 0; border-radius: 10px; background: var(--paper); font-size: 12px; line-height: 1.65; content-visibility: auto; contain-intrinsic-size: auto 260px}
@@ -188,6 +190,7 @@ kbd {font: 11px/18px var(--mono)}
   .facet-meter {order: 1; flex-direction: row; height: 12px; margin: 0}
   .facet-meter i {border-radius: 2.5px}
   .facet-value {order: 2; font-size: 13px}
+  .facet-missed {display: inline; margin: 0 0 0 10px}
   .card-answers {margin-top: 24px}
   .card-facets:not([hidden]) {margin-top: 20px}
   .answer-commit .button {width: 100%}

@@ -4,7 +4,7 @@
 import { get } from "./api.js";
 import { patchFiles, patchLine } from "./diff.js";
 import { assert, h, icon, iconButton } from "./dom.js";
-import { reading, standing, valueText } from "./facets.js";
+import { missedText, reading, standing, valueText } from "./facets.js";
 
 /** Lines shown before and after the one that is cited. */
 const AROUND = 6;
@@ -87,8 +87,23 @@ function facetBody(facet, files, askAgent) {
     const ask = askAgent && h("button.button", { type: "button", onclick: () => askAgent(facet) }, `Ask the card agent to check ${facet.label}`);
     return [h("div.unchecked", {}, ask), fileList(files)];
   }
-  if (facet.evidence.length > 0) return citedLines(files, facet.evidence);
-  return [h("p.muted", {}, "No line of the diff touches it: the card agent read the diff, and Aeon’s own search found no sign either."), fileList(files)];
+  if (facet.evidence.length === 0) {
+    const said = "The card agent saw nothing of it in the diff. Aeon’s search, which knows only the usual names, found no sign either.";
+    return [h("p.muted", {}, said), fileList(files)];
+  }
+  if (facet.level === 0) {
+    return [h("p.muted", {}, "Aeon’s search pointed here. The card agent judged that these lines do not count."), ...citedLines(files, facet.evidence)];
+  }
+  return [...citedLines(files, facet.evidence), ...missedLines(facet, files)];
+}
+
+/** The agent's words cover only the lines it cites: what else there is to see, the operator is shown. */
+function missedLines(facet, files) {
+  const { files: count, places } = facet.missed;
+  if (count === 0) return [];
+  const shown = places.length < count ? ` The first ${places.length}:` : "";
+  return [h("p.muted", {}, `${missedText(facet)}: Aeon’s search found signs there that the card agent did not cite.${shown}`),
+    ...citedLines(files, places)];
 }
 
 /** A change to the operator's own text, without the headers of a patch. */

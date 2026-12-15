@@ -94,7 +94,7 @@ fn a_facet_is_shown_only_with_a_line_the_diff_has() {
     };
     let body = read(claim("src/api.rs", quote), true).unwrap();
     let api = &body.facets["api"];
-    assert_eq!((api.level, api.basis), (1, Basis::Checked));
+    assert_eq!((api.level, api.basis), (1, Basis::Cited));
     assert_eq!(api.evidence, [Evidence { file: "src/api.rs".into(), at: 6 }]);
     assert_eq!(PATCH.lines().nth(6 - 1).unwrap().trim_start_matches('+').trim(), quote);
     // A leading diff sign is how an agent copies a line; a binary file has none to copy.
@@ -114,22 +114,89 @@ fn a_facet_is_shown_only_with_a_line_the_diff_has() {
 }
 
 #[test]
-fn untouched_is_never_claimed_against_a_sign_or_a_cut_diff() {
+fn nothing_seen_is_a_judgement_that_accounts_for_every_sign() {
     let none = |key: &str| json!({ key: { "level": 0 } });
-    // Nothing in the diff hints at a schema: the agent may say so.
     let data = read(none("data"), true).unwrap().facets["data"].clone();
-    assert_eq!((data.level, data.value.as_str(), data.basis), (0, "none", Basis::Checked));
+    assert_eq!((data.level, data.value.as_str()), (0, "none seen"));
+    assert_eq!(data.basis, Basis::Inferred, "no search proves an absence");
     // A host named in prose is no call out.
     assert!(read(none("network"), true).is_ok());
 
     let told = refusal(read(none("api"), true));
-    assert!(told.contains("level 0, but src/api.rs changes"), "{told}");
+    assert!(told.contains("level 0, but there are signs in src/api.rs (`.route("), "{told}");
     let explained = json!({ "api": { "level": 0,
         "evidence": [{ "file": "src/api.rs", "quote": "get(card_list)" }] } });
-    let api = read(explained, true).unwrap().facets["api"].clone();
-    assert_eq!(api.basis, Basis::Inferred, "a judgement against a sign stays one");
+    assert_eq!(read(explained, true).unwrap().facets["api"].value, "none seen");
 
     assert!(read(none("data"), false).unwrap().facets.is_empty(), "a cut diff proves no absence");
+}
+
+/// A diff that adds each line to a file of its own.
+fn adds(files: &[(&str, &str)]) -> String {
+    let section = |(path, line): &(&str, &str)| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"
+        )
+    };
+    files.iter().map(section).collect()
+}
+
+fn claim(patch: &str, key: &str, claim: Value) -> Result<super::facets::Reading, String> {
+    let card = json!({ "title": "Ship it?", "facets": { key: claim } });
+    let body = check_as(Kind::Merge, card, Some(&Patch::parse(patch, true)));
+    body.map(|body| body.facets[key].clone()).map_err(|errors| errors.join("\n"))
+}
+
+#[test]
+fn a_sign_the_agent_left_out_is_named_to_it_or_to_the_operator() {
+    let patch = adds(&[
+        ("a.py", "requests.post(url)"),
+        ("b.js", "axios.get(url)"),
+        ("index.html", "<script src=\"https://cdn.test/x.js\"></script>"),
+    ]);
+    let cite = |file: &str, quote: &str| json!({ "file": file, "quote": quote });
+    let one = json!([cite("a.py", "requests.post(url)")]);
+    let told = claim(&patch, "network", json!({ "level": 0, "evidence": one })).unwrap_err();
+    assert!(told.contains("b.js (`axios.get(url)`), index.html") && !told.contains("a.py"));
+
+    let low = json!({ "level": 1, "value": "1 call", "evidence": one });
+    let low = claim(&patch, "network", low).unwrap();
+    assert_eq!((low.basis, low.missed.files), (Basis::Cited, 2));
+    let places: Vec<_> = low.missed.places.iter().map(|at| (at.file.as_str(), at.at)).collect();
+    assert_eq!(places, [("b.js", 10), ("index.html", 15)]);
+
+    let told = claim(&patch, "deps", json!({ "level": 0 })).unwrap_err();
+    assert!(told.contains("index.html"), "a script from a CDN is a dependency: {told}");
+    for path in ["app/build.gradle.kts", "Pipfile", "pom.xml", "setup.py"] {
+        let patch = adds(&[(path, "anything")]);
+        assert!(claim(&patch, "deps", json!({ "level": 0 })).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn a_line_that_throws_data_away_cannot_pass_for_a_small_change() {
+    let drop = "DROP TABLE users;";
+    let patch = adds(&[("db/1.sql", "CREATE INDEX a ON b (c);"), ("db/2.sql", drop)]);
+    let says = |level: u8, file: &str, quote: &str, inferred: bool| {
+        let evidence = json!([{ "file": file, "quote": quote }]);
+        let (value, key) = ("adds 1 index", "data");
+        let said = json!({ "level": level, "value": value, "inferred": inferred,
+            "evidence": evidence });
+        claim(&patch, key, said)
+    };
+    let hidden = says(3, "db/1.sql", "CREATE INDEX", false).unwrap_err();
+    assert!(hidden.contains("cite the line that throws data away: db/2.sql"), "{hidden}");
+    let small = says(1, "db/2.sql", drop, false).unwrap_err();
+    assert!(small.contains("throws data away: level 3, or \"inferred\""), "{small}");
+    assert!(says(0, "db/2.sql", drop, false).is_err());
+    assert_eq!(says(1, "db/2.sql", drop, true).unwrap().basis, Basis::Inferred);
+    assert_eq!(says(3, "db/2.sql", drop, false).unwrap().missed.files, 1);
+
+    let removed =
+        adds(&[("db/2.sql", drop)]).replace("+DROP", "-DROP").replace("-0,0 +1", "-1 +0,0");
+    let gone = json!({ "level": 1, "value": "1 script gone",
+        "evidence": [{ "file": "db/2.sql", "quote": drop }] });
+    assert!(claim(&removed, "data", gone).is_ok(), "a removed line throws nothing away");
 }
 
 #[test]

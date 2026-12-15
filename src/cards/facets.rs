@@ -20,40 +20,105 @@ pub(crate) struct Facet {
     paths: &'static [&'static str],
     /// Parts of a changed line of code, in lower case, that say so.
     lines: &'static [&'static str],
+    /// Parts of an added line that throw something away for good: never a low level.
+    destroys: &'static [&'static str],
 }
 
 /// Aeon counts this one itself.
 pub(crate) const REACH: &str = "reach";
 
 pub(crate) const FACETS: &[Facet] = &[
-    Facet { key: REACH, label: "Reach", asks: "", paths: &[], lines: &[] },
+    Facet { key: REACH, label: "Reach", asks: "", paths: &[], lines: &[], destroys: &[] },
     Facet {
         key: "api",
         label: "API",
         asks: "routes, commands, flags or formats that callers use",
         paths: &["api.", "/api/", "routes", "openapi", ".proto", ".graphql", "cli."],
         lines: &[".route(", "#[arg(", "@app.", "@router.", "app.get(", "app.post("],
+        destroys: &[],
     },
     Facet {
         key: "data",
         label: "Data",
         asks: "schema, migrations, stored formats, deletions",
         paths: &["migration", ".sql", "schema"],
-        lines: &["create table", "alter table", "drop table", "create index", "add column"],
+        lines: &[
+            "create table",
+            "alter table",
+            "create index",
+            "add column",
+            "add_column",
+            "create_table",
+            "remove_file",
+            "remove_dir_all",
+            "rmtree(",
+            "unlink(",
+            "rm -rf",
+        ],
+        destroys: &[
+            "drop table",
+            "drop column",
+            "drop database",
+            "delete from",
+            "truncate table",
+            "drop_table",
+            "drop_column",
+            "remove_column",
+        ],
     },
     Facet {
         key: "access",
         label: "Access",
         asks: "secrets, permissions, origins, sandboxing, CI rights",
         paths: &["auth", "permission", "credential", ".env", "codeowners", ".github/workflows/"],
-        lines: &["secret", "credential", "password", "api_key", "chmod", "allow_origin", "sandbox"],
+        lines: &[
+            "secret",
+            "credential",
+            "password",
+            "api_key",
+            "private_key",
+            "chmod",
+            "sudo ",
+            "allow_origin",
+            "allow-origin",
+            "sandbox",
+        ],
+        destroys: &[],
     },
     Facet {
         key: "network",
         label: "Network",
         asks: "new calls out, listeners, hosts",
         paths: &[],
-        lines: &["http://", "https://", "fetch(", "websocket", "tcpstream", "tcplistener", "curl "],
+        lines: &[
+            "http://",
+            "https://",
+            "fetch(",
+            "websocket",
+            "eventsource",
+            "xmlhttprequest",
+            "sendbeacon",
+            "axios",
+            "import requests",
+            "requests.get(",
+            "requests.post(",
+            "requests.put(",
+            "requests.patch(",
+            "requests.delete(",
+            "requests.request(",
+            "requests.session(",
+            "urllib",
+            "httpx",
+            "aiohttp",
+            "http.client",
+            "reqwest",
+            "tcpstream",
+            "tcplistener",
+            "socket(",
+            "curl ",
+            "wget ",
+        ],
+        destroys: &[],
     },
     Facet {
         key: "prompts",
@@ -61,6 +126,7 @@ pub(crate) const FACETS: &[Facet] = &[
         asks: "text that agents read, and so what they do and cost",
         paths: &["prompt", "agents.md", "claude.md", "skill.md"],
         lines: &["_prompt"],
+        destroys: &[],
     },
     Facet {
         key: "deps",
@@ -72,15 +138,42 @@ pub(crate) const FACETS: &[Facet] = &[
             "package-lock",
             "yarn.lock",
             "pnpm-lock",
+            "bun.lock",
+            "deno.json",
+            "deno.lock",
             "requirements",
             "pyproject",
             "poetry.lock",
             "uv.lock",
+            "pipfile",
+            "setup.py",
+            "setup.cfg",
             "go.mod",
             "go.sum",
             "gemfile",
+            ".gemspec",
+            "build.gradle",
+            "libs.versions.toml",
+            "pom.xml",
+            "composer.",
+            ".csproj",
+            "package.swift",
+            "podfile",
+            "pubspec",
+            "mix.exs",
         ],
-        lines: &[],
+        lines: &[
+            "<script src",
+            "cdn.",
+            "unpkg.com",
+            "pip install",
+            "npm install",
+            "npm i ",
+            "cargo install",
+            "apt install",
+            "apt-get install",
+        ],
+        destroys: &[],
     },
 ];
 
@@ -91,15 +184,17 @@ const MAX_CITES: usize = 3;
 const MIN_QUOTE_CHARS: usize = 4;
 const QUOTE_CHARS: usize = 200;
 const SIGNS_SHOWN: usize = 3;
+const MISSED_KEPT: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Basis {
     /// Counted by Aeon.
     Measured,
-    /// Read by the card agent, in lines Aeon found in the diff.
-    Checked,
-    /// The card agent's judgement, not something the diff says.
+    /// The card agent's words about lines that Aeon found in the diff. Nobody checked that the
+    /// words fit the lines.
+    Cited,
+    /// The card agent's judgement, as is every "none seen".
     Inferred,
 }
 
@@ -111,14 +206,22 @@ pub(crate) struct Evidence {
     pub at: usize,
 }
 
+/// Files with a sign of the facet that the card agent did not cite.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Missed {
+    pub files: usize,
+    /// Where to look in the first of them.
+    pub places: Vec<Evidence>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Reading {
-    /// 0 is untouched, 3 is hard to undo.
+    /// 0 is nothing seen, 3 is hard to undo.
     pub level: u8,
     pub value: String,
     pub basis: Basis,
-    #[serde(default)]
     pub evidence: Vec<Evidence>,
+    pub missed: Missed,
 }
 
 pub(crate) type Readings = BTreeMap<String, Reading>;
@@ -147,7 +250,15 @@ struct Cite {
 /// A place that suggests a facet is touched. It proves nothing; the card agent must look.
 pub(crate) struct Sign<'a> {
     pub file: &'a str,
+    pub at: usize,
     pub line: &'a str,
+    destroys: bool,
+}
+
+impl Sign<'_> {
+    fn name(&self) -> String {
+        format!("{} (`{}`)", self.file, clip(self.line, 80))
+    }
 }
 
 impl Facet {
@@ -155,20 +266,24 @@ impl Facet {
         FACETS.iter().find(|facet| facet.key == key && facet.key != REACH)
     }
 
+    /// The most telling line of a file, if the file has anything to do with the facet.
     fn sign<'a>(&self, file: &'a PatchFile<'a>) -> Option<Sign<'a>> {
         let path = file.path.to_lowercase();
-        if self.paths.iter().any(|part| path.contains(part)) {
-            let line = file.changes.first().map_or("", |change| change.text.trim());
-            return Some(Sign { file: &file.path, line });
-        }
-        if PROSE.iter().any(|ending| path.ends_with(ending)) {
+        let named = self.paths.iter().any(|part| path.contains(part));
+        let prose = PROSE.iter().any(|ending| path.ends_with(ending));
+        let code = if prose { &[] } else { file.changes.as_slice() };
+        let destroys = code.iter().find(|change| change.added && change.holds(self.destroys));
+        let told = destroys.or_else(|| code.iter().find(|change| change.holds(self.lines)));
+        if told.is_none() && !named {
             return None;
         }
-        let change = file.changes.iter().find(|change| {
-            let text = change.text.to_lowercase();
-            self.lines.iter().any(|part| text.contains(part))
-        })?;
-        Some(Sign { file: &file.path, line: change.text.trim() })
+        let change = told.or(file.changes.first());
+        Some(Sign {
+            file: &file.path,
+            at: change.map_or(file.at, |change| change.at),
+            line: change.map_or("", |change| change.text.trim()),
+            destroys: destroys.is_some(),
+        })
     }
 
     pub fn signs<'a>(&self, patch: &'a Patch<'a>) -> Vec<Sign<'a>> {
@@ -191,7 +306,8 @@ pub(crate) fn measure(patch: &Patch) -> Reading {
         _ => format!("{n}{more} {unit}s"),
     };
     let value = format!("{}, {}", count(files, "file"), count(lines, "line"));
-    Reading { level, value, basis: Basis::Measured, evidence: Vec::new() }
+    let (basis, evidence, missed) = (Basis::Measured, Vec::new(), Missed::default());
+    Reading { level, value, basis, evidence, missed }
 }
 
 /// Lists what the search found, for the card agent to look at first.
@@ -250,47 +366,83 @@ impl Facet {
         if claim.level > MAX_LEVEL {
             return Err(format!("level is 0 to {MAX_LEVEL}"));
         }
-        if claim.evidence.len() > MAX_CITES {
-            return Err(format!("cite at most {MAX_CITES} places"));
+        let signs = self.signs(patch);
+        let most = MAX_CITES.max(signs.len());
+        if claim.evidence.len() > most {
+            return Err(format!("cite at most {most} places"));
         }
         let cites = claim.evidence.iter().map(|cite| cite.find(patch));
         let evidence = cites.collect::<Result<Vec<_>, _>>()?;
+        self.owns_up(claim, patch, &signs, &evidence)?;
+        let uncited = |sign: &&Sign| !evidence.iter().any(|cite| cite.file == sign.file);
+        let missed: Vec<&Sign> = signs.iter().filter(uncited).collect();
         if claim.level == 0 {
-            return self.untouched(claim, patch, evidence);
+            return none_seen(patch, &missed, evidence);
         }
         let value = line(&claim.value, VALUE_CHARS)
             .map_err(|why| format!("value {why}, such as `2 routes added`"))?;
         if evidence.is_empty() {
             return Err("level 1 and up needs evidence: {\"file\", \"quote\"} from the diff".into());
         }
-        let basis = if claim.inferred { Basis::Inferred } else { Basis::Checked };
-        Ok(Some(Reading { level: claim.level, value, basis, evidence }))
+        let basis = if claim.inferred { Basis::Inferred } else { Basis::Cited };
+        let place = |sign: &&Sign| Evidence { file: sign.file.to_string(), at: sign.at };
+        let places = missed.iter().take(MISSED_KEPT).map(place).collect();
+        let missed = Missed { files: missed.len(), places };
+        Ok(Some(Reading { level: claim.level, value, basis, evidence, missed }))
     }
 
-    /// "Untouched" is shown only when a whole diff has no sign of the facet, or as the
-    /// agent's judgement about the signs it cites.
-    fn untouched(
+    /// A line that throws data away is cited, and is level 3 unless the agent says that it is
+    /// its own judgement.
+    fn owns_up(
         &self,
         claim: &Claim,
         patch: &Patch,
-        evidence: Vec<Evidence>,
-    ) -> Result<Option<Reading>, String> {
-        if !patch.complete {
-            return Ok(None);
+        signs: &[Sign],
+        evidence: &[Evidence],
+    ) -> Result<(), String> {
+        let Some(worst) = signs.iter().find(|sign| sign.destroys) else { return Ok(()) };
+        let destroys = |cite: &Evidence| {
+            let changes = patch.file(&cite.file).map_or(&[][..], |file| &file.changes);
+            changes.iter().any(|c| c.at == cite.at && c.added && c.holds(self.destroys))
+        };
+        if !evidence.iter().any(destroys) {
+            return Err(format!("cite the line that throws data away: {}", worst.name()));
         }
-        let signs = self.signs(patch);
-        let cited = evidence.iter().any(|cite| signs.iter().any(|sign| sign.file == cite.file));
-        if let Some(sign) = signs.first().filter(|_| !cited) {
+        if claim.level < MAX_LEVEL && !claim.inferred {
             return Err(format!(
-                "level 0, but {} changes `{}`: raise the level, or cite that line as evidence \
-                 for why it does not count",
-                sign.file,
-                clip(sign.line, 80)
+                "{} throws data away: level {MAX_LEVEL}, or \"inferred\": true if you judge it \
+                 harmless",
+                worst.name()
             ));
         }
-        let basis = if claim.inferred || cited { Basis::Inferred } else { Basis::Checked };
-        Ok(Some(Reading { level: 0, value: "none".into(), basis, evidence }))
+        Ok(())
     }
+}
+
+/// Nothing proves an absence, so this is always a judgement. It needs a whole diff, and an
+/// account of every file that has a sign.
+fn none_seen(
+    patch: &Patch,
+    missed: &[&Sign],
+    evidence: Vec<Evidence>,
+) -> Result<Option<Reading>, String> {
+    if !patch.complete {
+        return Ok(None);
+    }
+    if !missed.is_empty() {
+        let named: Vec<String> = missed.iter().take(SIGNS_SHOWN).map(|sign| sign.name()).collect();
+        let more = match missed.len() - named.len() {
+            0 => String::new(),
+            more => format!(" and {more} more files"),
+        };
+        return Err(format!(
+            "level 0, but there are signs in {}{more}: cite a line of each as evidence for why it \
+             does not count, raise the level, or leave the facet out",
+            named.join(", ")
+        ));
+    }
+    let (value, basis) = ("none seen".into(), Basis::Inferred);
+    Ok(Some(Reading { level: 0, value, basis, evidence, missed: Missed::default() }))
 }
 
 impl Cite {
