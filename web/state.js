@@ -283,5 +283,7 @@ export async function start() {
   addMessages(chat.messages, { fresh: false });
   state.agents = agents.agents;
   emit("agents");
+  // The first shelf should be available even when the live connection cannot open.
+  loadShelves();
   link = live({ after: () => state.lastEventId, onMessage, onLink });
 }

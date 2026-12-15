@@ -119,7 +119,7 @@ textarea {width: 100%; resize: vertical}
   letter-spacing: -.055em;
 }
 [data-theme="dark"] .brand img {filter: invert(1) hue-rotate(180deg)}
-nav {margin: 48px 0 auto; display: grid; gap: 4px}
+nav {margin: 16px 0 auto; display: grid; gap: 4px}
 nav a, #calm, #shelf-toggle {
   display: flex;
   align-items: center;
@@ -224,10 +224,10 @@ nav a[href="#/agents"] small:not(:empty)::before {
 @media (max-width: 760px) {
   :root {--rail-width: 0px}
   body {display: flex; flex-direction: column}
-  .rail {flex: none; padding: 0 16px; flex-direction: row; align-items: center; justify-content: space-between; height: 56px; border: none; border-bottom: 1px solid var(--line)}
-  .brand {font-size: 18px; align-self: center; padding: 0; gap: 8px}
+  .rail {flex: none; padding: 0 16px; flex-direction: row; align-items: center; gap: 8px; height: 56px; border: none; border-bottom: 1px solid var(--line)}
+  .brand {font-size: 18px; align-self: center; padding: 0; gap: 8px; white-space: nowrap}
   .brand img {width: 25px; height: 25px}
-  .settings {display: flex; margin: 0; gap: 8px; align-items: center}
+  .settings {display: flex; margin: 0 0 0 auto; gap: 8px; align-items: center}
   #calm {padding: 4px; gap: 6px; font-size: 12px}
   #calm svg {display: none}
   .appearance {margin: 0; padding: 2px}
@@ -242,6 +242,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
   nav small, nav a:nth-child(5)::before {display: none}
   #view {flex: 1; margin-bottom: calc(61px + env(safe-area-inset-bottom))}
   .page {padding-bottom: 40px}
+  #link-state {top: 64px}
   #toasts {bottom: calc(76px + env(safe-area-inset-bottom))}
 }
 /* What waits for the operator shows at every width: on the icon, where no count fits. */
@@ -251,6 +252,10 @@ nav a[href="#/agents"] small:not(:empty)::before {
     display: block; position: absolute; left: calc(50% + 6px); top: 5px; min-width: 16px; padding: 0 4px;
     border-radius: 8px; background: var(--accent-ink); color: var(--paper); font: 600 10px/16px Inter, sans-serif; text-align: center; white-space: nowrap;
   }
+}
+@media (max-width: 360px) {
+  .rail {padding-inline: 12px}
+  #calm span {display: none}
 }
 @container view (width < 600px) {
   .page-title {margin-bottom: 24px; flex-wrap: wrap}
