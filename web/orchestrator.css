@@ -56,6 +56,7 @@
 .orch-section.model {flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column}
 .models {overflow-y: auto; min-height: 76px; overscroll-behavior: contain}
 .orch-panel.tight {overflow-y: auto; overscroll-behavior: contain}
+.orch-panel.tight .orch-section.model {flex: none}
 .orch-panel.tight .models {overflow: visible}
 
 .orch-segments {
@@ -80,6 +81,6 @@
 .orch-problem {color: var(--accent-ink)}
 
 @container view (width < 900px) {
-  .orch-trigger {padding-left: 0}
+  .orch-trigger {margin-left: -14px}
   .orch-panel {left: 0; right: auto; transform-origin: top left}
 }
