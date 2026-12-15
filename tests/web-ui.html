@@ -1375,7 +1375,8 @@
       const { fetch } = window;
       const { slice } = Blob.prototype;
       let sent = 0;
-      window.fetch = async () => {
+      window.fetch = async (path, options) => {
+        if (path !== "/api/chat/images") return fetch(path, options);
         sent += 1;
         return Response.json({ messages: [] });
       };
@@ -1397,6 +1398,54 @@
       } finally {
         Blob.prototype.slice = slice;
         window.fetch = fetch;
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+      }
+    },
+    async a_long_name_is_cut_in_every_reason_that_names_a_file() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const { message: field } = form.elements;
+      const refusals = form.querySelector(".refusals");
+      const send = form.querySelector(".send");
+      const paste = (files) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying(files), cancelable: true, bubbles: true }));
+      const dismiss = () => refusals.querySelector("button").click();
+      const stem = "long".repeat(100_000);
+      const endless = (ending) => `${stem}${ending}`;
+      const { slice } = Blob.prototype;
+      const small = await pngFile("small.png");
+      try {
+        paste([new File([await small.arrayBuffer(), new Uint8Array(20e6)], endless("-big.png"), { type: "image/png" })]);
+        await eventually(() => refusals.textContent.includes("Too large"), "an oversize image is refused");
+        assert(refusals.textContent.includes("-big.png”") && refusals.textContent.length < 400, `oversize is cut: ${refusals.textContent.length}`);
+        dismiss();
+
+        paste([new File([await small.slice(0, 40).arrayBuffer()], endless("-damaged.png"), { type: "image/png" })]);
+        await eventually(() => refusals.textContent.includes("cannot be opened"), "a damaged image is refused");
+        assert(refusals.textContent.includes("-damaged.png”") && refusals.textContent.length < 400, `damaged is cut: ${refusals.textContent.length}`);
+        dismiss();
+
+        paste(Array(8).fill(small));
+        paste([new File([await small.arrayBuffer()], endless("-ninth.png"), { type: "image/png" })]);
+        await eventually(() => refusals.textContent.includes("Left out"), "a ninth image is refused");
+        assert(refusals.textContent.includes("-ninth.png”") && refusals.textContent.length < 400, `the ninth is cut: ${refusals.textContent.length}`);
+        dismiss();
+        form.querySelectorAll(".attachments li button").forEach((button) => button.click());
+        await eventually(() => form.querySelector(".attachments").hidden, "the tray is empty");
+
+        const vanishing = endless("-vanished.png");
+        paste([new File([await small.arrayBuffer()], vanishing, { type: "image/png" })]);
+        await eventually(() => form.querySelectorAll(".attachments canvas").length === 1, "it is ready");
+        Blob.prototype.slice = function (...range) {
+          if (this.name !== vanishing) return slice.apply(this, range);
+          return { arrayBuffer: () => Promise.reject(new DOMException("It could not be read", "NotReadableError")) };
+        };
+        field.value = "Look";
+        form.requestSubmit();
+        await eventually(() => !send.disabled && !refusals.hidden, "the message is held");
+        assert(refusals.textContent.includes("-vanished.png” was changed or removed") && refusals.textContent.length < 400, `a vanished file is cut: ${refusals.textContent.length}`);
+      } finally {
+        Blob.prototype.slice = slice;
         field.value = "";
         field.dispatchEvent(new Event("input"));
       }
