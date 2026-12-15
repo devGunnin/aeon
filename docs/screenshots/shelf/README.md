@@ -129,8 +129,10 @@ Real files on #3's shelf.
 | WebP | ![webp, light](types/webp-light.webp) | ![webp, dark](types/webp-dark.webp) |
 | SVG | ![svg, light](types/svg-light.webp) | ![svg, dark](types/svg-dark.webp) |
 | Video | ![video, light](types/video-light.webp) | ![video, dark](types/video-dark.webp) |
-| PDF | ![pdf, light](types/pdf-light.webp) | ![pdf, dark](types/pdf-dark.webp) |
-| HTML, running its own script | ![html, light](types/html-light.webp) | ![html, dark](types/html-dark.webp) |
+| PDF, before **Open** | ![pdf, light](types/pdf-light.webp) | ![pdf, dark](types/pdf-dark.webp) |
+| PDF, open in a view of its own | ![open pdf, light](types/pdf-running-light.webp) | ![open pdf, dark](types/pdf-running-dark.webp) |
+| HTML, shown without its scripts | ![html, light](types/html-light.webp) | ![html, dark](types/html-dark.webp) |
+| HTML, running in a view of its own | ![running html, light](types/html-running-light.webp) | ![running html, dark](types/html-running-dark.webp) |
 | Markdown, with a picture from the same shelf | ![markdown, light](types/markdown-light.webp) | ![markdown, dark](types/markdown-dark.webp) |
 | Diff | ![diff, light](types/diff-light.webp) | ![diff, dark](types/diff-dark.webp) |
 | JSON | ![json, light](types/json-light.webp) | ![json, dark](types/json-dark.webp) |
@@ -139,13 +141,39 @@ Real files on #3's shelf.
 
 ## What an agent's page can reach
 
-`boundary.html` was published on #4's shelf and opened in the panel. It tries to read the queue,
-cancel #4, read Aeon's page and storage, and take over the tab.
+`boundary.html` was published on #4's shelf, opened in the panel and started with **Run page**. It
+tries to read the queue, cancel #4, read Aeon's page and storage, and take over the tab.
 
 ![an agent's page, refused everywhere](boundary/html.webp)
 
-A beacon and a form post leave blind: the browser reports neither outcome to the page. #4 was still
-running afterwards, so neither was obeyed. `boundary.svg` carries a script that cancels #4; shown as
+The page is never told what became of a beacon or a form post, so it lists both as sent. The policy
+stops both before they leave, and #4 was still running afterwards. `boundary.svg` carries a script that cancels #4; shown as
 a picture, it never ran.
 
 ![a drawing with a script in it](boundary/svg.webp)
+
+## What the first review found
+
+*Before* is `4134be9`, the version that was reviewed. Both ran the same steps.
+
+**Typing beside an agent's page.** `keys.html` takes the focus every 150 ms while "secret message to
+the orchestrator" is typed into the chat. Before, the page got all but the first letter. After, the
+chat got all of it and the page nothing.
+
+| Before | After |
+| --- | --- |
+| ![the page has the message](review/keys-before.webp) | ![the chat has the message](review/keys-after.webp) |
+
+**A directory that cannot be read.** Before, a fresh panel showed no agent's files. After, it shows
+them all, and the directory is listed with its reason.
+
+| Before | After |
+| --- | --- |
+| ![no files at all](review/unreadable-before.webp) | ![every file, and the directory](review/unreadable-after.webp) |
+
+**What is still new.** Twelve files arrived and the overview has room for six. The other six stay
+counted, on the badge and beside the item's name.
+
+| Light | Dark |
+| --- | --- |
+| ![six more are new, light](review/new-light.webp) | ![six more are new, dark](review/new-dark.webp) |
