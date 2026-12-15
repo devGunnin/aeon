@@ -1,2 +1,2 @@
 TOOL 2 Bash: aeon show 2
-RUN aeon card write < "$AEON_DEMO_PLAYS/icons.json"
+RUN aeon card write < "$AEON_DEMO_PLAYS/icons.card"

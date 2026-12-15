@@ -1,2 +1,2 @@
 TOOL 1 Bash: aeon profile show
-RUN aeon card write < "$AEON_DEMO_PLAYS/profile.json"
+RUN aeon card write < "$AEON_DEMO_PLAYS/profile.card"

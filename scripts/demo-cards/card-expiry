@@ -1,0 +1,2 @@
+TOOL 2 Bash: aeon show 5
+RUN aeon card write < "$AEON_DEMO_PLAYS/expiry.card"

@@ -1,8 +1,21 @@
 {"title": "Rate limits: per API key, or per plan?",
- "about": "How many requests a customer may send in a minute. You chose per key on 2 December, before there were plans to pay for.",
- "proof": [{"measure": "Customers who spread over several keys", "after": 9, "unit": "of 212", "quote": "9 of 212 customers spread their traffic over several keys"}],
- "options": [
-  {"label": "Per key", "detail": "as decided, ships today",
-   "pros": ["No lookup on each request"], "cons": ["More keys, more requests: a limit one can buy around"]},
-  {"label": "Per plan", "detail": "a day more of work",
-   "pros": ["Customers get what they pay for"], "cons": ["Reads the plan on every request", "9 customers hit a limit they avoid today"]}]}
+ "options": [{"label": "Per key", "detail": "as decided, ships today"},
+  {"label": "Per plan", "detail": "a day more of work"}]}
+
+How many requests a customer may send in a minute. You chose per key on 2 December, before there were plans to pay for.
+
+```sides Per key
++ No lookup on each request
+- More keys, more requests: a limit one can buy around
+```
+
+```sides Per plan
++ Customers get what they pay for
+- Reads the plan on every request
+- 9 customers hit a limit they avoid today
+```
+
+```measure
+Customers who spread over several keys: 9 of 212
+> 9 of 212 customers spread their traffic over several keys
+```
