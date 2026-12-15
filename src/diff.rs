@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -42,7 +41,7 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     let Some((to, rev)) = committed_end(&ctx.shell, dir, &item).await? else {
         return Ok(Diff { from: Some(from), ..Diff::default() });
     };
-    let patch = git_diff(&ctx.shell, dir, &[&from, &rev]).await?;
+    let patch = git_diff(&ctx.shell, &File::open(dir)?, &[&from, &rev]).await?;
     Ok(finished(patch, from, to, &ctx.store.redactor))
 }
 
@@ -81,7 +80,7 @@ struct Patch {
 const DIFF_FLAGS: [&str; 5] =
     ["--no-optional-locks", "diff", "--no-color", "--no-ext-diff", "--no-textconv"];
 
-async fn git_diff(shell: &Shell, dir: &Path, revs: &[&str]) -> Result<Patch> {
+async fn git_diff(shell: &Shell, dir: &File, revs: &[&str]) -> Result<Patch> {
     assert!(revs.iter().all(|rev| !rev.starts_with('-')), "a revision is no option: {revs:?}");
     // No optional locks: reading the diff must not get in the way of a working agent's git.
     let args = [&DIFF_FLAGS[..], revs, &["--"]].concat();
@@ -92,7 +91,7 @@ async fn git_diff(shell: &Shell, dir: &Path, revs: &[&str]) -> Result<Patch> {
 
 /// The files the agent created and has not added yet, which `git diff` leaves out: at
 /// most `MAX_NEW_FILES` names, and whether the list goes on.
-async fn new_files(shell: &Shell, dir: &Path) -> Result<(Vec<String>, bool)> {
+async fn new_files(shell: &Shell, dir: &File) -> Result<(Vec<String>, bool)> {
     let list = ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"];
     let read = shell.git_capped(dir, &list, MAX_BYTES).await?;
     ensure!(read.cut || read.code == Some(0), "`git ls-files` failed: {}", read.stderr);
@@ -109,7 +108,7 @@ async fn new_files(shell: &Shell, dir: &Path) -> Result<(Vec<String>, bool)> {
     Ok((names, missing))
 }
 
-async fn diff_kinds(shell: &Shell, dir: &Path, names: &[String]) -> Result<Vec<DiffKind>> {
+async fn diff_kinds(shell: &Shell, dir: &File, names: &[String]) -> Result<Vec<DiffKind>> {
     assert!(!names.is_empty() && names.len() <= MAX_NEW_FILES);
     let mut args = vec!["--no-optional-locks", "check-attr", "-z", "diff", "--"];
     args.extend(names.iter().map(String::as_str));
@@ -142,7 +141,7 @@ async fn diff_kinds(shell: &Shell, dir: &Path, names: &[String]) -> Result<Vec<D
     Ok(kinds)
 }
 
-async fn diff_drivers(shell: &Shell, dir: &Path) -> Result<HashMap<Vec<u8>, DiffKind>> {
+async fn diff_drivers(shell: &Shell, dir: &File) -> Result<HashMap<Vec<u8>, DiffKind>> {
     let args = ["config", "--type=bool", "--null", "--get-regexp", r"^diff\..*\.binary$"];
     let read = shell.git_capped(dir, &args, MAX_BYTES).await?;
     // Git exits 1 when no config keys match.
@@ -169,19 +168,17 @@ async fn diff_drivers(shell: &Shell, dir: &Path) -> Result<HashMap<Vec<u8>, Diff
 }
 
 async fn worktree_patch(shell: &Shell, root: File, from: &str) -> Result<Patch> {
-    // Each Git child changes into this directory before exec closes the descriptor.
-    let dir = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
-    let mut patch = git_diff(shell, &dir, &[from]).await?;
+    let mut patch = git_diff(shell, &root, &[from]).await?;
     if patch.incomplete {
         assert_eq!(patch.text.len(), MAX_BYTES, "Git filled the patch before it was stopped");
         return Ok(patch);
     }
-    let (names, more) = new_files(shell, &dir).await?;
+    let (names, more) = new_files(shell, &root).await?;
     patch.incomplete |= more;
     if names.is_empty() {
         return Ok(patch);
     }
-    let kinds = diff_kinds(shell, &dir, &names).await?;
+    let kinds = diff_kinds(shell, &root, &names).await?;
     let read = move || {
         append_new_files(&root, &names, &kinds, &mut patch);
         patch

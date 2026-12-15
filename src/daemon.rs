@@ -475,11 +475,22 @@ impl Queue {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn host_load() -> Result<f64> {
     let text = std::fs::read_to_string("/proc/loadavg").context("could not read /proc/loadavg")?;
     let first = text.split_whitespace().next().unwrap_or_default();
     let load: f64 = first.parse().with_context(|| format!("unexpected /proc/loadavg: {text}"))?;
     ensure!(load >= 0.0, "negative load average {load}");
+    Ok(load)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_load() -> Result<f64> {
+    let mut load = 0.0;
+    // SAFETY: getloadavg writes at most one double into this buffer.
+    let count = unsafe { libc::getloadavg(&mut load, 1) };
+    ensure!(count == 1, "could not read the one-minute load average");
+    ensure!(load.is_finite() && load >= 0.0, "invalid load average {load}");
     Ok(load)
 }
 
