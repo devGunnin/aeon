@@ -82,6 +82,15 @@ Five files dropped at once: one good, a PDF, an SVG, a 23.3 MB PNG and a damaged
 ![refused files, 390px dark](after/refused-390-dark.webp)
 ![refused files, 1440px light](after/refused-1440-light.webp)
 
+A damaged image sent between two photos, and a fourth image attached while the message waits for its
+previews. Here “before” is main at `e45d54f`: it sends the two photos and says nothing about the third.
+After, the message is held and the reason stays.
+
+| | Before | After |
+| --- | --- | --- |
+| 1440px, light | ![sent without the refused image, 1440px light, before](before/held-1440-light.webp) | ![held with the reason, 1440px light, after](after/held-1440-light.webp) |
+| 390px, dark | ![sent without the refused image, 390px dark, before](before/held-390-dark.webp) | ![held with the reason, 390px dark, after](after/held-390-dark.webp) |
+
 A stored file deleted from `chat/` in Aeon’s home:
 
 ![a missing image, 1440px light](after/missing-1440-light.webp)
