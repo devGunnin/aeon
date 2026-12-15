@@ -787,17 +787,19 @@ fn handed_back(
 /// Who has the answer already, so that the orchestrator neither repeats it nor forgets those
 /// that nobody runs any more.
 fn handed_to(items: &[Item]) -> String {
-    let named = |open: bool| -> Vec<String> {
-        let items = items.iter().filter(|item| item.state.is_open() == open);
-        items.map(|item| format!("#{}", item.id)).collect()
+    let (open, ended): (Vec<&Item>, Vec<&Item>) =
+        items.iter().partition(|item| item.state.is_open());
+    let names = |items: &[&Item]| {
+        items.iter().map(|item| format!("#{}", item.id)).collect::<Vec<_>>().join(", ")
     };
-    let (open, ended) = (named(true), named(false));
     let mut text = String::new();
     if !open.is_empty() {
-        text.push_str(&format!(" Aeon hands it to {}.", open.join(", ")));
+        text.push_str(&format!(" Aeon hands it to {}.", names(&open)));
     }
-    if !ended.is_empty() {
-        text.push_str(&format!(" {} gets it once you retry it.", ended.join(", ")));
+    match ended.len() {
+        0 => {}
+        1 => text.push_str(&format!(" {} gets it once you retry it.", names(&ended))),
+        _ => text.push_str(&format!(" {} get it once you retry them.", names(&ended))),
     }
     text
 }

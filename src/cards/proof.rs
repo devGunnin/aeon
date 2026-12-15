@@ -113,6 +113,11 @@ fn amount(text: &str) -> Option<(f64, String)> {
     let text = text.trim().trim_start_matches(['~', '≈']).trim();
     let more = |c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '−' | '+'));
     let (number, unit) = text.split_at(text.find(more).unwrap_or(text.len()));
+    // The power of ten in `1e3` is no unit.
+    let digits = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit() || "+-".contains(c));
+    if unit.strip_prefix(['e', 'E']).is_some_and(digits) {
+        return None;
+    }
     let number: f64 = number.replace(',', "").replace('−', "-").parse().ok()?;
     let fits = number.is_finite() && number.abs() <= MAX_NUMBER;
     let unit = one_line(unit, UNIT_CHARS + 1).unwrap_or_default();
@@ -232,7 +237,7 @@ mod tests {
         assert_eq!(amount(" 1,240 ms "), Some((1240.0, "ms".into())));
         assert_eq!(amount("~-3.5%"), Some((-3.5, "%".into())));
         assert_eq!(amount("12"), Some((12.0, String::new())));
-        for text in ["", "ms", "1.2.3", "fast", "1e99999", "9,000,000,000,000,000,000"] {
+        for text in ["", "ms", "1.2.3", "fast", "1e3", "1e99999", "9,000,000,000,000,000,000"] {
             assert_eq!(amount(text), None, "{text}");
         }
         assert_eq!(amount("4 sign-ins a second"), None, "a sentence is no unit");

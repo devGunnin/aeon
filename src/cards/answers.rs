@@ -18,6 +18,9 @@ use crate::items;
 use crate::model::{Item, ItemState};
 use crate::store::Store;
 
+#[cfg(test)]
+mod tests;
+
 /// How long after a failed delivery the next one is tried.
 const RETRY_AFTER: Duration = Duration::from_secs(3);
 /// The bus sends under this name. Workers know it as whom they work for.

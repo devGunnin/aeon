@@ -9,6 +9,9 @@ use super::draft::{line, one_line};
 use super::patch::{Patch, PatchFile};
 use crate::items::clip;
 
+#[cfg(test)]
+mod tests;
+
 /// One facet. A new one is a new row in [`FACETS`]: the card agent is asked for it, and the
 /// web app draws it, without either naming it.
 pub(crate) struct Facet {

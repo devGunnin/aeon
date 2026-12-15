@@ -13,6 +13,9 @@ use super::proof::{self, Shown, Source, Sources};
 use crate::assets::{Kind, LINK};
 use crate::items::clip;
 
+#[cfg(test)]
+mod tests;
+
 /// For what is written on the card itself; pages are files and have their own limit.
 pub(super) const TEXT_BYTES: usize = 32 * 1024;
 const MAX_BLOCKS: usize = 200;
