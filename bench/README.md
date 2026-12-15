@@ -7,6 +7,9 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
+[Sol repeat #201](evidence/v0.1.2-sol-repeat/README.md) scored 277/288
+checks and 17/24 passes. Only solver accuracy fell in both runs vs #188.
+
 [v0.1.2 validation](evidence/v0.1.2/README.md) recorded 276/288 checks
 and 16/24 passes on Sol, down three checks and three passes from #188.
 Haiku scored 125/174 and 2/16 before the operator pause and one verifier
