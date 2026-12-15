@@ -2186,6 +2186,70 @@
         files.clear();
       }
     },
+    async an_edit_above_the_reader_leaves_their_step_where_it_was() {
+      const path = "guide.md";
+      const sentence = "Read the release notes. ".repeat(8);
+      const section = (k, count = 8) => ({ k, steps: Array.from({ length: count }, (_, j) => `${k}.${j + 1} ${sentence}`) });
+      const base = () => Array.from({ length: 30 }, (_, i) => section(i + 1));
+      const write = (sections) => sections.map((each) => `## Section ${each.k}\n\n${each.steps.map((text) => `1. ${text}`).join("\n")}\n`).join("\n");
+      const stepAt = (page, id) => [...page.querySelectorAll("li")].find((li) => li.textContent.startsWith(`${id} `));
+      const offset = (page, id) => stepAt(page, id).getBoundingClientRect().top - page.getBoundingClientRect().top;
+      const cases = [
+        ["a step removed above", (sections) => sections[0].steps.splice(3, 1), "20.4", "20.4"],
+        ["a step added above", (sections) => sections[0].steps.splice(3, 0, `1.new ${sentence}`), "20.4", "20.4"],
+        ["three sections added above", (sections) => sections.unshift(section(31), section(32, 12), section(33)), "20.4", "20.4"],
+        ["a list removed above", (sections) => sections.splice(1, 1), "20.4", "20.4"],
+        ["the step being read removed", (sections) => sections[19].steps.splice(3, 1), "20.4", "20.5"],
+      ];
+      for (const [name, edit, reading, expected] of cases) {
+        const guide = (version) => asset(path, "markdown", { src: `1/${path}?v=${version}` });
+        const sections = base();
+        files.set(`${assetOrigin}/${guide(1).src}`, write(sections));
+        edit(sections);
+        files.set(`${assetOrigin}/${guide(2).src}`, write(sections));
+        const panel = await openShelf(guide(1));
+        try {
+          const old = showFile(panel, path);
+          await eventually(() => old.querySelectorAll("li").length === 240, `${name}: the runbook loaded`);
+          const pane = old.querySelector(".asset-text");
+          // Simulate reading earlier lists. Headless Chromium may skip all offscreen paint.
+          for (const list of pane.querySelectorAll("ol")) list.style.contentVisibility = "visible";
+          assert(stepAt(pane, reading).offsetHeight > 50, "the steps wrap");
+          pane.scrollTop += stepAt(pane, reading).getBoundingClientRect().top - pane.getBoundingClientRect().top - 24;
+          const before = offset(pane, reading);
+          frame({ type: "assets", shelf: shelf(guide(2)) });
+          await eventually(() => !old.isConnected && !panel.querySelector("[data-next=waiting]"), `${name}: the edited guide took over`);
+          const updated = panel.querySelector(".asset-text");
+          const moved = offset(updated, expected) - before;
+          assert(Math.abs(moved) < 2, `${name}: step ${expected} moved ${moved}px`);
+        } finally {
+          closeShelf();
+          files.clear();
+        }
+      }
+    },
+    async a_file_with_no_lists_takes_over_and_keeps_its_place() {
+      const path = "notes.md";
+      const guide = (version) => asset(path, "markdown", { src: `1/${path}?v=${version}` });
+      const prose = (word) => Array.from({ length: 80 }, (_, i) => `Paragraph ${i} ${word}.`).join("\n\n");
+      const lists = "## Steps\n\n1. Only step\n";
+      const versions = [[prose("one"), "79 one."], [lists + prose("two"), "79 two."], [prose("three"), "79 three."], [lists + prose("four"), "79 four."]];
+      versions.forEach(([text], i) => files.set(`${assetOrigin}/${guide(i + 1).src}`, text));
+      const panel = await openShelf(guide(1));
+      try {
+        showFile(panel, path);
+        for (const [i, [, shown]] of versions.entries()) {
+          if (i > 0) frame({ type: "assets", shelf: shelf(guide(i + 1)) });
+          await eventually(() => panel.querySelector(".asset-text")?.textContent.includes(shown) && !panel.querySelector("[data-next=waiting]"), `version ${i + 1} is shown`);
+          const pane = panel.querySelector(".asset-text");
+          if (i > 0) assert(pane.scrollTop === 300, `version ${i + 1} kept the reader's place, not ${pane.scrollTop}`);
+          pane.scrollTop = 300;
+        }
+      } finally {
+        closeShelf();
+        files.clear();
+      }
+    },
     async an_update_is_shown_only_after_the_browser_had_frames_to_draw_its_place() {
       const path = "guide.md";
       const guide = (version) => asset(path, "markdown", { src: `1/${path}?v=${version}` });

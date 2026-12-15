@@ -55,6 +55,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("shelf.js"),
     embed!("shelf-grid.js"),
     embed!("stage.js"),
+    embed!("place.js"),
     embed!("asset.js"),
     embed!("diff.js"),
     embed!("json.js"),
