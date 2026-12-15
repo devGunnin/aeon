@@ -305,8 +305,9 @@ async fn follow_up_usage_sums_run_totals_once_and_limits_each_run() {
     assert_eq!(completed.error, None);
     let report = completed.result.as_deref().unwrap();
     assert_eq!(worker_notes(report), "finished over budget");
-    let chat = world.store().chat(None, 1).unwrap();
-    assert!(chat[0].text.contains("spend limit $1.00 reached at $1.50"), "{}", chat[0].text);
+    let chat = world.store().chat(None, 20).unwrap();
+    let event = chat.iter().rev().find(|m| m.role == "event").unwrap();
+    assert!(event.text.contains("spend limit $1.00 reached at $1.50"), "{}", event.text);
     assert_eq!((completed.tokens, completed.cost_usd), (950, Some(4.75)));
     daemon.stop().await.unwrap();
 }

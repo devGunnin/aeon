@@ -19,9 +19,6 @@ def _trial_issues(label, trials, index):
         raise ValueError(f"{label} has unknown trial statuses: {sorted(unexpected)}")
 
     issues = []
-    for row in trials:
-        if row.get("settings_error"):
-            issues.append(f"{label} {row['id']} agent settings: {row['settings_error']}")
     duplicates = len(trials) - len(index)
     if duplicates:
         issues.append(f"{label} has {duplicates} duplicate trial keys")
@@ -199,6 +196,16 @@ def summarize(run) -> tuple[str, int]:
             f" | additional cost {cost} | tokens {tokens}"
         )
 
+    for label, rows in (
+        ("run", trials),
+        ("baseline", baseline),
+        ("prior", run.get("prior_attempts", [])),
+    ):
+        for row in rows:
+            if row.get("settings_warning"):
+                lines.append(
+                    f"Warning: {label} {row['id']} agent settings: {row['settings_warning']}"
+                )
     if issues:
         lines.append("Incomplete: " + " | ".join(issues))
         lines.append("Regressions: comparison unavailable")

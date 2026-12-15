@@ -44,8 +44,8 @@ def audit_settings(row, directory):
     expected = tuple(row[key] for key in fields)
     assert all(expected)
     assert directory.is_dir()
-    rejected = directory / "mismatch.txt"
-    issues = rejected.read_text().splitlines() if rejected.exists() else []
+    mismatches = directory / "mismatch.txt"
+    issues = mismatches.read_text().splitlines() if mismatches.exists() else []
     journal = directory / "bus.jsonl"
     if row["arm"] in ("Aeon", "Tau"):
         runs = []
@@ -65,4 +65,4 @@ def audit_settings(row, directory):
             issues.append("No agent registrations")
         row["agent_runs"] = runs
     if issues:
-        row["settings_error"] = f"Expected {' '.join(expected)}. " + " | ".join(issues)
+        row["settings_warning"] = f"Expected {' '.join(expected)}. " + " | ".join(issues)

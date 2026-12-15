@@ -690,29 +690,39 @@ class BoundaryTests(unittest.TestCase):
                 self.assertIn(data["auth_error"], result["error"])
                 grade.assert_not_called()
 
-    def test_mismatched_tau_child_blocks_a_finished_submission(self):
+    def test_mismatched_tau_child_and_retry_keep_warning_and_grade(self):
         config = {"arm": "Tau", "engine": "codex", "model": "sol", "effort": "medium"}
         row = {**config, "id": "test", "error": ""}
         data = {"status": "finished", "error": "", "work": "/app"}
         child = {**config, "id": "helper", "prompt": "verify", "effort": "high"}
+
+        def logs(name, path, directory):
+            (directory / "agent.json").write_text(json.dumps(data))
+            jobs = [child, {**child, "effort": "medium"}]
+            with (directory / "bus.jsonl").open("w") as stream:
+                for job in jobs:
+                    print(json.dumps({"type": "register", "job": job}), file=stream)
+
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(
                 trial, "container", return_value=contextlib.nullcontext(("id", [], "image"))
             ),
             patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
-            patch.object(trial, "logs"),
+            patch.object(trial, "logs", side_effect=logs),
             patch.object(trial, "transfer") as transfer,
+            patch.object(trial, "grade", return_value=1) as grade,
+            patch.object(
+                trial, "verifier_checks", return_value={"checks_passed": 1, "checks_total": 1}
+            ),
         ):
-            directory = Path(tmp)
-            (directory / "agent.json").write_text(json.dumps(data))
-            event = {"type": "register", "job": child}
-            (directory / "bus.jsonl").write_text(json.dumps(event) + "\n")
-            submitted = trial.agent(row, config, None, {"environment": {}}, directory, io.BytesIO())
-            self.assertFalse(submitted)
-            self.assertEqual(row["status"], "error")
-            self.assertIn("helper requested codex sol high", row["settings_error"])
-            transfer.assert_not_called()
+            spec = {"environment": {}, "artifacts": []}
+            result = trial.trial(row, spec, {**config, "prompt": "task"}, None, Path(tmp))
+            transfer.assert_called_once()
+            grade.assert_called_once()
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(result["reward"], 1)
+            self.assertIn("helper requested codex sol high", result["settings_warning"])
 
     def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
         config = {"arm": "Aeon", "engine": "claude-code", "prompt": "test"}

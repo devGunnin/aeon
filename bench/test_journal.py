@@ -19,7 +19,11 @@ class SettingsTests(unittest.TestCase):
             "task": "fixture",
             "arm": "Aeon",
             "rep": 1,
-            "status": "error",
+            "status": "pass",
+            "seconds": 1,
+            "reward": 1,
+            "checks_passed": 1,
+            "checks_total": 1,
             "cost": None,
             "tokens": None,
         }
@@ -35,7 +39,7 @@ class SettingsTests(unittest.TestCase):
         self.register("item-1")
         self.register("orchestrator")
         audit_settings(self.row, self.root)
-        self.assertNotIn("settings_error", self.row)
+        self.assertNotIn("settings_warning", self.row)
         self.assertEqual(
             [job["id"] for job in self.row["agent_runs"]],
             ["orchestrator", "item-1", "orchestrator"],
@@ -49,19 +53,20 @@ class SettingsTests(unittest.TestCase):
         self.register("item-1")
         audit_settings(self.row, self.root)
         report, code = summarize({"trials": [self.row], "seconds": 1, "baseline": []})
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 0)
+        self.assertIn("Warning", report)
         self.assertIn("fixture-aeon-1", report)
         self.assertIn("Expected codex gpt-6.2-sol medium", report)
         self.assertIn("item-1 requested claude-code", report)
         self.assertIn("child requested codex other", report)
         self.assertIn("nested requested codex gpt-6.2-sol high", report)
 
-    def test_rejection_without_a_bus_entry_and_truncated_tail_are_visible(self):
+    def test_mismatch_without_a_bus_entry_and_truncated_tail_are_visible(self):
         self.row["arm"] = "Tau"
         self.register("root")
-        (self.root / "mismatch.txt").write_text("Rejected helper: codex other high\n")
+        (self.root / "mismatch.txt").write_text("helper launched codex other high\n")
         with (self.root / "bus.jsonl").open("a") as stream:
             stream.write('{"type":')
         audit_settings(self.row, self.root)
-        self.assertIn("Rejected helper", self.row["settings_error"])
-        self.assertIn("Incomplete bus journal", self.row["settings_error"])
+        self.assertIn("helper launched", self.row["settings_warning"])
+        self.assertIn("Incomplete bus journal", self.row["settings_warning"])

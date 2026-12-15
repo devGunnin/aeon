@@ -582,7 +582,7 @@ function trialView(trial) {
     if (trial.id && (trial.id.includes("-retry-") || trial.status === "infra")) {
       body.append(node("p", "note", trial.id));
     }
-    if (trial.settings_error) body.append(node("p", "trial-error", trial.settings_error));
+    if (trial.settings_warning) body.append(node("p", "trial-error", trial.settings_warning));
     if (trial.error) body.append(node("p", "trial-error", trial.error));
     if (trial.traceback) body.append(node("pre", "diagnostic", trial.traceback));
     const wallTime = measuredValue(trial.wall_seconds, "trial wall time");

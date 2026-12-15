@@ -233,8 +233,6 @@ def monitor(process, bus, config, meter):
     assert config["arm"] in ("Aeon", "Tau", "Claude", "Codex")
     assert bus is None or config["arm"] == "Tau"
     while True:
-        if (LOG / "mismatch.txt").exists():
-            return "error", "Worker requested a different engine, model or effort"
         if bus is not None and bus.poll() is not None:
             return "error", f"Tau bus exited with code {bus.returncode}"
         code = process.poll()

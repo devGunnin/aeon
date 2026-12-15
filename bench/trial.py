@@ -174,9 +174,6 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
             if data["auth_error"] not in row["error"]:
                 row["error"] = f"{data['auth_error']}. {row['error']}".strip()
             return False
-        if row.get("settings_error"):
-            row["status"] = "error"
-            return False
         if data["work"] is None:
             if config["arm"] != "Aeon" or data["status"] != "error" or not data["error"]:
                 raise ValueError("Missing trial submission without an Aeon delivery error")
