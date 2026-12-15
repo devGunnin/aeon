@@ -20,19 +20,19 @@ function dayLabel(at, long) {
   return date.toLocaleDateString([], options);
 }
 
-/** Draws with `draw(width)` whenever the plot's width changes; the tip shows hover readings. */
-function plot(className, height, draw) {
+/** Draws with `draw(width, height, tip)` whenever the plot's size changes; the tip shows hover readings. */
+function plot(className, draw) {
   const tip = h("div.tip", { role: "status" });
   tip.hidden = true;
   const host = h(`div.plot.${className}`, {}, tip);
-  host.style.height = `${height}px`;
-  let drawn = 0;
+  let drawn = "";
   new ResizeObserver(([entry]) => {
-    const width = Math.floor(entry.contentRect.width);
-    if (width === drawn || width < 120) return;
-    drawn = width;
+    const [width, height] = [Math.floor(entry.contentRect.width), Math.floor(entry.contentRect.height)];
+    const size = `${width}×${height}`;
+    if (size === drawn || width < 120) return;
+    drawn = size;
     host.querySelector("svg")?.remove();
-    host.prepend(draw(width, (x, lines) => showTip(tip, width, x, lines)));
+    host.prepend(draw(width, height, (x, lines) => showTip(tip, width, x, lines)));
   }).observe(host);
   return host;
 }
@@ -77,8 +77,7 @@ export function spendChart(buckets) {
   assert(buckets.length > 0, "a spend chart has days");
   const top = Math.max(...buckets.map((day) => day.cost));
   if (top <= 0) return h("p.muted.empty", {}, "No priced work finished in this period.");
-  const height = 180;
-  return plot("bars", height, (width, tip) => {
+  return plot("bars", (width, height, tip) => {
     const base = height - PAD.bottom;
     const band = (width - PAD.left - PAD.right) / buckets.length;
     const barWidth = Math.min(28, band * 0.62);
@@ -126,8 +125,7 @@ export function lineChart(all, from, to) {
   const series = all.map((line, index) => ({ ...line, slot: (index % SERIES) + 1,
     points: line.points.filter(([at]) => at >= from && at <= to) })).filter((line) => line.points.length);
   if (!series.length) return h("p.muted.empty", {}, "History builds up as Aeon checks usage in the background.");
-  const height = 200;
-  const chart = plot("lines", height, (width, tip) => {
+  const chart = plot("lines", (width, height, tip) => {
     const base = height - PAD.bottom;
     const xOf = (at) => PAD.left + ((at - from) / (to - from)) * (width - PAD.left - PAD.right);
     const yOf = (used) => base - (Math.min(100, used) / 100) * (base - PAD.top);

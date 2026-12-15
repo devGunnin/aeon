@@ -1,79 +1,129 @@
-.page.agents {container-type: inline-size}
-.agent-columns {display: grid; grid-template-columns: minmax(0,1fr) minmax(220px,26%); gap: 7%}
-.agent-columns h2 {font-size: 16px; padding: 20px 0 12px; margin-top: 24px}
-.agent-columns aside {border-top: 1px solid var(--edge)}
-.agent-columns aside h2 {margin: 0; padding-top: 24px}
-.agent {padding: 24px 0; border-top: 1px solid var(--line)}
-.agent:first-child {border-color: var(--edge)}
-.agent-main {display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px 20px}
-.agent h3 {font-size: 17px}
-.agent h3 a {color: var(--ink); font-weight: inherit}
-.agent h3 .ref > span {color: var(--muted); font-weight: 420}
-.agent-model, .agent p {grid-column: 1/-1}
-.agent-model {font-size: 13px; color: var(--muted)}
-.agent p {margin: 12px 0 4px}
-.agent .phase {display: inline-flex; align-items: center; gap: 16px; color: var(--muted); font-size: 13px}
-.agent .usage {grid-column: 1/-1}
 .usage {display: flex; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums}
 .usage span + span::before {content: "·"; margin: 0 8px}
-.helper {margin: 14px 0 0 8px; padding-left: 20px; border-left: 1px solid var(--edge); font-size: 13px}
-.helper span, .thread summary {font-size: 12px; color: var(--muted)}
-.thread {margin-top: 12px}
-.thread ol {list-style: none; background: var(--soft); margin: 12px 0; padding: 16px; border-radius: 10px; animation: rise 180ms var(--ease)}
-.thread p {margin: 4px 0 0; font-size: 13px}
-.thread li + li {margin-top: 12px}
-.pending {display: flex; gap: 12px; align-items: baseline; font-size: 13px; font-weight: 510; padding: 10px 0}
-.pending .mono {color: var(--muted)}
-.pending small {display: block; font-weight: 400; margin-top: 2px}
-.pending:hover, .live-worker:hover h3, .work-heading:hover, .waiting-heading:hover {color: var(--accent-ink)}
-.agent-columns > section {min-width: 0}
-@media (max-width: 960px) {
-  .agent-columns {grid-template-columns: 1fr; gap: 28px}
-}
-@container (max-width: 440px) {
-  .agent-columns {grid-template-columns: 1fr}
-  .agent-main {grid-template-columns: 1fr; gap: 8px}
-}
-@media (max-width: 620px) {
-  .agent-main {grid-template-columns: 1fr; gap: 8px}
-  .agent p {margin-top: 4px}
-}
 
-.live {padding: 0 clamp(24px,2.5vw,48px) 32px; border-left: 1px solid var(--line); overflow-y: auto}
-.work-heading {font-size: 17px; font-weight: 570; letter-spacing: -.025em}
+/* A row says who is working and for how long; its disclosure holds the rest. */
+.agent-row, .live-worker {display: grid; align-items: start; gap: 2px 14px; overflow-wrap: anywhere}
+.agent-row {grid-template-columns: 20px minmax(0,1fr) auto 14px; padding: 18px 0 12px; list-style: none}
+.live-worker {grid-template-columns: 20px minmax(0,1fr) auto; padding: 16px 0}
+.agent-row::-webkit-details-marker, .helper-chip summary::-webkit-details-marker {display: none}
+.agent-row:hover, .helper-chip summary:hover {text-decoration: none}
+.agent-row h3, .live-worker h3 {font-size: 15px; line-height: 22px; transition: color 150ms}
+.agent-row h3 {font-size: 16px}
+.agent:not(:has(.agent-card[open])) h3, .live-worker h3 {display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden}
+.agent-id {color: var(--muted); font-weight: 420; font-variant-numeric: tabular-nums}
+.agent-mark {display: grid; place-items: center; height: 22px; color: var(--muted)}
+.agent-mark[data-mark="quiet"] {color: var(--accent-ink)}
+.agent-mark[data-mark="failed"] {color: var(--accent-ink)}
+.agent-time {color: var(--muted); font-size: 12px; line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap}
+.agent-row > svg {color: var(--muted); margin: 4px 0; transition: transform 200ms var(--ease)}
+.agent-card[open] > .agent-row > svg {transform: rotate(90deg)}
+.agent-alert {color: var(--accent-ink); font-size: 13px}
+.dot {width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none}
+:is(.agent-row, .helper-chip summary, .live-worker):hover :is(h3, strong, svg),
+.pending:hover, .work-heading:hover, .waiting-heading:hover, .queue-link:hover {color: var(--accent-ink)}
+
+.agent-card::details-content, .helper-chip::details-content {
+  height: 0; opacity: 0; overflow: clip;
+  transition: height 220ms var(--ease), opacity 160ms ease-out, content-visibility 220ms allow-discrete;
+}
+.agent-card[open]::details-content, .helper-chip[open]::details-content {height: auto; opacity: 1}
+
+.agent {--inset: 34px; border-top: 1px solid var(--line); padding-bottom: 14px}
+.agents .lanes > h2 {grid-column: 1/-1; font-size: 16px; padding: 40px 0 14px}
+.agents .lanes {--lane: max(360px, 18 * var(--view))}
+/* The orchestrator heads the page; its workers fill the lanes below. */
+.agent[data-kind="orchestrator"] {grid-column: 1/-1}
+[data-kind="orchestrator"] .agent-row {grid-template-columns: 20px auto minmax(0,1fr) 14px}
+.agent > .agent-alert, .agent-detail {padding: 0 0 12px var(--inset)}
+.agent-detail > * + * {margin-top: 8px}
+.agent-activity {font-size: 14px; line-height: 1.6}
+.agent-facts {color: var(--muted); font-size: 13px}
+.agent-phase {display: inline-block}
+.agent-phase::first-letter, .helper-status::first-letter {text-transform: uppercase}
+.agent-phase + .agent-choices:not(:empty)::before {content: "·"; margin: 0 8px}
+.agent-detail > .ref {display: inline-block; font-size: 13px}
+:is(.agent-helpers, .agent-activity, .agent-choices):empty {display: none}
+
+/* Subagents hang from their agent's mark, joined down to the last one shown. */
+.agent-helpers {list-style: none; padding: 0 0 0 10px}
+.agent-helpers .agent-helpers {padding-left: 24px}
+.agent-helper {position: relative}
+.agent-helper::before, .agent-helper:has(~ .agent-helper:not([data-settled="yes"]))::after {
+  content: ""; position: absolute; left: -.5px; top: -6px; height: 14px; width: 1px; background: var(--edge);
+}
+.agent-helper:has(~ .agent-helper:not([data-settled="yes"]))::after {top: 22px; height: auto; bottom: 0}
+/* A nested subagent hangs by an elbow from a line that starts at its parent's dot. */
+.agent-helper:has(> .agent-helpers > .agent-helper:not([data-settled="yes"])) > .helper-chip::after {
+  content: ""; position: absolute; left: -.5px; top: 22px; bottom: 0; width: 1px; background: var(--edge);
+}
+.agent-helpers .agent-helpers > .agent-helper::before {
+  left: -24.5px; top: 0; width: 16px; height: 14px; background: none;
+  border: solid var(--edge); border-width: 0 0 1px 1px; border-bottom-left-radius: 6px;
+}
+.agent-helpers .agent-helpers > .agent-helper::after {left: -24.5px; top: 0}
+.agent-helper[data-settled="yes"] {display: none}
+.agent-card[open] ~ .agent-helpers .agent-helper {display: block}
+.agent-card[open] ~ .agent-finished {display: none}
+.helper-chip {position: relative; font-size: 13px}
+.helper-chip summary {display: flex; align-items: center; min-height: 30px; list-style: none}
+.helper-chip strong {font-weight: 480; transition: color 150ms}
+.helper-chip .dot {margin: 0 20.5px 0 -3.5px}
+.agent-helpers .agent-helpers .dot {margin-right: 12px}
+.agent-helper .dot {color: var(--edge)}
+.agent-helper[data-status="running"] > .helper-chip .dot {color: var(--accent)}
+.agent-helper[data-status="failed"] > .helper-chip :is(.dot, .helper-status) {color: var(--accent-ink)}
+.helper-status {margin-left: auto; flex: none; color: var(--muted); font-size: 12px}
+.agent-helper[data-status="running"] > .helper-chip .helper-status {position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden}
+.agent-helper:is([data-status="ok"], [data-status="cancelled"]) > .helper-chip strong {color: var(--muted)}
+.helper-detail {padding: 0 0 12px 24px}
+.agent-finished {margin-left: var(--inset); min-height: 28px; color: var(--muted); font-size: 12px}
+.agent-finished:hover {color: var(--ink)}
+
+.agent-thread h4 {font-size: 12px; font-weight: 520; color: var(--muted); margin: 14px 0 8px}
+.agent-thread ol {list-style: none; padding: 14px 16px; border-radius: 10px; background: var(--soft); max-height: 40dvh; overflow-y: auto}
+.agent-thread li + li {margin-top: 12px}
+.agent-thread p {margin-top: 2px; font-size: 13px}
+.thread-text {white-space: pre-wrap; max-width: var(--measure); overflow-wrap: anywhere}
+.queue-link {display: inline-flex; align-items: center; gap: 8px; margin-top: 32px; color: var(--muted)}
+
+.live {padding: 0 clamp(20px, 2.2 * var(--view), 56px) 32px; border-left: 1px solid var(--line); overflow-y: auto}
+.work-heading {min-height: 88px; font-size: 17px; font-weight: 570; letter-spacing: -.025em}
 .work-heading svg {color: var(--muted)}
 .strip {display: none}
-.live-worker {display: block; border-top: 1px solid var(--line); padding: 22px 0}
-.live-worker .mono, .live-worker p {color: var(--muted)}
-.live-worker .between {min-height: 20px; margin-bottom: 8px}
-.live-worker p {margin: 3px 0 12px; font-size: 13px}
-.live-worker h3 {transition: color 150ms}
-.waiting-heading {border-top: 1px solid var(--line); padding: 24px 0 6px; font-size: 15px; font-weight: 560}
-
-.work-heading {min-height: 88px}
-.live-worker .between .mono {order: -1}
+.live .lanes {--lane: 280px}
+.live-worker {border-top: 1px solid var(--line)}
+.live-worker > .agent-alert, .live-helpers {grid-column: 2/-1}
+.live-helpers {display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: 13px}
+.live-helpers:empty {display: none}
+.live-helper {display: inline-flex; align-items: center; gap: 6px}
+.live-helper::before {content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent)}
 .orchestrator-warning {display: block; padding-bottom: 12px; color: var(--accent-ink); font-size: 13px}
-.agent-helpers {padding: 0; list-style: none}
-.agent-helpers:empty, .agent-activity:empty, .agent-choices:empty {display: none}
-.agent-helpers .agent-helpers .agent-helpers .helper {margin-inline-start: 0; padding-inline-start: 0; border: 0}
-.helper-chip .between {display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: baseline}
-.helper-chip strong, .pending > span {min-width: 0}
-.helper-status {flex: none}
-.agent, .live-worker, .pending {overflow-wrap: anywhere}
-.agent-phase::first-letter, .helper-status::first-letter {text-transform: uppercase}
-.agent[data-quiet="yes"] .phase, .live-worker[data-warning="yes"] p {color: var(--accent-ink)}
-.thread ol {max-height: 32vh; overflow-y: auto}
-.thread-text {white-space: pre-wrap}
-@media (max-width: 960px) {
+.waiting-heading {border-top: 1px solid var(--line); margin-top: 8px; padding: 20px 0 6px; font-size: 15px; font-weight: 560}
+.waiting {container: waiting / inline-size}
+.waiting-list {columns: 280px; column-gap: var(--gap)}
+.pending {break-inside: avoid; display: flex; gap: 12px; align-items: baseline; padding: 9px 0; font-size: 13px; font-weight: 510; overflow-wrap: anywhere}
+.pending .mono {flex: none; color: var(--muted)}
+.pending small {display: block; font-weight: 400; margin-top: 1px}
+
+@container view (width >= 1600px) {
+  .live-list {display: grid; grid-template-columns: minmax(0,1.4fr) minmax(220px,1fr); gap: var(--gap); align-items: start}
+  .waiting-heading {margin-top: 0; padding-top: 16px}
+}
+@container view (width < 1600px) {
+  .pending:nth-child(n+6):not(.more) {display: none}
+}
+@container waiting (width < 620px) {
+  .pending:nth-child(n+15):not(.more) {display: none}
+}
+@container view (width < 860px) {
   .live-list, .work-heading {display: none}
-  .live {order: -1; flex: none; padding: 0 var(--pad,24px); border: none; border-bottom: 1px solid var(--line)}
+  .live {order: -1; flex: none; padding: 0 var(--gutter); border: none; border-bottom: 1px solid var(--line)}
   .strip, .strip a {display: flex; align-items: center; gap: 8px}
   .strip {justify-content: space-between; font-size: 13px; height: 46px; overflow-x: auto}
   .strip a {flex: none; white-space: nowrap}
   .strip a:first-child {margin-right: auto}
   .strip .ref {font: 12px var(--mono); padding: 6px}
 }
-@media (min-width: 961px) and (max-height: 850px) {
+@media (min-width: 761px) and (max-height: 850px) {
   .work-heading {min-height: 68px}
-  .live-worker {padding-block: 16px}
 }

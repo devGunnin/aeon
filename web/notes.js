@@ -7,7 +7,7 @@ const SEARCH_DELAY_MS = 200;
 function row(entry, label, remove) {
   assert(Number.isSafeInteger(entry.id) && entry.id > 0, "a memory or directive has an id");
   assert(typeof entry.text === "string", "a memory or directive has text");
-  return h("li", {},
+  return h("li", { dataset: { note: entry.id } },
     h("div", {}, h("p", {}, entry.text), h("small", {}, `#${entry.id} · Saved ${clock(entry.created_at)}`)),
     h("button.button.quiet", { type: "button", onclick: () => remove(entry) }, label));
 }
@@ -16,9 +16,9 @@ export function mountMemory(root) {
   const label = "Search memory";
   const search = h("input", { type: "search", name: "q", placeholder: label, "aria-label": label });
   const list = h("ul.notes");
-  root.replaceChildren(h("div.page.context", {},
-    pageTitle("Memory", null, "The orchestrator reads these notes at the start of every turn."),
-    h("label.search.field", {}, icon("search"), search), list));
+  root.replaceChildren(h("div.page", {},
+    pageTitle("Memory", h("label.search.field", {}, icon("search"), search),
+      "The orchestrator reads these notes at the start of every turn."), list));
 
   let timer;
   let latest = 0;
@@ -93,9 +93,9 @@ function directiveForm(load) {
 
 export function mountDirectives(root) {
   const list = h("ul.notes");
-  root.replaceChildren(h("div.page.context", {},
+  root.replaceChildren(h("div.page", {},
     pageTitle("Directives", null, "Standing instructions the orchestrator reads word for word before each turn."),
-    directiveForm(load), list));
+    h("div.directives", {}, directiveForm(load), list)));
 
   let latest = 0;
   async function load() {

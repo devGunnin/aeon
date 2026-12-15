@@ -333,18 +333,21 @@ CLIs), so these rules guard against mistakes, not against an agent set on breaki
 `aeon serve` serves it at <http://127.0.0.1:7420>. It is built into the binary and uses
 only the API below.
 
-![The chat beside the agents at work](docs/screenshots/redesign/after/desktop-light-chat.png)
+![The chat beside the agents at work](docs/screenshots/adaptive/after/chat-1440-light.webp)
 
 - **Chat** with the orchestrator is the main view. Messages and tool calls appear
   as the turn unfolds. Type `/` for commands
   (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`).
-- **Live work** beside Chat shows active workers and the reasons other items are waiting.
-  Open a worker to see its item, or open **Agents** for the orchestrator, workers and
-  their helpers. Expand **Messages** to read a thread. The activity marks slow down
-  while an agent thinks and stop when it has been quiet for five minutes.
+- **Live work** beside Chat shows active workers, their running subagents and the reasons
+  other items are waiting. Open a worker to see its item, or open **Agents** for one line
+  per agent with its subagents below it. Click an agent for its activity, model, usage
+  and messages. The activity marks slow down while an agent thinks and stop when it has
+  been quiet for five minutes.
 - **Queue** groups running, waiting, finished and failed items on a board or in a list.
-  An item's page has its brief, live log, diff, pull request, cost and time, and
-  Cancel and Retry when available.
+  **Tree** draws open items by what they wait for: each hangs below the deepest item it
+  depends on, and it and any others it waits for name each other. Point at an item to pick
+  out everything it waits for and everything that waits for it. An item's page has its brief, dependencies, live log,
+  diff, pull request, cost and time, and Cancel and Retry when available.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
 - **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
@@ -369,8 +372,10 @@ reset. Amber means the share used exceeds the share of time elapsed, and the not
 says how early the limit may run out. Gray means there is no pace estimate yet.
 Spend is the cost the engines reported for Aeon's own items, by the day they finished.
 
-Light and dark follow the system until you choose one. On a phone the sections move to
-the bottom of the screen and the agents become a strip above the chat.
+Light and dark follow the system until you choose one. Every view fills the window, from
+a phone to an ultrawide screen. On a phone the sections move to the bottom of the screen
+and the agents become a strip above the chat. While the page stays open, each view returns
+to what you were reading; Chat returns to the newest message unless you had scrolled up.
 
 The app uses plain HTML, CSS and JavaScript modules in `web/`. It needs no build step
 or external services. The binary includes Inter and IBM Plex Mono alongside the app.
@@ -383,7 +388,7 @@ and prints the address to open; the port defaults to 7421, and `scripts/demo.sh 
 opening **Usage** there reads your own subscription usage. `AEON_BIN` names the binary (default
 `target/debug/aeon`, built if missing) and `AEON_DEMO_DIR` the directory to use, which must
 be new or empty (default a new temporary one). Ctrl-C stops it. More pictures are in
-[the redesign gallery](docs/screenshots/redesign/).
+[the adaptive layout gallery](docs/screenshots/adaptive/).
 
 ### Open it from another device (tailnet)
 

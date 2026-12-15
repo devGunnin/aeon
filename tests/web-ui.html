@@ -7,6 +7,8 @@
 <link rel="stylesheet" href="../web/chat.css">
 <link rel="stylesheet" href="../web/profile.css">
 <link rel="stylesheet" href="../web/usage.css">
+<!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
+<style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
 <div id="toasts"></div>
 <pre id="results"></pre>
@@ -14,10 +16,10 @@
   import { mountAgentsPage, mountLive } from "../web/agents.js";
   import { mountChat } from "../web/chat.js";
   import { runLocal } from "../web/commands.js";
-  import { assert, still } from "../web/dom.js";
+  import { assert, restoreScroll, still } from "../web/dom.js";
   import { mountItem } from "../web/item.js";
   import { mountProfile } from "../web/profile.js";
-  import { mountQueue } from "../web/queue.js";
+  import { dependencyForest, mountQueue } from "../web/queue.js";
   import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
   import { lineChart } from "../web/usage-charts.js";
@@ -150,6 +152,35 @@
     assert(predicate(), message);
   }
 
+  /** Gives the view a width and the rail the rest of the window, as lengths taken from both expect. */
+  function setViewWidth(width) {
+    view.style.width = width;
+    document.documentElement.style.setProperty("--rail-width", width ? `calc(100vw - ${width})` : "");
+  }
+
+  /** Shows the queue's tree with only `items` in it, then puts the other items back. */
+  function withTree(items, check) {
+    const savedItems = new Map(state.items);
+    const show = (each) => {
+      state.items.clear();
+      for (const [id, value] of each) state.items.set(id, value);
+    };
+    show(items.map((each) => [each.id, each]));
+    const open = (width) => {
+      setViewWidth(width);
+      unmount?.();
+      unmount = mountQueue(view);
+      view.querySelector('[aria-label="Tree"]').click();
+    };
+    try {
+      check(open, (id) => view.querySelector(`.node[data-job="${id}"]`));
+    } finally {
+      setViewWidth("");
+      view.querySelector('[aria-label="List"]')?.click();
+      show(savedItems);
+    }
+  }
+
   const cases = {
     async item_brief_and_focus_survive_agents_update() {
       const loaded = new Promise((resolve) => {
@@ -163,9 +194,10 @@
       await loaded;
       const brief = view.querySelector(".item-brief");
       const summary = brief.querySelector("summary");
-      summary.click();
+      // A wide page opens the brief by itself.
+      if (!brief.open) summary.click();
       summary.focus();
-      assert(brief.open && document.activeElement === summary, "the operator opened and focused the brief");
+      assert(brief.open && document.activeElement === summary, "the brief is open and focused");
       frame({ type: "agents", agents: [agent] });
       const currentBrief = view.querySelector(".item-brief");
       assert(currentBrief === brief && brief.open && document.activeElement === summary,
@@ -372,11 +404,14 @@
       assert(nestedHelper.querySelector(".helper-status").textContent === "timed out"
         && nestedHelper.querySelector(".thread-text").textContent === nested.text,
         "a nested helper keeps its own status and thread");
-      const thread = card.querySelector(":scope > .agent-thread");
-      const summary = thread.querySelector("summary");
+      const details = card.querySelector(".agent-card");
+      const thread = details.querySelector(".agent-detail > .agent-thread");
+      const summary = details.querySelector("summary");
+      assert(!choices.checkVisibility() && !thread.checkVisibility() && chip.querySelector("strong").checkVisibility(),
+        "a row at rest shows its agent and helpers, not their details");
       summary.click();
       summary.focus();
-      assert(thread.open && document.activeElement === summary, "the operator opened the thread");
+      assert(details.open && thread.checkVisibility() && document.activeElement === summary, "one click opens the details");
       const first = thread.querySelector("li");
       assert(first.querySelector(".thread-text").textContent === literalMessage && !first.querySelector("img"),
         "the message is literal text");
@@ -387,13 +422,14 @@
       bus(false, [{ ...helperRun, status: "running" }], [{ ...received, text: "One more.", ts: now + 3 }]);
       assert(helper.querySelector(".helper-status").textContent === "running" && nestedHelper.isConnected,
         "an upsert patches a helper and keeps unrelated runs");
-      assert(view.querySelector(".page-title p").textContent.startsWith("2 working"),
-        "the active count includes running helpers");
-      assert(thread.open && document.activeElement === summary && thread.querySelector("li") === first
-        && summary.textContent === "Messages (3)", "a delta appends without closing or rebuilding the thread");
+      assert(view.querySelector(".page-title p").textContent === "1 agent at work, 1 subagent",
+        "the heading counts running agents and helpers");
+      const count = thread.querySelector("h4");
+      assert(details.open && document.activeElement === summary && thread.querySelector("li") === first
+        && count.textContent === "3 messages", "a delta appends without closing or rebuilding the thread");
       frame({ type: "agents", agents: [{ ...worker, phase: "thinking" }] });
-      assert(thread.open && document.activeElement === summary && summary.textContent === "Messages (3)",
-        "agent frames leave registry messages and thread focus intact");
+      assert(details.open && document.activeElement === summary && count.textContent === "3 messages",
+        "agent frames leave registry messages and card focus intact");
     },
     bus_details_follow_finished_cards_and_reset_on_reconnect() {
       frame({ type: "agents", agents: [worker] });
@@ -401,21 +437,21 @@
       bus(true, [rootRun, helperRun], [message]);
       unmount = mountAgentsPage(view);
       const card = view.querySelector('.agent[data-agent="item-1"]');
-      const summary = card.querySelector(":scope > .agent-thread summary");
-      summary.click();
+      const details = card.querySelector(".agent-card");
+      const summary = details.querySelector("summary");
+      details.open = true;
       summary.focus();
       putItem({ ...item, state: "succeeded", finished_at: now });
       frame({ type: "agents", agents: [] });
       assert(card.isConnected && card.dataset.phase === "done" && document.activeElement === summary,
         "the same card becomes just-finished and keeps its focused summary");
-      assert(card.querySelector(":scope > .agent-thread").open
-        && card.querySelector(".thread-text").textContent === message.text
-        && card.querySelector(".helper-chip"), "the finished card retains its open thread and helpers");
+      assert(details.open && card.querySelector(".thread-text").textContent === message.text
+        && card.querySelector(".helper-chip"), "the finished card retains its open details and helpers");
       frame({ type: "hello" });
       frame({ type: "stream", parts: [] });
       bus(true, [{ ...rootRun, status: "ok" }]);
       assert(!card.querySelector(".agent-helper"), "the reconnect snapshot removes absent helpers");
-      const thread = card.querySelector(":scope > .agent-thread");
+      const thread = card.querySelector(".agent-detail > .agent-thread");
       assert(thread.hidden && !thread.querySelector("li"), "the reconnect snapshot replaces message history");
     },
     bus_details_wrap_in_a_narrow_view() {
@@ -430,8 +466,8 @@
       view.replaceChildren(phone);
       unmount = mountAgentsPage(phone);
       const card = phone.querySelector(".agent");
-      for (const details of card.querySelectorAll(".agent-thread:not([hidden])")) details.open = true;
-      for (const selector of [".agent-choices", ".agent-helpers", ".helper-chip strong", ".thread-text"]) {
+      for (const details of card.querySelectorAll("details")) details.open = true;
+      for (const selector of [".agent-facts", ".agent-helpers", ".helper-chip strong", ".thread-text"]) {
         const elements = [...card.querySelectorAll(selector)];
         assert(elements.some((element) => element.clientWidth > 0), `${selector} is visible in a narrow view`);
         for (const element of elements) {
@@ -442,6 +478,27 @@
       frame({ type: "agents", agents: [] });
       bus(true, []);
     },
+    async agent_cards_come_back_as_they_were_left() {
+      frame({ type: "agents", agents: [worker] });
+      const remount = () => {
+        unmount?.();
+        unmount = mountAgentsPage(view);
+        return view.querySelector(".agent-card");
+      };
+      const toggle = async (card, open) => {
+        const toggled = new Promise((resolve) => card.addEventListener("toggle", resolve, { once: true }));
+        card.open = open;
+        await toggled;
+      };
+      const start = remount();
+      if (start.open) await toggle(start, false);
+      assert(!remount().open, "a closed card stays closed");
+      await toggle(view.querySelector(".agent-card"), true);
+      const card = remount();
+      assert(card.open, "an opened card is open again when the operator returns");
+      await toggle(card, false);
+      frame({ type: "agents", agents: [] });
+    },
     live_work_follows_workers_waiting_reasons_and_bus_updates() {
       frame({ type: "agents", agents: [worker] });
       const host = document.createElement("aside");
@@ -451,20 +508,21 @@
       const card = host.querySelector(".live-worker");
       const strip = host.querySelector(".strip");
       const link = strip.querySelector(".ref");
-      const compact = window.matchMedia("(max-width: 960px)").matches;
+      const compact = view.clientWidth < 860;
       assert((strip.getClientRects().length > 0) === compact && (card.getClientRects().length > 0) === !compact,
         "Live work switches between the strip and the full worker list at the layout breakpoint");
       assert(card.getAttribute("href") === "#/item/1" && link.getAttribute("href") === "#/item/1",
         "the panel and strip link to the running worker");
-      assert(card.querySelector("h3").textContent === worker.title && card.querySelector(".signal.tool"),
+      assert(card.querySelector("h3").textContent === `#1 ${worker.title}` && card.querySelector(".signal.tool"),
         "the worker title and phase use the agents snapshot");
       bus(true, [rootRun, { ...helperRun, status: "running" }, nestedRun]);
-      assert(card.textContent.includes("1 helper") && card.textContent.includes("sol"), "registry choices and helpers update live");
+      assert(card.querySelector(".live-helpers").textContent === "helper-a" && strip.textContent.startsWith("1 running, 1 subagent"),
+        "the panel names each running helper and the strip counts them");
       putItem({ ...titled, state: "blocked", waiting: "dependency #1 failed" });
       assert(host.querySelector(".pending small").textContent === "dependency #1 failed"
         && host.querySelector(".waiting-heading .count").textContent === "1", "the waiting list shows the daemon reason");
       frame({ type: "agents", agents: [{ ...worker, quiet_secs: 360 }] });
-      assert(!card.querySelector(".signal") && card.textContent.includes("Quiet for 6m") && link.textContent.includes("Quiet for 6m"),
+      assert(!card.querySelector(".signal") && card.textContent.includes("Quiet for 6m") && link.textContent === "#1 quiet",
         "a quiet worker keeps its row and link, and displays a warning in both layouts");
       frame({ type: "agents", agents: [{ ...worker, id: "orchestrator", kind: "orchestrator", item_id: null,
         title: "Orchestrator", quiet_secs: 300 }] });
@@ -508,6 +566,210 @@
         "the focused item follows its lane change");
       view.querySelector('[aria-label="Board"]').click();
       frame({ type: "agents", agents: [] });
+    },
+    dependency_forest_places_every_open_item_once() {
+      const each = (id, state, depends_on = [], more = {}) => ({ ...item, id, state, depends_on, title: `Item ${id}`, ...more });
+      const shape = (node) => `${node.item.id}${node.children.length ? `(${node.children.map(shape).join(" ")})` : ""}`;
+      const { trees, alone } = dependencyForest([
+        each(1, "succeeded"), each(2, "running", [1]), each(3, "queued", [2]), each(4, "queued", [2], { priority: 5 }),
+        each(5, "queued", [3, 4]), each(6, "queued", [2, 5]),
+        each(7, "failed"), each(8, "blocked", [7]), each(9, "failed"), each(10, "queued", [1]), each(11, "queued", [99]),
+      ]);
+      assert(trees.map(shape).join(" ") === "2(4(5(6)) 3) 7(8)",
+        `items hang below the deepest one they wait for, highest priority first: ${trees.map(shape).join(" ")}`);
+      assert(alone.map(shape).join(" ") === "10 11", "met or unknown dependencies, and unrelated failures, make no tree");
+      const [five] = trees[0].children[0].children;
+      assert(five.others.map((node) => node.item.id).join() === "3", "a second dependency is named, not drawn twice");
+      assert(trees[0].depth === 4 && five.level === 3, "a tree knows how many columns it needs");
+      const stacked = dependencyForest([each(1, "running"), each(2, "running"), each(3, "queued", [1, 2], { stack_on: 2 })]);
+      assert(stacked.trees.map(shape).join(" ") === "1 2(3)", "between equals, the branch it builds on is the parent");
+      assert(stacked.alone.length === 0 && stacked.trees[0].alsoUnblocks[0].item.id === 3, "the other one is tied to it too");
+    },
+    queue_tree_draws_dependencies_at_any_width() {
+      const title = "Reconcile the ledger with a bank export that has a long name";
+      const items = Array.from({ length: 36 }, (_, index) => {
+        const id = index + 1;
+        const depends_on = id === 1 ? [] : id % 5 === 0 ? [id - 1, 1] : id <= 6 ? [id - 1] : [1 + (id % 6)];
+        return { ...item, id, title, depends_on, state: id === 1 ? "running" : "queued", waiting: "waiting" };
+      });
+      items.push({ ...item, id: 37, title, state: "queued", depends_on: [], onto_pr: { number: 12, base: "main", url: "https://github.com/org/demo/pull/12" } });
+      withTree(items, (open, node) => {
+        for (const width of ["320px", "768px", ""]) {
+          open(width);
+          const ids = [...view.querySelectorAll(".node")].map((each) => Number(each.dataset.job)).sort((a, b) => a - b);
+          assert(ids.length === 37 && ids.every((id, index) => id === index + 1), `each item appears once at ${width || "full width"}`);
+          assert(view.scrollWidth <= view.clientWidth, `the tree fits ${width || "the page"}`);
+          for (const each of view.querySelectorAll(".node strong")) {
+            assert(each.clientWidth >= 100, `a title keeps a readable width at ${width || "full width"}, not ${each.clientWidth}px`);
+          }
+        }
+        assert(node(2).closest("ul").previousElementSibling === node(1), "an item hangs below the one it waits for");
+        assert(!node(5).textContent.includes("also after"), "a dependency further up the same branch is not repeated");
+        assert(node(37).closest(".alone") && node(37).textContent.includes("onto PR #12"), "an item shows where its work goes");
+      });
+    },
+    queue_tree_shows_every_tie_and_keeps_it_lit_through_updates() {
+      const queued = (id, depends_on = []) => ({ ...item, id, title: `Item ${id}`, state: "queued", depends_on });
+      withTree([queued(15), queued(16), queued(19, [16]), queued(25, [19, 15]), queued(30)], (open, node) => {
+        open("");
+        assert(node(15).closest(".trees") && node(15).textContent.includes("unblocks #25"), "an item something waits for is tied");
+        assert(node(25).textContent.includes("also after #15"), "and the one that waits names it");
+        assert(node(30).closest(".alone"), "only an item without ties is listed apart");
+        const lit = () => [...view.querySelectorAll(".related")].map((each) => each.dataset.job).sort().join(" ");
+        node(15).dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+        assert(lit() === "15 25", `pointing at an item lights both ends of its tie: ${lit()}`);
+        putItem({ ...queued(30), title: "A live update" });
+        assert(lit() === "15 25" && getComputedStyle(node(25)).opacity === "1", `an update keeps them lit: ${lit()}`);
+      });
+    },
+    queue_tree_sets_chains_apart_and_keeps_deep_stacks_readable() {
+      const queued = (id, depends_on = []) => ({ ...item, id, title: "Reconcile the ledger with the bank", state: "queued", depends_on });
+      const at = (node) => node.getBoundingClientRect();
+      withTree([queued(1), queued(2, [1]), queued(3), queued(4, [3])], (open, node) => {
+        open("2400px");
+        const link = at(node(2)).left - at(node(1)).right;
+        const apart = at(node(3)).left - at(node(2)).right;
+        assert(at(node(1)).top === at(node(3)).top, "the two chains share a row");
+        assert(link > 0 && apart >= 2 * link, `chains stand further apart than their own items: ${apart}px and ${link}px`);
+      });
+      const stack = Array.from({ length: 30 }, (_, index) => queued(index + 1, index ? [index] : []));
+      withTree(stack, (open, node) => {
+        open("320px");
+        const { clientWidth } = node(30).querySelector("strong");
+        assert(clientWidth >= 140, `the 30th item of a stack is readable on a phone: ${clientWidth}px`);
+      });
+    },
+    live_work_and_the_board_stay_beside_a_compact_rail() {
+      try {
+        for (const [width, roomy] of [["870px", true], ["850px", false]]) {
+          setViewWidth(width);
+          unmount = mountChat(view);
+          assert(view.querySelector(".live-list").checkVisibility() === roomy, `chat ${roomy ? "keeps" : "folds"} Live work at ${width}`);
+          unmount();
+          unmount = mountQueue(view);
+          assert(view.querySelector('[aria-label="Board"]').hidden !== roomy, `the board is ${roomy ? "offered" : "left out"} at ${width}`);
+          unmount();
+          unmount = undefined;
+        }
+      } finally {
+        setViewWidth("");
+      }
+    },
+    async item_links_the_work_it_depends_on_and_unblocks() {
+      unmount = mountItem(view, item.id);
+      await until(() => view.querySelector(".item-state"), "the item loaded");
+      const fact = (name) => [...view.querySelectorAll(".item-fact")].find((row) => row.querySelector("dt").textContent === name);
+      assert(!fact("Unblocks"), "nothing waits for the item yet");
+      putItem({ ...titled, state: "queued", depends_on: [item.id], stack_on: item.id });
+      const link = fact("Unblocks")?.querySelector("a");
+      assert(link?.getAttribute("href") === `#/item/${titled.id}` && link.textContent.includes(titled.title),
+        "a new dependent appears on the open page");
+      putItem(titled);
+    },
+    async item_actions_stay_inside_a_narrow_page() {
+      unmount = mountItem(view, item.id);
+      await until(() => view.querySelector(".item-state"), "the item loaded");
+      putItem({ ...item, state: "running", title: "A title long enough to need a second line here" });
+      setViewWidth("640px");
+      try {
+        const page = view.querySelector(".page");
+        const edge = page.getBoundingClientRect().right - parseFloat(getComputedStyle(page).paddingRight);
+        const button = view.querySelector(".page-title button").getBoundingClientRect();
+        assert(button.width > 0 && button.right <= edge + 1, "the item's actions stay inside the page");
+      } finally {
+        setViewWidth("");
+        putItem(item);
+      }
+    },
+    a_view_returns_to_its_place_once_its_content_loads() {
+      const NativeObserver = window.ResizeObserver;
+      const observers = new Set();
+      window.ResizeObserver = class {
+        constructor(report) { this.report = report; }
+        observe() { observers.add(this); }
+        disconnect() { observers.delete(this); }
+      };
+      const box = document.createElement("div");
+      const content = document.createElement("div");
+      Object.assign(box.style, { height: "200px", overflow: "auto" });
+      box.append(content);
+      view.replaceChildren(box);
+      const grow = (height) => {
+        content.style.height = `${height}px`;
+        for (const observer of [...observers]) observer.report();
+      };
+      try {
+        const place = (top) => ({ id: null, offset: 0, top });
+        const leave = restoreScroll(box, null, place(500));
+        grow(400);
+        assert(box.scrollTop === 200, "a short page shows as much as it can while it loads");
+        assert(leave().top === 500 && observers.size === 0, "leaving before it loaded keeps the remembered place");
+        const restored = restoreScroll(box, null, place(500));
+        grow(2000);
+        assert(box.scrollTop === 500 && observers.size === 0, `the place comes back when it fits, not ${box.scrollTop}`);
+        box.scrollTop = 120;
+        grow(3000);
+        assert(box.scrollTop === 120 && restored().top === 120, "after that the operator's scrolling is left alone");
+        const stopped = restoreScroll(box, null, place(4000));
+        box.dispatchEvent(new Event("wheel"));
+        box.scrollTop = 60;
+        grow(6000);
+        assert(box.scrollTop === 60 && stopped().top === 60, "scrolling during the wait cancels it");
+      } finally {
+        window.ResizeObserver = NativeObserver;
+      }
+    },
+    a_changed_list_comes_back_to_the_row_being_read() {
+      const box = document.createElement("div");
+      Object.assign(box.style, { height: "200px", overflow: "auto" });
+      box.append(document.createElement("div"));
+      view.replaceChildren(box);
+      const show = (ids) => box.firstElementChild.replaceChildren(...ids.map((id) => {
+        const row = document.createElement("p");
+        row.dataset.job = id;
+        row.style.height = "50px";
+        return row;
+      }));
+      const ids = Array.from({ length: 20 }, (_, index) => index + 1);
+      const top = (id) => box.querySelector(`[data-job="${id}"]`).getBoundingClientRect().top - box.getBoundingClientRect().top;
+      show(ids);
+      box.scrollTop = 510;
+      const place = restoreScroll(box, "job", { id: "11", offset: -10, top: 0 })();
+      assert(place.id === "11" && place.offset === -10, `the row in view is the place: ${JSON.stringify(place)}`);
+      show([101, 102, 103, ...ids]);
+      restoreScroll(box, "job", place)();
+      assert(top(11) === -10, `rows added above do not move it: ${top(11)}`);
+      show(ids.filter((id) => id !== 11));
+      restoreScroll(box, "job", place)();
+      assert(box.scrollTop === place.top, "without the row, the distance scrolled is the closest there is");
+    },
+    async item_log_returns_to_its_row_from_behind_the_diff() {
+      const log = Array.from({ length: 80 }, (_, index) => ({ id: index + 1, item_id: item.id, kind: "tool", text: `Bash: step ${index + 1}`, at: now }));
+      const savedLog = replies["/api/items/1/log?limit=501"];
+      replies["/api/items/1/log?limit=501"] = { log };
+      replies["/api/items/1/diff"] = { diff: "", from: null, to: "worktree", truncated: false };
+      const pane = () => view.querySelector(".run-log");
+      const open = async () => {
+        unmount?.();
+        unmount = mountItem(view, item.id);
+        await until(() => pane()?.querySelector(".log-line"), "the log loaded");
+      };
+      const top = () => pane().querySelector('[data-id="20"]').getBoundingClientRect().top - pane().getBoundingClientRect().top;
+      try {
+        await open();
+        pane().scrollTop += top();
+        const left = top();
+        assert(Math.abs(left) <= 1, `the operator reads row 20: ${left}`);
+        view.querySelector('[data-tab="diff"]').click();
+        await open();
+        assert(Math.abs(top() - left) <= 1, `leaving from the diff keeps the place in the log: ${left} then ${top()}`);
+        view.querySelector('[data-tab="diff"]').click();
+        view.querySelector('[data-tab="log"]').click();
+        assert(Math.abs(top() - left) <= 1, `so does looking at the diff: ${left} then ${top()}`);
+      } finally {
+        replies["/api/items/1/log?limit=501"] = savedLog;
+        delete replies["/api/items/1/diff"];
+      }
     },
     async directive_preserves_internal_whitespace() {
       const text = "Keep  both spaces.\n\n\tAnd this indentation.";
@@ -964,6 +1226,122 @@
       } finally {
         frame({ type: "stream", parts: [] });
         frame({ type: "agents", agents: [] });
+      }
+    },
+
+    chat_returns_to_the_newest_message_or_the_place_left() {
+      const said = (id) => ({ id, role: "orchestrator", text: `Progress report ${id}`, at: now });
+      const savedMessages = [...state.messages];
+      const host = document.createElement("section");
+      Object.assign(host.style, { height: "500px" });
+      view.replaceChildren(host);
+      const scroller = () => host.querySelector(".chat-scroll");
+      const gap = () => scroller().scrollHeight - scroller().clientHeight - scroller().scrollTop;
+      const reopen = () => {
+        unmount?.();
+        unmount = mountChat(host);
+      };
+      addMessages(Array.from({ length: 40 }, (_, index) => said(7000 + index)), { fresh: false });
+      try {
+        reopen();
+        assert(gap() < 2, "chat opens on the newest message");
+        addMessages([said(7040)], { fresh: true });
+        assert(gap() < 2, "and follows new ones");
+        reopen();
+        assert(gap() < 2, "a pinned chat comes back pinned");
+        const row = () => host.querySelector('[data-id="7010"]');
+        const offset = () => Math.round(row().getBoundingClientRect().top - scroller().getBoundingClientRect().top);
+        scroller().scrollTop += offset();
+        scroller().dispatchEvent(new Event("scroll"));
+        const before = offset();
+        unmount();
+        unmount = undefined;
+        addMessages([said(7041)], { fresh: true });
+        unmount = mountChat(host);
+        assert(Math.abs(offset() - before) <= 1, `the message being read is where it was: ${before} then ${offset()}`);
+        assert(!host.querySelector(".jump").hidden, "messages that arrived meanwhile are announced");
+        host.querySelector(".jump").click();
+        reopen();
+        assert(gap() < 2 && host.querySelector(".jump").hidden, "jumping to the newest message pins the chat again");
+      } finally {
+        unmount?.();
+        unmount = undefined;
+        state.messages = savedMessages;
+      }
+    },
+
+    chat_returns_to_the_paragraph_left_in_a_running_reply() {
+      const host = document.createElement("section");
+      Object.assign(host.style, { height: "500px" });
+      view.replaceChildren(host);
+      const write = (from, to) => frame({ type: "stream", parts: Array.from({ length: to - from + 1 },
+        (_, index) => ({ kind: index % 2 ? "tool" : "text", text: `Part ${from + index}` })) });
+      // From the layout: the draft is still rising into place.
+      const laidOut = (el) => (el ? el.offsetTop + laidOut(el.offsetParent) : 0);
+      const top = (text) => {
+        const part = [...host.querySelectorAll(".draft :is(.draft-text, .tool-call)")].find((each) => each.textContent === text);
+        const scroller = host.querySelector(".chat-scroll");
+        return laidOut(part) - laidOut(scroller) - scroller.scrollTop;
+      };
+      const reopen = (meanwhile = () => {}) => {
+        unmount?.();
+        meanwhile();
+        unmount = mountChat(host);
+      };
+      try {
+        write(1, 50);
+        reopen();
+        const scroller = host.querySelector(".chat-scroll");
+        scroller.scrollTop += top("Part 21");
+        scroller.dispatchEvent(new Event("scroll"));
+        const left = top("Part 21");
+        reopen();
+        assert(top("Part 21") === left, `the part being read is where it was: ${left} then ${top("Part 21")}`);
+        assert(host.querySelector(".jump").hidden, "nothing new was written");
+        // The daemon keeps the latest 50 parts of a turn.
+        reopen(() => write(9, 58));
+        assert(top("Part 21") === left, `also after the reply moved on: ${left} then ${top("Part 21")}`);
+        assert(!host.querySelector(".jump").hidden, "what was written meanwhile is announced");
+        const kept = host.querySelector(".draft :is(.draft-text, .tool-call):nth-child(20)");
+        write(15, 64);
+        assert(kept.isConnected, "parts that stay are not drawn again");
+      } finally {
+        unmount?.();
+        unmount = undefined;
+        frame({ type: "stream", parts: [] });
+      }
+    },
+
+    chat_leaves_a_reader_alone_until_they_reach_the_newest_message() {
+      const host = document.createElement("section");
+      Object.assign(host.style, { height: "500px" });
+      view.replaceChildren(host);
+      const write = (count) => frame({ type: "stream", parts: Array.from({ length: count },
+        (_, index) => ({ kind: "text", text: `Part ${index + 1}` })) });
+      try {
+        write(20);
+        unmount = mountChat(host);
+        const scroller = host.querySelector(".chat-scroll");
+        const scrollTo = (top) => {
+          scroller.scrollTop = top;
+          scroller.dispatchEvent(new Event("scroll"));
+        };
+        const oldEnd = scroller.scrollTop;
+        scrollTo(oldEnd - 200);
+        write(45);
+        scrollTo(oldEnd + 400);
+        const reading = scroller.scrollTop;
+        assert(scroller.scrollHeight - reading - scroller.clientHeight > 200, "the newest part is still far below");
+        write(46);
+        assert(scroller.scrollTop === reading, `reading on past the old end stays put: ${reading} then ${scroller.scrollTop}`);
+        assert(!host.querySelector(".jump").hidden, "what is below is still announced");
+        scrollTo(scroller.scrollHeight);
+        write(47);
+        assert(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2, "reaching the end follows again");
+      } finally {
+        unmount?.();
+        unmount = undefined;
+        frame({ type: "stream", parts: [] });
       }
     },
   };

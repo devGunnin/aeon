@@ -2,7 +2,7 @@ import { post } from "./api.js";
 import { choices, mountLive, reportedChoices } from "./agents.js";
 import { runLocal } from "./commands.js";
 import { createComposer } from "./composer.js";
-import { assert, clock, h, icon, still, toast } from "./dom.js";
+import { assert, clock, h, icon, readingPlace, returnToPlace, still, toast } from "./dom.js";
 import { inline, markdown } from "./markdown.js";
 import { addMessages, state, subscribe } from "./state.js";
 import { usageReply } from "./usage.js";
@@ -17,6 +17,8 @@ const OUTCOMES = {
   cancelled: ["cancelled", "warn"],
 };
 const composers = new WeakMap();
+/** Where the operator left the dialogue when they had scrolled up; null means the newest message. */
+let leftAt = null;
 
 function noticeOutcome(text) {
   const id = /^#(\d+) "/.exec(text)?.[1];
@@ -68,33 +70,50 @@ function turn(message, fresh) {
   }
 }
 
-function draftPart(part) {
-  assert(part.kind === "text" || part.kind === "tool", `unknown stream part ${part.kind}`);
-  assert(typeof part.text === "string", "a stream part has text");
-  if (part.kind === "tool") return h("p.tool-call", {}, icon("terminal", 16), part.text);
-  return h("div.draft-text.prose", {}, markdown(part.text));
+const samePart = (part, other) => part?.kind === other?.kind && part?.text === other?.text;
+
+/** The running reply as last seen, and the number its first part has among all it wrote. */
+let reply = { parts: [], first: 0 };
+
+/** The daemon keeps a turn's latest parts only: counts the ones gone from the front. */
+function droppedParts(before, after) {
+  const gone = before.findIndex((_, start) => before.slice(start).every((part, index) => samePart(part, after[index])));
+  if (gone >= 0) return gone;
+  return samePart(before[0], after[0]) ? 0 : before.length;
 }
 
-function syncDraft(draft, parts, previous, stream, hidden) {
-  assert(parts.childElementCount === previous.length, "the draft contains the previously rendered parts");
+/** Numbers the parts for as long as the app runs, so one is found again after it moved. */
+function runningReply() {
+  if (reply.parts !== state.stream) {
+    reply = { parts: state.stream, first: reply.first + droppedParts(reply.parts, state.stream) };
+  }
+  return reply;
+}
+
+function draftPart(part, number) {
+  assert(part.kind === "text" || part.kind === "tool", `unknown stream part ${part.kind}`);
+  assert(typeof part.text === "string", "a stream part has text");
+  const dataset = { id: `part-${number}` };
+  if (part.kind === "tool") return h("p.tool-call", { dataset }, icon("terminal", 16), part.text);
+  return h("div.draft-text.prose", { dataset }, markdown(part.text));
+}
+
+function syncDraft(draft, host, before, after, hidden) {
+  assert(host.childElementCount === before.parts.length, "the draft contains the previously rendered parts");
+  const gone = Math.min(after.first - before.first, before.parts.length);
+  const previous = before.parts.slice(gone);
+  const stream = after.parts;
   let same = 0;
-  while (same < previous.length && same < stream.length) {
-    const before = previous[same];
-    const after = stream[same];
-    if (before.kind !== after.kind || before.text !== after.text) break;
-    same += 1;
-  }
-  const changed = draft.hidden !== hidden || same !== stream.length || same !== previous.length;
+  while (same < previous.length && same < stream.length && samePart(previous[same], stream[same])) same += 1;
+  const changed = draft.hidden !== hidden || gone > 0 || same !== stream.length || same !== previous.length;
   if (!changed) return false;
-  const suffix = document.createDocumentFragment();
-  for (let index = same; index < stream.length; index += 1) {
-    suffix.append(draftPart(stream[index]));
-  }
+  const suffix = stream.slice(same).map((part, index) => draftPart(part, after.first + same + index));
   if (draft.hidden !== hidden) draft.hidden = hidden;
-  while (parts.children.length > same) parts.lastElementChild.remove();
-  parts.append(suffix);
-  assert(parts.children.length === stream.length, "every stream part has one node");
-  assert(!draft.hidden || parts.childElementCount === 0, "an inactive draft has no parts");
+  for (const part of [...host.children].slice(0, gone)) part.remove();
+  while (host.children.length > same) host.lastElementChild.remove();
+  host.append(...suffix);
+  assert(host.children.length === stream.length, "every stream part has one node");
+  assert(!draft.hidden || host.childElementCount === 0, "an inactive draft has no parts");
   return true;
 }
 
@@ -140,43 +159,64 @@ function placeDraft(log, draft, startedAt) {
   assert(later === null || Number(later.dataset.at) > startedAt, "only later messages follow the turn");
 }
 
+/** Follows the newest message until the operator scrolls up, then keeps their place. */
 function wireDialogue(log, scroll, jump) {
   assert(log.parentElement === scroll, "the dialogue is in its scrolling region");
   assert(jump.hidden, "the jump button starts hidden");
-  const nearBottom = () =>
-    scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR_BOTTOM_PX;
+  let following = true;
+  let newestTop = 0;
   const toBottom = () => {
+    following = true;
     scroll.scrollTop = scroll.scrollHeight;
+    newestTop = scroll.scrollTop;
     jump.hidden = true;
   };
 
   jump.addEventListener("click", toBottom);
   scroll.addEventListener("scroll", () => {
-    if (nearBottom()) jump.hidden = true;
+    // Content can grow before this event lands: only moving up from the newest message counts.
+    following = (following && scroll.scrollTop >= newestTop) ||
+      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR_BOTTOM_PX;
+    if (following) jump.hidden = true;
   });
 
   function append(messages, fresh) {
     if (messages.length === 0) return;
-    const follow = nearBottom() || messages.some((message) => message.role === "operator");
+    const follow = following || messages.some((message) => message.role === "operator");
     log.querySelector(".chat-empty")?.remove();
     for (const message of messages) log.insertBefore(turn(message, fresh), laterSibling(log, message.id));
     if (follow) toBottom();
     else jump.hidden = false;
   }
 
+  /** Back to where the operator was reading, or to the newest message. */
+  function restore() {
+    const place = leftAt;
+    toBottom();
+    if (place === null) return;
+    // A finished reply replaced its parts: the same distance down is the closest there is.
+    if (!returnToPlace(scroll, "id", place)) scroll.scrollTop = place.top;
+    following = false;
+    jump.hidden = state.messages.at(-1) === place.newest && samePart(state.stream.at(-1), place.written);
+  }
+
   const empty = h("p.empty.muted.chat-empty", {}, "Tell the orchestrator what you want built. Type / for commands.");
   if (state.messages.length === 0) log.append(empty);
   append(state.messages, false);
-  return { nearBottom, toBottom, append };
-}
-
-function followAfterFonts(scroll, dialogue) {
-  let active = true;
-  const initialBottom = scroll.scrollTop;
-  document.fonts.ready.then(() => {
-    if (active && (dialogue.nearBottom() || scroll.scrollTop >= initialBottom)) dialogue.toBottom();
-  });
-  return () => { active = false; };
+  // Late fonts, a phone keyboard or a resize change the room without a scroll.
+  const resized = new ResizeObserver(() => following && toBottom());
+  resized.observe(scroll);
+  resized.observe(log);
+  return {
+    following: () => following,
+    toBottom,
+    append,
+    restore,
+    leave() {
+      resized.disconnect();
+      leftAt = following ? null : { ...readingPlace(scroll, "id"), newest: state.messages.at(-1), written: state.stream.at(-1) };
+    },
+  };
 }
 
 /** Mounts the conversation and its live work panel. */
@@ -201,20 +241,20 @@ export function mountChat(root) {
   composer.refresh();
 
   const dialogue = wireDialogue(log, scroll, jump);
-  let rendered = [];
+  let rendered = { parts: [], first: 0 };
   function updateLiveTurn() {
     const orchestrator = state.agents.find((agent) => agent.kind === "orchestrator");
-    const stream = state.stream;
-    const hidden = (!orchestrator || orchestrator.phase === "idle") && stream.length === 0;
+    const latest = runningReply();
+    const hidden = (!orchestrator || orchestrator.phase === "idle") && latest.parts.length === 0;
     const label = orchestrator ? choices(reportedChoices(orchestrator)) : "";
     if (model.textContent !== label) model.textContent = label;
     // A reconnect sends the new turn before the messages missed while offline: place it every time.
     if (hidden) draft.remove();
     else placeDraft(log, draft, orchestrator?.started_at);
-    if (stream === rendered && draft.hidden === hidden) return;
-    const follow = dialogue.nearBottom();
-    const changed = syncDraft(draft, parts, rendered, stream, hidden);
-    rendered = stream;
+    if (latest === rendered && draft.hidden === hidden) return;
+    const follow = dialogue.following();
+    const changed = syncDraft(draft, parts, rendered, latest, hidden);
+    rendered = latest;
     if (changed) {
       if (follow) dialogue.toBottom();
       else if (!draft.hidden) jump.hidden = false;
@@ -223,7 +263,7 @@ export function mountChat(root) {
 
   updateLiveTurn();
   if (!window.matchMedia("(pointer: coarse)").matches) composer.field.focus({ preventScroll: true });
-  dialogue.toBottom();
+  dialogue.restore();
   const stops = [
     subscribe("chat", ({ added, fresh }) => {
       dialogue.append(added, fresh);
@@ -233,7 +273,7 @@ export function mountChat(root) {
     subscribe("agents", updateLiveTurn),
     subscribe("bus", updateLiveTurn),
     stopLive,
-    followAfterFonts(scroll, dialogue),
+    dialogue.leave,
   ];
   assert(stops.every((stop) => typeof stop === "function"), "each chat subscription can be removed");
   assert(chat.parentElement === live.parentElement, "chat and live work share the conversation layout");

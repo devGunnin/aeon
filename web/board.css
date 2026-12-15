@@ -1,6 +1,5 @@
-.queue { max-width: 1360px }
-.queue .page-title { margin-bottom: 36px }
-.queue .segmented button { flex: auto }
+.queue .segmented button { flex: auto; gap: 6px; padding: 0 12px; color: var(--muted); font-size: 13px }
+.queue .segmented [aria-pressed="true"] { color: var(--ink) }
 .jobs { isolation: isolate }
 .jobs h2 {
   display: flex;
@@ -11,6 +10,7 @@
   border-bottom: 1px solid var(--edge);
 }
 .jobs section + section { margin-top: 28px }
+.open-work + .settled-work { margin-top: 28px }
 .job {
   display: grid;
   align-items: center;
@@ -42,69 +42,96 @@
 .job:is(.blocked, .failed) :is(.job-story, .state-symbol),
 .item-state:is(.running, .shipping, .failed, .blocked) { color: var(--accent-ink) }
 
-@media (min-width: 961px) {
-  .queue:has(.board) { max-width: 1680px; --gutter: 3vw }
-  .jobs.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px }
-  .jobs.board section + section { margin-top: 0 }
-  .board .job {
-    grid-template-columns: fit-content(30%) minmax(0, 1fr) auto;
-    grid-template-areas: "symbol id signal" "title title title" "repo model time";
-    align-items: start;
-    gap: 10px 8px;
-    padding-block: 20px;
-  }
-  .board .state-symbol { grid-area: symbol }
-  .board .job-id { grid-area: id }
-  .board .job-title { grid-area: title }
-  .board .job-repo { grid-area: repo }
-  .board .job-time { grid-area: time; justify-self: end }
-  .board .job-signal { grid-area: signal; height: 20px; justify-self: end }
-  .board .job-model { grid-area: model }
-  .board .arrow { display: none }
-  .board :is(.job-repo, .job-model, .job-time) { font-size: 12px; margin-top: 4px }
-}
-
-.detail .back { color: var(--muted); margin: 0 0 32px -4px; font-size: 13px }
-.detail .back:hover { color: var(--ink) }
-.detail .page-title .inline { flex-shrink: 0; flex-wrap: wrap }
-.detail h1 .muted { font-weight: 420 }
-.detail .split {
-  display: grid;
-  grid-template-columns: minmax(250px, 32%) minmax(0, 1fr);
-  gap: 7%;
+.jobs.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap); align-items: start }
+.board :is(.open-work, .settled-work) { display: contents }
+.board section { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr)); column-gap: var(--gap) }
+.board section :is(h2, .empty) { grid-column: 1/-1 }
+.board section + section { margin-top: 0 }
+.board h2 { position: relative; z-index: 1 }
+.board .job {
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-areas: "symbol id signal" "title title title" "repo repo time" "model model time";
+  grid-template-rows: auto 1fr auto auto;
+  gap: 0 8px;
+  margin-top: -1px;
+  padding-block: 20px;
   border-top: 1px solid var(--line);
-  padding-top: 32px;
 }
-.item-state { text-transform: capitalize; font-weight: 550 }
-.item-info dl { margin: 24px 0; font-size: 13px }
-.item-info .item-fact { display: grid; grid-template-columns: 88px minmax(0, 1fr); padding-block: 7px }
-.item-info dt { color: var(--muted) }
-.item-info dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
-.brief { border-top: 1px solid var(--line); padding: 20px 0 }
-.brief summary { font-weight: 560 }
-.brief .prose, .item-report :is(p, .prose) { margin-top: 12px; line-height: 1.7 }
-.item-report section { margin-bottom: 24px }
-.item-error p, .log-text { white-space: pre-wrap; overflow-wrap: anywhere }
-.run .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line) }
-.run .tabs button { color: var(--muted); font-weight: 520; padding-bottom: 14px; border-bottom: 2px solid transparent }
-.run .tabs [aria-pressed="true"] { color: var(--ink); border-color: var(--accent) }
-.run-log, .run .diff { padding-top: 16px; animation: rise 180ms var(--ease) }
-.run-log { max-height: 32rem; overflow: auto }
-.run-log .log-line {
-  display: grid;
-  grid-template-columns: 7ch 16px minmax(0, 1fr);
-  gap: 12px;
-  padding-block: 12px;
-  align-items: baseline;
-}
-.run-log svg, .run-log i { align-self: start; color: var(--muted); margin-top: 2px }
-.run-log i { background: var(--edge); justify-self: center; height: 6px; width: 6px; border-radius: 50%; margin-top: 8px }
-.run-log .mono { font-size: 13px }
-.run .diff header { display: flex; align-items: center; gap: 8px; font-weight: 550; margin: 8px 0 16px }
-.run .diff, .run .changes { overflow-wrap: anywhere }
+.board .state-symbol { grid-area: symbol }
+.board .job-id { grid-area: id }
+.board .job-title { grid-area: title; align-self: start; margin-block: 10px 12px }
+.board .job-repo { grid-area: repo }
+.board .job-time { grid-area: time; justify-self: end }
+.board .job-signal { grid-area: signal; justify-self: end }
+.board .job-model { grid-area: model }
+.board .arrow { display: none }
+.board :is(.job-repo, .job-model, .job-time) { font-size: 12px; line-height: 20px }
+.board .job-model { color: var(--muted) }
+.board .job-model small { display: inline; margin-left: 6px }
 
-@media (max-width: 960px) {
-  .queue .segmented { display: none }
+/* Trees read left to right while every level has a column, else as indented outlines in lanes.
+   However deep, an outline's indents take at most 30% of its width. */
+.trees { columns: var(--columns) 400px; column-gap: var(--gap) }
+.chain, .chain ul, .alone ul { list-style: none; padding: 0 }
+.chain { --row: 10px; --elbow: 21px; --indent: min(26px, 30cqi / var(--depth)); break-inside: avoid; margin-bottom: 36px }
+.trees:not(.across) .chain { container-type: inline-size }
+.chain li { position: relative; padding-top: var(--row) }
+.chain > li { padding-top: 0 }
+.chain ul { padding-left: var(--indent) }
+.node {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 2px 10px; align-content: start;
+  padding: 10px 14px 11px 12px; border-radius: 11px; background: var(--soft); font-size: 13px; line-height: 20px;
+}
+.node:hover { background: var(--hover) }
+.node strong { font-size: 14px; font-weight: 530 }
+.node-id { color: var(--muted); font-weight: 420; font-variant-numeric: tabular-nums }
+.node .state-symbol { height: 20px; display: grid; align-items: center; color: var(--muted) }
+.node small { grid-column: 2; line-height: 18px }
+.node small span::before { content: "·"; margin: 0 6px }
+.node:is(.running, .shipping) { background: var(--tint) }
+.node:is(.running, .shipping) .state-symbol { color: var(--accent) }
+.node:is(.failed, .cancelled) { background: none; box-shadow: inset 0 0 0 1px var(--edge) }
+:is(.node.failed, .node.blocked) .state-symbol, .node.failed small span:last-child { color: var(--accent-ink) }
+.node small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.trees .node { transition: opacity 160ms ease-out, background-color 150ms }
+.tracing .trees .node:not(.related) { opacity: .34 }
+
+/* An elbow into each child, and a line down past it to the next one. */
+.chain ul > li::before, .chain ul > li:not(:last-child)::after {
+  content: ""; position: absolute; left: calc(var(--indent) * -.5); top: 0; width: calc(var(--indent) * .5);
+  border-left: 1px solid var(--edge);
+}
+.chain ul > li::before { height: calc(var(--row) + var(--elbow)); border-bottom: 1px solid var(--edge); border-bottom-left-radius: 8px }
+.chain ul > li:not(:last-child)::after { bottom: 0 }
+
+/* Trees sharing a row stand much further apart than the 36px between linked items. */
+.trees.across { container-type: inline-size; --link: 36px; --apart: 108px; display: flex; flex-wrap: wrap; gap: 36px var(--apart) }
+.across .chain { --indent: var(--link); flex: none; margin: 0 }
+.across li { display: flex; align-items: start }
+.across .node {
+  flex: none;
+  width: clamp(188px, (100cqi - var(--apart) - var(--link) * (var(--columns) - 2)) / var(--columns), 400px);
+}
+.across ul > li:first-child { padding-top: 0 }
+.across ul > li:first-child::before {
+  left: calc(var(--indent) * -1); top: var(--elbow); width: var(--indent); height: 0; border: 0; border-top: 1px solid var(--edge); border-radius: 0;
+}
+.across ul > li:first-child:not(:last-child)::after { top: var(--elbow) }
+
+.alone h2 { border: 0; padding-bottom: 10px }
+.trees + .alone { margin-top: 12px }
+.trees.across + .alone { margin-top: 48px }
+.alone ul { row-gap: 10px }
+
+@container view (width >= 1600px) {
+  .jobs.list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); align-items: start }
+  .list .settled-work { margin-top: 0 }
+  .jobs.board { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) repeat(2, minmax(0, 1fr)) }
+}
+@container view (width >= 2200px) {
+  .jobs.board { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 2fr) minmax(0, 1fr) }
+}
+@container view (width < 860px) {
   .job {
     grid-template-columns: 20px max-content fit-content(24%) 1fr 80px;
     grid-template-areas: "symbol id title title time" ". . repo model .";
@@ -119,11 +146,8 @@
   .job-model { grid-area: model }
   .job-model small { display: inline; margin-left: 6px }
   .job-signal, .job .arrow { display: none }
-  .detail .split { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 24px }
-  .item-info dl { margin: 12px 0 }
-  .item-info .item-fact { padding-block: 4px }
 }
-@media (max-width: 560px) {
+@container view (width < 600px) {
   .job {
     grid-template-columns: 18px max-content fit-content(22%) minmax(0, 1fr) fit-content(25%);
     grid-template-areas: "symbol id repo model time" "title title title title title";
@@ -132,5 +156,61 @@
   .job-model small, .job-time small { display: none }
   .job-time { font-size: 11px }
   .job strong { margin-bottom: 2px }
-  .queue .page-title { margin-bottom: 12px }
+}
+
+.detail .back { color: var(--muted); margin: 0 0 32px -4px; font-size: 13px }
+.detail .back:hover { color: var(--ink) }
+.detail .page-title > div + div { flex-shrink: 0 }
+.detail .page-title .inline { flex-wrap: wrap }
+.detail h1 .muted { font-weight: 420 }
+.detail .split {
+  display: grid;
+  grid-template-columns: minmax(260px, 30%) minmax(0, 1fr);
+  gap: calc(var(--gap) * 1.6);
+  border-top: 1px solid var(--line);
+  padding-top: 32px;
+}
+.item-state { text-transform: capitalize; font-weight: 550 }
+.item-info dl { margin: 24px 0; font-size: 13px }
+.item-info .item-fact { display: grid; grid-template-columns: 88px minmax(0, 1fr); padding-block: 7px }
+.item-info dt { color: var(--muted) }
+.item-info dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.relations { list-style: none; padding: 0; display: grid; gap: 4px }
+.relations li { display: flex; gap: 8px; justify-content: space-between }
+.relation-state { flex: none; color: var(--muted); display: grid; align-items: center; height: 20px }
+.relation-state:is(.running, .shipping) { color: var(--accent) }
+.relation-state:is(.failed, .blocked) { color: var(--accent-ink) }
+.relations a:hover { color: var(--accent-ink) }
+.brief { border-top: 1px solid var(--line); padding: 20px 0 }
+.brief summary { font-weight: 560 }
+.brief .prose, .item-report :is(p, .prose) { margin-top: 12px; line-height: 1.7 }
+.item-report section { margin-bottom: 24px }
+.item-error p, .log-text { white-space: pre-wrap; overflow-wrap: anywhere }
+.run .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line) }
+.run .tabs button { color: var(--muted); font-weight: 520; padding-bottom: 14px; border-bottom: 2px solid transparent }
+.run .tabs [aria-pressed="true"] { color: var(--ink); border-color: var(--accent) }
+.run-log, .run .diff { padding-top: 16px; animation: rise 180ms var(--ease) }
+.run-log { max-height: max(24rem, 100dvh - 330px); overflow: auto }
+.run-log .log-line {
+  display: grid;
+  grid-template-columns: 7ch 16px minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 12px;
+  align-items: baseline;
+}
+.run-log svg, .run-log i { align-self: start; color: var(--muted); margin-top: 2px }
+.run-log i { background: var(--edge); justify-self: center; height: 6px; width: 6px; border-radius: 50%; margin-top: 8px }
+.run-log .mono { font-size: 13px }
+.run .diff header { display: flex; align-items: center; gap: 8px; font-weight: 550; margin: 8px 0 16px }
+.run .diff, .run .changes { overflow-wrap: anywhere }
+
+@container view (width >= 1600px) {
+  .detail .split { grid-template-columns: minmax(280px, 1fr) minmax(0, 3.2fr) }
+  .run:has(.item-report > *) { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: calc(var(--gap) * 1.6); align-items: start }
+  .run .item-report { order: 1 }
+}
+@container view (width < 860px) {
+  .detail .split { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 24px }
+  .item-info dl { margin: 12px 0 }
+  .item-info .item-fact { padding-block: 4px }
 }
