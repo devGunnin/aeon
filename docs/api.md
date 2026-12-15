@@ -97,11 +97,13 @@ daemon reads a new file itself and follows no link on the way to it.
   (anything else: list it and offer the download).
 - `src` is relative to the `origin` that `GET /api/assets` names, and `null` while the file
   cannot be shown: it is still being written (`writing`), or `problem` says what is wrong.
-  A file with a broken sidecar has both a `src` and a `problem`.
+  A file with a broken sidecar has both a `src` and a `problem`. A directory that cannot be
+  read is listed like a file, with a `problem`; the shelf itself as `.aeon/assets`.
 - `title`, `caption` and `order` come from the sidecar `NAME.meta.json`, and `excerpt` is the
   start of a text file. All but `order` are redacted; the file itself is not.
 - `assets` are in the order to show them: by `order`, then the newest first.
-- `truncated` is `true` when the directory holds more than the 1000 files listed.
+- `truncated` is `true` when the directory holds more files than are listed: the 1000 that
+  arrived last, not counting sidecars, out of the first 20,000 found.
 
 **Stream part**: `{"kind": "tool", "text": "Bash: cargo test"}`; `kind` is `text` or `tool`.
 What the orchestrator wrote and did in the turn it is in: redacted, each at most 4000

@@ -119,7 +119,8 @@ export function mountShelf(panel, toggle, view) {
     const empty = shelvesOf(now.scope).length === 0;
     const item = typeof now.scope === "number" ? state.items.get(now.scope) : null;
     const said = (heading, text) => h("div.shelf-empty", {}, h("h3", {}, heading), h("p", {}, text));
-    const truncated = now.scope !== "all" && state.shelves.get(now.scope)?.truncated;
+    const cut = shelvesOf(now.scope).filter((shelf) => shelf.truncated);
+    const names = cut.map((shelf) => (shelf.item_id === null ? "The orchestrator" : `#${shelf.item_id}`)).join(", ");
     about.replaceChildren(...present([
       error && said("The assets could not be loaded.", `${error}. They are read again when the connection comes back.`),
       loaded && !origin && said("Agent files cannot be shown at this address.",
@@ -128,7 +129,7 @@ export function mountShelf(panel, toggle, view) {
       loaded && !error && empty && said(item ? "Nothing here yet." : "No assets yet.",
         "Whatever an agent writes to .aeon/assets/ in its worktree appears here as it works."),
       item && window.location.hash !== `#/item/${item.id}` && h("a.shelf-item.inline", { href: `#/item/${item.id}` }, `Open item #${item.id}`, icon("next", 14)),
-      truncated && h("p.asset-note", {}, "This directory holds more files than the panel lists."),
+      names && h("p.asset-note", {}, `More files were published than are listed. These are the newest of: ${names}.`),
     ]));
   }
 

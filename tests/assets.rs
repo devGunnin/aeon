@@ -4,7 +4,7 @@ mod common;
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use aeon::daemon::{Config, Daemon};
@@ -19,8 +19,13 @@ fn publish(world: &World, path: &str, content: &[u8]) {
     let file = world.home.join("assets/orchestrator").join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, content).unwrap();
+    settle(&file);
+}
+
+/// Makes a file old enough not to count as still being written.
+fn settle(file: &Path) {
     let time = SystemTime::now() - Duration::from_secs(60);
-    fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+    fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
 }
 
 async fn get(addr: SocketAddr, path: &str, headers: &str) -> (u16, String, String) {
@@ -80,6 +85,50 @@ async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
     assert_eq!((status, text.as_str()), (200, "second"));
     assert!(head.contains("immutable"), "{head}");
     assert_eq!(http(daemon.addr, "GET", "/api/assets?item=99", None).await.0, 404);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shelf_of_a_finished_item_stays_live() {
+    let world = World::new("assets-finished", Delivery::Local);
+    let daemon = world.start().await;
+    let brief = "RUN: printf first > .aeon/assets/before.txt\nSAY: shown";
+    let item = world.queue("Show the evidence", brief, |_| {});
+    world.wait_item(item.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+
+    // After a restart nothing about this item runs in the daemon.
+    let dir = world.home.join(format!("assets/{}", item.id));
+    settle(&dir.join("before.txt"));
+    let daemon = world.start().await;
+    let url = format!("ws://{}/api/ws", daemon.addr);
+    let mut socket = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    let mut sent_with = async |count: usize| {
+        let arrived = async {
+            loop {
+                let message = socket.next().await.expect("the stream goes on").unwrap();
+                let Message::Text(text) = message else { continue };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["type"] != "assets" {
+                    continue;
+                }
+                assert_eq!(frame["shelf"]["item_id"], item.id, "only what changed is sent");
+                if frame["shelf"]["assets"].as_array().unwrap().len() == count {
+                    return;
+                }
+            }
+        };
+        let arrived = tokio::time::timeout(Duration::from_secs(10), arrived).await;
+        arrived.unwrap_or_else(|_| panic!("a shelf of {count} files is never sent"));
+    };
+    fs::write(world.home.join("after.txt"), "second").unwrap();
+    settle(&world.home.join("after.txt"));
+    fs::rename(world.home.join("after.txt"), dir.join("after.txt")).unwrap();
+    sent_with(2).await;
+    fs::remove_file(dir.join("before.txt")).unwrap();
+    sent_with(1).await;
+    fs::remove_dir_all(&dir).unwrap();
+    sent_with(0).await;
     daemon.stop().await.unwrap();
 }
 

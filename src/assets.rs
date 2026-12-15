@@ -1,8 +1,11 @@
 //! The asset shelf: agents publish a file by writing it into `.aeon/assets/`. That is a link to
 //! a directory in Aeon's home, so evidence outlives the worktree it was made in.
 
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,6 +27,8 @@ const SIDECAR_BYTES: u64 = 16 * 1024;
 /// A file changed this recently may still be growing: it is announced, not yet shown.
 const SETTLE_MS: i64 = 700;
 const MAX_FILES: usize = 1000;
+/// Bounds one look at a shelf, at about a microsecond a file.
+const MAX_LOOKED_AT: usize = 20_000;
 const MAX_DEPTH: usize = 6;
 const MAX_SHELVES: usize = 50;
 /// Git's own window for telling text from binary.
@@ -52,7 +57,7 @@ impl Owner {
         }
     }
 
-    fn item_id(self) -> Option<i64> {
+    pub(crate) fn item_id(self) -> Option<i64> {
         match self {
             Owner::Orchestrator => None,
             Owner::Item(id) => Some(id),
@@ -151,9 +156,12 @@ pub(crate) struct Scan {
 struct Found {
     path: String,
     state: FileState,
+    /// Unlike the time of modification, this moves when an old file is copied or moved here.
+    /// The latest there is for what is being written or could not be read.
+    arrived_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum FileState {
     /// Without a size, so that a growing file is one change and not one per look.
     Writing,
@@ -161,7 +169,7 @@ enum FileState {
         size: u64,
         modified_ms: i64,
     },
-    Unservable(&'static str),
+    Unservable(String),
 }
 
 impl Scan {
@@ -175,21 +183,28 @@ impl Scan {
 }
 
 pub(crate) fn scan(home: &Path, owner: Owner) -> Result<Scan> {
-    let root = shelf_dir(home, owner);
     let mut scan = Scan::default();
-    walk(&root, "", 1, now_ms()?, &mut scan)
-        .with_context(|| format!("could not read the shelf {}", root.display()))?;
+    walk(&shelf_dir(home, owner), "", 1, now_ms()?, &mut scan);
     scan.files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(scan)
+    Ok(keep_newest(scan))
 }
 
-fn walk(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) -> io::Result<()> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    for entry in entries {
+/// Lists what is below `dir`. A directory that cannot be read is listed itself, with the reason:
+/// it must neither hide the files around it nor go unnoticed.
+fn walk(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) {
+    let Err(err) = list(dir, prefix, depth, now, scan) else { return };
+    if err.kind() == io::ErrorKind::NotFound {
+        return;
+    }
+    // The shelf itself goes by the name agents know. Dot names are never listed, so it is free.
+    let path = if prefix.is_empty() { LINK } else { prefix.trim_end_matches('/') };
+    let why = format!("this directory could not be read: {err}");
+    let state = FileState::Unservable(why);
+    scan.files.push(Found { path: path.into(), state, arrived_ms: i64::MAX });
+}
+
+fn list(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
         if name.as_encoded_bytes().starts_with(b".") {
@@ -198,31 +213,51 @@ fn walk(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) -> io
         let path = format!("{prefix}{}", name.to_string_lossy());
         let kind = entry.file_type()?;
         if kind.is_dir() && depth < MAX_DEPTH {
-            walk(&entry.path(), &format!("{path}/"), depth + 1, now, scan)?;
+            walk(&entry.path(), &format!("{path}/"), depth + 1, now, scan);
             continue;
         }
-        if scan.files.len() == MAX_FILES {
+        if scan.files.len() >= MAX_LOOKED_AT {
             scan.truncated = true;
             return Ok(());
         }
-        let state = if name.to_str().is_none() {
-            FileState::Unservable("the name is not UTF-8")
-        } else if kind.is_symlink() {
-            FileState::Unservable("links are not followed, copy the file instead")
-        } else if kind.is_dir() {
-            FileState::Unservable("this directory is nested too deep")
-        } else if !kind.is_file() {
-            FileState::Unservable("not a regular file")
-        } else {
-            match entry.metadata() {
-                Ok(found) => file_state(&found, now)?,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err),
-            }
+        let found = match entry.metadata() {
+            Ok(found) => found,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
         };
-        scan.files.push(Found { path, state });
+        let unservable = |why: &str| FileState::Unservable(why.into());
+        let state = if name.to_str().is_none() {
+            unservable("the name is not UTF-8")
+        } else if kind.is_symlink() {
+            unservable("links are not followed, copy the file instead")
+        } else if kind.is_dir() {
+            unservable("this directory is nested too deep")
+        } else if !kind.is_file() {
+            unservable("not a regular file")
+        } else {
+            file_state(&found, now)?
+        };
+        let arrived_ms = match state {
+            FileState::Writing => i64::MAX,
+            _ => found.ctime() * 1000 + found.ctime_nsec() / 1_000_000,
+        };
+        scan.files.push(Found { path, state, arrived_ms });
     }
     Ok(())
+}
+
+/// Cuts a long shelf to its newest files. A sidecar comes with its file, and is not counted.
+fn keep_newest(scan: Scan) -> Scan {
+    let subject = |file: &Found| find(&scan, file.path.strip_suffix(SIDECAR)?);
+    let mut newest: Vec<&Found> =
+        scan.files.iter().filter(|file| subject(file).is_none()).collect();
+    if newest.len() <= MAX_FILES {
+        return scan;
+    }
+    newest.sort_by_key(|file| Reverse(file.arrived_ms));
+    let kept: HashSet<&str> = newest[..MAX_FILES].iter().map(|file| file.path.as_str()).collect();
+    let keep = |file: &&Found| kept.contains(subject(file).unwrap_or(file).path.as_str());
+    Scan { files: scan.files.iter().filter(keep).cloned().collect(), truncated: true }
 }
 
 fn file_state(found: &fs::Metadata, now: i64) -> io::Result<FileState> {
@@ -405,11 +440,11 @@ fn describe_file(home: &Path, owner: Owner, file: &Found, redactor: &Redactor) -
         problem: None,
         id,
     };
-    let (size, modified_ms) = match file.state {
-        FileState::Ready { size, modified_ms } => (size, modified_ms),
+    let (size, modified_ms) = match &file.state {
+        FileState::Ready { size, modified_ms } => (*size, *modified_ms),
         FileState::Writing => return Ok(asset),
         FileState::Unservable(why) => {
-            asset.problem = Some(why.into());
+            asset.problem = Some(why.clone());
             return Ok(asset);
         }
     };
@@ -449,7 +484,7 @@ fn excerpt(kind: Kind, head: &[u8], redactor: &Redactor) -> Option<String> {
 
 fn read_sidecar(home: &Path, owner: Owner, scan: &Scan, asset: &mut Asset, redactor: &Redactor) {
     let path = format!("{}{SIDECAR}", asset.path);
-    match find(scan, &path).map(|found| found.state) {
+    match find(scan, &path).map(|found| &found.state) {
         None | Some(FileState::Writing) => return,
         Some(FileState::Unservable(why)) => {
             asset.problem = Some(format!("{path}: {why}"));
@@ -495,8 +530,8 @@ pub(crate) fn shelf(home: &Path, store: &Store, owner: Owner) -> Result<Shelf> {
     describe(home, store, owner, &scan(home, owner)?)
 }
 
-/// The orchestrator's shelf and those of the newest items, and whether older ones were left out.
-pub(crate) fn shelves(home: &Path, store: &Store) -> Result<(Vec<Shelf>, bool)> {
+/// Who has a shelf, with or without anything on it.
+pub(crate) fn owners(home: &Path) -> Result<Vec<Owner>> {
     let mut owners = Vec::new();
     match fs::read_dir(home.join("assets")) {
         Ok(entries) => {
@@ -507,7 +542,13 @@ pub(crate) fn shelves(home: &Path, store: &Store) -> Result<(Vec<Shelf>, bool)> 
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err).context("could not list the asset shelves"),
     }
-    owners.sort_by_key(|owner| std::cmp::Reverse(owner.item_id().unwrap_or(i64::MAX)));
+    Ok(owners)
+}
+
+/// The orchestrator's shelf and those of the newest items, and whether older ones were left out.
+pub(crate) fn shelves(home: &Path, store: &Store) -> Result<(Vec<Shelf>, bool)> {
+    let mut owners = owners(home)?;
+    owners.sort_by_key(|owner| Reverse(owner.item_id().unwrap_or(i64::MAX)));
     let mut shelves = Vec::new();
     for owner in owners {
         let found = scan(home, owner)?;
@@ -524,7 +565,7 @@ pub(crate) fn shelves(home: &Path, store: &Store) -> Result<(Vec<Shelf>, bool)> 
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::time::Duration;
 
     use super::*;
@@ -641,6 +682,71 @@ mod tests {
         home.publish("run.log", b"one two three", 5);
         let settled = scan(&home.0, Owner::Item(3)).unwrap();
         assert!(settled.is_settled() && settled != first);
+    }
+
+    /// Takes every right to `dir` away; false for root, whom that does not stop.
+    fn lock(dir: &Path) -> bool {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::read_dir(dir).is_err()
+    }
+
+    #[test]
+    fn an_unreadable_directory_is_listed_and_hides_nothing_else() {
+        let home = Home::new("unreadable");
+        home.publish("shot.png", b"x", 60);
+        home.publish("in/private/secret.png", b"x", 60);
+        home.publish("in/seen.png", b"x", 60);
+        let shelf_dir = shelf_dir(&home.0, Owner::Item(3));
+        let private = shelf_dir.join("in/private");
+        if !lock(&private) {
+            return;
+        }
+        let part = home.shelf();
+        let look = || scan(&home.0, Owner::Item(3)).unwrap();
+        let same = look() == look();
+        lock(&shelf_dir);
+        let whole = home.shelf();
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        fs::create_dir_all(home.0.join("assets/4")).unwrap();
+        fs::write(home.0.join("assets/4/other.txt"), "x").unwrap();
+        let all = shelves(&home.0, &store).unwrap().0;
+        for dir in [&shelf_dir, &private] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let mut listed = paths(&part);
+        listed.sort_unstable();
+        assert_eq!(listed, ["in/private", "in/seen.png", "shot.png"]);
+        let private = part.assets.iter().find(|asset| asset.path == "in/private").unwrap();
+        let why = private.problem.as_deref().unwrap();
+        assert!(why.contains("could not be read: Permission denied"), "{why}");
+        assert!(private.src.is_none());
+        assert!(same, "a standing failure is not a change at every look");
+        assert_eq!(paths(&whole), [LINK]);
+        assert!(whole.assets[0].problem.is_some() && home.open(LINK).is_none());
+        let owners: Vec<_> = all.iter().map(|shelf| shelf.item_id).collect();
+        assert_eq!(owners, [Some(4), Some(3)], "one bad shelf leaves the others alone");
+    }
+
+    #[test]
+    fn a_long_shelf_keeps_what_arrived_last_with_its_sidecar() {
+        let home = Home::new("long");
+        for at in 0..MAX_FILES {
+            home.publish(&format!("{at}.png"), b"x", 10);
+        }
+        home.publish("0.png.meta.json", b"{}", 10);
+        assert!(!home.shelf().truncated, "a sidecar is not counted");
+        // Past the clock tick that file times are taken from.
+        std::thread::sleep(Duration::from_millis(50));
+        home.publish("moved in.png", b"x", 90_000);
+        home.publish("moved in.png.meta.json", br#"{"title": "Late"}"#, 90_000);
+        let shelf = home.shelf();
+        assert!(shelf.truncated);
+        assert_eq!(shelf.assets.len(), MAX_FILES);
+        let late = shelf.assets.iter().find(|asset| asset.path == "moved in.png").unwrap();
+        assert_eq!(late.title.as_deref(), Some("Late"));
+        let oldest = shelf.assets.iter().min_by_key(|asset| asset.modified_at).unwrap();
+        assert_eq!(oldest.path, "moved in.png", "kept although its own time is the oldest");
     }
 
     #[test]

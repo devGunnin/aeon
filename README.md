@@ -381,8 +381,9 @@ that made it. The orchestrator has a shelf too. The directory is a link into Aeo
 - Click a picture to zoom, drag to move, and use the arrow keys or a swipe for the next file.
 - A file named `shot.png.meta.json` beside `shot.png` may set any of `title`, `caption` and
   `order` (a number; ordered files come first): `{"title": "Sign-in", "order": 1}`.
-- A shelf lists up to 1000 files, six directories deep. Names starting with `.` are left out,
-  and links are not followed. Aeon never deletes a shelf; remove its directory to clear it.
+- A shelf lists its newest 1000 files, six directories deep, and says when there are more.
+  Names starting with `.` are left out, and links are not followed. A directory that cannot be
+  read is listed with the reason. Aeon never deletes a shelf; remove its directory to clear it.
 
 Agent files come from a port of their own, 10000 above Aeon's (17420 by default), or a free
 one when that is taken. The text of a file is shown as it is: unlike chat and logs, it is not

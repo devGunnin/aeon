@@ -5,7 +5,7 @@ mod snapshot;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ use crate::worker::{self, Stop};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
+/// The shelf of an agent that has ended is looked at once in this many ticks.
+const SHELF_TURNS: i64 = 10;
 const LOCK_TRIES: u32 = 40;
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 
@@ -240,12 +242,14 @@ impl Daemon {
         let process = bus::launch(&ctx).await?;
         let recovery_url = process.1.clone();
         let bus = tokio::spawn(bus::supervise(ctx.clone(), process, stopping));
+        // Before a page can connect: what changes after its first read has to reach it.
+        let queue = Queue::new(ctx.clone());
         let server = tokio::spawn(crate::api::serve(listener, ctx.clone(), stopped.clone()));
         let assets = tokio::spawn(asset_site::serve(asset_listener, ctx.clone(), stopped.clone()));
         let usage = config.usage_every.map(|every| {
             tokio::spawn(crate::quota::sample(ctx.store.clone(), every, stopped.clone()))
         });
-        let queue = tokio::spawn(Queue::new(ctx.clone()).run(config.tick, stopped, recovery_url));
+        let queue = tokio::spawn(queue.run(config.tick, stopped, recovery_url));
         Ok(Daemon {
             addr,
             asset_addr,
@@ -284,12 +288,18 @@ struct Queue {
     event_cursor: i64,
     log_cursor: i64,
     agents_sent: String,
-    /// The last look at each shelf that can still change.
+    /// The last look at each shelf, also of agents that have ended: files come and go there too.
     shelves: HashMap<Owner, Scan>,
+    /// Counts the looks at the shelves.
+    looks: i64,
 }
 
 impl Queue {
     fn new(ctx: Arc<Ctx>) -> Queue {
+        let shelves = known_shelves(&ctx.home).unwrap_or_else(|err| {
+            eprintln!("aeon: only the asset shelves of running agents are watched: {err:#}");
+            HashMap::new()
+        });
         Queue {
             ctx,
             workers: HashMap::new(),
@@ -297,7 +307,8 @@ impl Queue {
             event_cursor: 0,
             log_cursor: 0,
             agents_sent: String::new(),
-            shelves: HashMap::new(),
+            shelves,
+            looks: 0,
         }
     }
 
@@ -490,19 +501,25 @@ impl Queue {
         Ok(())
     }
 
+    /// Looks at the shelves of running agents every time, and at each of the others in turn.
     fn watch_shelves(&mut self) {
         let running = self.workers.keys().map(|id| Owner::Item(*id));
-        let running: Vec<Owner> = running.chain([Owner::Orchestrator]).collect();
-        for owner in &running {
-            self.shelves.entry(*owner).or_default();
+        for owner in running.chain([Owner::Orchestrator]) {
+            self.shelves.entry(owner).or_default();
         }
+        self.looks += 1;
         for (owner, seen) in &mut self.shelves {
+            let rests = owner.item_id().is_some_and(|id| {
+                let due = (id - self.looks) % SHELF_TURNS == 0;
+                !due && !self.workers.contains_key(&id) && seen.is_settled()
+            });
+            if rests {
+                continue;
+            }
             if let Err(err) = publish_shelf(&self.ctx, *owner, seen) {
-                eprintln!("aeon: {owner:?} has an unreadable asset shelf: {err:#}");
+                eprintln!("aeon: the asset shelf of {owner:?} could not be published: {err:#}");
             }
         }
-        // A worker's last files can still be settling when it ends.
-        self.shelves.retain(|owner, seen| running.contains(owner) || !seen.is_settled());
     }
 
     async fn shut_down(&mut self) {
@@ -521,6 +538,12 @@ impl Queue {
             eprintln!("aeon: agents did not stop in time; they are recovered at the next start");
         }
     }
+}
+
+/// What is there at the start is not news: a page reads it when it connects.
+fn known_shelves(home: &Path) -> Result<HashMap<Owner, Scan>> {
+    let owners = assets::owners(home)?.into_iter();
+    owners.map(|owner| Ok((owner, assets::scan(home, owner)?))).collect()
 }
 
 /// Sends an agent's shelf to the live stream when its files changed since `seen`.
