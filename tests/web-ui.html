@@ -1416,6 +1416,46 @@
       }
       assert(panel.hidden && !view.inert, "closing the panel gives the view back");
     },
+    async an_open_file_keeps_its_place_while_the_shelf_changes() {
+      const url = (version) => `${assetOrigin}/1/run.log?v=${version}`;
+      const lines = (count) => Array.from({ length: count }, (_, at) => `line ${at}`).join("\n");
+      files.set(url(1), lines(2000));
+      files.set(url(2), lines(3000));
+      files.set(url(3), lines(4000));
+      const log = (version, more) => asset("run.log", "text", { src: `1/run.log?v=${version}`, ...more });
+      const others = [asset("page.html", "html"), asset("clip.mp4", "video")];
+      const panel = await openShelf(log(1), ...others);
+      const put = (...assets) => frame({ type: "assets", shelf: shelf(...assets) });
+      const view = () => panel.querySelector(".asset-view:not([data-leaving], [data-next=waiting])");
+      const loading = () => panel.querySelector(".asset-view[data-next=waiting]") !== null;
+      try {
+        const first = showFile(panel, "run.log");
+        await until(() => first.querySelector(".plain"), "the log is read");
+        first.querySelector(".asset-surface").scrollTop = 5000;
+        assert(first.querySelector(".asset-surface").scrollTop === 5000, "the log is long enough to scroll");
+        put(log(1), asset("new.png", "image"), ...others);
+        assert(view() === first && !loading(), "a new file beside it changes nothing");
+        assert(panel.querySelector(".stage-tools .count").textContent === "1 / 4", "but the place among them is told");
+        put(log(1, { src: null, writing: true }), ...others);
+        assert(view() === first && !loading(), "while it is written its last version stays");
+        put(log(2), ...others);
+        put(log(3), ...others);
+        assert(view() === first && loading(), "and until the next one can be seen");
+        await until(() => view() !== first, "the next version takes over");
+        assert(view().textContent.includes("line 3999") && view().querySelector(".asset-surface").scrollTop === 5000, "the newest, at the place being read");
+        assert(panel.querySelectorAll(".asset-view").length === 1, "nothing is left behind");
+        for (const { path } of others) {
+          panel.querySelector(".stage-back").click();
+          const held = showFile(panel, path).querySelector("iframe, video");
+          put(log(3), asset("new.png", "image"), ...others);
+          put(log(3), ...others);
+          assert(view().contains(held) && !loading(), `${path} is not loaded again`);
+        }
+      } finally {
+        closeShelf();
+        files.clear();
+      }
+    },
     async agent_code_never_runs_beside_the_composer() {
       const panel = await openShelf(asset("page.html", "html"), asset("next.html", "html"), asset("drawing.svg", "image"));
       const frames = () => [...panel.querySelectorAll("iframe")];

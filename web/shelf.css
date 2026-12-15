@@ -120,6 +120,9 @@
 .stage {position: absolute; inset: 0; outline: none; display: flex; flex-direction: column; background: var(--rail)}
 .stage-frame {position: relative; flex: 1; min-height: 0; overflow: hidden}
 .asset-view {position: absolute; inset: 0 var(--inset) 0; display: grid; container-type: size}
+/* The next version of a file takes over without a fade. Until then it is laid out, so its place can be set. */
+.asset-view[data-next="waiting"] {visibility: hidden}
+.asset-view[data-next] .asset-surface, .asset-view[data-next] .asset-surface > * {animation: none; transition: none}
 .asset-view[data-kind="image"] {touch-action: pan-y pinch-zoom; user-select: none}
 .asset-view[data-zoomable] {cursor: zoom-in}
 .asset-view[data-zoom="actual"] {overflow: auto; inset-inline: 0; cursor: zoom-out; touch-action: auto; overscroll-behavior: contain}

@@ -3,7 +3,7 @@
 // code does so only when asked to, in a sandboxed frame; never add `allow-same-origin` there.
 
 import { diffFiles } from "./diff.js";
-import { assert, h, icon } from "./dom.js";
+import { assert, h, icon, present } from "./dom.js";
 import { jsonTree } from "./json.js";
 import { markdown } from "./markdown.js";
 import { state } from "./state.js";
@@ -41,6 +41,13 @@ function revealed(el, event, onError) {
   el.addEventListener(event, () => { el.dataset.loaded = "yes"; }, { once: true });
   el.addEventListener("error", onError, { once: true });
   return el;
+}
+
+/** Resolves once `el` has something to show, or never will. */
+function settled(el, event) {
+  return new Promise((resolve) => {
+    for (const type of [event, "error"]) el.addEventListener(type, resolve, { once: true });
+  });
 }
 
 /** A vector drawing: its size is the reader's choice, and cropping it loses its meaning. */
@@ -141,14 +148,16 @@ function frame(asset, url, running) {
   return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
 }
 
-/** What stands in for a file until the operator runs it: a page without its scripts, or words. */
-function stillOf(asset, url, onRun, refused) {
-  const run = (label, props) => h("button.button.asset-run", { type: "button", onclick: onRun, ...props }, icon("play", 13), label);
-  if (asset.kind === "pdf") {
-    return [h("div.asset-message", {}, glyph(asset), h("p", {}, "A PDF can run code, so it opens in a view of its own."), run("Open"))];
+/** A page or a PDF: running when asked to, else a page without its scripts or words in place of a PDF. */
+function runnable(asset, url, running, onRun, refused) {
+  const run = (label) => h("button.button.asset-run", { type: "button", onclick: onRun }, icon("play", 13), label);
+  if (asset.kind === "pdf" && !running) {
+    const why = h("p", {}, "A PDF can run code, so it opens in a view of its own.");
+    return { nodes: [h("div.asset-message", {}, glyph(asset), why, run("Open"))], ready: Promise.resolve() };
   }
-  return [h("div.asset-surface", {}, revealed(frame(asset, url, false), "load", refused)),
-    h("div.still-note", {}, h("p", {}, "Shown without its scripts."), run("Run page"))];
+  const page = revealed(frame(asset, url, running), "load", refused);
+  const note = !running && h("div.still-note", {}, h("p", {}, "Shown without its scripts."), run("Run page"));
+  return { nodes: present([h("div.asset-surface", {}, page), note]), ready: settled(page, "load") };
 }
 
 /**
@@ -162,9 +171,9 @@ export function assetView(asset, { signal, onFacts, running, onRun }) {
   const url = assetUrl(asset);
   const el = h("div.asset-view", { dataset: { kind: asset.kind, asset: asset.id } });
   const fail = (why) => el.replaceChildren(message(`This file could not be shown: ${why}`));
-  const done = (...nodes) => {
-    el.append(...nodes);
-    return { el, ready: Promise.resolve() };
+  const done = (node, ready = Promise.resolve()) => {
+    el.append(node);
+    return { el, ready };
   };
   if (asset.problem && !url) return done(message(asset.problem));
   if (asset.writing) return done(message("Still being written."));
@@ -179,19 +188,19 @@ export function assetView(asset, { signal, onFacts, running, onRun }) {
       image.style.setProperty("--ratio", image.naturalWidth / image.naturalHeight);
       if (!isDrawing(asset)) onFacts(`${image.naturalWidth} × ${image.naturalHeight}`);
     }, () => {});
-    el.append(h("div.asset-surface", {}, image));
-    return { el, ready };
+    return done(h("div.asset-surface", {}, image), ready);
   }
   if (asset.kind === "video") {
     const video = h("video", { controls: true, playsinline: true, preload: "metadata", crossorigin: "anonymous", src: url });
     revealed(video, "loadedmetadata", refused);
-    const ready = new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
+    const ready = settled(video, "loadeddata");
     video.addEventListener("loadedmetadata", () => onFacts(`${video.videoWidth} × ${video.videoHeight}`), { once: true });
-    return Object.assign(done(h("div.asset-surface", {}, video)), { ready });
+    return done(h("div.asset-surface", {}, video), ready);
   }
   if (canRun(asset)) {
-    if (!running) return done(...stillOf(asset, url, onRun, refused));
-    return done(h("div.asset-surface", {}, revealed(frame(asset, url, true), "load", refused)));
+    const { nodes, ready } = runnable(asset, url, running, onRun, refused);
+    el.append(...nodes);
+    return { el, ready };
   }
   if (asset.kind === "pdf" || asset.kind === "file") {
     return done(h("div.asset-message", {}, glyph(asset),
@@ -201,6 +210,5 @@ export function assetView(asset, { signal, onFacts, running, onRun }) {
   const ready = fillText(pane, asset, url, signal).catch((err) => {
     if (!signal.aborted) fail(err.message);
   });
-  el.append(pane);
-  return { el, ready };
+  return done(pane, ready);
 }
