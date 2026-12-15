@@ -200,6 +200,7 @@ fn own_ignore(path: &Path) -> io::Result<bool> {
 pub(crate) struct Scan {
     files: Vec<Found>,
     truncated: bool,
+    scan_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -224,7 +225,7 @@ enum FileState {
 
 impl Scan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.files.is_empty() && !self.scan_incomplete
     }
 
     pub(crate) fn is_settled(&self) -> bool {
@@ -266,7 +267,7 @@ fn list(
     assert!(*remaining <= MAX_LOOKED_AT);
     for entry in fs::read_dir(dir)? {
         if *remaining == 0 {
-            scan.truncated = true;
+            scan.scan_incomplete = true;
             return Ok(());
         }
         *remaining -= 1;
@@ -318,7 +319,7 @@ fn keep_newest(scan: Scan) -> Scan {
     newest.sort_by_key(|file| Reverse(file.arrived_ms));
     let kept: HashSet<&str> = newest[..MAX_FILES].iter().map(|file| file.path.as_str()).collect();
     let keep = |file: &&Found| kept.contains(subject(file).unwrap_or(file).path.as_str());
-    Scan { files: scan.files.iter().filter(keep).cloned().collect(), truncated: true }
+    Scan { files: scan.files.iter().filter(keep).cloned().collect(), truncated: true, ..scan }
 }
 
 fn file_state(found: &fs::Metadata, now: i64) -> io::Result<FileState> {
@@ -436,8 +437,10 @@ pub struct Shelf {
     pub title: Option<String>,
     pub repo: Option<String>,
     pub assets: Vec<Asset>,
-    /// The directory holds more files than are listed.
+    /// Either the file count or the scan limit was reached.
     pub truncated: bool,
+    /// The newest file may be among the entries we did not visit.
+    pub scan_incomplete: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -477,7 +480,14 @@ pub(crate) fn describe(home: &Path, store: &Store, owner: Owner, scan: &Scan) ->
         placed.then(b_time.cmp(a_time)).then_with(|| a.path.cmp(&b.path))
     });
     let assets = listed.into_iter().map(|(_, asset)| asset).collect();
-    Ok(Shelf { item_id: owner.item_id(), title, repo, assets, truncated: scan.truncated })
+    Ok(Shelf {
+        item_id: owner.item_id(),
+        title,
+        repo,
+        assets,
+        truncated: scan.truncated || scan.scan_incomplete,
+        scan_incomplete: scan.scan_incomplete,
+    })
 }
 
 fn find<'a>(scan: &'a Scan, path: &str) -> Option<&'a Found> {
@@ -525,7 +535,9 @@ fn describe_file(home: &Path, owner: Owner, file: &Found, redactor: &Redactor) -
     }
     if asset.problem.is_none() {
         let version = version_text(modified_ms, size);
-        asset.src = Some(format!("{}?v={version}", encode_path(&asset.id)));
+        // Old inline PDF responses can remain immutable in the browser cache after an upgrade.
+        let download = if asset.kind == Kind::Pdf { "&download=1" } else { "" };
+        asset.src = Some(format!("{}?v={version}{download}", encode_path(&asset.id)));
     }
     Ok(asset)
 }
@@ -802,7 +814,7 @@ mod tests {
         home.publish("moved in.png", b"x", 90_000);
         home.publish("moved in.png.meta.json", br#"{"title": "Late"}"#, 90_000);
         let shelf = home.shelf();
-        assert!(shelf.truncated);
+        assert!(shelf.truncated && !shelf.scan_incomplete);
         assert_eq!(shelf.assets.len(), MAX_FILES);
         let late = shelf.assets.iter().find(|asset| asset.path == "moved in.png").unwrap();
         assert_eq!(late.title.as_deref(), Some("Late"));
@@ -890,8 +902,12 @@ mod tests {
         let mut scan = Scan::default();
         walk(&root, "", 1, now_ms().unwrap(), &mut scan, &mut remaining);
         assert_eq!(remaining, 0);
-        assert!(scan.truncated);
+        assert!(scan.scan_incomplete);
         assert!(scan.files.is_empty());
+        assert!(!scan.is_empty(), "even a scan with no visible files has a warning to show");
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let shelf = describe(&home.0, &store, Owner::Item(3), &scan).unwrap();
+        assert!(shelf.truncated && shelf.scan_incomplete);
     }
 
     #[test]

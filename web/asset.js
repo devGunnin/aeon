@@ -8,6 +8,7 @@ import { jsonTree } from "./json.js";
 import { addMarkdown, markdown } from "./markdown.js";
 import { state } from "./state.js";
 
+const POLICY_TIMEOUT_MS = 5000;
 const TEXT_BYTES = 512 * 1024;
 /** Plain text that is added in one go. */
 const PART_CHARS = 16 * 1024;
@@ -35,9 +36,8 @@ export function kindName(asset) {
   return NAMES[extension] ?? extension.toUpperCase();
 }
 
-/** Whether opening the file runs an agent's code: a page's scripts, or those in a PDF. */
 export function canRun(asset) {
-  return Boolean(assetUrl(asset)) && (asset.kind === "html" || (asset.kind === "pdf" && navigator.pdfViewerEnabled));
+  return asset.kind === "html" && Boolean(assetUrl(asset));
 }
 
 /** Marks a picture or a frame once it has something to show; its fade-in is in the style sheet. */
@@ -183,21 +183,55 @@ function message(text, ...more) {
   return h("div.asset-message", {}, h("p", {}, text), ...more);
 }
 
-function frame(asset, url, running) {
-  // A PDF opens in the browser's own viewer, which refuses to run in a sandbox.
-  const sandbox = asset.kind === "pdf" ? null : running ? "allow-scripts" : "";
-  return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
+function stillNote(url, signal, onRun) {
+  if (!window.isSecureContext) return h("div.still-note", {}, "Preview only. Run page requires HTTPS or localhost.");
+  // There is no JS feature test for Connection-Allowlist. Only offer Run on known supporting engines.
+  const supported = navigator.userAgentData?.brands.some(({ brand, version }) => brand === "Chromium" && Number(version) >= 152);
+  if (!supported) return h("div.still-note", {}, "Preview only. Run page requires Chromium 152 or later.");
+
+  const note = h("p", { role: "status" });
+  const button = h("button.button.asset-run", { type: "button" }, icon("play", 13), "Run page");
+  // A late response must never start the page. Only a fresh click on a checked preview can do so.
+  async function check() {
+    button.onclick = null;
+    button.setAttribute("aria-disabled", "true");
+    note.textContent = "Checking network restrictions…";
+    const timeout = AbortSignal.timeout(POLICY_TIMEOUT_MS);
+    let problem;
+    try {
+      const response = await fetch(url, {
+        method: "HEAD", credentials: "omit", cache: "no-store", signal: AbortSignal.any([signal, timeout]),
+      });
+      if (!response.ok) problem = `Network check failed (HTTP ${response.status}).`;
+      else if (response.headers.get("Connection-Allowlist") !== "(response-origin)") {
+        problem = "Preview only. Network restrictions were not confirmed.";
+      }
+    } catch (err) {
+      if (signal.aborted) return;
+      problem = timeout.aborted ? "Network check timed out." : `Network check failed. ${err.message}`;
+    }
+    if (signal.aborted) return;
+    note.textContent = problem ?? "Shown without its scripts.";
+    button.removeAttribute("aria-disabled");
+    if (problem) button.textContent = "Retry";
+    else button.replaceChildren(icon("play", 13), "Run page");
+    button.onclick = () => {
+      // The old preview can stay on screen while its replacement loads.
+      if (signal.aborted) return;
+      if (problem) check();
+      else onRun();
+    };
+  }
+
+  check();
+  return h("div.still-note", {}, note, button);
 }
 
-/** A page or a PDF: running when asked to, else a page without its scripts or words in place of a PDF. */
-function runnable(asset, url, running, onRun, refused) {
-  const run = (label) => h("button.button.asset-run", { type: "button", onclick: onRun }, icon("play", 13), label);
-  if (asset.kind === "pdf" && !running) {
-    const why = h("p", {}, "A PDF can run code, so it opens in a view of its own.");
-    return { nodes: [h("div.asset-message", {}, assetGlyph(asset), why, run("Open"))], ready: Promise.resolve() };
-  }
-  const page = revealed(frame(asset, url, running), "load", refused);
-  const note = !running && h("div.still-note", {}, h("p", {}, "Shown without its scripts."), run("Run page"));
+function runnable(asset, url, running, onRun, refused, signal) {
+  const sandbox = running ? "allow-scripts" : "";
+  const frame = h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
+  const page = revealed(frame, "load", refused);
+  const note = !running && stillNote(url, signal, onRun);
   return { nodes: present([h("div.asset-surface", {}, page), note]), ready: settled(page, "load") };
 }
 
@@ -239,13 +273,15 @@ export function assetView(asset, { signal, onFacts, running, onRun }) {
     return done(h("div.asset-surface", {}, video), ready);
   }
   if (canRun(asset)) {
-    const { nodes, ready } = runnable(asset, url, running, onRun, refused);
+    const { nodes, ready } = runnable(asset, url, running, onRun, refused, signal);
     el.append(...nodes);
     return { el, ready };
   }
   if (asset.kind === "pdf" || asset.kind === "file") {
-    return done(h("div.asset-message", {}, assetGlyph(asset),
-      h("p", {}, asset.kind === "pdf" ? "This browser shows PDFs in a tab of their own." : "There is no preview for this kind of file.")));
+    const note = asset.kind === "pdf"
+      ? "Download this PDF to view it. PDF forms can send what you type to other sites. Avoid entering private information."
+      : "There is no preview for this kind of file.";
+    return done(h("div.asset-message", {}, assetGlyph(asset), h("p", {}, note)));
   }
   const pane = h("div.asset-surface.asset-text", {});
   const ready = fillText(pane, asset, url, signal).catch((err) => {
