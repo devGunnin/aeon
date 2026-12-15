@@ -58,7 +58,7 @@ shell:
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
-| `aeon merge ID --asked QUOTE` | Merge an item's recorded head. Refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, or chat words of theirs that stand as a directive; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
+| `aeon merge ID --asked QUOTE` | Merge an item's recorded head. Refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
@@ -272,7 +272,8 @@ Only these, and nothing else is policed:
   subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it enters Aeon's chat or logs.
 - **Merge only on the operator's word.** `aeon merge` needs their quoted words, recent
-  enough to be about that item, and merges only the recorded head; the API has no merge.
+  enough to be about that item, or the standing merge authority they put in the repo's
+  profile, and merges only the recorded head; the API has no merge.
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.

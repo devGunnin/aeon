@@ -74,10 +74,10 @@ enum Command {
         #[arg(long, value_name = "TEXT", conflicts_with = "fresh")]
         message: Option<String>,
     },
-    /// Merge a shipped item. Only when the operator asked for it in chat
+    /// Merge a shipped item. Only when the operator asked for it or granted standing authority
     Merge {
         id: i64,
-        /// The operator's words asking for this merge, quoted from the chat
+        /// Quoted from the chat, a directive, or the profile's standing merge authority line
         #[arg(long)]
         asked: String,
     },
