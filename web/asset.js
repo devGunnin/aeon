@@ -33,9 +33,8 @@ export function kindName(asset) {
   return NAMES[extension] ?? extension.toUpperCase();
 }
 
-/** Whether opening the file runs an agent's code: a page's scripts, or those in a PDF. */
 export function canRun(asset) {
-  return Boolean(assetUrl(asset)) && (asset.kind === "html" || (asset.kind === "pdf" && navigator.pdfViewerEnabled));
+  return asset.kind === "html" && Boolean(assetUrl(asset));
 }
 
 /** Marks a picture or a frame once it has something to show; its fade-in is in the style sheet. */
@@ -161,21 +160,38 @@ function message(text, ...more) {
   return h("div.asset-message", {}, h("p", {}, text), ...more);
 }
 
-function frame(asset, url, running) {
-  // A PDF opens in the browser's own viewer, which refuses to run in a sandbox.
-  const sandbox = asset.kind === "pdf" ? null : running ? "allow-scripts" : "";
-  return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
+function stillNote(url, signal, onRun) {
+  // There is no JS feature test for Connection-Allowlist. Only offer Run on known supporting engines.
+  const supported = navigator.userAgentData?.brands.some(({ brand, version }) => brand === "Chromium" && Number(version) >= 152);
+  if (!supported) return h("div.still-note", {}, "Preview only. Run page requires Chromium 152 or later.");
+
+  const note = h("p", {}, "Shown without its scripts.");
+  const run = h("button.button.asset-run", { type: "button" }, icon("play", 13), "Run page");
+  run.addEventListener("click", async () => {
+    run.disabled = true;
+    try {
+      // A proxy can strip the policy. Check the same file before enabling scripts.
+      const response = await fetch(url, { method: "HEAD", credentials: "omit", cache: "no-store", signal });
+      if (!response.ok || response.headers.get("Connection-Allowlist") !== "(response-origin)") {
+        note.textContent = "Preview only. The asset server did not confirm its network restrictions.";
+        return;
+      }
+    } catch (err) {
+      if (signal.aborted) return;
+      note.textContent = `Could not check network restrictions. ${err.message}`;
+      run.disabled = false;
+      return;
+    }
+    if (!signal.aborted) onRun();
+  });
+  return h("div.still-note", {}, note, run);
 }
 
-/** A page or a PDF: running when asked to, else a page without its scripts or words in place of a PDF. */
-function runnable(asset, url, running, onRun, refused) {
-  const run = (label) => h("button.button.asset-run", { type: "button", onclick: onRun }, icon("play", 13), label);
-  if (asset.kind === "pdf" && !running) {
-    const why = h("p", {}, "A PDF can run code, so it opens in a view of its own.");
-    return { nodes: [h("div.asset-message", {}, glyph(asset), why, run("Open"))], ready: Promise.resolve() };
-  }
-  const page = revealed(frame(asset, url, running), "load", refused);
-  const note = !running && h("div.still-note", {}, h("p", {}, "Shown without its scripts."), run("Run page"));
+function runnable(asset, url, running, onRun, refused, signal) {
+  const sandbox = running ? "allow-scripts" : "";
+  const frame = h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
+  const page = revealed(frame, "load", refused);
+  const note = !running && stillNote(url, signal, onRun);
   return { nodes: present([h("div.asset-surface", {}, page), note]), ready: settled(page, "load") };
 }
 
@@ -217,13 +233,15 @@ export function assetView(asset, { signal, onFacts, running, onRun }) {
     return done(h("div.asset-surface", {}, video), ready);
   }
   if (canRun(asset)) {
-    const { nodes, ready } = runnable(asset, url, running, onRun, refused);
+    const { nodes, ready } = runnable(asset, url, running, onRun, refused, signal);
     el.append(...nodes);
     return { el, ready };
   }
   if (asset.kind === "pdf" || asset.kind === "file") {
-    return done(h("div.asset-message", {}, glyph(asset),
-      h("p", {}, asset.kind === "pdf" ? "This browser shows PDFs in a tab of their own." : "There is no preview for this kind of file.")));
+    const note = asset.kind === "pdf"
+      ? "Download this PDF to view it. PDF forms can send what you type to other sites. Avoid entering private information."
+      : "There is no preview for this kind of file.";
+    return done(h("div.asset-message", {}, glyph(asset), h("p", {}, note)));
   }
   const pane = h("div.asset-surface.asset-text", {});
   const ready = fillText(pane, asset, url, signal).catch((err) => {

@@ -123,7 +123,7 @@ async function refreshItem(id) {
 function keepShelf(shelf) {
   assert(shelf.item_id === null || Number.isInteger(shelf.item_id), "a shelf belongs to an item or to the orchestrator");
   assert(Array.isArray(shelf.assets), "a shelf lists its assets");
-  if (shelf.assets.length > 0) state.shelves.set(shelf.item_id, shelf);
+  if (shelf.assets.length > 0 || shelf.scan_incomplete) state.shelves.set(shelf.item_id, shelf);
   else state.shelves.delete(shelf.item_id);
 }
 

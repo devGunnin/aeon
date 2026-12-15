@@ -161,18 +161,20 @@ async fn a_rendered_asset_has_no_authority() {
         assert!(head.contains("x-content-type-options: nosniff"), "{name}: {head}");
         assert!(head.contains("connection-allowlist: (response-origin)"), "{name}: {head}");
         assert!(!head.contains("access-control-allow-origin"), "{name}: {head}");
-        assert_eq!(head.contains("content-disposition: attachment"), name == "odd.bin", "{name}");
-        match name {
-            "page.html" => {
-                assert!(policy.contains(" sandbox allow-scripts; "), "{policy}");
-                let loads = format!("default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval';");
-                assert!(policy.contains(&loads), "only files beside it load: {policy}");
-                for closed in ["connect-src 'none'", "form-action 'none'", "webrtc 'block'"] {
-                    assert!(policy.contains(closed), "{closed}: {policy}");
-                }
+        assert_eq!(
+            head.contains("content-disposition: attachment"),
+            matches!(name, "odd.bin" | "paper.pdf"),
+            "{name}"
+        );
+        if name == "page.html" {
+            assert!(policy.contains(" sandbox allow-scripts; "), "{policy}");
+            let loads = format!("default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval';");
+            assert!(policy.contains(&loads), "only files beside it load: {policy}");
+            for closed in ["connect-src 'none'", "form-action 'none'", "webrtc 'block'"] {
+                assert!(policy.contains(closed), "{closed}: {policy}");
             }
-            "paper.pdf" => assert!(policy.contains("form-action 'none'"), "{policy}"),
-            _ => assert!(policy.contains(" sandbox; default-src 'none'"), "{name}: {policy}"),
+        } else {
+            assert!(policy.contains(" sandbox; default-src 'none'"), "{name}: {policy}");
         }
     }
 
@@ -189,6 +191,8 @@ async fn a_rendered_asset_has_no_authority() {
             get(site, "/orchestrator/data.json", &format!("Origin: {origin}\r\n")).await;
         let granted = head.contains(&format!("access-control-allow-origin: {origin}\r\n"));
         assert_eq!(granted, allowed, "{origin}: {head}");
+        let exposed = head.contains("access-control-expose-headers: connection-allowlist");
+        assert_eq!(exposed, allowed, "{origin}: {head}");
     }
 
     // The API takes nothing from the asset origin, and the asset origin has no API.

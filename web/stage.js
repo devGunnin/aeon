@@ -113,7 +113,8 @@ export function stage({ onStep, onRun }) {
     previous.disabled = at <= 0;
     next.disabled = at >= siblings.length - 1;
     offerZoom();
-    for (const link of [open, download]) link.hidden = !url;
+    download.hidden = !url;
+    open.hidden = !url || asset.kind === "pdf";
     if (!url) return;
     open.href = url;
     open.title = asset.kind === "html" ? "Open in a new tab, without its scripts" : "Open in a new tab";

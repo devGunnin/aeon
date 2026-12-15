@@ -1836,6 +1836,64 @@
         files.clear();
       }
     },
+    async withdrawing_the_open_file_keeps_keyboard_focus_in_the_shelf() {
+      const panel = await openShelf(asset("report.pdf", "pdf"));
+      try {
+        showFile(panel, "report.pdf");
+        frame({ type: "assets", shelf: shelf() });
+        assert(document.activeElement === panel.querySelector('[aria-label="Close assets"]'), "focus stays on a visible control");
+        assert(document.querySelector("#toasts").lastChild.textContent.includes("no longer"), "the return to the grid is explained");
+      } finally {
+        closeShelf();
+      }
+    },
+    async the_scan_limit_is_distinct_from_the_file_limit() {
+      const file = asset("latest.png", "image");
+      const panel = await openShelf(file);
+      const note = () => panel.querySelector(".shelf-about").textContent;
+      try {
+        frame({ type: "assets", shelf: { ...shelf(file), truncated: true } });
+        assert(note().includes("most recent") && note().includes("#1"), "a complete scan keeps recent files");
+        frame({ type: "assets", shelf: { ...shelf(file), truncated: true, scan_incomplete: true } });
+        assert(note().includes("Incomplete scan (#1)") && !note().includes("most recent"), "a partial scan can miss new files");
+        panel.querySelector(".group-head").click();
+        frame({ type: "assets", shelf: { ...shelf(), truncated: true, scan_incomplete: true } });
+        assert(note().includes("Incomplete scan (#1)") && !note().includes("Nothing here"), "even an empty partial scan is reported");
+      } finally {
+        closeShelf();
+      }
+    },
+    async pdfs_are_downloads_only() {
+      const panel = await openShelf(asset("report.pdf", "pdf"));
+      try {
+        const file = showFile(panel, "report.pdf");
+        assert(!file.querySelector("iframe, object, embed, button") && file.textContent.includes("private"), "no interactive viewer");
+        const links = [...panel.querySelectorAll(".stage-tools a")].filter((link) => !link.hidden);
+        assert(links.length === 1 && links[0].href.endsWith("report.pdf?v=1&download=1"), "only Download is offered");
+      } finally {
+        closeShelf();
+      }
+    },
+    async running_requires_a_supported_browser_and_network_policy() {
+      const panel = await openShelf(asset("page.html", "html"));
+      const fetch = window.fetch;
+      try {
+        Object.defineProperty(navigator, "userAgentData", { configurable: true, value: undefined });
+        const preview = showFile(panel, "page.html");
+        assert(!preview.querySelector(".asset-run") && preview.querySelector("iframe").sandbox.value === "", "preview only without support");
+        panel.querySelector(".stage-back").click();
+        Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { brands: [{ brand: "Chromium", version: "152" }] } });
+        window.fetch = async () => new Response(null);
+        const still = showFile(panel, "page.html");
+        still.querySelector(".asset-run").click();
+        await until(() => still.textContent.includes("Preview only"), "missing header is explained");
+        assert(still.isConnected && still.querySelector("iframe").sandbox.value === "", "a missing policy leaves scripts off");
+      } finally {
+        delete navigator.userAgentData;
+        window.fetch = fetch;
+        closeShelf();
+      }
+    },
     async agent_code_never_runs_beside_the_composer() {
       const panel = await openShelf(asset("page.html", "html"), asset("next.html", "html"), asset("drawing.svg", "image"));
       const frames = () => [...panel.querySelectorAll("iframe")];
@@ -1847,8 +1905,15 @@
         }
         return frames().some((each) => each.sandbox.value !== "");
       };
-      const run = () => {
+      const fetch = window.fetch;
+      window.fetch = async (path, options) => {
+        if (options?.method !== "HEAD") return fetch(path, options);
+        return new Response(null, { headers: { "Connection-Allowlist": "(response-origin)" } });
+      };
+      Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { brands: [{ brand: "Chromium", version: "152" }] } });
+      const run = async () => {
         panel.querySelector(".asset-view:not([data-leaving]) .asset-run").click();
+        await until(() => settled("checking"), "the network policy was confirmed");
         assert(settled("running") && document.body.dataset.shelf === "cover", "Run opens the page in a view of its own");
         const page = panel.querySelector(".asset-view:not([data-leaving]) iframe");
         assert(page.sandbox.value === "allow-scripts", `it may run scripts and nothing else: ${page.sandbox}`);
@@ -1866,14 +1931,14 @@
           previous: () => press("ArrowLeft"),
         };
         for (const [name, go] of Object.entries(leave)) {
-          run();
+          await run();
           frame({ type: "assets", shelf: { ...state.shelves.get(item.id), truncated: true } });
           assert(settled(`an update before ${name}`), "other news does not stop it");
           go();
           assert(!settled(name) && frames().length > 0, `${name} stops the page and shows a still`);
           assert(document.body.dataset.shelf === docked, `${name} gives the view back`);
         }
-        run();
+        await run();
         window.dispatchEvent(new HashChangeEvent("hashchange"));
         assert(frames().length === 0 && panel.hidden, "following a link stops it");
         document.querySelector("#shelf-toggle").click();
@@ -1881,8 +1946,10 @@
         assert(drawing.querySelector("img") && !drawing.querySelector("svg, iframe, object"), "a drawing is an image, where script never runs");
         panel.querySelector(".stage-back").click();
         showFile(panel, "page.html");
-        run();
+        await run();
       } finally {
+        delete navigator.userAgentData;
+        window.fetch = fetch;
         closeShelf();
       }
       assert(!panel.querySelector("iframe"), "a closed panel runs nothing");
@@ -1930,6 +1997,19 @@
       }
       const refs = markdown("PR #1 ".repeat(400_000) + "https://github.com/org/demo/pull/1", { repo: null });
       assert(refs.textContent.startsWith("PR #1 PR #1"), "references are looked up once");
+    },
+    async numbered_steps_keep_counting_across_parts() {
+      const host = document.createElement("div");
+      Array.from(addMarkdown(host, "1. a\n".repeat(5000) + "\n7. Restart"));
+      const lists = [...host.querySelectorAll("ol")];
+      assert(lists.length > 2 && lists.pop().start === 7, "a separate list keeps its own number");
+      let count = 0;
+      for (const list of lists) {
+        assert(list.start === count + 1, "a repeated marker does not start a new list at a cut");
+        assert(Number(list.style.getPropertyValue("--items")) === list.childElementCount, "each part reserves room for its items");
+        count += list.childElementCount;
+      }
+      assert(count === 5000, "every step is present");
     },
     async a_long_file_is_added_in_steps_and_complete() {
       const rows = Array.from({ length: 2000 }, (_, at) => `| ${at} | value |`);

@@ -131,7 +131,9 @@ export function mountShelf(panel, toggle, view) {
     const item = typeof now.scope === "number" ? state.items.get(now.scope) : null;
     const said = (heading, text) => h("div.shelf-empty", {}, h("h3", {}, heading), h("p", {}, text));
     const cut = shelvesOf(now.scope).filter((shelf) => shelf.truncated);
-    const names = cut.map((shelf) => (shelf.item_id === null ? "The orchestrator" : `#${shelf.item_id}`)).join(", ");
+    const names = (shelves) => shelves.map((shelf) => shelf.item_id === null ? "Orchestrator" : `#${shelf.item_id}`).join(", ");
+    const recent = names(cut.filter((shelf) => !shelf.scan_incomplete));
+    const partial = names(cut.filter((shelf) => shelf.scan_incomplete));
     about.replaceChildren(...present([
       error && said("The assets could not be loaded.", `${error}. They are read again when the connection comes back.`),
       loaded && !origin && said("Agent files cannot be shown at this address.",
@@ -140,7 +142,8 @@ export function mountShelf(panel, toggle, view) {
       loaded && !error && empty && said(item ? "Nothing here yet." : "No assets yet.",
         "Whatever an agent writes to .aeon/assets/ in its worktree appears here as it works."),
       item && window.location.hash !== `#/item/${item.id}` && h("a.shelf-item.inline", { href: `#/item/${item.id}` }, `Open item #${item.id}`, icon("next", 14)),
-      names && h("p.asset-note", {}, `More files were published than are listed. These are the newest of: ${names}.`),
+      partial && h("p.asset-note", {}, `Incomplete scan (${partial}). Some files may be missing, including new ones.`),
+      recent && h("p.asset-note", {}, `Only the most recent files are listed for ${recent}.`),
     ]));
   }
 
@@ -171,8 +174,12 @@ export function mountShelf(panel, toggle, view) {
     if (loaded) marks.begin();
     // A published file can be withdrawn while it is on the stage.
     const asset = shown();
-    if (asset === null) now.asset = null;
-    else if (!asset.writing && !canRun(asset)) now.asset.running = false;
+    if (asset === null && now.asset) {
+      // The tile has gone too. Keep keyboard users in the panel without taking focus from chat.
+      if (panel.contains(document.activeElement)) close.focus({ preventScroll: true });
+      toast("The open file is no longer on this shelf.");
+      now.asset = null;
+    } else if (asset && !asset.writing && !canRun(asset)) now.asset.running = false;
     layout();
     show.el.hidden = asset === null;
     list.inert = asset !== null;

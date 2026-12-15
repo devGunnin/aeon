@@ -391,17 +391,26 @@ to call and nothing to register: the file appears in the panel while you watch, 
 that made it. The orchestrator has a shelf too. The directory is a link into Aeon's home
 (`assets/<item>`), so the files outlive the worktree, and Git ignores it.
 
-- Images, video, PDF, Markdown, JSON, diffs, plain text and self-contained HTML open in the
-  panel. Any other file is listed and can be downloaded.
-- A page is first shown as it looks without its scripts. **Run page** runs it over the view and
-  **Stop** ends it. A PDF can carry scripts too, so it opens the same way. A running page loads
-  files beside it and nothing from the network, so a library it needs goes on the shelf with it.
+- Images, video, Markdown, JSON, diffs, plain text and self-contained HTML open in the
+  panel. Other files are available to download. This includes PDFs because the browser's
+  PDF viewer can send form input to other sites. Never type private information into a
+  PDF from an agent, even after downloading it.
+- HTML opens without scripts. **Run page** covers the view while the page runs. **Stop**
+  ends it. Put libraries on the shelf with the page. External resources are restricted.
+- **Run page** requires a browser that identifies itself as Chromium 152 or newer and an
+  asset server that returns `Connection-Allowlist: (response-origin)`. Keep that header
+  intact on both HEAD and GET responses through a proxy. Aeon checks the browser version
+  and the HEAD response, but cannot verify enforcement. Without enforcement a running page
+  can send data outside the shelf. Do not enter secrets. A running page can also add
+  entries to browser history. Use **Stop** to leave it.
 - **Assets** in the sidebar shows every shelf; an item's page opens its own. The panel sits
   beside the view from 1200 px, covers it below that, and can be expanded over it.
 - Click a picture to zoom, drag to move, and use the arrow keys or a swipe for the next file.
 - A file named `shot.png.meta.json` beside `shot.png` may set any of `title`, `caption` and
   `order` (a number; ordered files come first): `{"title": "Sign-in", "order": 1}`.
 - A shelf lists up to 1000 recent files, six directories deep, and says when there are more.
+  Each scan visits at most 20,000 entries, including hidden names. An incomplete scan can miss
+  new files. Move unrelated files off the shelf to bring it under the limit.
   Names starting with `.` are left out, and links are not followed. A directory that cannot be
   read is listed with the reason. Aeon never deletes a shelf; remove its directory to clear it.
 

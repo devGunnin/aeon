@@ -267,8 +267,22 @@ function* partsOf(text) {
 /** Adds Markdown of any length to `host` in steps, for the caller to take one at a time. */
 export function* addMarkdown(host, text, options = {}) {
   const context = contextOf(text, options);
+  let nextNumber = null;
   for (const part of partsOf(text)) {
-    host.append(renderMarkdown(part, 0, context));
+    const blocks = renderMarkdown(part, 0, context);
+    // Markdown often uses "1." for every item. Keep counting across a cut within a list.
+    const first = blocks.firstElementChild;
+    if (nextNumber !== null && first?.matches("ol") && NUMBERED.test(part.split("\n", 1)[0])) {
+      first.start = nextNumber;
+    }
+    const last = blocks.lastElementChild;
+    nextNumber = last?.matches("ol") && !/\n[^\S\n]*$/.test(part) ? last.start + last.childElementCount : null;
+    for (const list of blocks.querySelectorAll("ol")) {
+      // Reserve the height and marker width of lists whose layout is deferred.
+      list.style.setProperty("--items", list.childElementCount);
+      list.style.setProperty("--digits", String(list.start + list.childElementCount - 1).length);
+    }
+    host.append(blocks);
     yield;
   }
 }
