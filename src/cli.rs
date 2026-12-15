@@ -225,6 +225,11 @@ enum ProfileAction {
     Set(ProfileWrite),
     /// Propose a replacement, or apply it in auto mode
     Suggest(ProfileWrite),
+    /// Drop the pending suggestion for a profile
+    Withdraw {
+        #[arg(long)]
+        repo: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -517,6 +522,9 @@ fn profile(store: &Store, action: ProfileAction, caller: Option<&str>) -> Result
         }
         ProfileAction::Set(document) => write_profile(store, document, false, caller)?,
         ProfileAction::Suggest(document) => write_profile(store, document, true, caller)?,
+        ProfileAction::Withdraw { repo } => {
+            println!("{}", store.withdraw_profile(repo.as_deref())?);
+        }
     }
     Ok(())
 }

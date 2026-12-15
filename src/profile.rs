@@ -85,6 +85,7 @@ impl Store {
         let text = self.redactor.redact(text);
         self.write(|tx| {
             registered(tx, repo)?;
+            self.drop_pending(tx, repo)?;
             let base = self.read_profile_file(repo)?;
             if base == text {
                 return Ok("Profile already up to date.".into());
@@ -106,6 +107,36 @@ impl Store {
             }
             Ok(format!("Profile suggestion #{id} will be posted for approval after this turn."))
         })
+    }
+
+    pub(crate) fn withdraw_profile(&self, repo: Option<&str>) -> Result<String> {
+        self.write(|tx| {
+            registered(tx, repo)?;
+            let dropped = self.drop_pending(tx, repo)?;
+            ensure!(dropped > 0, "no pending profile suggestion for {}", name(repo));
+            Ok(format!("Withdrew the pending suggestion for {}.", name(repo)))
+        })
+    }
+
+    /// Remove a profile's pending suggestion, telling the operator if they had seen it.
+    fn drop_pending(&self, tx: &Transaction, repo: Option<&str>) -> Result<usize> {
+        let sql = "DELETE FROM profile_suggestions WHERE repo IS ?1
+                   RETURNING id, announcement IS NOT NULL";
+        let mut query = tx.prepare(sql)?;
+        let dropped = query
+            .query_map([repo], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for &(id, announced) in &dropped {
+            assert!(id > 0, "a dropped suggestion has an id");
+            if announced {
+                let note = format!("Withdrew profile suggestion #{id} for {}.", name(repo));
+                self.insert_chat(tx, "system", &note, true)?;
+            }
+        }
+        if !dropped.is_empty() {
+            profile_event(tx, repo)?;
+        }
+        Ok(dropped.len())
     }
 
     pub(crate) fn announce_profile_suggestions(&self, tx: &Transaction) -> Result<()> {

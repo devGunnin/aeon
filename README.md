@@ -62,7 +62,7 @@ shell:
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
-| `aeon profile show\|set\|suggest [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin. |
+| `aeon profile show\|set\|suggest\|withdraw [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin; `withdraw` drops the pending suggestion. |
 | `aeon context` | Print the session start again. |
 
 The operator has the same command, plus `aeon chat TEXT`, `aeon repo add|remove` and
@@ -83,6 +83,8 @@ instructions you expect to clear soon.
 When the orchestrator learns a durable preference, `aeon profile suggest [--repo R] TEXT`
 posts a diff in chat and in Profile at the end of the turn. Approve or reject it in Profile,
 or reply `yes` immediately after the diff when there is only one pending suggestion.
+Each profile has at most one pending suggestion: a new one replaces it, and
+`aeon profile withdraw [--repo R]` drops it.
 `aeon config profile_updates auto` applies future suggestions immediately and posts a
 short confirmation. The default is `ask`. The operator can save edits directly in Profile
 or with `aeon profile set`. Profiles, approval mode and pending suggestions survive restarts.
