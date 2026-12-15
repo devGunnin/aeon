@@ -2366,7 +2366,7 @@
       assert(!below.querySelector("i") && below.textContent.includes("+10%"), "a number below zero has no bar");
       assert(copied.querySelector("pre").textContent === `${bad}\n  ok` && copied.textContent.includes("not found in the worker’s report"), "what nobody confirmed says so");
       const video = recording.querySelector("video");
-      assert(video.muted && video.controls && !video.autoplay && !video.loop, "a recording is silent and can be stopped");
+      assert(video.muted && !video.autoplay && recording.querySelector(".proof-tool").textContent === (still() ? "Play" : "Stop"), "a recording is silent and can be stopped");
       assert(page.querySelector(".proof-tile") && !page.querySelector("iframe"), "a page does not run on a card");
       assert(inbox.querySelector(".card-proof").lastElementChild.textContent.includes("hologram"), "evidence of a later version is not passed over");
       assert(!inbox.querySelector(".card img") && !window.pwned, "and nothing an agent wrote is markup");
@@ -2374,6 +2374,7 @@
       assert(pros.querySelector("li").textContent === bad && cons.textContent === "ConsNone named", "a side without reasons says so");
       assert(inbox.querySelector('.option ul[aria-label="Cons"] li').textContent === bad, "an answer has its own");
       await until(() => recording.textContent.includes("could not be read"), "a recording that does not load says so");
+      assert(recording.querySelector(".proof-tool").hidden, "and offers nothing to play");
       closeShelf();
     },
     async a_card_without_evidence_shows_the_gap() {

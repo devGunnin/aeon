@@ -141,7 +141,6 @@ kbd {font: 11px/18px var(--mono)}
 .proof-media > * {grid-area: 1 / 1}
 .proof-media :is(img, canvas, video) {width: 100%; height: calc(var(--tall) * 100%); object-fit: contain; object-position: top; transition: opacity 220ms ease-out}
 .proof-media :is(img, video):not([data-loaded]) {opacity: 0}
-.proof-media video {height: 100%; object-position: center}
 button.proof-frame .proof-media {transition: opacity 150ms}
 button.proof-frame:hover .proof-media {opacity: .93}
 /* A whole page: its top, at a size one can read. The rest is a click away. */

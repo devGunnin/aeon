@@ -62,7 +62,7 @@ function absence(asset, path) {
   return asset.problem ?? `${path} cannot be shown.`;
 }
 
-/** An animation has no controls of its own: a canvas holds its first frame until it is played. */
+/** An animated picture cannot be stopped itself: a canvas with its first frame stands in for it. */
 function holdable(img) {
   const canvas = h("canvas", { role: "img", "aria-label": img.alt });
   img.addEventListener("load", () => {
@@ -78,7 +78,7 @@ function holdable(img) {
   };
 }
 
-/** One picture or recording in its place: `nodes` to show, `video` or `play` when it moves. */
+/** One picture or recording in its place: `nodes` to show, and `play(on)` when it moves. */
 function visual(card, shown) {
   const asset = assetOf(card, shown);
   const url = asset && !asset.writing ? assetUrl(asset) : null;
@@ -86,11 +86,12 @@ function visual(card, shown) {
   const failed = (event) => event.target.replaceWith(h("p.proof-absent", {}, `${shown.path} could not be read.`));
   const ready = (event) => { event.target.dataset.loaded = "yes"; };
   if (asset.kind === "video") {
-    const video = h("video", { controls: true, playsinline: true, preload: "metadata", crossorigin: "anonymous",
-      src: url, "aria-label": assetTitle(asset), onloadeddata: ready, onerror: failed });
+    const video = h("video", { playsinline: true, preload: "metadata", crossorigin: "anonymous",
+      src: url, "aria-label": assetTitle(asset), onloadedmetadata: ready, onerror: failed });
     video.addEventListener("loadedmetadata", () => filmed.set(asset.src, { width: video.videoWidth, height: video.videoHeight }));
     video.muted = true;
-    return { asset, video, nodes: [video] };
+    const play = (on) => (on && !video.ended ? video.play() : video.pause());
+    return { asset, video, play, nodes: [video] };
   }
   const img = h("img", { alt: assetTitle(asset), decoding: "async", loading: shown.moves ? "eager" : "lazy", crossorigin: "anonymous",
     draggable: "false", onload: ready, onerror: failed, src: url });
@@ -98,45 +99,40 @@ function visual(card, shown) {
 }
 
 /**
- * Plays recordings while they are on the screen, and begins them together again once all have
- * ended. Never against the operator: not with less motion asked for, not after their own pause,
- * and not with the sound they turned on.
+ * Plays what moves in `host` while it is on the screen, recordings from one start, and returns
+ * the button that stops and plays them all. Nothing moves by itself under reduced motion.
  */
-function playInView(host, videos) {
-  let [inView, held] = [false, still()];
-  const start = () => {
-    if (!inView || held || document.hidden || videos.some((video) => !video.muted)) return;
-    // A refused start leaves the controls, which are there anyway.
-    for (const video of videos) if (!video.ended) video.play().catch(() => {});
+function playButton(host, parts) {
+  const moving = parts.filter((part) => part.play);
+  if (moving.length === 0) return null;
+  let [wanted, inView] = [!still(), false];
+  const button = h("button.proof-tool", { type: "button", onclick: () => want(!wanted) });
+  const run = () => Promise.all(moving.map((part) => part.play(wanted && inView))).catch((err) => {
+    // Stopped again before it began, or a file that says so in its place.
+    if (err.name === "NotAllowedError") want(false);
+  });
+  const want = (on) => {
+    wanted = on;
+    button.replaceChildren(icon(on ? "stop" : "play", 12), on ? "Stop" : "Play");
+    run();
   };
+  want(wanted);
+  const videos = present(moving.map((part) => part.video));
   for (const video of videos) {
-    video.addEventListener("pause", () => { if (inView && !video.ended && !document.hidden) held = true; });
-    video.addEventListener("play", () => { held = false; });
     video.addEventListener("ended", () => {
-      if (held || !videos.every((each) => each.ended)) return;
+      if (!videos.every((each) => each.ended)) return;
       for (const each of videos) each.currentTime = 0;
-      start();
+      run();
+    });
+    video.addEventListener("error", () => {
+      want(false);
+      button.hidden = true;
     });
   }
   new IntersectionObserver(([{ isIntersecting }]) => {
     inView = isIntersecting;
-    if (inView) start();
-    else videos.forEach((video) => video.pause());
+    run();
   }, { threshold: 0.4 }).observe(host);
-}
-
-/** One button for every animation in `figure`. */
-function playButton(visuals) {
-  const moving = visuals.filter((each) => each.play);
-  if (moving.length === 0) return null;
-  let playing = !still();
-  const button = h("button.proof-tool", { type: "button", onclick: () => show(!playing) });
-  const show = (on) => {
-    playing = on;
-    moving.forEach((each) => each.play(on));
-    button.replaceChildren(icon(on ? "stop" : "play", 12), on ? "Stop" : "Play");
-  };
-  show(playing);
   return button;
 }
 
@@ -144,32 +140,25 @@ function openFile(card, asset) {
   return () => showAssets(card.item_id, asset.id);
 }
 
-/** A picture opens by itself; a recording keeps its clicks for its controls. */
+/** A file in its place. A click opens it in the asset panel, where a recording has its sound. */
 function frame(card, shown, name) {
   const part = visual(card, shown);
   const shows = [name && h("span.proof-name", {}, name), h("span.proof-media", {}, part.nodes)];
-  const opens = part.asset && !part.video && part.nodes[0].tagName !== "P";
-  const el = opens
+  const el = part.asset && part.nodes[0].tagName !== "P"
     ? h("button.proof-frame", { type: "button", onclick: openFile(card, part.asset), "aria-label": present([name, `open ${assetTitle(part.asset)}`]).join(": ") }, shows)
     : h("div.proof-frame", {}, shows);
   return { ...part, el };
 }
 
-/** Sets up `host`, which holds `parts` showing `files`: its shape, and what plays in it. */
-function stage(host, card, files, parts) {
-  const videos = present(parts.map((part) => part.video));
+/** Gives `host`, which holds `parts` showing `files`, its shape: a recording's is known late. */
+function keepShape(host, card, files, parts) {
   shapePlace(host, card, files);
-  for (const video of videos) video.addEventListener("loadedmetadata", () => shapePlace(host, card, files));
-  if (videos.length > 0) playInView(host, videos);
+  for (const { video } of parts) video?.addEventListener("loadedmetadata", () => shapePlace(host, card, files));
 }
 
 function caption(text, ...tools) {
   const shown = present(tools);
   return (text || shown.length > 0) && h("figcaption", {}, h("span", {}, text ?? ""), shown);
-}
-
-function openButton(card, part) {
-  return part.video && part.asset && h("button.proof-tool", { type: "button", onclick: openFile(card, part.asset) }, icon("expand", 12), "Open");
 }
 
 /** The two as one picture, with an edge between them to move. */
@@ -193,12 +182,12 @@ function pairView(card, proof) {
   const files = [proof.before, proof.after];
   const parts = [frame(card, proof.before, "Before"), frame(card, proof.after, "After")];
   const host = h("div.proof-pair", { dataset: { view: "beside" } }, parts.map((part) => part.el));
-  stage(host, card, files, parts);
+  keepShape(host, card, files, parts);
   const ratios = files.map((file) => ratioOf(card, file));
   const alike = ratios.every((ratio) => ratio >= PAGE_RATIO) && Math.abs(ratios[0] / ratios[1] - 1) < SAME_SHAPE;
   const slide = alike && parts.every((part) => part.nodes[0].tagName === "IMG") ? slider(host) : null;
   if (slide) host.append(slide.range);
-  return h("figure.proof", {}, host, caption(proof.caption, playButton(parts), slide?.button));
+  return h("figure.proof", {}, host, caption(proof.caption, playButton(host, parts), slide?.button));
 }
 
 function fileView(card, proof) {
@@ -210,8 +199,8 @@ function fileView(card, proof) {
   }
   const part = frame(card, proof.file, null);
   const host = h("div.proof-one", {}, part.el);
-  stage(host, card, [proof.file], [part]);
-  return h("figure.proof", {}, host, caption(proof.caption, playButton([part]), openButton(card, part)));
+  keepShape(host, card, [proof.file], [part]);
+  return h("figure.proof", {}, host, caption(proof.caption, playButton(host, [part])));
 }
 
 /** "1,240 ms". Only as many digits as tell two measurements apart. */
