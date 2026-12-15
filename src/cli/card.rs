@@ -46,7 +46,7 @@ pub(super) enum CardAction {
         /// Why, for the operator
         why: Option<String>,
     },
-    /// Save the card from stdin: the ask as JSON, then its canvas. Only the agent Aeon started for a card can
+    /// Save the card from stdin, the ask as JSON and then the canvas. Only its own agent can
     Write,
 }
 

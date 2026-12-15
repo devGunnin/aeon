@@ -69,10 +69,13 @@ async fn quiet_orchestrator(world: &World) -> usize {
     world.orchestrator_prompts().len()
 }
 
+const LEFT_OR_RIGHT: &str = "{\"title\": \"Left or right?\",
+    \"options\": [{\"label\": \"Left\", \"detail\": \"shorter\"}, {\"label\": \"Right\"}]}";
+
 /// A note that has the fake card agent save `text` as the card.
-fn writes(world: &World, text: &Value) -> String {
-    let file = world.root.join("card.json");
-    fs::write(&file, text.to_string()).unwrap();
+fn writes(world: &World, text: &str) -> String {
+    let file = world.root.join("card.txt");
+    fs::write(&file, text).unwrap();
     format!("CARD RUN: aeon card write < {}", file.display())
 }
 
@@ -87,18 +90,16 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
 
     let note = writes(
         &world,
-        &json!({
-            "title": "Merge the new schema?",
-            "about": "Adds the table that sign-ins will be kept in.",
-            "pros": ["Sign-ins survive a restart"],
-            "cons": ["One table more"],
-            "suggest": "Merge",
-            "facets": {
-                "data": { "level": 2, "value": "1 file of schema",
-                          "evidence": [{ "file": "schema.sql", "quote": "content" }] },
-                "network": { "level": 0 },
-            },
-        }),
+        r#"{"title": "Merge the new schema?", "suggest": "Merge"}
+
+Adds the table that sign-ins will be kept in.
+
+```facets
+[{"facet": "data", "level": 2, "value": "1 file of schema",
+  "evidence": [{"file": "schema.sql", "quote": "content"}]},
+ {"facet": "network", "level": 0}, {"facet": "Upkeep", "level": 1, "value": "one table more"}]
+```
+"#,
     );
     let (ok, said) =
         as_agent(&world, "orchestrator", &["ask", "--merge", "--item", "1", "--note", &note], "");
@@ -108,11 +109,12 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
     let written = settled_card(addr, 1).await["card"].clone();
     assert_eq!(written["title"], "Merge the new schema?", "{written:#}");
     assert_eq!((&written["kind"], &written["pr_url"]), (&json!("merge"), &json!(PR_URL)));
-    assert_eq!(written["about"], "Adds the table that sign-ins will be kept in.");
-    assert_eq!(
-        (&written["pros"], &written["cons"]),
-        (&json!(["Sign-ins survive a restart"]), &json!(["One table more"]))
-    );
+    let canvas = json!([
+        { "kind": "text", "text": "Adds the table that sign-ins will be kept in." },
+        { "kind": "facets" },
+    ]);
+    assert_eq!((&written["canvas"], &written["suggest"]), (&canvas, &json!("Merge")));
+    assert_eq!((&written["change"], &written["backed"]), (&json!("1 file, 1 line"), &json!(true)));
     let labels: Vec<_> =
         written["options"].as_array().unwrap().iter().map(|o| &o["label"]).collect();
     assert_eq!(labels, ["Merge", "Not yet"]);
@@ -133,6 +135,9 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
         assert_eq!(facet(unread)["value"], "not checked");
         assert!(facet(unread)["level"].is_null() && facet(unread)["basis"].is_null());
     }
+    // One that only this card has stands after them.
+    let own = facets.last().unwrap();
+    assert_eq!((&own["label"], &own["basis"]), (&json!("Upkeep"), &json!("inferred")));
     // The cited line is where the evidence says it is.
     let (status, evidence) = http(addr, "GET", "/api/cards/1/evidence", None).await;
     assert_eq!((status, &evidence["to"]), (200, &json!(item.commit_sha)));
@@ -179,8 +184,8 @@ async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_tu
 }
 
 #[tokio::test]
-async fn a_card_shows_the_pictures_and_the_numbers_its_worker_left() {
-    let world = World::new("inbox-proof", Delivery::Pr);
+async fn a_canvas_shows_what_the_worker_left_and_what_the_card_agent_built() {
+    let world = World::new("inbox-canvas", Delivery::Pr);
     let daemon = world.start().await;
     let addr = daemon.addr;
     // The smallest PNG there is.
@@ -193,48 +198,75 @@ async fn a_card_shows_the_pictures_and_the_numbers_its_worker_left() {
     world.queue("Ship it", &brief, |_| {});
     world.wait_item(1, ItemState::Succeeded).await;
 
-    let proof = json!([
-        { "before": "before-login.png", "after": "after-login.png", "caption": "Login" },
-        { "measure": "Sign-in", "before": 12, "after": 4, "unit": "ms", "quote": "from 12 ms to 4 ms" },
-        { "quote": "128 passed", "caption": "All tests" },
-    ]);
-    let note = writes(&world, &json!({ "title": "Merge the login page?", "proof": proof }));
+    let text = "{\"title\": \"Merge the login page?\"}
+
+```compare Login
+before-login.png -> after-login.png
+```
+```measure
+Sign-in: 12 -> 4 ms
+> from 12 ms to 4 ms
+```
+```quote All tests
+128 passed
+```
+```html 200 Where the time went
+<p onclick=alert(1)>4 ms</p>
+```
+![Gone](gone.png)
+";
+    let note = writes(&world, text);
     let args = ["ask", "--merge", "--item", "1", "--note", &note];
     assert!(as_agent(&world, "orchestrator", &args, "").0);
 
     let written = settled_card(addr, 1).await["card"].clone();
-    let picture = |path: &str| json!({ "path": path, "width": 1, "height": 1, "moves": false });
+    let page = written["canvas"][3]["file"]["path"].as_str().unwrap().to_string();
+    assert!(page.starts_with("card-1/canvas-") && page.ends_with(".html"), "{page}");
+    let file = |path: &str, size: Value| json!({ "path": path, "width": size, "height": size, "moves": false });
     assert_eq!(
-        written["proof"],
+        written["canvas"],
         json!([
-            { "kind": "pair", "before": picture("before-login.png"),
-              "after": picture("after-login.png"), "caption": "Login" },
+            { "kind": "pair", "before": file("before-login.png", json!(1)),
+              "after": file("after-login.png", json!(1)), "caption": "Login" },
             { "kind": "measure", "label": "Sign-in", "before": 12.0, "after": 4.0, "unit": "ms",
               "quote": "from 12 ms to 4 ms", "source": "report" },
             // Nobody but the card agent says so: shown, and shown as that.
             { "kind": "quote", "text": "128 passed", "caption": "All tests", "source": null },
+            { "kind": "file", "file": file(&page, Value::Null), "caption": "Where the time went",
+              "height": 200, "scripted": false },
+            { "kind": "broken", "what": "picture", "why": "`gone.png` is not on the asset shelf",
+              "text": "![Gone](gone.png)" },
         ]),
         "{written:#}"
     );
-    let shelf = world.home.join("cards/1/.aeon/assets");
-    assert!(
-        shelf.join("before-login.png").is_file(),
-        "the item's shelf is in the card's directory"
-    );
+    // The page is a file of the item's shelf, which has the one sandbox for it.
+    let shelved = async || {
+        let (status, body) = http(addr, "GET", "/api/assets?item=1", None).await;
+        assert_eq!(status, 200, "{body}");
+        let assets = body["shelves"][0]["assets"].as_array().unwrap().clone();
+        assets.into_iter().find(|asset| asset["path"] == page).expect("the page is listed")
+    };
+    while shelved().await["writing"] == true {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(shelved().await["title"], "Where the time went");
+    let held = world.home.join("cards/1/.aeon/assets").join(&page);
+    let html = fs::read_to_string(held).unwrap();
+    assert!(html.contains("<p onclick=alert(1)>4 ms</p>"), "{html}");
     let prompts = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
     assert!(prompts.contains("before-login.png"), "the agent is told of the pair: {prompts}");
 
-    // A thin card is saved like any other, and its agent told what to look for.
-    let thin = json!({ "title": "Merge?" }).to_string();
-    let (ok, said) = as_agent(&world, "card-1", &["card", "write"], &thin);
-    assert!(ok && said.starts_with("saved. Not on it yet:"), "{said}");
-    for part in ["about", "pros and cons", "before-login.png"] {
+    // A thin card is saved like any other, and its agent told what it may have missed.
+    let (ok, said) = as_agent(&world, "card-1", &["card", "write"], "Only this.");
+    assert!(ok && said.starts_with("saved. Worth a look:"), "{said}");
+    for part in ["title: none", "before-login.png", "nothing on it can be checked"] {
         assert!(said.contains(part), "{part}: {said}");
     }
-    let lost = json!({ "title": "Merge?", "proof": [{ "file": "../1.prompts.log" }] }).to_string();
-    let (ok, said) = as_agent(&world, "card-1", &["card", "write"], &lost);
-    assert!(!ok && said.contains("not on the asset shelf"), "{said}");
-    assert_eq!(card(addr, 1).await["card"]["title"], "Merge?", "a refused card changes nothing");
+    let wrong = "{\"title\": \"Merge?\", \"suggest\": \"Perhaps\"}";
+    let (ok, said) = as_agent(&world, "card-1", &["card", "write"], wrong);
+    assert!(!ok && said.contains("not the label of an option"), "{said}");
+    let now = card(addr, 1).await["card"].clone();
+    assert_eq!(now["canvas"], json!([{ "kind": "text", "text": "Only this." }]));
     daemon.stop().await.unwrap();
 }
 
@@ -312,8 +344,7 @@ async fn a_reply_survives_a_session_that_is_gone() {
     let world = World::new("inbox-lost-session", Delivery::Push);
     let daemon = world.start().await;
     let addr = daemon.addr;
-    let card = json!({ "title": "Left or right?", "options": [{ "label": "Left" }, { "label": "Right" }] });
-    let note = format!("{}\nCARD FAIL_RESUMED: no such session", writes(&world, &card));
+    let note = format!("{}\nCARD FAIL_RESUMED: no such session", writes(&world, LEFT_OR_RIGHT));
     assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
     assert_eq!(settled_card(addr, 1).await["card"]["title"], "Left or right?");
     let asked = json!({ "text": "Why?\nCARD FAIL_RESUMED: no such session\nCARD SAY: Shorter." });
@@ -352,12 +383,12 @@ async fn only_the_orchestrator_asks_and_a_card_agent_only_writes_its_card() {
     let (ok, said) = as_agent(&world, "card-2", &["card", "write"], &card.to_string());
     assert!(ok && said.starts_with("saved"), "{said}");
     let (_, said) = as_agent(&world, "card-2", &["card", "write"], "{\"title\": 1}");
-    assert!(said.contains("not the JSON object described"), "{said}");
+    assert!(said.contains("the JSON object at the start: invalid type"), "{said}");
     let (ok, said) = as_agent(&world, "orchestrator", &["card", "write"], &card.to_string());
     assert!(!ok && said.contains("only the agent Aeon started for a card"), "{said}");
 
     let (_, list) = as_agent(&world, "orchestrator", &["cards"], "");
-    assert_eq!(list, "c1 open decision \"One?\"\nc2 open decision \"Two\"");
+    assert_eq!(list, "c1 open direction \"One?\"\nc2 open direction \"Two\"");
     let (ok, said) = as_agent(&world, "orchestrator", &["card", "withdraw", "c1", "found it"], "");
     assert!(ok && said.ends_with("| found it"), "{said}");
 }
@@ -425,19 +456,20 @@ async fn checking_again_reads_the_new_diff_and_forgets_what_was_read_in_the_old(
     let brief = "RUN: echo first > a.txt; touch $AEON_HOME/ready\nSLEEP: 60";
     world.queue("Slow work", brief, |_| {});
     wait_for("the worker", || world.home.join("ready").exists().then_some(())).await;
-    let claim = json!({
-        "title": "Keep one?", "options": [{ "label": "Keep" }, { "label": "Drop" }],
-        "facets": { "data": { "level": 1, "value": "1 line",
-                              "evidence": [{ "file": "a.txt", "quote": "first" }] } },
-    });
-    let note = writes(&world, &claim);
+    let claim = r#"{"title": "Keep one?", "options": [{"label": "Keep"}, {"label": "Drop"}]}
+```facets
+[{"facet": "data", "level": 1, "value": "1 line",
+  "evidence": [{"file": "a.txt", "quote": "first"}]},
+ {"facet": "Cost", "level": 1, "value": "none to speak of"}]
+```"#;
+    let note = writes(&world, claim);
     let asked = ["ask", "Keep one?", "--item", "1", "--note", &note];
     assert!(as_agent(&world, "orchestrator", &asked, "").0);
     let before = settled_card(addr, 1).await["card"].clone();
     assert_eq!((&before["kind"], &before["blocks"]), (&json!("question"), &json!([1])));
     let data = |card: &Value| card["facets"][2].clone();
     assert_eq!(data(&before)["value"], "1 line", "{before:#}");
-    let (_, said) = as_agent(&world, "card-1", &["card", "write"], &claim.to_string());
+    let (_, said) = as_agent(&world, "card-1", &["card", "write"], claim);
     let unread = "facets not checked: api, access, network, prompts, deps";
     assert!(said.starts_with("saved") && said.contains(unread), "{said}");
 
@@ -445,11 +477,12 @@ async fn checking_again_reads_the_new_diff_and_forgets_what_was_read_in_the_old(
     let worktree = world.store().item(1).unwrap().worktree.unwrap();
     git(worktree.as_ref(), &["status"]);
     fs::write(std::path::Path::new(&worktree).join("a.txt"), "three\n").unwrap();
-    fs::remove_file(world.root.join("card.json")).unwrap();
+    fs::remove_file(world.root.join("card.txt")).unwrap();
     assert_eq!(http(addr, "POST", "/api/cards/1/recheck", None).await.0, 200);
     let after = settled_card(addr, 1).await["card"].clone();
     assert_eq!(data(&after)["value"], "not checked", "{after:#}");
     assert_eq!(after["facets"][0]["value"], "1 file, 1 line");
+    assert_eq!(after["facets"][7]["value"], "none to speak of", "that was not about the diff");
     assert_eq!(after["problem"], "it saved no card");
     assert!(after["revision"].as_i64() > before["revision"].as_i64());
     daemon.stop().await.unwrap();
@@ -486,7 +519,7 @@ async fn a_merge_card_shows_the_stacked_work_that_comes_along() {
     let shown = settled_card(addr, 1).await["card"].clone();
     let lands = json!({ "into": "main", "commits": 2, "earlier": 1, "with": [1] });
     assert_eq!(shown["lands"], lands, "{shown:#}");
-    assert_eq!(shown["facets"][0]["value"], "2 files, 2 lines");
+    assert_eq!(shown["change"], "2 files, 2 lines");
     let (_, evidence) = http(addr, "GET", "/api/cards/1/evidence", None).await;
     assert_eq!(evidence["from"], json!(base));
     let diff = evidence["diff"].as_str().unwrap();
@@ -589,8 +622,7 @@ async fn a_question_sent_during_a_reply_gets_its_own() {
     let world = World::new("inbox-second-question", Delivery::Push);
     let daemon = world.start().await;
     let addr = daemon.addr;
-    let card = json!({ "title": "Left or right?", "options": [{ "label": "Left" }, { "label": "Right" }] });
-    let note = writes(&world, &card);
+    let note = writes(&world, LEFT_OR_RIGHT);
     assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
     settled_card(addr, 1).await;
     let asks = async |text: &str| {
@@ -616,8 +648,7 @@ async fn a_reply_does_not_wait_for_cards_that_are_being_written() {
     let world = World::new("inbox-reply-slot", Delivery::Push);
     let daemon = world.start().await;
     let addr = daemon.addr;
-    let card = json!({ "title": "Left or right?", "options": [{ "label": "Left" }, { "label": "Right" }] });
-    let note = writes(&world, &card);
+    let note = writes(&world, LEFT_OR_RIGHT);
     assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
     settled_card(addr, 1).await;
     for number in 2..=5 {
@@ -676,4 +707,118 @@ async fn a_pull_request_that_ends_on_github_takes_its_merge_card_along() {
         assert_eq!(quiet_orchestrator(&world).await, turns + 1, "it is told once");
         daemon.stop().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_direction_keeps_its_items_waiting_and_starts_them_with_the_answer() {
+    let world = World::new("inbox-direction", Delivery::Push);
+    for (title, file) in
+        [("Build it", "one.txt"), ("Also needs it", "two.txt"), ("Free", "three.txt")]
+    {
+        world.queue(title, &commit_brief(file), |_| {});
+    }
+    let note = writes(&world, LEFT_OR_RIGHT);
+    let args = ["ask", "Which way?", "--item", "1", "--blocks", "2", "--note", &note];
+    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+    assert!(ok && said.contains("c1 open direction #1"), "{said}");
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(3, ItemState::Succeeded).await;
+    assert_eq!(settled_card(addr, 1).await["card"]["blocks"], json!([1, 2]));
+    for id in [1, 2] {
+        let item = world.store().item(id).unwrap();
+        assert_eq!(item.state, ItemState::Queued);
+        assert_eq!(item.waiting.as_deref(), Some("waiting for the operator: card c1"));
+    }
+
+    choose(addr, 1, "Left").await;
+    for id in [1, 2] {
+        world.wait_item(id, ItemState::Succeeded).await;
+    }
+    let told = card(addr, 1).await["card"]["told"].clone();
+    assert_eq!(told, json!([{ "item": 1, "read": true }, { "item": 2, "read": true }]));
+    let answer = "The operator answered card c1: Left or right?\nTheir choice: Left (shorter)";
+    let started_with = |id: i64| {
+        let log = fs::read_dir(world.home.join("worktrees/demo")).unwrap();
+        let name = format!("{id}.prompts.log");
+        let log = log.map(|entry| entry.unwrap().path()).find(|path| path.ends_with(&name));
+        fs::read_to_string(log.expect("a worker's prompts")).unwrap()
+    };
+    assert!(started_with(1).contains(answer) && started_with(2).contains(answer));
+    assert!(!started_with(3).contains("The operator answered"));
+    quiet_orchestrator(&world).await;
+    let heard = world.orchestrator_prompts().concat();
+    assert!(heard.contains("#1 card c1 answered: Left. Aeon hands it to #1, #2."), "{heard}");
+    daemon.stop().await.unwrap();
+}
+
+/// Adds to the bus's journal what the real Tau writes there, and has Aeon read it.
+async fn journal(world: &World, events: &[Value]) {
+    let path = world.home.join("bus.jsonl");
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+    std::io::Write::write_all(&mut file, lines.as_bytes()).unwrap();
+    let server = fs::read_to_string(world.home.join("bus.server")).unwrap();
+    let addr = server.split_once("http://").unwrap().1.split('/').next().unwrap().parse().unwrap();
+    let headers = format!("Host: {addr}\r\nAuthorization: Bearer test-bus\r\n");
+    let wake = json!({ "from": "other", "to": "nobody", "text": "read on" });
+    assert_eq!(common::http_with(addr, "POST", "/send", &headers, Some(wake)).await.0, 200);
+}
+
+/// The messages sent to item 1, as the journal has them.
+fn sent_to_worker(world: &World) -> Vec<String> {
+    let journal = fs::read_to_string(world.home.join("bus.jsonl")).unwrap();
+    let events = journal.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let sent = events.filter(|event| event["type"] == "send" && event["message"]["to"] == "item-1");
+    sent.map(|event| event["message"]["text"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn an_answer_reaches_the_worker_that_runs_or_says_that_it_did_not() {
+    let world = World::new("inbox-worker", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.queue("Slow work", "RUN: touch $AEON_HOME/ready\nSLEEP: 60", |_| {});
+    wait_for("the worker", || world.home.join("ready").exists().then_some(())).await;
+    for question in ["Which way?", "Which colour?"] {
+        let note = writes(&world, LEFT_OR_RIGHT);
+        let args = ["ask", question, "--item", "1", "--note", &note];
+        assert!(as_agent(&world, "orchestrator", &args, "").0);
+    }
+    assert_eq!(settled_card(addr, 1).await["card"]["kind"], "question");
+    settled_card(addr, 2).await;
+
+    let job = json!({ "id": "item-1", "engine": "claude-code", "model": "opus", "effort": "high" });
+    let started =
+        [json!({ "type": "register", "job": job }), json!({ "type": "started", "id": "item-1" })];
+    journal(&world, &started).await;
+    assert_eq!(choose(addr, 1, "Right").await["told"], json!([{ "item": 1, "read": false }]));
+    wait_for("the message", || (sent_to_worker(&world).len() == 1).then_some(())).await;
+    assert_eq!(
+        sent_to_worker(&world),
+        ["The operator answered card c1: Left or right?\nTheir choice: Right"]
+    );
+    // The worker empties its inbox at its next step; until then nobody claims that it knows.
+    assert_eq!(card(addr, 1).await["card"]["told"][0]["read"], false);
+    let read = json!({ "type": "consume", "id": "item-1" });
+    journal(&world, &[read]).await;
+    let is_read = || world.store().card(1).unwrap().told[0].read.then_some(());
+    wait_for("the receipt", is_read).await;
+
+    // The second answer stays in an inbox that nobody opens any more.
+    choose(addr, 2, "Left").await;
+    wait_for("the second message", || (sent_to_worker(&world).len() == 2).then_some(())).await;
+    quiet_orchestrator(&world).await;
+    assert_eq!(http(addr, "POST", "/api/items/1/cancel", None).await.0, 200);
+    world.wait_item(1, ItemState::Cancelled).await;
+    let done = json!({ "status": "cancelled", "final_text": "" });
+    journal(&world, &[json!({ "type": "finished", "id": "item-1", "done": done, "ts": 1 })]).await;
+    wait_for("an end to it", || {
+        let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
+        let sql = "SELECT step = 'missed' FROM card_answers WHERE card_id = 2";
+        db.query_row(sql, [], |row| row.get::<_, bool>(0)).unwrap().then_some(())
+    })
+    .await;
+    assert_eq!(card(addr, 2).await["card"]["told"], json!([{ "item": 1, "read": false }]));
+    daemon.stop().await.unwrap();
 }

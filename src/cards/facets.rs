@@ -385,14 +385,14 @@ pub(crate) fn draw(claims: &[Claim], patch: Option<&Patch>, notes: &mut Vec<Stri
                 })
             }
             (known, _) => claim.own(known, patch).and_then(|own| {
-                let seen = drawn.own.iter().any(|other| other.label == own.label);
-                match () {
-                    () if seen => Err("is there already".into()),
-                    () if drawn.own.len() == MAX_OWN => {
-                        Err(format!("at most {MAX_OWN} of your own"))
-                    }
-                    () => Ok(drawn.own.push(own)),
+                if drawn.own.iter().any(|other| other.label == own.label) {
+                    return Err("is there already".into());
                 }
+                if drawn.own.len() == MAX_OWN {
+                    return Err(format!("at most {MAX_OWN} of your own"));
+                }
+                drawn.own.push(own);
+                Ok(())
             }),
         };
         if let Err(why) = taken {
