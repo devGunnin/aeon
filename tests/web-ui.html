@@ -1952,6 +1952,46 @@
         files.clear();
       }
     },
+    async an_update_is_shown_only_after_the_browser_had_frames_to_draw_its_place() {
+      const path = "guide.md";
+      const guide = (version) => asset(path, "markdown", { src: `1/${path}?v=${version}` });
+      const text = Array.from({ length: 30 }, (_, i) => `## Section ${i}\n\n` + `1. ${"Read the release notes. ".repeat(8)}\n`.repeat(8)).join("\n");
+      files.set(`${assetOrigin}/${guide(1).src}`, text);
+      files.set(`${assetOrigin}/${guide(2).src}`, text + "\nDone");
+      const panel = await openShelf(guide(1));
+      const scrollTo = Element.prototype.scrollTo;
+      const seen = {};
+      let ticks = 0;
+      let counting = true;
+      const tick = () => { ticks += 1; if (counting) requestAnimationFrame(tick); };
+      const shown = new MutationObserver(() => {
+        if (panel.querySelector(".asset-view[data-next=shown]")) seen.shown ??= { ticks };
+      });
+      try {
+        const old = showFile(panel, path);
+        await eventually(() => old.querySelectorAll("li").length === 240, "the guide loaded");
+        old.querySelector(".asset-text").scrollTop = 3000;
+        Element.prototype.scrollTo = function (...place) {
+          if (this.closest("[data-next=waiting]") && place[1] > 0 && !seen.placed) {
+            // A browser draws lists skipped by content-visibility a frame after a scroll reaches them.
+            seen.placed = { ticks };
+          }
+          return scrollTo.apply(this, place);
+        };
+        shown.observe(panel, { attributes: true, attributeFilter: ["data-next"], subtree: true });
+        requestAnimationFrame(tick);
+        frame({ type: "assets", shelf: shelf(guide(2)) });
+        await eventually(() => seen.shown, "the update took over");
+        assert(seen.placed, "the new view was scrolled to the reading place");
+        assert(seen.shown.ticks - seen.placed.ticks >= 2, `two frames passed before the swap, not ${seen.shown.ticks - seen.placed.ticks}`);
+      } finally {
+        counting = false;
+        shown.disconnect();
+        Element.prototype.scrollTo = scrollTo;
+        closeShelf();
+        files.clear();
+      }
+    },
     async withdrawing_the_open_file_keeps_keyboard_focus_in_the_shelf() {
       const panel = await openShelf(asset("report.pdf", "pdf"));
       try {

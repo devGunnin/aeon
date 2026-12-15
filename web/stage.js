@@ -6,6 +6,18 @@ import { assert, clock, EASE, fileSize, h, icon, iconButton, present, still } fr
 const SWIPE_PX = 56;
 /** How long the next version of a file may take to load before it is shown all the same. */
 const TAKE_OVER_MS = 2000;
+const DRAW_MS = 300;
+
+/** Resolves once two frames have been drawn, or after `DRAW_MS` where none are, as in a background tab. */
+function framesDrawn() {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, DRAW_MS);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      window.clearTimeout(timer);
+      resolve();
+    }));
+  });
+}
 
 /** A skipped list starts at one line per item. Carry over measured heights before restoring
  * scroll, or a wrapped list above the reader can shrink to a fraction of its size. */
@@ -186,11 +198,18 @@ export function stage({ onStep, onRun }) {
     next.el.dataset.next = "waiting";
     frame.append(next.el);
     const limit = new Promise((resolve) => window.setTimeout(resolve, TAKE_OVER_MS));
-    Promise.race([next.ready, limit]).then(() => {
-      if (current !== next) return;
-      if (next.asset.kind === "markdown") keepListHeights(last, next.el);
+    const place = () => {
       const places = scrollers(last).map((each) => [each.scrollLeft, each.scrollTop]);
       scrollers(next.el).forEach((each, at) => each.scrollTo(...(places[at] ?? [0, 0])));
+    };
+    Promise.race([next.ready, limit]).then(async () => {
+      if (current !== next) return;
+      if (next.asset.kind === "markdown") keepListHeights(last, next.el);
+      // Browser draws skipped lists a frame after a scroll reaches them: swap now and they flash blank.
+      place();
+      await framesDrawn();
+      if (current !== next) return;
+      place();
       next.el.dataset.next = "shown";
       if (last.contains(document.activeElement)) el.focus({ preventScroll: true });
       last.remove();
