@@ -851,6 +851,59 @@
       assert(new Date(days[0].start * 1000).getHours() === 0, "days start at local midnight");
     },
 
+    pr_mentions_link_to_github_and_never_to_items() {
+      const linksOf = (id) => [...view.querySelectorAll(`.dialogue article[data-id="${id}"] a`)]
+        .map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target")]);
+      const same = (actual, expected, label) =>
+        assert(JSON.stringify(actual) === JSON.stringify(expected), `${label}: ${JSON.stringify(actual)}`);
+      const savedItems = new Map(state.items);
+      unmount = mountChat(view);
+      try {
+        // Repo unknown: PR mentions stay plain text; plain item refs and explicit PR links still link.
+        addMessages([
+          { id: 1201, role: "orchestrator", at: now, text: "#153 succeeded; PR #54 and pull request #54 are open." },
+          { id: 1202, role: "orchestrator", at: now, text: "See https://github.com/org/demo/pull/54 and [PR #54](https://github.com/org/demo/pull/54)." },
+          { id: 1203, role: "event", at: now, text: '#142 "Review PR #54" succeeded' },
+        ], { fresh: true });
+        same(linksOf(1201), [["#153", "#/item/153", null]], "unknown repo keeps PR mentions as text");
+        same(linksOf(1202), [
+          ["https://github.com/org/demo/pull/54", "https://github.com/org/demo/pull/54", "_blank"],
+          ["PR #54", "https://github.com/org/demo/pull/54", "_blank"],
+        ], "existing GitHub PR links still link to GitHub");
+        same(linksOf(1203), [["#142", "#/item/142", null]], "event notice never links PR #54 to item #54");
+
+        // Repo known from an item's pr_url: PR mentions link to GitHub PRs while item refs stay item links.
+        putItem({ ...item, id: 135, repo: "demo", pr_url: "https://github.com/org/demo/pull/54" });
+        addMessages([
+          { id: 1204, role: "orchestrator", at: now, text: "#153 succeeded; **PR #54**, pull request #54, and PR #99." },
+          { id: 1205, role: "event", at: now, text: '#142 "Review PR #54" succeeded' },
+        ], { fresh: true });
+        same(linksOf(1204), [
+          ["#153", "#/item/153", null],
+          ["PR #54", "https://github.com/org/demo/pull/54", "_blank"],
+          ["pull request #54", "https://github.com/org/demo/pull/54", "_blank"],
+          ["PR #99", "https://github.com/org/demo/pull/99", "_blank"],
+        ], "known repo links PR mentions to GitHub and item refs to items");
+        same(linksOf(1205), [
+          ["#142", "#/item/142", null],
+          ["PR #54", "https://github.com/org/demo/pull/54", "_blank"],
+        ], "event notice links item to Aeon and PR to GitHub");
+
+        // Multi-repo ambiguity: exact PR matches still link, unmatched PR numbers stay text.
+        putItem({ ...item, id: 136, repo: "other", pr_url: null });
+        addMessages([
+          { id: 1206, role: "orchestrator", at: now, text: "PR #54 matched; PR #99 ambiguous; #153 item." },
+        ], { fresh: true });
+        same(linksOf(1206), [
+          ["PR #54", "https://github.com/org/demo/pull/54", "_blank"],
+          ["#153", "#/item/153", null],
+        ], "multi-repo ambiguity never guesses a repo or links to an item");
+      } finally {
+        state.items.clear();
+        for (const [id, value] of savedItems) state.items.set(id, value);
+      }
+    },
+
     // Runs last: its high ids would otherwise come after the messages later cases add.
     chat_puts_messages_sent_during_a_turn_below_it_in_order() {
       const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null, started_at: now - 30 };

@@ -123,12 +123,12 @@ function itemView(id) {
     facts.replaceChildren(itemFacts(item, rows));
     if (focusedPR) (facts.querySelector("a") ?? back).focus({ preventScroll: true });
     if (previous?.brief == null) brief.open = ["queued", "blocked"].includes(item.state);
-    if (item.brief !== previous?.brief) brief.lastElementChild.replaceChildren(markdown(item.brief ?? ""));
+    if (item.brief !== previous?.brief) brief.lastElementChild.replaceChildren(markdown(item.brief ?? "", { repo: item.repo }));
     brief.hidden = !item.brief;
     if (item.error !== previous?.error || item.result !== previous?.result) {
       report.replaceChildren(...present([
         item.error && h("section.item-error", {}, h("h3", {}, "Why it failed"), h("p", {}, item.error)),
-        item.result && h("section.item-result", {}, h("h3", {}, "Agent report"), h("div.prose", {}, markdown(item.result))),
+        item.result && h("section.item-result", {}, h("h3", {}, "Agent report"), h("div.prose", {}, markdown(item.result, { repo: item.repo }))),
       ]));
     }
     previous = item;
