@@ -2,7 +2,7 @@
 //! there without Aeon's authority: this listener knows no API, and the API refuses its origin.
 
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::stream;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, Take};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -27,6 +27,14 @@ use crate::origin::{self, AllowedOrigin, is_loopback_host};
 /// A fixed distance from the API's port, so that a proxy or a tunnel can be pointed at it.
 const PORT_OFFSET: u16 = 10_000;
 const CHUNK_BYTES: usize = 64 * 1024;
+/// Ends every animation and transition of a page at once, where it would have come to rest. The
+/// first layer of a page wins over whatever it marks important itself.
+const STILL: &str = "<style>@layer aeon-still{*,::before,::after,::backdrop{\
+    animation-duration:0s!important;animation-delay:0s!important;\
+    animation-iteration-count:1!important;animation-timeline:auto!important;\
+    transition-duration:0s!important;transition-delay:0s!important}}</style>";
+/// How far into a page its doctype is looked for.
+const DOCTYPE_WITHIN: u64 = 4 * 1024;
 const SEC_FETCH_DEST: header::HeaderName = header::HeaderName::from_static("sec-fetch-dest");
 /// Closes what a policy cannot: `preconnect` and the lookups that go before a refused request.
 const CONNECTION_ALLOWLIST: header::HeaderName =
@@ -139,6 +147,8 @@ struct Wanted {
     /// The version the URL was made for.
     v: Option<String>,
     download: Option<String>,
+    /// For a page in the middle of something else: shown without its animations.
+    still: Option<String>,
 }
 
 async fn asset(
@@ -199,6 +209,9 @@ impl Opened {
     }
 
     fn respond(mut self, wanted: &Wanted, range: Option<&str>) -> Response {
+        if wanted.still.is_some() && self.mime == HTML {
+            return self.respond_still(wanted).unwrap_or_else(|err| unreadable(&err.into()));
+        }
         let (status, part) = match range.map(|range| parse_range(range, self.size)) {
             None | Some(Asked::Everything) => (StatusCode::OK, 0..self.size),
             Some(Asked::Part(part)) => (StatusCode::PARTIAL_CONTENT, part),
@@ -210,22 +223,14 @@ impl Opened {
         if let Err(err) = self.file.seek(SeekFrom::Start(part.start)) {
             return unreadable(&err.into());
         }
-        let current = self.permanent || wanted.v.as_deref() == Some(self.version.as_str());
         let length = part.end - part.start;
-        let body = file_body(tokio::fs::File::from_std(self.file).take(length));
-        let cache = if self.mime == PDF {
-            "no-store"
-        } else if current {
-            "private, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
         let headers = [
             (header::CONTENT_TYPE, self.mime.to_owned()),
             (header::CONTENT_LENGTH, length.to_string()),
             (header::ACCEPT_RANGES, "bytes".into()),
-            (header::CACHE_CONTROL, cache.into()),
+            (header::CACHE_CONTROL, self.cache_rule(wanted).into()),
         ];
+        let body = body_of(tokio::fs::File::from_std(self.file).take(length));
         let mut response = (status, headers, body).into_response();
         let set = response.headers_mut();
         if status == StatusCode::PARTIAL_CONTENT {
@@ -238,13 +243,66 @@ impl Opened {
         }
         response
     }
+
+    /// The whole page with `STILL` in it.
+    fn respond_still(mut self, wanted: &Wanted) -> io::Result<Response> {
+        let mut start = Vec::new();
+        (&mut self.file).take(DOCTYPE_WITHIN).read_to_end(&mut start)?;
+        let at = after_doctype(&start);
+        start.splice(at..at, STILL.bytes());
+        let length = self.size + STILL.len() as u64;
+        let headers = [
+            (header::CONTENT_TYPE, HTML.to_owned()),
+            (header::CONTENT_LENGTH, length.to_string()),
+            (header::CACHE_CONTROL, self.cache_rule(wanted).into()),
+        ];
+        let rest = tokio::fs::File::from_std(self.file);
+        let page = AsyncReadExt::chain(io::Cursor::new(start), rest).take(length);
+        Ok((headers, body_of(page)).into_response())
+    }
+
+    fn cache_rule(&self, wanted: &Wanted) -> &'static str {
+        let current = self.permanent || wanted.v.as_deref() == Some(self.version.as_str());
+        if self.mime == PDF {
+            "no-store"
+        } else if current {
+            "private, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }
+    }
 }
 
-fn file_body(file: Take<tokio::fs::File>) -> Body {
-    Body::from_stream(stream::try_unfold(file, async |mut file| {
+/// Where the first element of a page may go. Before its doctype the page would lose its layout.
+fn after_doctype(page: &[u8]) -> usize {
+    let start = if page.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+    let mut at = start;
+    loop {
+        at += page[at..].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+        let rest = &page[at..];
+        let doctype = rest.get(..9).is_some_and(|word| word.eq_ignore_ascii_case(b"<!doctype"));
+        let end: &[u8] = if doctype {
+            b">"
+        } else if rest.starts_with(b"<!--") {
+            b"-->"
+        } else {
+            return start;
+        };
+        let Some(length) = rest.windows(end.len()).position(|bytes| bytes == end) else {
+            return start;
+        };
+        at += length + end.len();
+        if doctype {
+            return at;
+        }
+    }
+}
+
+fn body_of(bytes: impl AsyncRead + Send + Unpin + 'static) -> Body {
+    Body::from_stream(stream::try_unfold(bytes, async |mut bytes| {
         let mut chunk = Vec::with_capacity(CHUNK_BYTES);
-        let read = (&mut file).take(CHUNK_BYTES as u64).read_to_end(&mut chunk).await?;
-        Ok::<_, io::Error>((read > 0).then_some((chunk, file)))
+        let read = (&mut bytes).take(CHUNK_BYTES as u64).read_to_end(&mut chunk).await?;
+        Ok::<_, io::Error>((read > 0).then_some((chunk, bytes)))
     }))
 }
 
@@ -373,6 +431,22 @@ mod tests {
     }
 
     #[test]
+    fn a_still_page_keeps_its_doctype_first() {
+        for (before, after) in [
+            ("<!DOCTYPE html>", "<html lang=en><p>x"),
+            ("\u{feff}\n<!-- a > b -->\n<!doctype html>", "\n<p>x"),
+            ("", "<p>no doctype"),
+            ("\u{feff}", "<p>no doctype"),
+            ("", "<!-- never closed"),
+            ("", "<!doctype html"),
+            ("", ""),
+        ] {
+            let page = format!("{before}{after}");
+            assert_eq!(&page[..after_doctype(page.as_bytes())], before, "{page}");
+        }
+    }
+
+    #[test]
     fn every_app_port_has_one_beside_it() {
         for (app, files) in
             [(0, 0), (80, 10_080), (7420, 17_420), (55_536, 45_536), (65_535, 55_535)]
@@ -396,6 +470,10 @@ mod tests {
                 site.origin_for("localhost:7420").as_deref(),
                 Some("http://localhost:17420")
             );
+        }
+        let v6 = origins("http://[fd00::1]:7420");
+        for same in ["http://[fd00:0:0::1]:7420", "http://[FD00::1]:7420"] {
+            assert!(Site::new(17420, 7420, origins(same), &v6).origins.is_empty(), "{same}");
         }
         let files = "https://aeon.example.ts.net:8443, https://files.example";
         let site = Site::new(17420, 7420, origins(files), &app);

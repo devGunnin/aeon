@@ -1,0 +1,33 @@
+{"title": "Switch the last 14 icons to the sprite?",
+ "options": [{"label": "Move them too", "detail": "14 components, about an hour"},
+  {"label": "Keep both for now", "detail": "restore the font for the admin pages"}],
+ "suggest": "Move them too"}
+
+The new icons load with the page. The build failed because 14 admin components still need the old font.
+
+> **I recommend moving them too.** One more hour removes a 90 KB download on every page. Check the admin screens by hand before shipping.
+
+```compare On the Members page, compare the weight and alignment of the row actions.
+before-members.webp -> after-members.webp
+```
+
+```compare The first paint no longer shows empty boxes.
+before-loading.webm -> after-loading.webm
+```
+
+```measure
+Icons every page loads: 118 -> 28 KB
+> icons: 118 KB as a font, 28 KB as a sprite
+```
+
+```sides Move them too
++ The same icons on every screen
++ The font goes, 90 KB less
+- Old admin pages have no tests
+```
+
+```sides Keep both for now
++ Ships today, nothing old is touched
+- Every page loads both, 28 KB more than now
+- Two looks side by side
+```

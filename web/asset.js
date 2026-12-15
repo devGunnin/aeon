@@ -227,10 +227,19 @@ function stillNote(url, signal, onRun) {
   return h("div.still-note", {}, note, button);
 }
 
+function pageFrame(asset, url, sandbox) {
+  return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
+}
+
+/** A page as it stands, without its scripts and animations: it costs the view around it nothing. */
+export function stillPage(asset) {
+  assert(asset.kind === "html" && assetUrl(asset), "only a page that can be reached is shown in place");
+  const page = pageFrame(asset, `${assetUrl(asset)}&still=1`, "");
+  return revealed(page, "load", () => page.replaceWith(message(`${asset.path} could not be loaded.`)));
+}
+
 function runnable(asset, url, running, onRun, refused, signal) {
-  const sandbox = running ? "allow-scripts" : "";
-  const frame = h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
-  const page = revealed(frame, "load", refused);
+  const page = revealed(pageFrame(asset, url, running ? "allow-scripts" : ""), "load", refused);
   const note = !running && stillNote(url, signal, onRun);
   return { nodes: present([h("div.asset-surface", {}, page), note]), ready: settled(page, "load") };
 }

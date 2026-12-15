@@ -1,6 +1,6 @@
 //! Exact HTTP origins allowed through a reverse proxy.
 
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use anyhow::{Context, Result, ensure};
 
@@ -58,7 +58,7 @@ impl AllowedOrigin {
     /// Whether a browser would treat both as one origin.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
         self.scheme == other.scheme
-            && self.host_name().eq_ignore_ascii_case(other.host_name())
+            && is_same_host(self.host_name(), other.host_name())
             && self.port() == other.port()
     }
 
@@ -91,6 +91,18 @@ pub(crate) fn is_loopback_host(authority: &str) -> bool {
             .strip_prefix(':')
             .is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
     port_ok && matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+/// An address has more than one spelling, and a browser knows them all.
+fn is_same_host(one: &str, other: &str) -> bool {
+    let address = |host: &str| {
+        let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+        host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+    };
+    match (address(one), address(other)) {
+        (Some(one), Some(other)) => one == other,
+        _ => one.eq_ignore_ascii_case(other),
+    }
 }
 
 pub(crate) fn host_name(authority: &str) -> &str {

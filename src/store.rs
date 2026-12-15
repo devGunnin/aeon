@@ -102,6 +102,31 @@ CREATE TABLE IF NOT EXISTS wakeups (
   id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL, due_at INTEGER NOT NULL,
   every_secs INTEGER, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS wakeups_by_due ON wakeups (due_at);
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+  question TEXT NOT NULL, note TEXT, repo TEXT, item_id INTEGER, pr_url TEXT,
+  suggestion_id INTEGER UNIQUE, commit_sha TEXT, seen TEXT, blocks TEXT,
+  body TEXT, evidence TEXT, reach TEXT, revision INTEGER NOT NULL DEFAULT 0,
+  saves INTEGER NOT NULL DEFAULT 0, moot TEXT,
+  compose INTEGER NOT NULL DEFAULT 1, tries INTEGER NOT NULL DEFAULT 0, problem TEXT,
+  resolution TEXT, settled_why TEXT, settled_after INTEGER, taken_back_by INTEGER,
+  pr_end TEXT, session TEXT,
+  model TEXT, runs INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
+  created_at INTEGER NOT NULL, settled_at INTEGER);
+CREATE INDEX IF NOT EXISTS open_cards ON cards (id) WHERE state = 'open';
+CREATE INDEX IF NOT EXISTS settled_cards ON cards (settled_at, id) WHERE state != 'open';
+CREATE INDEX IF NOT EXISTS merge_cards ON cards (item_id) WHERE kind = 'merge';
+CREATE TABLE IF NOT EXISTS card_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, card_id INTEGER NOT NULL REFERENCES cards(id),
+  at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, answered INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS card_talk ON card_messages (card_id, id);
+CREATE INDEX IF NOT EXISTS card_questions ON card_messages (card_id) WHERE answered = 0;
+CREATE TABLE IF NOT EXISTS card_answers (
+  card_id INTEGER NOT NULL REFERENCES cards(id), item_id INTEGER NOT NULL REFERENCES items(id),
+  step TEXT NOT NULL, PRIMARY KEY (card_id, item_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS answers_by_item ON card_answers (item_id);
+CREATE INDEX IF NOT EXISTS unread_answers ON card_answers (item_id)
+  WHERE step IN ('waiting', 'sending', 'sent');
 ";
 
 /// Settings with their defaults; `aeon config` lists and changes them.
@@ -111,6 +136,9 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("orchestrator_engine", "claude-code", "claude-code, codex or agy"),
     ("orchestrator_model", "opus", "model of the orchestrator"),
     ("orchestrator_effort", "high", "effort of the orchestrator"),
+    ("card_engine", "claude-code", "engine of the agent that writes and discusses inbox cards"),
+    ("card_model", "haiku", "its model: a small one reads and summarizes well enough"),
+    ("card_effort", "low", "its effort"),
     ("time_limit_secs", "0", "default runaway guard per item run (0 = none)"),
     ("max_session_turns", "40", "orchestrator turns before the harness starts a fresh session"),
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
@@ -124,6 +152,10 @@ pub fn now() -> i64 {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock is after 1970");
     elapsed.as_secs() as i64
 }
+
+/// Settings that name an engine and its model, which must fit together.
+const ENGINE_AND_MODEL: [(&str, &str); 2] =
+    [("orchestrator_engine", "orchestrator_model"), ("card_engine", "card_model")];
 
 #[derive(Debug)]
 pub(crate) struct SettingsWrite;
@@ -197,15 +229,17 @@ impl Store {
         };
         let refusal = self
             .write(|tx| {
-                if asked("orchestrator_engine").is_some() || asked("orchestrator_model").is_some() {
-                    let current = |key| match asked(key) {
-                        Some(value) => Ok(value.to_owned()),
-                        None => setting(tx, key),
-                    };
-                    let (engine, model) =
-                        (current("orchestrator_engine")?, current("orchestrator_model")?);
-                    if let Some(problem) = engines::pair_problem(&engine, &model) {
-                        return Ok(Some(problem));
+                let current = |key| match asked(key) {
+                    Some(value) => Ok(value.to_owned()),
+                    None => setting(tx, key),
+                };
+                for (engine, model) in ENGINE_AND_MODEL {
+                    if asked(engine).is_none() && asked(model).is_none() {
+                        continue;
+                    }
+                    let problem = engines::pair_problem(&current(engine)?, &current(model)?);
+                    if problem.is_some() {
+                        return Ok(problem);
                     }
                 }
                 let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -296,7 +330,7 @@ impl Store {
     /// all it says.
     pub(crate) fn post_images(&self, text: &str, images: &[ChatImage]) -> Result<ChatMessage> {
         ensure!(!images.is_empty(), "a message with images needs one");
-        self.write(|tx| self.insert_chat_record(tx, "operator", text, images, false, false))
+        self.write(|tx| self.insert_chat_record(tx, "operator", text, images, false))
     }
 
     /// Text nobody can guess, fit for a file name.
@@ -312,11 +346,7 @@ impl Store {
         text: &str,
         delivered: bool,
     ) -> Result<ChatMessage> {
-        self.insert_chat_record(tx, role, text, &[], delivered, false)
-    }
-
-    pub(crate) fn insert_profile_reply(&self, tx: &Transaction, text: &str) -> Result<ChatMessage> {
-        self.insert_chat_record(tx, "operator", text, &[], true, true)
+        self.insert_chat_record(tx, role, text, &[], delivered)
     }
 
     fn insert_chat_record(
@@ -326,9 +356,7 @@ impl Store {
         text: &str,
         images: &[ChatImage],
         delivered: bool,
-        profile_reply: bool,
     ) -> Result<ChatMessage> {
-        assert!(!profile_reply || (delivered && role == "operator"));
         let text = self.redactor.redact(text);
         let at = now();
         let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
@@ -343,11 +371,7 @@ impl Store {
             tx.execute(sql, params![id, serde_json::to_string(&images)?])?;
         }
         let message = ChatMessage { id, role: role.into(), text, at, images };
-        let mut data = serde_json::to_value(&message)?;
-        if profile_reply {
-            data["command"] = json!(true);
-        }
-        append_event(tx, "chat", None, data)?;
+        append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
         Ok(message)
     }
 
@@ -518,10 +542,12 @@ impl Store {
     }
 
     /// What the operator said that can be about `item`, oldest first: the last message
-    /// before queueing or the latest follow-up, unless a merge answered that one since, and all later ones.
-    pub fn operator_words_about(&self, item: i64) -> Result<Vec<String>> {
+    /// before queueing or the latest follow-up, unless a merge answered that one since, and all
+    /// later ones. Nothing from before the event `after`.
+    pub(crate) fn operator_words_about(&self, item: i64, after: i64) -> Result<Vec<String>> {
         assert!(item > 0, "item ids start at 1");
         // The events table orders chat, queueing and merges exactly; timestamps do not.
+        // `command` marks a "yes" from when Aeon still took one in chat for a profile.
         let sql = "WITH born(id) AS (SELECT COALESCE(MAX(id), 0) FROM events
                                      WHERE kind = 'item' AND item_id = ?1
                                        AND json_extract(data, '$.what') IN ('queued', 'follow_up')),
@@ -535,11 +561,12 @@ impl Store {
                                        WHERE kind = 'merge' AND events.id > origin.id
                                          AND events.id < born.id))
                    SELECT said.text FROM said, origin, answered
-                   WHERE said.id > origin.id OR (said.id = origin.id AND NOT answered.yes)
+                   WHERE said.id > ?2
+                     AND (said.id > origin.id OR (said.id = origin.id AND NOT answered.yes))
                    ORDER BY said.id";
         self.read(|conn| {
             let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([item], |row| row.get(0))?;
+            let rows = query.query_map([item, after], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
         })
     }
@@ -599,7 +626,7 @@ fn check_choice(key: &str, value: &str) -> Result<()> {
         "have no control characters"
     } else if value.chars().count() > MAX_CHOICE_LEN {
         "be at most 128 characters"
-    } else if key == "orchestrator_effort"
+    } else if matches!(key, "orchestrator_effort" | "card_effort")
         && !value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
     {
         "be a single word of letters, digits, `_` or `-`"
@@ -620,11 +647,17 @@ fn validate_setting(key: &str, value: &str) -> Result<String> {
         "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
             Some("squash, merge or rebase")
         }
-        "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
+        "orchestrator_engine" | "card_engine"
+            if !matches!(value, "claude-code" | "codex" | "agy") =>
+        {
             Some("claude-code, codex or agy")
         }
         "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
-        "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => Some("nonempty"),
+        "orchestrator_model" | "orchestrator_effort" | "card_model" | "card_effort"
+            if value.trim().is_empty() =>
+        {
+            Some("nonempty")
+        }
         "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
         "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
             Some("a finite nonnegative number")
@@ -640,7 +673,7 @@ fn validate_setting(key: &str, value: &str) -> Result<String> {
     if let Some(range) = range {
         bail!("setting `{key}` must be {range}");
     }
-    if matches!(key, "orchestrator_model" | "orchestrator_effort") {
+    if matches!(key, "orchestrator_model" | "orchestrator_effort" | "card_model" | "card_effort") {
         let value = value.trim();
         check_choice(key, value)?;
         return Ok(value.to_owned());

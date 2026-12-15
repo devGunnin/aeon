@@ -1,0 +1,50 @@
+{"title": "Sign people out after 8 hours, or after 30 quiet minutes?",
+ "options": [{"label": "After 8 hours", "detail": "wherever they are in their work"},
+  {"label": "After 30 quiet minutes", "detail": "every click starts the clock again"}],
+ "suggest": "After 30 quiet minutes"}
+
+The new banner warns people two minutes before sign-out. The choice is whether activity resets the clock.
+
+> **I recommend 30 quiet minutes.** It protects an unattended laptop without interrupting someone who is still working. Expect another sign-in after lunch.
+
+```html 236 One day, signed in at eight, home at six
+<style>
+  .day {display: grid; gap: 22px; padding: 2px 0 26px; position: relative}
+  .rule {display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px}
+  .rule b {font-weight: 560; white-space: nowrap}
+  .rule span {color: var(--muted); text-align: right}
+  .lane {position: relative; height: 34px; border-radius: 8px; background: var(--soft)}
+  .lane i {position: absolute; top: 0; bottom: 0; left: calc((var(--from) - 8) / 16 * 100%); width: calc((var(--to) - var(--from)) / 16 * 100% - 2px); border-radius: 5px; background: var(--edge)}
+  .lane .alone {background: repeating-linear-gradient(-45deg, var(--accent) 0 3px, transparent 3px 7px), var(--tint); box-shadow: inset 0 0 0 1.5px var(--accent)}
+  .key {margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px 20px; color: var(--muted); font-size: 12.5px}
+  .key i {display: inline-block; width: 12px; height: 12px; margin-right: 7px; border-radius: 3px; vertical-align: -1px; background: var(--edge)}
+  .key .alone {background: repeating-linear-gradient(-45deg, var(--accent) 0 2px, transparent 2px 5px), var(--tint); box-shadow: inset 0 0 0 1.5px var(--accent)}
+  .hours {position: absolute; inset: auto 0 0; height: 18px; color: var(--muted); font-size: 12px}
+  .hours span {position: absolute; left: calc((var(--at) - 8) / 16 * 100%)}
+  .hours span:last-child {left: auto; right: 0}
+</style>
+<div class="day">
+  <div>
+    <div class="rule"><b>8 hours</b><span>7 h 45 unattended</span></div>
+    <div class="lane">
+      <i style="--from: 8; --to: 12"></i><i class="alone" style="--from: 12; --to: 13"></i><i style="--from: 13; --to: 14"></i><i class="alone" style="--from: 14; --to: 14.75"></i><i style="--from: 14.75; --to: 16"></i>
+      <i style="--from: 16.1; --to: 18"></i><i class="alone" style="--from: 18; --to: 24"></i>
+    </div>
+  </div>
+  <div>
+    <div class="rule"><b>30 min idle</b><span>1 h 30 unattended</span></div>
+    <div class="lane">
+      <i style="--from: 8; --to: 12"></i><i class="alone" style="--from: 12; --to: 12.5"></i><i style="--from: 13; --to: 14"></i><i class="alone" style="--from: 14; --to: 14.5"></i><i style="--from: 14.75; --to: 18"></i><i class="alone" style="--from: 18; --to: 18.5"></i>
+    </div>
+  </div>
+  <div class="hours"><span style="--at: 8">8:00</span><span style="--at: 12">12:00</span><span style="--at: 16">16:00</span><span style="--at: 20">20:00</span><span>24:00</span></div>
+</div>
+<div class="key"><span><i></i>signed in, at work</span><span><i class="alone"></i>signed in, nobody there</span></div>
+```
+
+| | 8 hours | 30 quiet minutes |
+|---|---|---|
+| Thrown out mid-work | once a day | never |
+| A laptop left open | up to 8 h | 30 minutes |
+| Work for the server | none | one write a click |
+| Built | nothing to build | half a day, in #5 |

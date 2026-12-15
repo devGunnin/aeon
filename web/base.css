@@ -14,6 +14,8 @@
   --shadow: 0 2px 5px #19191508, 0 8px 28px #1919150a;
   --mono: Plex, monospace;
   --ease: cubic-bezier(.2,.75,.2,1);
+  --selection: color-mix(in oklab, var(--accent) 7%, var(--paper));
+  --reading-width: 784px;
   /* Layout: a view fills its room in lanes; only running text is held to a measure.
      Every view changes shape at the same widths of #view: 600, 860, 1600 and 2200px. */
   --rail-width: clamp(196px, 16vw, 248px);
@@ -130,8 +132,8 @@ nav a, #calm, #shelf-toggle {
   font-weight: 480;
   border-radius: 10px;
 }
-nav a:nth-child(4) {margin-top: 32px; position: relative}
-nav a:nth-child(4)::before {content: ""; position: absolute; inset: -19px 12px auto; height: 1px; background: var(--line)}
+nav a:nth-child(5) {margin-top: 32px; position: relative}
+nav a:nth-child(5)::before {content: ""; position: absolute; inset: -19px 12px auto; height: 1px; background: var(--line)}
 nav a:hover, :is(#calm, #shelf-toggle):hover {background: var(--hover); color: var(--ink)}
 nav a[aria-current] {color: var(--ink); font-weight: 580; position: relative; isolation: isolate}
 @media (min-width: 761px) {
@@ -235,15 +237,23 @@ nav a[href="#/agents"] small:not(:empty)::before {
   .appearance svg {width: 15px}
   nav {
     position: fixed; inset: auto 0 0; z-index: 4; background: var(--rail); gap: 0; margin: 0;
-    grid-template-columns: repeat(7,minmax(0,1fr)); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--line);
+    grid-template-columns: repeat(8,auto); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--line);
   }
-  nav a, nav a:nth-child(4) {margin: 0; padding: 0; flex-direction: column; justify-content: center; font-size: clamp(9px,2.7vw,11px); gap: 4px; height: 60px}
+  nav a, nav a:nth-child(5) {margin: 0; padding: 0; flex-direction: column; justify-content: center; font-size: clamp(9px,2.7vw,11px); gap: 4px; height: 60px}
   nav a[aria-current] {box-shadow: none; color: var(--accent-ink); background: none}
-  nav small, nav a:nth-child(4)::before {display: none}
+  nav small, nav a:nth-child(5)::before {display: none}
   #view {flex: 1; margin-bottom: calc(61px + env(safe-area-inset-bottom))}
   .page {padding-bottom: 40px}
   #link-state {top: 64px}
   #toasts {bottom: calc(76px + env(safe-area-inset-bottom))}
+}
+/* What waits for the operator shows at every width: on the icon, where no count fits. */
+@media (max-width: 1080px) {
+  nav [data-route="inbox"] {position: relative}
+  nav [data-route="inbox"] small:not(:empty) {
+    display: block; position: absolute; left: calc(50% + 6px); top: 5px; min-width: 16px; padding: 0 4px;
+    border-radius: 8px; background: var(--accent-ink); color: var(--paper); font: 600 10px/16px Inter, sans-serif; text-align: center; white-space: nowrap;
+  }
 }
 @media (max-width: 360px) {
   .rail {padding-inline: 12px}

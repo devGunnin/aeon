@@ -178,6 +178,11 @@ export function restoreScroll(scroller, key, place = { id: null, offset: 0, top:
 
 const paths = {
   chat: "M20.5 11.5a8.5 8.5 0 0 1-8.7 8.4c-1.5 0-2.9-.3-4.1-.9L3 20.4l1.4-4.5A8.6 8.6 0 1 1 20.5 11.5Z",
+  inbox: "M3 13.5 6 5h12l3 8.5V19H3zM3 13.5h5.5c0 4.5 7 4.5 7 0H21",
+  direction: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm6.7-2.3L16.5 7.5l-2.2 6.8-6.8 2.2Z",
+  merge: "M6 9v12m0-12a3 3 0 1 0 0-6 3 3 0 1 0 0 6Zm0 1c0 6 6 8 9 8m0 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0Z",
+  compare: "M9 4H4v16h5m6-16h5v16h-5M12 2v20",
+  down: "M12 4v16m-7-7 7 7 7-7",
   agents: "M5 10a3.5 3.5 0 1 0 7 0 3.5 3.5 0 0 0-7 0ZM2 20a6.5 5 0 0 1 13 0M15 6a3.5 3.5 0 0 1 0 7M17 15a6 5 0 0 1 5 5",
   queue: "M3 5h18v4H3zM3 13h18M3 17h13M3 21h8",
   memory: "m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5",
@@ -205,6 +210,7 @@ const paths = {
   assets: "M3 8h13v13H3zM7 8V3h14v14h-5M3 18l4-4 3 3 2-2 4 4",
   image: "M3 5h18v14H3zM3 16l5-5 4.5 4.5L15.5 13 21 18M14.5 9.2a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 0 0-2.6 0Z",
   close: "M6 6l12 12M18 6 6 18",
+  check: "m5 12.5 4.5 4.5L19 7",
   expand: "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7",
   shrink: "M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7",
   download: "M12 3v13m-5-5 5 5 5-5M4 20h16",

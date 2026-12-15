@@ -280,6 +280,34 @@ async fn only_files_of_a_shelf_are_served_and_ranges_are_exact() {
     daemon.stop().await.unwrap();
 }
 
+/// Aeon's rule stands first in a page shown on a card, and the page is otherwise whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_shown_still_is_whole_and_as_powerless() {
+    let world = World::new("assets-still", Delivery::Local);
+    let rest = format!("<p>{}</p>", "x".repeat(200_000));
+    publish(&world, "page.html", format!("<!doctype html>{rest}").as_bytes());
+    publish(&world, "clip.webm", b"0123456789");
+    let daemon = world.start().await;
+    let site = daemon.asset_addr;
+
+    let (_, plain, _) = get(site, "/orchestrator/page.html", "").await;
+    let (status, head, body) =
+        get(site, "/orchestrator/page.html?still=1", "Range: bytes=0-3\r\n").await;
+    assert_eq!(status, 200, "a part of a page that was changed is of no use");
+    let rule =
+        body.strip_prefix("<!doctype html><style>").and_then(|page| page.strip_suffix(&rest));
+    assert!(rule.is_some_and(|rule| rule.ends_with("</style>")), "{}", &body[..400]);
+    assert!(head.contains(&format!("content-length: {}\r\n", body.len())), "{head}");
+    let policy = |head: &str| {
+        head.lines().find(|line| line.starts_with("content-security-policy:")).map(str::to_owned)
+    };
+    assert!(policy(&head).is_some() && policy(&head) == policy(&plain), "{head}");
+
+    let (_, _, body) = get(site, "/orchestrator/clip.webm?still=1", "").await;
+    assert_eq!(body, "0123456789", "only pages are changed");
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxied_app_needs_a_second_origin_for_agent_files() {
     let world = World::new("assets-proxy", Delivery::Local);

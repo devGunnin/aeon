@@ -16,13 +16,9 @@
 .profile select {font-size: 13px; padding: 8px; margin-left: 8px}
 .profile .between {flex-wrap: wrap; min-height: 38px}
 .profile label {display: flex; align-items: center}
-.profile ul {padding: 0; list-style: none}
 .editor textarea {display: block; margin: 16px 0; min-height: 16rem; font: 13px/1.65 var(--mono); padding: 16px}
-.editor .inline, .proposal .inline {flex-wrap: wrap; justify-content: flex-start}
-.proposal, .profile section > p {margin-top: 16px}
-.proposal h3 {margin-bottom: 12px}
-.proposal small {font-weight: 420; margin-left: 6px}
-.proposal .changes {overflow-wrap: anywhere}
+.editor .inline {flex-wrap: wrap; justify-content: flex-start}
+.profile section > p {margin-top: 16px}
 
 @container view (width >= 860px) {
   .directives {display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 27 * var(--view), 480px); gap: calc(var(--gap) * 1.6); align-items: start}

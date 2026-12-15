@@ -83,7 +83,7 @@ class Bus(BaseHTTPRequestHandler):
             if data["to"] == "orchestrator" and not self.server.orchestrator:
                 self.send_error(400, "unknown run orchestrator")
                 return
-            entry = json.dumps({"type": "send", "message": data}) + "\n"
+            entry = json.dumps({"type": "send", "message": {"ts": time(), **data}}) + "\n"
             with journal.open("a") as f:
                 f.write(entry)
             self.server.stream.write(entry.encode())

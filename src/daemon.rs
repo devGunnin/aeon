@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use crate::asset_site::{self, Site};
 use crate::assets::{self, Owner, Scan};
 use crate::bus::{self, Bus};
+use crate::cards;
 use crate::items::Outcome;
 use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
@@ -33,6 +34,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
 /// The shelf of an agent that has ended is looked at once in this many ticks.
 const SHELF_TURNS: i64 = 10;
+/// Card agents at once, and one more for a reply: the operator is waiting for that.
+const CARD_AGENTS: usize = 3;
 const LOCK_TRIES: u32 = 40;
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 
@@ -54,6 +57,8 @@ pub struct Config {
     pub allow_origins: Option<Vec<AllowedOrigin>>,
     /// How often to record subscription usage; `None` records it only when asked.
     pub usage_every: Option<Duration>,
+    /// How often to ask GitHub about the pull requests of open cards.
+    pub pulls_every: Duration,
 }
 
 /// What the daemon's tasks share.
@@ -93,7 +98,7 @@ impl Ctx {
         name: String,
         url: String,
     ) -> Result<Vec<(String, std::ffi::OsString)>> {
-        let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
+        let role = orchestrator::role_of(&name);
         let path = orchestrator::agent_path(self)?;
         Ok(vec![
             ("TAU_BUS".into(), url.into()),
@@ -188,6 +193,7 @@ pub struct Daemon {
     stop_bus: tokio::sync::oneshot::Sender<()>,
     bus: JoinHandle<Result<()>>,
     usage: Option<JoinHandle<()>>,
+    pulls: JoinHandle<()>,
     /// Held while the daemon lives: one daemon per home.
     _lock: std::fs::File,
 }
@@ -201,7 +207,11 @@ impl Daemon {
         }
         let lock = lock_home(&config.home).await?;
         let store = Arc::new(Store::open(&config.home.join("aeon.db"))?);
-        store.write(|tx| store.announce_profile_suggestions(tx))?;
+        store.write(|tx| {
+            store.announce_profile_suggestions(tx)?;
+            // Suggestions announced before Aeon had an inbox.
+            store.raise_profile_cards(tx)
+        })?;
         let allow_origins = match config.allow_origins {
             Some(origins) => origins,
             None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
@@ -251,6 +261,8 @@ impl Daemon {
         let usage = config.usage_every.map(|every| {
             tokio::spawn(crate::quota::sample(ctx.store.clone(), every, stopped.clone()))
         });
+        let pulls = cards::watch_pulls(ctx.clone(), config.pulls_every, stopped.clone());
+        let pulls = tokio::spawn(pulls);
         let queue = tokio::spawn(queue.run(config.tick, stopped, recovery_url));
         Ok(Daemon {
             addr,
@@ -263,6 +275,7 @@ impl Daemon {
             stop_bus,
             bus,
             usage,
+            pulls,
             _lock: lock,
         })
     }
@@ -278,6 +291,7 @@ impl Daemon {
         if let Some(usage) = self.usage {
             usage.await.context("the usage task panicked")?;
         }
+        self.pulls.await.context("the pull request task panicked")?;
         queue.context("the queue task panicked")
     }
 }
@@ -287,6 +301,14 @@ struct Queue {
     ctx: Arc<Ctx>,
     workers: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
     orchestrator: Option<(Cancel<Stop>, JoinHandle<()>)>,
+    /// Card agents. They count against neither `max_agents` nor the orchestrator's turns.
+    cards: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
+    /// The last event when open cards were compared with what they are about.
+    cards_checked: i64,
+    /// Sends answers to running workers, one batch at a time.
+    telling: Option<JoinHandle<()>>,
+    /// What the live stream last heard each open card blocks, and whether it is stale.
+    cards_sent: HashMap<i64, (Vec<i64>, Option<String>)>,
     event_cursor: i64,
     log_cursor: i64,
     agents_sent: String,
@@ -306,6 +328,10 @@ impl Queue {
             ctx,
             workers: HashMap::new(),
             orchestrator: None,
+            cards: HashMap::new(),
+            cards_checked: 0,
+            telling: None,
+            cards_sent: HashMap::new(),
             event_cursor: 0,
             log_cursor: 0,
             agents_sent: String::new(),
@@ -331,6 +357,12 @@ impl Queue {
             if let Err(err) = self.tick().await {
                 eprintln!("aeon: queue tick failed: {err:#}");
             }
+            if let Err(err) = self.tend_cards() {
+                eprintln!("aeon: the inbox was not looked after: {err:#}");
+            }
+            if let Err(err) = self.hand_answers() {
+                eprintln!("aeon: the operator's answers were not handed on: {err:#}");
+            }
             self.watch_shelves();
         }
         self.shut_down().await;
@@ -338,6 +370,7 @@ impl Queue {
 
     /// Recover unfinished cleanup and work after a daemon restart.
     async fn recover(&mut self, bus_url: &str) -> Result<()> {
+        self.ctx.store.resend_answers()?;
         self.event_cursor = self.ctx.store.last_event_id()?;
         self.log_cursor = self.ctx.store.last_log_id()?;
         let orchestrator_dir = self.ctx.home.join("orchestrator");
@@ -404,6 +437,71 @@ impl Queue {
         self.broadcast()
     }
 
+    /// Closes overtaken cards and starts the agents of cards that have work for one. A step of
+    /// its own, so that nothing about the inbox can hold up the queue.
+    fn tend_cards(&mut self) -> Result<()> {
+        let store = &self.ctx.store;
+        let last = store.last_event_id()?;
+        if last != self.cards_checked {
+            store.overtake_cards()?;
+            self.cards_checked = last;
+        }
+        self.cards.retain(|_, (_, task)| !task.is_finished());
+        let due = store.cards_due()?;
+        for (id, (cancel, _)) in &self.cards {
+            // Its card was settled: nobody reads what it would still write.
+            if !due.iter().any(|(due, _)| due == id) {
+                cancel.cancel(Stop::Operator);
+            }
+        }
+        if self.ctx.bus.lock().unwrap().url().is_err() {
+            return Ok(());
+        }
+        for (id, asked) in due {
+            if self.cards.len() >= CARD_AGENTS + usize::from(asked) {
+                break;
+            }
+            self.cards.entry(id).or_insert_with(|| {
+                let cancel = Cancel::default();
+                let task = tokio::spawn(cards::run(self.ctx.clone(), id, cancel.clone()));
+                (cancel, task)
+            });
+        }
+        Ok(())
+    }
+
+    /// Brings answers to workers that run already; every other run starts with its own.
+    fn hand_answers(&mut self) -> Result<()> {
+        if self.telling.as_ref().is_some_and(|task| !task.is_finished()) {
+            return Ok(());
+        }
+        let unread = self.ctx.store.unread_answers()?;
+        if unread.is_empty() {
+            return Ok(());
+        }
+        let (mut tell, mut missed) = (Vec::new(), Vec::new());
+        let url = {
+            let bus = self.ctx.bus.lock().unwrap();
+            let Ok(url) = bus.url() else { return Ok(()) };
+            for answer in &unread {
+                // The bus decides, not the item: it knows what was read before the run ended.
+                match bus.status(&format!("item-{}", answer.item)) {
+                    Some("running") if answer.waits => tell.push(answer.item),
+                    None if answer.ended => missed.push(answer.item),
+                    _ => {}
+                }
+            }
+            url.to_owned()
+        };
+        for item in missed {
+            self.ctx.store.answers_missed(item)?;
+        }
+        if !tell.is_empty() {
+            self.telling = Some(tokio::spawn(cards::tell(self.ctx.clone(), url, tell)));
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, decision: Decision, waiting: &HashMap<i64, String>) -> Result<()> {
         match decision {
             Decision::Start { id } => {
@@ -468,6 +566,7 @@ impl Queue {
                 self.event_cursor = event;
                 self.log_cursor = log;
                 self.agents_sent.clear();
+                self.cards_sent.clear();
                 if session.sent_parts != session.parts {
                     session.sent_parts = session.parts.clone();
                 }
@@ -479,11 +578,16 @@ impl Queue {
             let session = self.ctx.session.lock().expect("session lock");
             (session.parts != session.sent_parts).then(|| session.parts.clone())
         };
+        let mut cards_may_differ = false;
         for event in self.ctx.store.events(self.event_cursor, 500)? {
             assert!(event.id > self.event_cursor, "events come back in id order");
             self.event_cursor = event.id;
+            cards_may_differ |= event.item_id.is_some() || event.kind == "profile";
             self.ctx
                 .publish(Some(event.id), json!({ "type": "event", "event": event }).to_string());
+        }
+        if cards_may_differ {
+            self.broadcast_cards()?;
         }
         for entry in self.ctx.store.log_after(self.log_cursor, 500)? {
             assert!(entry.id > self.log_cursor, "log rows come back in id order");
@@ -499,6 +603,20 @@ impl Queue {
             let mut session = self.ctx.session.lock().expect("session lock");
             self.ctx.publish(None, stream_message(&parts));
             session.sent_parts = parts;
+        }
+        Ok(())
+    }
+
+    /// Sends the open cards whose items moved under them: no event of their own says so.
+    fn broadcast_cards(&mut self) -> Result<()> {
+        let mut open = self.ctx.store.cards(false)?;
+        self.cards_sent.retain(|id, _| open.iter().any(|card| card.id == *id));
+        open.retain(|card| {
+            let now = (card.blocks.clone(), card.stale.clone());
+            self.cards_sent.insert(card.id, now.clone()) != Some(now)
+        });
+        if !open.is_empty() {
+            self.ctx.publish(None, json!({ "type": "cards", "cards": open }).to_string());
         }
         Ok(())
     }
@@ -525,7 +643,8 @@ impl Queue {
     }
 
     async fn shut_down(&mut self) {
-        let tasks = self.workers.drain().map(|(_, pair)| pair).chain(self.orchestrator.take());
+        let agents = self.workers.drain().chain(self.cards.drain()).map(|(_, pair)| pair);
+        let tasks = agents.chain(self.orchestrator.take());
         let tasks: Vec<_> = tasks.collect();
         for (cancel, _) in &tasks {
             cancel.cancel(Stop::Shutdown);

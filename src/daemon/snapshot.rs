@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, Row};
 
+use crate::cards;
 use crate::model::ItemState;
 use crate::planner::PlanItem;
 use crate::store::Store;
@@ -22,6 +23,7 @@ impl Snapshot {
             let tx = conn.unchecked_transaction()?;
             let mut snapshot = Self::open_items(&tx)?;
             snapshot.add_dependencies(&tx)?;
+            snapshot.add_holds(&tx)?;
             tx.commit()?;
             Ok(snapshot)
         })
@@ -50,6 +52,17 @@ impl Snapshot {
         Ok(snapshot)
     }
 
+    fn add_holds(&mut self, conn: &Connection) -> Result<()> {
+        if !self.items.iter().any(|item| item.state == ItemState::Queued) {
+            return Ok(());
+        }
+        let held = cards::holds(conn)?;
+        for item in &mut self.items {
+            item.held_by = held.get(&item.id).copied();
+        }
+        Ok(())
+    }
+
     fn add_dependencies(&mut self, conn: &Connection) -> Result<()> {
         let mut known: HashSet<_> = self.items.iter().map(|item| item.id).collect();
         let mut settled = Vec::new();
@@ -71,6 +84,7 @@ impl Snapshot {
                     depends_on: vec![],
                     heavy: false,
                     lock: None,
+                    held_by: None,
                 });
             }
         }
@@ -94,5 +108,6 @@ fn plan_item(row: &Row) -> Result<PlanItem> {
         depends_on: serde_json::from_str(&depends_on).context("depends_on is not a JSON list")?,
         heavy: row.get(4)?,
         lock: Some(crate::planner::branch_lock(id, &repo, &title, branch.as_deref())),
+        held_by: None,
     })
 }

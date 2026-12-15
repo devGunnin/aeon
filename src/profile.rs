@@ -129,6 +129,7 @@ impl Store {
         for &(id, announced) in &dropped {
             assert!(id > 0, "a dropped suggestion has an id");
             if announced {
+                self.settle_profile_card(tx, id, None)?;
                 let note = format!("Withdrew profile suggestion #{id} for {}.", name(repo));
                 self.insert_chat(tx, "system", &note, true)?;
             }
@@ -153,17 +154,14 @@ impl Store {
     fn announce_suggestion(&self, tx: &Transaction, draft: &Draft) -> Result<()> {
         let id = draft.id;
         let repo = draft.repo.as_deref();
-        let diff = files::diff(repo, &draft.base, &draft.text);
-        let note = format!(
-            "Profile suggestion #{id} for {}\n\n{diff}\nReply yes if this is the only pending suggestion, or review it in Profile.",
-            name(repo)
-        );
+        let note = format!("Profile suggestion #{id} for {} is in the Inbox.", name(repo));
         let announcement = self.insert_chat(tx, "system", &note, true)?;
         let updated = tx.execute(
             "UPDATE profile_suggestions SET announcement = ?2 WHERE id = ?1 AND announcement IS NULL",
             params![id, announcement.id],
         )?;
         assert_eq!(updated, 1, "announce a suggestion just once");
+        self.raise_profile_cards(tx)?;
         profile_event(tx, repo)
     }
 
@@ -172,7 +170,23 @@ impl Store {
         Ok(())
     }
 
-    fn decide_profile(&self, tx: &Transaction, id: i64, approve: bool) -> Result<ChatMessage> {
+    /// Whether the profile is no longer what the suggestion was written for.
+    pub(crate) fn suggested_profile_moved(&self, conn: &Connection, id: i64) -> Result<bool> {
+        let sql = "SELECT id, repo, base, text FROM profile_suggestions WHERE id = ?1";
+        let Some(Draft { repo, base, text, .. }) = conn.query_row(sql, [id], draft).optional()?
+        else {
+            return Ok(false);
+        };
+        let current = self.read_profile_file(repo.as_deref())?;
+        Ok(current != base && current != text)
+    }
+
+    pub(crate) fn decide_profile(
+        &self,
+        tx: &Transaction,
+        id: i64,
+        approve: bool,
+    ) -> Result<ChatMessage> {
         let sql = "SELECT id, repo, base, text FROM profile_suggestions
                    WHERE id = ?1 AND announcement IS NOT NULL";
         let Draft { repo, base, text, .. } = tx
@@ -197,26 +211,9 @@ impl Store {
         };
         let deleted = tx.execute("DELETE FROM profile_suggestions WHERE id = ?1", [id])?;
         assert_eq!(deleted, 1, "a decided suggestion is consumed once");
+        self.settle_profile_card(tx, id, Some(approve))?;
         profile_event(tx, repo)?;
         self.insert_chat(tx, "system", &note, true)
-    }
-
-    /// Treat yes as approval just after the announcement of a sole pending suggestion.
-    pub(crate) fn profile_chat(&self, text: &str) -> Result<Option<Vec<ChatMessage>>> {
-        if !text.trim_end_matches(['.', '!']).eq_ignore_ascii_case("yes") {
-            return Ok(None);
-        }
-        self.write(|tx| {
-            let sql = "SELECT id FROM profile_suggestions
-                         WHERE announcement = (SELECT MAX(id) FROM chat)
-                         AND (SELECT COUNT(*) FROM profile_suggestions WHERE announcement IS NOT NULL) = 1";
-            let id = tx.query_row(sql, [], |row| row.get(0)).optional()?;
-            let Some(id) = id else { return Ok(None) };
-            let said = self.insert_profile_reply(tx, text)?;
-            let reply = self.decide_profile(tx, id, true)?;
-            assert!(said.id < reply.id, "the reply follows the operator's approval");
-            Ok(Some(vec![said, reply]))
-        })
     }
 
     fn save_profile(&self, tx: &Transaction, repo: Option<&str>, text: &str) -> Result<()> {

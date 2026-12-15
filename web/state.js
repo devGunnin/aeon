@@ -20,6 +20,8 @@ export const state = {
   /** Item id -> Item. */
   items: new Map(),
   agents: [],
+  /** Card id -> Card: every open one, and the last ones settled. */
+  cards: new Map(),
   bus: emptyBus(),
   /** What the orchestrator wrote and did so far in its running turn. */
   stream: [],
@@ -30,7 +32,7 @@ export const state = {
 };
 
 const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile",
-  "assets", "show-assets", "settings"];
+  "assets", "show-assets", "settings", "cards", "card-message"];
 const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));
 const messageIds = new Set();
 let newestId = 0;
@@ -93,6 +95,14 @@ export function putItem(item) {
   emit("items", item.id);
 }
 
+export function putCard(card) {
+  assert(Number.isInteger(card.id) && typeof card.state === "string", "a card has a numeric id and a state");
+  // Settled is final: an event from before the answer can still be on its way.
+  if (card.state === "open" && (state.cards.get(card.id)?.state ?? "open") !== "open") return;
+  state.cards.set(card.id, card);
+  emit("cards", card.id);
+}
+
 function setCalm(on) {
   state.calm = on;
   emit("calm", on);
@@ -105,6 +115,8 @@ function applyEvent(event) {
   const data = event.data;
   if (event.kind === "chat") addMessages([data], { fresh: true });
   else if (event.kind === "item") putItem(data.item);
+  else if (event.kind === "card") putCard(data);
+  else if (event.kind === "card_message") emit("card-message", data);
   else if (event.kind === "setting" && data.key === "calm") setCalm(data.value === "on");
   else if (event.kind === "setting" && /^(orchestrator_|max_session_turns$)/.test(data.key)) emit("settings", data);
   else if (event.kind === "repo" || (event.kind === "setting" && data.key === "profile_updates")) emit("profile");
@@ -240,6 +252,9 @@ function onMessage(message) {
     assert(Array.isArray(message.parts), "the stream message carries a list");
     state.stream = message.parts;
     emit("stream");
+  } else if (message.type === "cards") {
+    assert(Array.isArray(message.cards), "the cards message carries a list");
+    message.cards.forEach(putCard);
   } else if (message.type === "bus") applyBus(message);
   else if (message.type === "log") emit("log", message.entry);
   else if (message.type === "assets") {
@@ -270,13 +285,16 @@ export async function start() {
   state.maxAgents = status.max_agents;
   state.lastEventId = status.last_event_id;
   setCalm(status.calm === true);
-  const [chat, items, agents] = await Promise.all([
+  const [chat, items, agents, inbox] = await Promise.all([
     get(`/api/chat?limit=${CHAT_PAGE}`),
     get("/api/items?all=true"),
     get("/api/agents"),
+    get("/api/cards?all=true"),
   ]);
   assert(Array.isArray(items.items) && Array.isArray(agents.agents), "items and agents come as lists");
+  assert(Array.isArray(inbox.cards), "cards come as a list");
   items.items.forEach(putItem);
+  inbox.cards.forEach(putCard);
   addMessages(chat.messages, { fresh: false });
   state.agents = agents.agents;
   emit("agents");

@@ -1,0 +1,3 @@
+TOOL 2 Bash: git diff
+RUN sed 's/{"facet": "prompts", "level": 0}/&, {"facet": "network", "level": 0}/' "$AEON_DEMO_PLAYS/audit.card" | aeon card write
+SAY Nothing in the diff opens a connection. It is on the card now.

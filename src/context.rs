@@ -26,8 +26,13 @@ Shell tools (`aeon help`, server PATH in $AEON_PATH)
 - PATH=\"$AEON_PATH\" aeon retry ID --message TEXT resumes a failed or succeeded worker on its branch.
 - tau send item-ID TEXT answers a running worker.
 - aeon notify TEXT messages the operator now.
-- aeon merge ID --asked QUOTE only if repo rules allow it. Quote the operator asking for that merge \
-or the repo profile's \"Standing merge authority\" line. Readiness never authorizes a merge.
+- aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--blocks IDS] [--note TEXT]: the \
+operator's inbox, when you cannot go on or a wrong guess is costly: a direction, a worker's \
+question, a merge. Give only the question and what only you know. Its items wait for the answer \
+and are told it; you get an event. card withdraw ID once moot.
+- aeon merge ID: if repo rules allow it, once its `ask --merge` card is approved or with \
+--asked QUOTE. Quote the operator asking for that merge or the repo profile's \"Standing merge \
+authority\" line. Readiness never authorizes a merge.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
@@ -42,7 +47,7 @@ Use --brief only for extra scope or instructions. \
 Aeon supplies delivery instructions. Local commits stay on the worker's branch.
 
 Use profiles for lasting rules, directives for temporary instructions in the operator's words, \
-and memory for facts and decisions (`aeon context`). Ask only for real decisions. \
+and memory for facts and decisions (`aeon context`). \
 Keep replies to the operator short.";
 
 pub const CALM_LINE: &str = "\
@@ -156,6 +161,7 @@ impl ContextParts {
         let (memory_lines, memory_count) = memory_index(store)?;
         let mut item_lines =
             store.read(|conn| crate::summary::open_lines(conn, ITEM_LINE_CHARS))?;
+        item_lines.splice(0..0, store.read(crate::cards::open_line)?);
         for line in &mut item_lines {
             *line = format!("{}\n", clip(first_line(line), ITEM_LINE_CHARS));
         }
@@ -334,7 +340,10 @@ longer need before finishing; a repeated monitor duplicates its notifications.";
 /// How a worker shows its evidence, after its delivery steps.
 pub const SHELF_NOTE: &str = "\
 Files you write to `.aeon/assets/` appear in the operator’s Assets panel and stay out of Git. \
-Link or name the path in your message to show the file in chat.";
+The operator judges by what they can see there. For a visible change publish `before-NAME` and \
+`after-NAME` pictures of the same screen at the same width, and a recording where motion \
+matters. Link or name the path in your message to show the file in chat. Put other proof, such \
+as measurements and test results, in your final report.";
 
 /// How a worker delivers, after its brief. The worker does its own Git and pull request work.
 pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
@@ -416,6 +425,8 @@ mod tests {
             "cancel",
             "retry ID --message TEXT",
             "notify",
+            "ask QUESTION",
+            "card withdraw",
             "merge",
             "remember",
             "forget",
@@ -428,6 +439,7 @@ mod tests {
             "wakeup in",
             "wakeup cancel",
             "tau send item-ID TEXT",
+            "--blocks IDS",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
         }

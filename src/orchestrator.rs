@@ -34,6 +34,15 @@ pub const AGENT_ENV: &str = "AEON_AGENT";
 /// Holds the pid of the orchestrator's run, so a restarted daemon can stop a stale one.
 pub const PID_FILE: &str = "orchestrator.pid";
 
+/// Who an agent of ours is to the `aeon` command, by the name of its run.
+pub(crate) fn role_of(run: &str) -> &'static str {
+    match run {
+        "orchestrator" => "orchestrator",
+        run if run.starts_with(crate::cards::NAME_PREFIX) => "card",
+        _ => "worker",
+    }
+}
+
 /// The conversation as the harness tracks it. It lives in memory only: after a restart
 /// the next turn starts a new session from saved state.
 #[derive(Debug, Default)]

@@ -1,0 +1,34 @@
+{"title": "Merge the audit log export?",
+ "options": [{"label": "Drop the index first", "detail": "long exports stay slow until a quiet hour"}],
+ "suggest": "Drop the index first"}
+
+Admins can download the entire audit log as a CSV instead of reading one page at a time.
+
+> **I recommend dropping the index first.** A slower download is easier to live with than a gap in audit logging. Add the index in a quiet window.
+
+```facets
+[{"facet": "api", "level": 1, "value": "1 route added", "evidence": [{"file": "src/routes.rs", "quote": ".route(\"/audit/export.csv\""}]},
+ {"facet": "data", "level": 2, "value": "1 index, busy table", "evidence": [{"file": "migrations/0007_audit_created_at.sql", "quote": "CREATE INDEX audit_log_created_at"}]},
+ {"facet": "access", "level": 3, "value": "emails and IPs leave", "inferred": true, "evidence": [{"file": "src/audit/export.rs", "quote": "row.actor_email.clone()"}, {"file": "src/audit/export.rs", "quote": "row.ip_address.to_string()"}, {"file": "src/routes.rs", "quote": "require_role(Role::Admin)"}]},
+ {"facet": "prompts", "level": 0},
+ {"facet": "deps", "level": 1, "value": "adds csv 1.3", "evidence": [{"file": "Cargo.toml", "quote": "csv = \"1.3\""}]}]
+```
+
+```sides
++ Audits stop needing a developer to query the database
++ A year of entries arrives in six seconds
+- Every account’s email and IP address leaves in one file
+- Adding the index blocks audit writes, about 40 seconds
+```
+
+```measure
+Exporting one year, 1.2 million rows: 41 -> 6.2 s
+> One year exports in 6.2 s, down from 41 s without the index
+```
+
+```quote Audit tests
+running 9 tests
+test audit::export::quotes_fields_with_commas ... ok
+test audit::export::refuses_members ... ok
+test result: ok. 9 passed; 0 failed
+```

@@ -17,6 +17,7 @@ entries=$(ls -A "$demo") || { echo "demo: $demo cannot be listed; give AEON_DEMO
 [ -z "$entries" ] || { echo "demo: $demo is not empty; give AEON_DEMO_DIR a new or empty directory" >&2; exit 1; }
 # Made here and new: no `git init` ever runs in a directory that was already there.
 mkdir "$home" "$plays" "$demo/web" "$demo/api"
+cp "$root"/scripts/demo-cards/* "$plays"
 aeon() { "$aeon" --home "$home" "$@"; }
 
 for repo in web api; do
@@ -61,12 +62,15 @@ EOF
 cat > "$plays/audit" <<EOF
 TOOL 1 Read: src/audit/mod.rs
 TOOL 1 Edit: src/audit/export.rs
-RUN printf 'pub fn export_csv(rows: &[Row]) -> String {\n    rows.iter().map(Row::to_csv).collect()\n}\n' > export.rs && git add export.rs && git commit -q -m "feat: export the audit log as csv"
+RUN sh "\$AEON_DEMO_PLAYS/audit.sh"
 TOOL 1 Bash: cargo test audit
-SAY Added \`GET /audit/export.csv\` with a streaming CSV writer and a test for quoting.
+TEXT 1 running 9 tests~test audit::export::quotes_fields_with_commas ... ok~test audit::export::refuses_members ... ok~test result: ok. 9 passed; 0 failed
+SAY Added \`GET /audit/export.csv\` with a streaming CSV writer and a test for quoting. One year exports in 6.2 s, down from 41 s without the index.
 EOF
 cat > "$plays/icons" <<EOF
 TOOL 1 Bash: rg -l icon-font src/
+RUN sh "\$AEON_DEMO_PLAYS/icons.sh"
+TEXT 1 icons: 118 KB as a font, 28 KB as a sprite
 TOOL 2 Bash: npm run build
 FAIL the build failed: 14 components still import the icon font
 EOF
@@ -82,6 +86,7 @@ cat > "$plays/limits" <<EOF
 TOOL 2 Bash: rg RATE_LIMIT src/
 TOOL 3 Read: src/config.rs
 TEXT 2 Three constants in two modules. Moving them into one \`[limits]\` table with the old values as defaults.
+TEXT 1 Last week 9 of 212 customers spread their traffic over several keys. A limit per plan would stop that.
 HOLD 900
 EOF
 cat > "$plays/dark" <<EOF
