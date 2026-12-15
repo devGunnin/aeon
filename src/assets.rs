@@ -74,6 +74,61 @@ pub(crate) fn open(home: &Path, owner: Owner, path: &str) -> io::Result<Option<F
     open_below(&shelf_dir(home, owner), path)
 }
 
+/// Puts a file of Aeon's own making on a shelf. It is there whole or not at all, and one that
+/// is there already stays as it is: `path` names its content.
+pub(crate) fn publish(
+    home: &Path,
+    owner: Owner,
+    path: &str,
+    content: &[u8],
+    title: Option<&str>,
+) -> Result<()> {
+    let (below, name) = path.rsplit_once('/').context("it goes into a directory of its own")?;
+    let dir = shelf_dir(home, owner).join(below);
+    fs::create_dir_all(&dir)?;
+    // An agent can have put a link there, to where nothing of ours belongs.
+    ensure!(fs::symlink_metadata(&dir)?.is_dir(), "{below} is not a directory");
+    let place = |name: &str, content: &[u8]| -> io::Result<()> {
+        let temp = dir.join(format!(".{name}.next"));
+        match fs::remove_file(&temp) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        io::Write::write_all(&mut File::create_new(&temp)?, content)?;
+        fs::rename(&temp, dir.join(name))
+    };
+    if let Some(title) = title {
+        let sidecar = serde_json::json!({ "title": title }).to_string();
+        place(&format!("{name}{SIDECAR}"), sidecar.as_bytes())?;
+    }
+    if !fs::symlink_metadata(dir.join(name)).is_ok_and(|found| found.is_file()) {
+        place(name, content)?;
+    }
+    Ok(())
+}
+
+/// Takes the files of `dir` that `old` picks off a shelf, with their sidecars.
+pub(crate) fn unpublish(
+    home: &Path,
+    owner: Owner,
+    dir: &str,
+    old: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let real = shelf_dir(home, owner).join(dir);
+    match fs::symlink_metadata(&real) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        found => ensure!(found?.is_dir(), "{dir} is not a directory"),
+    }
+    for entry in fs::read_dir(&real)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if old(&format!("{dir}/{}", name.strip_suffix(SIDECAR).unwrap_or(&name))) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Opens a regular file below `dir` that is not hidden, following no link.
 pub(crate) fn open_below(dir: &Path, path: &str) -> io::Result<Option<File>> {
     let hidden = path.split('/').any(|part| part.is_empty() || part.starts_with('.'));
