@@ -1,0 +1,10 @@
+import fs from "node:fs";
+import { open } from "./cdp.mjs";
+const lib = fs.readFileSync(new URL("./lib.js", import.meta.url), "utf8");
+const p = await open(`http://127.0.0.1:7433/`);
+await p.eval(lib);
+await p.eval(`T.reset(); T.drop([]); T.field().value='zero images'; T.field().dispatchEvent(new Event('input')); T.send()`); await p.sleep(1500);
+console.log("zero images (text only, plus an empty drop) =>", JSON.stringify(await p.eval(`({imagePosts:T.posts.length, last:[...document.querySelectorAll('.said')].pop()?.textContent, tray:T.tray(), toasts:T.toasts, errors:T.errors})`)));
+await p.eval(`T.reset(); T.field().value=''; T.field().dispatchEvent(new Event('input')); T.send()`); await p.sleep(500);
+console.log("Send with nothing =>", JSON.stringify(await p.eval(`({imagePosts:T.posts.length, toasts:T.toasts, errors:T.errors, disabled: document.querySelector('.send').disabled})`)));
+await p.close();

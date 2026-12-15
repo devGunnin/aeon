@@ -1,0 +1,2 @@
+zero images (text only, plus an empty drop) => {"imagePosts":0,"last":"The orchestrator could not answer (tau ended without a result (exit status: 1): /tmp/r83/pr/scripts/demo-tau: line 19: AEON_DEMO_PLAYS: set AEON_DEMO_PLAYS to the directory of plays). Your last message was not handled: send it again once this is fixed.","tray":[],"toasts":[],"errors":[]}
+Send with nothing => {"imagePosts":0,"toasts":[],"errors":[],"disabled":true}

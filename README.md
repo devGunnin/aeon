@@ -23,3 +23,4 @@ restarted the demo daemon without `AEON_DEMO_PLAYS`; they are unrelated.
 | `scripts/` | The harness (`cdp.mjs`, `lib.js`) and each scenario. |
 | `logs/preview-sizes-noise.log` | Worst-case preview sizes (random noise) as WebP and PNG: confirms 3.0 MB WebP and 13.5 MB PNG for an 8192×480 strip; 1280×1280 PNG is 5.6 MB. |
 | `logs/file-changes-or-vanishes.log` | A file picked from disk, then deleted or appended to before Send: "Not sent: Failed to fetch", the tile stays, every retry fails the same way. |
+| `logs/zero-images.log` | Text only with an empty drop, and Send with nothing. |
