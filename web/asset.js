@@ -2,13 +2,15 @@
 // Agent files are untrusted. They are loaded from an origin of their own, and what can run
 // code does so only when asked to, in a sandboxed frame; never add `allow-same-origin` there.
 
-import { diffFiles } from "./diff.js";
+import { addDiff } from "./diff.js";
 import { assert, h, icon, present } from "./dom.js";
 import { jsonTree } from "./json.js";
-import { markdown } from "./markdown.js";
+import { addMarkdown, markdown } from "./markdown.js";
 import { state } from "./state.js";
 
 const TEXT_BYTES = 512 * 1024;
+/** Plain text that is added in one go. */
+const PART_CHARS = 16 * 1024;
 const NAMES = { md: "Markdown", markdown: "Markdown", diff: "Diff", patch: "Diff", webp: "WebP" };
 const GLYPHS = { image: "assets", video: "play", pdf: "pdf", html: "page", diff: "branch" };
 /** Just past the start: many recordings open on an empty frame. */
@@ -103,19 +105,32 @@ async function readText(url, signal) {
 /** Pictures beside a Markdown file are shown; anything off the asset origin stays a link. */
 function pictureBeside(url) {
   return (path, label) => {
-    const target = new URL(path, url);
-    if (target.origin !== new URL(url).origin) return null;
+    const target = URL.canParse(path, url) ? new URL(path, url) : null;
+    if (target?.origin !== new URL(url).origin) return null;
     return h("img", { alt: label, src: target.href, crossorigin: "anonymous", decoding: "async" });
   };
 }
 
-function textBody(asset, text, url) {
+function* addPlain(host, text) {
+  for (let from = 0; from < text.length;) {
+    const end = text.indexOf("\n", from + PART_CHARS);
+    const to = end < 0 ? text.length : end + 1;
+    host.append(h("pre.plain", {}, text.slice(from, to)));
+    from = to;
+    yield;
+  }
+}
+
+/** Adds `text` to `pane` in steps: a file can take seconds to show, and the page must not. */
+function addText(pane, asset, text, url) {
   if (asset.kind === "markdown") {
     const repo = state.shelves.get(ownerOf(asset))?.repo ?? null;
-    return h("div.prose", {}, markdown(text, { repo, image: pictureBeside(url) }));
+    const prose = h("div.prose");
+    pane.append(prose);
+    return addMarkdown(prose, text, { repo, image: pictureBeside(url) });
   }
-  if (asset.kind === "diff" && text.trim()) return diffFiles(text);
-  return h("pre.plain", {}, text);
+  if (asset.kind === "diff" && text.trim()) return addDiff(pane, text);
+  return addPlain(pane, text);
 }
 
 export function ownerOf(asset) {
@@ -126,16 +141,20 @@ export function ownerOf(asset) {
 async function fillText(pane, asset, url, signal) {
   const { text, cut } = await readText(url, signal);
   if (text === "") return pane.replaceChildren(message("This file is empty."));
-  let body;
+  if (cut) pane.append(h("p.asset-note", {}, "The first 512 KB. Download the file for the rest."));
   if (asset.kind === "json" && !cut) {
     try {
-      body = jsonTree(JSON.parse(text));
+      return pane.append(jsonTree(JSON.parse(text)));
     } catch (err) {
       pane.append(h("p.asset-note", {}, `Not valid JSON, shown as text: ${err.message}`));
     }
   }
-  if (cut) pane.append(h("p.asset-note", {}, "The first 512 KB. Download the file for the rest."));
-  pane.append(body ?? textBody(asset, text, url));
+  const steps = addText(pane, asset, text, url);
+  while (!signal.aborted && !steps.next().done) {
+    // Lays each step out by itself: while a view transition holds rendering up they would add up.
+    void pane.offsetHeight;
+    await new Promise((resolve) => window.setTimeout(resolve));
+  }
 }
 
 function message(text, ...more) {

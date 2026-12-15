@@ -152,7 +152,7 @@ img[data-whole] {background: #fff !important; color-scheme: light}
 .asset-text .plain {margin: 0; font: 13px/1.65 var(--mono); white-space: pre-wrap}
 .asset-text .diff + .diff {margin-top: 28px}
 .asset-text .diff header {display: flex; align-items: center; gap: 8px; font-weight: 550; margin-bottom: 12px}
-.asset-text .changes {font-size: 12.5px; line-height: 1.7; content-visibility: auto; contain-intrinsic-size: auto 400px}
+.asset-text .changes {font-size: 12.5px; line-height: 1.7; content-visibility: auto; contain-intrinsic-size: auto calc(var(--lines, 1) * (1lh + 4px))}
 .asset-note {color: var(--muted); font-size: 12.5px; margin-bottom: 16px}
 .asset-message {place-self: center; display: grid; justify-items: center; gap: 14px; text-align: center; color: var(--muted); max-width: 44ch; animation: appear 200ms ease-out}
 .json {font: 13px/1.75 var(--mono)}

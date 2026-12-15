@@ -17,8 +17,10 @@
   import { mountAgentsPage, mountLive } from "../web/agents.js";
   import { mountChat } from "../web/chat.js";
   import { runLocal } from "../web/commands.js";
+  import { addDiff, diffFiles } from "../web/diff.js";
   import { assert, restoreScroll, still } from "../web/dom.js";
   import { mountItem } from "../web/item.js";
+  import { addMarkdown, markdown } from "../web/markdown.js";
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
   import { mountShelf } from "../web/shelf.js";
@@ -1513,7 +1515,7 @@
       put("change.diff", "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1 @@\n-a\n+<img src=x>\n");
       put("data.json", '{"passed": true, "files": ["<b>"]}');
       put("broken.json", "{oops");
-      put("notes.md", "# Result\n\n![Before](before/a.png) ![Tracker](https://example.test/t.png)\n\n<script>bad()<\/script>");
+      put("notes.md", "# Result\n\n![Later](http://localhost:PORT/shot.png) ![Before](before/a.png) ![Tracker](https://example.test/t.png)\n\n<script>bad()<\/script>");
       put("log.txt", "<b>12</b> passed");
       const panel = await openShelf(...Object.entries(names).map(([name, kind]) => asset(name, kind)));
       const read = async (name, selector) => {
@@ -1533,12 +1535,54 @@
         const pictures = [...notes.querySelectorAll("img")].map((image) => image.src);
         assert(pictures.length === 1 && pictures[0] === `${assetOrigin}/1/before/a.png`, `only pictures beside the file load: ${pictures}`);
         assert(notes.querySelector('a[href="https://example.test/t.png"]') && !notes.querySelector("script"), "others stay links");
+        assert(notes.textContent.includes("Later"), "an address that is none does not hide the text around it");
         const log = await read("log.txt", ".plain");
         assert(log.querySelector(".plain").textContent === "<b>12</b> passed", "text is literal");
       } finally {
         closeShelf();
         files.clear();
       }
+    },
+    // Takes minutes, past the time limit of the suite, when a pattern rescans what it has read.
+    async text_made_to_be_slow_is_not() {
+      const size = 1024 * 1024;
+      const filled = (unit) => unit.repeat(size / unit.length);
+      for (const text of [filled("["), filled("!["), filled("![a]("), filled("[a](https://"), `| a |\n--${filled(" ")}x`, `| a |\n${filled(" ")}x`]) {
+        assert(markdown(text).textContent.length >= size / 2, `${text.slice(0, 12)} is shown as it is`);
+      }
+      const refs = markdown("PR #1 ".repeat(400_000) + "https://github.com/org/demo/pull/1", { repo: null });
+      assert(refs.textContent.startsWith("PR #1 PR #1"), "references are looked up once");
+    },
+    async a_long_file_is_added_in_steps_and_complete() {
+      const rows = Array.from({ length: 2000 }, (_, at) => `| ${at} | value |`);
+      const code = Array.from({ length: 6000 }, (_, at) => `  line ${at}`);
+      const points = Array.from({ length: 3000 }, (_, at) => `${at + 1}. point ${at + 1}`);
+      const words = Array.from({ length: 9000 }, (_, at) => `word${at}`).join(" ");
+      const text = ["# Long", "", "| at | is |", "|--|--|", ...rows, "", "```", ...code, "```", "", ...points, "", words, "", "The end."].join("\n");
+      const host = document.createElement("div");
+      let before = 0;
+      for (const step of addMarkdown(host, text)) {
+        assert(step === undefined && host.querySelectorAll("*").length - before < 4000, "a step adds only so much");
+        before = host.querySelectorAll("*").length;
+      }
+      const tables = [...host.querySelectorAll("table")];
+      assert(tables.length > 1 && tables.every((table) => table.querySelector("thead").textContent === "atis"), "each part of a table has its head");
+      const firsts = [...host.querySelectorAll("tbody tr")].map((row) => row.firstElementChild.textContent);
+      assert(firsts.length === rows.length && firsts.every((first, at) => first === String(at)), "and no row is lost or doubled");
+      assert([...host.querySelectorAll("pre")].map((block) => block.textContent).join("\n") === code.join("\n"), "code is whole");
+      let counted = 0;
+      for (const list of host.querySelectorAll("ol")) {
+        assert(list.start === counted + 1, `a list goes on counting: ${list.start} after ${counted}`);
+        counted += list.childElementCount;
+      }
+      assert(counted === points.length, "every point is there");
+      assert(host.textContent.replace(/\s/g, "").includes(words.replace(/\s/g, "")) && host.lastElementChild.textContent === "The end.", "and so is the rest");
+
+      const patch = `diff --git a/one b/one\n@@ -1 +1 @@\n${"+new\n-old\n".repeat(1000)}diff --git a/two b/two\n@@ -1 +1 @@\n+last\n`;
+      const steps = document.createElement("div");
+      const count = Array.from(addDiff(steps, patch)).length;
+      assert(count >= 5 && steps.innerHTML === [...diffFiles(patch).children].map((file) => file.outerHTML).join(""), "a diff comes in steps too");
+      assert(steps.children.length === 2 && steps.querySelectorAll(".add, .remove, .context").length === 2005, "with every line, under its file");
     },
     async a_file_of_any_kind_can_be_downloaded_and_stepped_past() {
       const panel = await openShelf(asset("dump.sqlite", "file"), asset("link.txt", "text", { src: null, problem: "links are not followed" }));
