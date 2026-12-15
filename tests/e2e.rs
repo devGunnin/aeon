@@ -1061,6 +1061,39 @@ async fn a_merge_happens_only_on_the_operators_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_standing_merge_authority_in_the_repo_profile_allows_the_merge() {
+    let world = World::new("merge-profile", Delivery::Pr);
+    let item = world.queue("Mergeable", &pr_brief("m.txt"), |_| {});
+    let profile = "- Run the tests before every PR.\n\
+        - Standing merge authority (operator): the orchestrator merges once an agent review \
+        says merge-ready.\n- Ask before touching item #7.\n";
+    let store = world.store();
+    store.set_profile(Some("demo"), profile, None).unwrap();
+    let mut other = store.repo("demo").unwrap();
+    other.name = "other".into();
+    store.add_repo(&other).unwrap();
+    let elsewhere = "Standing merge authority (operator): merge anything in this scope.\n";
+    store.set_profile(None, elsewhere, None).unwrap();
+    store.set_profile(Some("other"), elsewhere, None).unwrap();
+    let daemon = world.start().await;
+    world.wait_item(item.id, ItemState::Succeeded).await;
+
+    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", "Run the tests before every PR"]);
+    assert!(!ok && refusal.contains("merge refused"), "another rule grants nothing: {refusal}");
+    assert!(!world.gh_log().contains("pr merge"), "nothing was merged");
+
+    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", "merge anything in this scope"]);
+    assert!(!ok && refusal.contains("merge refused"), "other profiles grant nothing: {refusal}");
+
+    let asked = "the orchestrator merges once an agent review says merge-ready";
+    let (ok, merged) = world.aeon(&["merge", "1", "--asked", asked]);
+    assert!(ok, "{merged}");
+    assert_eq!(merged, format!("merged {PR_URL}"));
+    assert!(world.store().item(1).unwrap().merged_at.is_some());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_local_merge_fast_forwards_the_base_checked_out_or_not() {
     let world = World::new("merge-local", Delivery::Local);
     world.queue("First", &commit_brief("one.txt"), |_| {});

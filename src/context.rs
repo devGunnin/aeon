@@ -24,8 +24,8 @@ Shell tools (`aeon help`):
 - aeon retry ID --message TEXT resumes a failed or succeeded worker in the same session \
 and on the same branch.
 - aeon notify TEXT: message the operator now, before your reply.
-- aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat; \
-readiness alone never authorizes a merge.
+- aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge, \
+or the repo profile's \"Standing merge authority\" line; readiness alone never authorizes a merge.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID

@@ -357,7 +357,8 @@ pub fn operator_said(asked: &str, id: i64, operator_texts: &[String]) -> bool {
     })
 }
 
-/// Merges a shipped item, only when `asked` is something the operator said.
+/// Merges a shipped item, only when `asked` is something the operator said, or quotes the
+/// standing merge authority in the repo's profile.
 pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result<String> {
     let item = store.item(id)?;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
@@ -370,11 +371,22 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
         let ever = store.operator_words()?;
         Ok(operator_said(asked, id, &standing) && operator_said(asked, id, &ever))
     };
+    let granted = || -> Result<bool> {
+        let profile = store.profile(Some(&item.repo))?;
+        let grants: Vec<String> = profile
+            .lines()
+            .filter(|line| normalized(line).contains("standing merge authority"))
+            .map(str::to_owned)
+            .collect();
+        Ok(operator_said(asked, id, &grants))
+    };
     ensure!(
-        operator_said(asked, id, &recent) || standing_ok()?,
+        operator_said(asked, id, &recent) || standing_ok()? || granted()?,
         "merge refused: --asked must quote the operator asking for this merge, word for \
-         word, from a chat message no older than the request item #{id} came from, or from \
-         words of theirs that stand as a directive; words that name other items do not count"
+         word, from a chat message no older than the request item #{id} came from, from \
+         words of theirs that stand as a directive, or from the \"Standing merge authority\" \
+         line of the {} profile; words that name other items do not count",
+        item.repo
     );
     let repo = store.repo(&item.repo)?;
     let merged = match &item.pr_url {
