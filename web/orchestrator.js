@@ -154,8 +154,13 @@ export function mountOrchestrator() {
     const last = remembered()[id];
     const models = entry?.models ?? [];
     const efforts = entry?.efforts ?? [];
-    // A model of another engine means nothing here: start from this engine's own.
-    const model = last?.model ?? (models.length === 0 || models.includes(now.model) ? now.model : models[0]);
+    // A model of another engine means nothing here: start from this engine's own, or ask.
+    const model = last?.model ?? (models.includes(now.model) ? now.model : models[0]);
+    if (!model) {
+      failure = `Aeon has no model to suggest for ${id}, so it will not guess one. Reopen this panel to check again.`;
+      toast(failure, "error");
+      return paint();
+    }
     const keep = efforts.length === 0 || efforts.includes(now.effort);
     const effort = last?.effort ?? (keep ? now.effort : efforts.includes("high") ? "high" : efforts[0]);
     write({ engine: id, model, effort });
@@ -206,8 +211,10 @@ export function mountOrchestrator() {
       checkFailure = "";
     } catch (err) {
       if (destroyed) return;
-      shared.engines = null;
       checkFailure = `Could not check the engines: ${err.message}`;
+      // Suggestions from an earlier check stay useful; a status nobody confirmed does not.
+      const unconfirmed = (entry) => ({ ...entry, state: "unknown", reason: checkFailure });
+      shared.engines = shared.engines && { ...shared.engines, engines: shared.engines.engines.map(unconfirmed) };
     }
     checking = false;
     paint();

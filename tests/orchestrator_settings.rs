@@ -276,3 +276,117 @@ async fn a_failed_readback_is_a_server_error_and_rolls_back_the_batch() {
     assert_eq!(value(&settings(daemon.addr).await, "orchestrator_engine"), "claude-code");
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_and_a_model_that_cannot_go_together_are_refused_where_they_are_written() {
+    let world = World::new("settings-pair", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let first = settings(addr).await;
+    assert_eq!(value(&first, "orchestrator_model"), "opus");
+
+    // The Claude alias stays behind when only the engine changes, or comes along with it.
+    for bad in [
+        json!({ "orchestrator_engine": "codex" }),
+        json!({ "orchestrator_engine": "agy", "orchestrator_model": "sonnet" }),
+        json!({ "orchestrator_engine": "codex", "orchestrator_model": "opus", "orchestrator_effort": "high" }),
+    ] {
+        let (status, error) = put(addr, bad.clone()).await;
+        assert_eq!(status, 400, "{bad} -> {error}");
+        let message = error["error"].as_str().unwrap();
+        assert!(message.contains("Claude Code alias"), "the reason names the problem: {message}");
+    }
+    assert_eq!(
+        settings(addr).await["settings"],
+        first["settings"],
+        "a refused pair stores nothing"
+    );
+    assert!(world.store().events(0, 50).unwrap().iter().all(|e| e.kind != "setting"));
+
+    let (status, now) =
+        put(addr, json!({ "orchestrator_engine": "codex", "orchestrator_model": "gpt-6.3-astra" }))
+            .await;
+    assert_eq!(status, 200, "{now}");
+    // Staying on an engine that holds a legacy pair can still change its effort.
+    let (status, _) = put(addr, json!({ "orchestrator_effort": "low" })).await;
+    assert_eq!(status, 200);
+    let (status, error) = put(addr, json!({ "orchestrator_model": "haiku" })).await;
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(world.store().setting("orchestrator_model").unwrap(), "gpt-6.3-astra");
+    let (status, now) =
+        put(addr, json!({ "orchestrator_engine": "claude-code", "orchestrator_model": "haiku" }))
+            .await;
+    assert_eq!(status, 200, "{now}");
+    daemon.stop().await.unwrap();
+}
+
+/// Puts a `claude` that starts a long sleep and waits for it, like a launcher script, ahead
+/// of the fake one: the daemon puts Tau's own directory first on the agents' PATH.
+fn hang_claude(world: &mut World) -> std::path::PathBuf {
+    let dir = world.root.join("hanging");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&world.tau, dir.join("tau")).unwrap();
+    let pidfile = world.root.join("probe-child.pid");
+    let script = format!("#!/bin/sh\nsleep 120 &\necho $! > {}\nwait\n", pidfile.display());
+    let claude = dir.join("claude");
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    world.tau = dir.join("tau");
+    pidfile
+}
+
+async fn probe_child(pidfile: &std::path::Path) -> i32 {
+    wait_for("the hung probe's child", || {
+        std::fs::read_to_string(pidfile).ok().and_then(|text| text.trim().parse().ok())
+    })
+    .await
+}
+
+/// Gone, or a zombie its reaper has yet to collect.
+async fn is_gone(pid: i32) -> bool {
+    for _ in 0..300 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if stat.is_empty() || stat.rsplit(") ").next().is_some_and(|rest| rest.starts_with('Z')) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_that_times_out_leaves_no_process_behind() {
+    let mut world = World::new("engines-timeout", Delivery::Local);
+    let pidfile = hang_claude(&mut world);
+    let daemon = world.start().await;
+    let (_, body) = http(daemon.addr, "GET", "/api/engines", None).await;
+    assert_eq!(body["checking"], true);
+    let child = probe_child(&pidfile).await;
+    let body = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let (_, body) = http(daemon.addr, "GET", "/api/engines", None).await;
+            if body["checking"] == false {
+                break body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the hung probe gives up");
+    assert_eq!(body["engines"][0]["state"], "unknown", "{body}");
+    assert!(body["engines"][0]["reason"].as_str().unwrap().contains("did not answer"));
+    assert!(is_gone(child).await, "probe child {child} outlived the timed-out check");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_daemon_ends_a_probe_in_flight() {
+    let mut world = World::new("engines-stop", Delivery::Local);
+    let pidfile = hang_claude(&mut world);
+    let daemon = world.start().await;
+    let (_, body) = http(daemon.addr, "GET", "/api/engines", None).await;
+    assert_eq!(body["checking"], true);
+    let child = probe_child(&pidfile).await;
+    daemon.stop().await.unwrap();
+    assert!(is_gone(child).await, "probe child {child} outlived the daemon");
+}

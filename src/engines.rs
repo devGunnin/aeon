@@ -23,6 +23,15 @@ const ENGINES: [(&str, &str); 3] = [("claude-code", "claude"), ("codex", "codex"
 /// Claude Code takes these short names for its newest model of each kind.
 const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
 
+/// Why `model` cannot be run by `engine`, when Aeon can tell without a catalog: the
+/// Claude aliases belong to Claude Code alone. Any other pairing is left to Tau.
+pub(crate) fn pair_problem(engine: &str, model: &str) -> Option<String> {
+    let alias = CLAUDE_ALIASES.iter().any(|alias| alias.eq_ignore_ascii_case(model));
+    (alias && engine != "claude-code").then(|| {
+        format!("`{model}` is a Claude Code alias, not a model of {engine}: name a {engine} model")
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Availability {
@@ -137,6 +146,8 @@ fn parse_catalog(text: &str) -> Catalog {
     catalog
 }
 
+/// Runs a probe in its own process group and kills the whole group when it times out or
+/// when the caller is dropped, so a CLI behind a wrapper script leaves no children.
 async fn run(mut command: Command, deadline: Duration) -> Result<std::process::Output, String> {
     without_provider_keys(&mut command);
     // Match Tau's additional overrides for subscription-only runs.
@@ -145,11 +156,56 @@ async fn run(mut command: Command, deadline: Duration) -> Result<std::process::O
         .env_remove("CLAUDE_CODE_USE_BEDROCK")
         .env_remove("CLAUDE_CODE_USE_VERTEX")
         .env_remove("CLAUDE_CODE_USE_FOUNDRY");
-    command.stdin(Stdio::null()).kill_on_drop(true);
-    match tokio::time::timeout(deadline, command.output()).await {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    // SAFETY: only async-signal-safe system calls between fork and exec.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // A daemon that dies without running destructors still takes the probe with it.
+        let parent = std::process::id() as libc::pid_t;
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().map_err(|err| format!("could not run: {err}"))?;
+    let pgid = child.id().expect("a child that was just spawned has a pid") as libc::pid_t;
+    let mut waiting = std::pin::pin!(child.wait_with_output());
+    // Declared after `waiting` so it drops first, while the leader still holds the group id.
+    let mut group = GroupKill(Some(pgid));
+    match tokio::time::timeout(deadline, &mut waiting).await {
         Err(_) => Err(format!("did not answer within {}s", deadline.as_secs_f32().ceil())),
         Ok(Err(err)) => Err(format!("could not run: {err}")),
-        Ok(Ok(output)) => Ok(output),
+        Ok(Ok(output)) => {
+            group.0 = None;
+            Ok(output)
+        }
+    }
+}
+
+/// Kills a process group unless disarmed. The leader is unreaped while it is armed, so its
+/// pid cannot belong to another group yet.
+struct GroupKill(Option<libc::pid_t>);
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        let Some(pgid) = self.0 else { return };
+        // SAFETY: killpg only sends a signal.
+        if unsafe { libc::killpg(pgid, libc::SIGKILL) } == -1 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ESRCH) {
+                eprintln!("aeon: could not stop engine probe group {pgid}: {err}");
+            }
+        }
     }
 }
 
@@ -221,9 +277,8 @@ fn claude_login(output: &std::process::Output) -> Verdict {
     match (output.status.code(), report["loggedIn"].as_bool()) {
         (Some(0), Some(true)) => {
             match (report["authMethod"].as_str(), report["apiProvider"].as_str()) {
-                (Some("claude.ai" | "oauth_token"), Some("firstParty")) => {
-                    (Availability::Ready, None)
-                }
+                // Tau 0.1.0 refuses `oauth_token` (CLAUDE_CODE_OAUTH_TOKEN), so it is not ready.
+                (Some("claude.ai"), Some("firstParty")) => (Availability::Ready, None),
                 (Some(_), Some(_)) => subscription_required("Claude"),
                 _ => unreadable("claude", output),
             }
@@ -312,7 +367,10 @@ mod tests {
     fn only_subscription_logins_are_ready() {
         let key = r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#;
         let token = r#"{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty"}"#;
-        assert_eq!(claude_login(&output(0, token, "")).0, Availability::Ready);
+        // Tau 0.1.0 refuses a CLAUDE_CODE_OAUTH_TOKEN login on every run.
+        let (state, why) = claude_login(&output(0, token, ""));
+        assert_eq!(state, Availability::NotSignedIn);
+        assert!(why.unwrap().contains("subscription login"));
         assert_eq!(
             agy_login(&output(0, "Signed in as private (Google OAuth).", "")),
             (Availability::Ready, None)
@@ -354,6 +412,79 @@ mod tests {
         // A crash is not a sign-out.
         let crashed = codex_login(&output(101, "", "thread panicked"));
         assert_eq!(crashed.0, Availability::Unknown);
+    }
+
+    #[test]
+    fn claude_aliases_belong_to_claude_code_alone() {
+        assert!(pair_problem("claude-code", "opus").is_none());
+        assert!(pair_problem("codex", "gpt-6.3-astra").is_none());
+        assert!(pair_problem("claude-code", "gpt-6.3-astra").is_none());
+        for engine in ["codex", "agy"] {
+            let why = pair_problem(engine, "Opus").expect("an alias is refused");
+            assert!(why.contains(engine), "{why}");
+        }
+    }
+
+    /// A wrapper that starts a long-lived child and waits for it, as a CLI launcher does.
+    fn wrapper_dir(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("aeon-engines-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("wrapper");
+        let pidfile = dir.join("child.pid");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nsleep 60 &\necho $! > {}\nwait\n", pidfile.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        (script, pidfile)
+    }
+
+    async fn child_pid(pidfile: &Path) -> libc::pid_t {
+        for _ in 0..200 {
+            if let Some(pid) =
+                std::fs::read_to_string(pidfile).ok().and_then(|t| t.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the wrapper never started its child");
+    }
+
+    /// A process is gone once it no longer exists or is only a zombie awaiting its reaper.
+    async fn gone(pid: libc::pid_t) -> bool {
+        for _ in 0..200 {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if stat.is_empty() || stat.rsplit(") ").next().is_some_and(|rest| rest.starts_with('Z'))
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_probe_leaves_no_child_behind() {
+        let (script, pidfile) = wrapper_dir("timeout");
+        let result = run(Command::new(&script), Duration::from_millis(500)).await;
+        assert!(result.unwrap_err().contains("did not answer"));
+        let pid = child_pid(&pidfile).await;
+        assert!(gone(pid).await, "the wrapper's child {pid} outlived the timeout");
+        std::fs::remove_dir_all(script.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_probe_leaves_no_child_behind() {
+        let (script, pidfile) = wrapper_dir("dropped");
+        let probe = tokio::spawn(run(Command::new(&script), Duration::from_secs(60)));
+        let pid = child_pid(&pidfile).await;
+        probe.abort();
+        let _ = probe.await;
+        assert!(gone(pid).await, "the wrapper's child {pid} outlived its dropped probe");
+        std::fs::remove_dir_all(script.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]
