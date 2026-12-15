@@ -82,6 +82,6 @@
 .orch-problem {color: var(--accent-ink)}
 
 @container view (width < 900px) {
-  .orch-trigger {margin-left: -14px}
+  .orch-trigger {position: relative; left: -14px}
   .orch-panel {left: 0; right: auto; transform-origin: top left}
 }
