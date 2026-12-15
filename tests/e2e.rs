@@ -205,6 +205,8 @@ async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     let prompts = world.orchestrator_prompts();
     assert!(prompts[1].contains("[event] #1 \"Add a greeting\" succeeded: "), "{}", prompts[1]);
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
+    assert_eq!(prompts[1].matches(PR_URL).count(), 1);
+    assert_eq!(prompts[1].matches(&branch).count(), 1);
     assert!(prompts[1].contains("Worker report:\n> added the greeting"));
     assert!(!prompts[1].contains("aeon show 1"));
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
@@ -317,7 +319,8 @@ async fn a_commit_by_another_identity_is_delivered_as_the_worker_made_it() {
 async fn claude_gets_the_brief_and_its_delivery_steps() {
     let world = World::new("nocommit", Delivery::Push);
     git(&world.repo, &["config", "status.showUntrackedFiles", "no"]);
-    let brief = "RUN: echo x > x.txt && git add x.txt && git commit -qm x && git push -q origin HEAD\n\nSAY: edited x.txt";
+    let brief = "RUN: PATH=/missing; PATH=\"$AEON_PATH\" git status --short\n\
+                 RUN: echo x > x.txt && git add x.txt && git commit -qm x && git push -q origin HEAD\n\nSAY: edited x.txt";
     let item = world.queue("Add an example file", brief, |_| {});
     let idle = world.queue("Only look", "SAY: nothing to change", |item| {
         item.engine = "codex".into();
@@ -331,7 +334,9 @@ async fn claude_gets_the_brief_and_its_delivery_steps() {
     let delivery = "Delivery: if the task calls for repository changes, commit to \
                     `aeon/1-add-an-example-file` and push it to origin. Do not open a pull request.";
     assert!(prompt.starts_with(&format!("{brief}\n\n{delivery}")), "{prompt}");
-    assert!(prompt.contains("`tau send orchestrator TEXT`"), "{prompt}");
+    assert!(prompt[brief.len()..].contains(r#"`PATH="$AEON_PATH"`"#));
+    assert!(prompt.contains("Aeon forwards your final reply"), "{prompt}");
+    assert!(prompt.contains("`tau send orchestrator TEXT` only for mid-run requests"), "{prompt}");
     let branch = shipped.branch.as_deref().unwrap();
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
     assert_eq!(

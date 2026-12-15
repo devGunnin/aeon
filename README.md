@@ -201,8 +201,10 @@ For requested repository changes, the worker commits to the item's branch, pushe
 The line says plainly what to skip: a `local` worker only commits, a `push` worker
 opens no pull request. Orchestrator briefs leave delivery to this line.
 Merging stays with the orchestrator.
-Workers can message the orchestrator with `tau send orchestrator TEXT` and
-wait for a reply with `tau inbox --wait`. Each message starts a turn as
+Aeon includes the worker's final reply in the outcome. Sending a separate
+completion message can start a second turn. For mid-run requests, workers can use
+`tau send orchestrator TEXT` and wait for a reply with `tau inbox --wait`.
+Each message starts a turn as
 ``[event] item-ID says (reply with `tau send item-ID TEXT` while it runs): TEXT``.
 `aeon retry --message` is for items that have already failed or succeeded.
 The orchestrator's `tau send item-ID TEXT` reaches a running worker when its current

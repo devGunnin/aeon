@@ -80,7 +80,10 @@ def _write_report(output, template, run, directory):
             _write_artifact(output, path, index)
             files.append({"name": path.name, "index": index})
             index += 1
-        trials.append({**trial, **details, "artifacts": files})
+        row = {**trial, **details, "artifacts": files}
+        if "effort" not in row and "effort" in run["config"]:
+            row["effort"] = run["config"]["effort"]
+        trials.append(row)
     split = len(run["trials"])
     payload = dict(run, trials=trials[:split], prior_attempts=trials[split:])
     data = json.dumps(payload, allow_nan=False, separators=(",", ":"))

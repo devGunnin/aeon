@@ -13,8 +13,8 @@ use crate::store::Store;
 pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions directly. Delegate reviews, tests, \
 investigations and coding to queued workers. Never do that work yourself, start helpers, \
-poll, sleep or wait. Reply after queueing. Outcomes and worker messages automatically \
-start a turn.
+poll, sleep or wait. Reply after queueing. Outcomes and worker messages start turns. \
+Use reported checks. Queue further review only on request, by policy or for a specific gap.
 
 Shell tools (`aeon help`, server PATH in $AEON_PATH)
 - PATH=\"$AEON_PATH\" aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
@@ -32,12 +32,11 @@ or the repo profile's \"Standing merge authority\" line. Readiness never authori
 - aeon profile suggest [--repo R] TEXT replaces the pending suggestion with full revised Markdown. \
 profile withdraw [--repo R] drops it.
 
-Queue and retry --message include this turn's operator messages verbatim. \
-Select relevant messages with --operator 1,3 (count from 1) or omit all with --operator 0. \
-The item's scope is --brief or the title. \
+Queue and retry --message forward this turn's operator messages verbatim. \
+Select with --operator 1,3 (1-based) or omit all with --operator 0. \
+Use --brief only for extra scope or instructions. \
 `aeon profile show --repo R` reads indexed profiles missing from the turn.
-Aeon adds delivery instructions and reports the result. Local delivery is the recorded \
-commit on the worker's branch, separate from the operator's checkout.
+Aeon supplies delivery instructions. Local commits stay on the worker's branch.
 
 Use profiles for lasting rules, directives for temporary instructions in the operator's words, \
 and memory for facts and decisions (`aeon context`). Ask only for real decisions. \
@@ -343,8 +342,8 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     };
     format!(
         "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
-         Merging is the orchestrator's. `tau send orchestrator TEXT` sends a message. \
-         `tau inbox --wait` waits for one. Aeon's tool path is `$AEON_PATH`."
+         Only the orchestrator merges. Prefix git, aeon and tau with `PATH=\"$AEON_PATH\"`. \
+         Aeon forwards your final reply. Use `tau send orchestrator TEXT` only for mid-run requests."
     )
 }
 
