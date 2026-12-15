@@ -504,9 +504,8 @@ impl Consent {
     }
 }
 
-/// The operator's answer to a card about this very commit, or words in `asked` that they said,
-/// or that stand in the repo's profile as merge authority. The last answered card wins over
-/// everything said before it.
+/// The operator's answer to a card about this very commit, else words in `asked` that they said or
+/// that stand in the profile. The last answered card wins over everything said before it.
 fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     let id = item.id;
     let refused = match store.merge_verdict(item)? {

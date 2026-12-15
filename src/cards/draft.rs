@@ -1,6 +1,5 @@
-//! What the card agent writes: the ask as a JSON object, then the canvas, which is its own. The
-//! ask is what the operator's answer is read from, so a wrong one is refused. Nothing that is
-//! merely missing is, and nothing on the canvas.
+//! What the card agent writes: the ask as a JSON object, then its canvas. Answers are read from
+//! the ask, so a wrong one is refused; nothing merely missing is, and nothing on the canvas.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

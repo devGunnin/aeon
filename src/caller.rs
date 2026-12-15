@@ -1,6 +1,5 @@
-//! Who is at the other end of a connection. The operator decides in a browser; agents have the
-//! `aeon` command, which knows what each of them may do. All run as one user, so this keeps an
-//! agent from answering for the operator by accident or on bad advice, not one that hides.
+//! Tells an agent's connection from the operator's browser. All run as one user: this stops an
+//! agent that answers for the operator by accident or on bad advice, not one that hides.
 
 use std::net::SocketAddr;
 

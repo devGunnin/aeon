@@ -1,6 +1,5 @@
-//! What stands on a card between its title and its answers. The card agent composes it freely as
-//! Markdown; fences make what Markdown has no words for, down to a page of its own. What cannot
-//! be shown stays on the card with the reason, and the agent is told.
+//! What the card agent composes between title and answers: Markdown, with fences for the rest, down
+//! to a page of its own. What cannot be shown stays, with the reason, and the agent is told.
 
 use std::fmt;
 

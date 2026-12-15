@@ -45,9 +45,8 @@ plays_for() {
     if printf '%s\n' "$2" | grep -qi -- "${candidate##*/"$1"-}"; then printf '%s\n' "$candidate"; fi
   done
 }
-# A worker plays the file its brief names (`PLAY: name`). The orchestrator plays the first
-# `when-<word>` the operator just said, else every `on-<word>` of the queue's news, which it
-# repeats. A card agent plays `card-<word>` of the open question, or `reply-<word>` to the operator.
+# Worker: the file its brief names (`PLAY: name`). Orchestrator: `when-<word>` the operator said,
+# else each `on-<word>` of the news. Card agent: `card-<word>` of the question, or `reply-<word>`.
 case $AEON_AGENT in
   orchestrator)
     told=$(printf '%s\n' "$prompt" | grep '^\[\(operator\|event\)\] ')

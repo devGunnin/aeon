@@ -1,6 +1,5 @@
-//! What a card is for. The kind says how the card resolves and how the inbox lists it, and
-//! nothing about what the card agent puts on it. A new kind is a variant here, an arm in each
-//! of these methods, and one in `Store::carry_out`, where its answer takes effect.
+//! What a card is for: how it resolves and is listed, never what the agent puts on it. A new kind
+//! is a variant here, an arm in each method, and one in `Store::carry_out`, where answers act.
 
 use serde::{Deserialize, Serialize};
 
