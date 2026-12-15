@@ -1,2 +1,4 @@
 {"title": "Always test sign-in before a pull request?",
- "points": ["Adds 2 minutes to each change in src/auth", "Two broken sign-ins reached review this month"]}
+ "about": "One more rule for every agent that works on web: run the sign-in tests before asking for a review.",
+ "pros": ["Two broken sign-ins reached review this month"],
+ "cons": ["2 minutes more for each change in src/auth"]}

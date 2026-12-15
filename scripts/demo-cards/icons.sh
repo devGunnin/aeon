@@ -25,3 +25,5 @@ cat > package.json <<'EOF'
 EOF
 git add .
 git commit -q -m "feat: draw icons from one sprite"
+# The same page with the font and with the sprite, for whoever has to decide about it.
+cp "$AEON_DEMO_PLAYS"/before-*.web? "$AEON_DEMO_PLAYS"/after-*.web? .aeon/assets/

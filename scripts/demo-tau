@@ -72,11 +72,11 @@ while IFS= read -r step; do
     # TOOL <secs> <Name>: <summary> and TEXT <secs> <message>: wait, then report it.
     TOOL) nap "${rest%% *}"; what=$(json "${rest#* }")
       printf '{"type":"tool","name":"%s","summary":"%s"}\n' "${what%%: *}" "${what#*: }"; usage ;;
-    TEXT) nap "${rest%% *}"; printf '{"type":"text","text":"%s"}\n' "$(json "${rest#* }")"; usage ;;
+    TEXT) nap "${rest%% *}"; printf '{"type":"text","text":"%s"}\n' "$(json "${rest#* }" | sed 's/~/\\n/g')"; usage ;;
     # RUN <command> in the working directory; HOLD <secs> keeps working that long.
     RUN) sh -c "$rest" > /dev/null 2>&1 || echo "demo-tau: failed: $rest" >&2 ;;
     HOLD) nap "$rest" ;;
-    # FAIL <message> ends as failed; SAY <text> sets the final text (`~` is a new line).
+    # FAIL <message> ends as failed; SAY <text> sets the final text. In a text `~` is a new line.
     FAIL) finish failed "" "$(json "$rest")"; exit 1 ;;
     SAY) said=$(json "$rest") ;;
   esac

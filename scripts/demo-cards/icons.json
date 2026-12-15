@@ -1,8 +1,14 @@
 {"title": "Move the 14 leftover icons to the sprite too?",
- "points": ["Legacy admin pages still import the icon font", "The build fails until one of them goes"],
+ "about": "The app’s icons are now drawn instead of loaded as a font. The old admin pages still use the font, and the build fails until that is settled.",
+ "proof": [
+  {"before": "before-members.webp", "after": "after-members.webp", "caption": "Members page: icons of one weight, on one line"},
+  {"before": "before-loading.webm", "after": "after-loading.webm", "caption": "Opening it: no boxes while the font loads"},
+  {"measure": "Icons every page loads", "before": 118, "after": 28, "unit": "KB", "quote": "icons: 118 KB as a font, 28 KB as a sprite"}],
  "options": [
-  {"label": "Move them too", "detail": "14 components, about an hour, one look everywhere"},
-  {"label": "Keep both for now", "detail": "admin keeps the font, every page loads 90 KB more"}],
+  {"label": "Move them too", "detail": "14 components, about an hour",
+   "pros": ["Every page looks like the right picture", "The font goes, 90 KB less"], "cons": ["Old admin pages have no tests"]},
+  {"label": "Keep both for now", "detail": "admin pages stay as they are",
+   "pros": ["Ships today, nothing old is touched"], "cons": ["Every page loads both, 28 KB more than now", "Two looks side by side"]}],
  "suggest": "Move them too",
  "facets": {
   "api": {"level": 0}, "data": {"level": 0}, "access": {"level": 0}, "prompts": {"level": 0}, "network": {"level": 0},

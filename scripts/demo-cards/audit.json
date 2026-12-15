@@ -1,5 +1,10 @@
 {"title": "Merge the audit log export?",
- "points": ["Admins can download every account’s IP address", "Building the index blocks audit writes, about 40 seconds"],
+ "about": "Admins get a button that downloads the whole audit log as a file. Until now they read it on screen, one page at a time.",
+ "pros": ["Audits stop needing a developer to query the database", "A year of entries arrives in six seconds"],
+ "cons": ["Every account’s email and IP address leaves in one file", "Adding the index blocks audit writes, about 40 seconds"],
+ "proof": [
+  {"measure": "Exporting one year, 1.2 million rows", "before": 41, "after": 6.2, "unit": "s", "quote": "One year exports in 6.2 s, down from 41 s without the index"},
+  {"quote": "running 9 tests\ntest audit::export::quotes_fields_with_commas ... ok\ntest audit::export::refuses_members ... ok\ntest result: ok. 9 passed; 0 failed", "caption": "Audit tests"}],
  "options": [{"label": "Drop the index first", "detail": "long exports stay slow until a quiet hour"}],
  "suggest": "Drop the index first",
  "facets": {
