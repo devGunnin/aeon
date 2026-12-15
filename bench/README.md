@@ -7,7 +7,13 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
-The [v0.1.0 results](evidence/v0.1.0/README.md) combine a fresh Aeon arm
+[v0.1.0 try 2](evidence/v0.1.0-try-2/README.md) met the operator's bar
+on the 23 slots scored in item #89. Aeon `3a922aa` and Tau `9927a58`
+completed all 48 new release trials. The operator skipped exploratory
+trials to conserve credits. Two unscored Claude records from item #89
+still prevent the four-arm statistical comparison.
+
+The [v0.1.0 try 1 results](evidence/v0.1.0/README.md) combine a fresh Aeon arm
 on `98d54eb` and Tau `8548c16` with the three comparison arms from item #89.
 The report includes both panels, the item audit and the comparison with
 [PR #28](https://github.com/devGunnin/aeon/pull/28). The combined records
