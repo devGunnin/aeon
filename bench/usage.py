@@ -63,6 +63,8 @@ class ClaudeRun:
     messages: dict = field(default_factory=dict)
     helpers: dict = field(default_factory=dict)
     lifetime: tuple | None = None
+    added_tokens: tuple = (0, 0, 0, 0)
+    added_cost: float = 0.0
     turn: tuple = (0, 0, 0, 0)
     cost: float | None = None
     finished: bool = False
@@ -90,12 +92,20 @@ class ClaudeRun:
             self.counts_complete = all("inputTokens" in m and "outputTokens" in m for m in models)
         else:
             self.counts_complete = "input_tokens" in usage and "output_tokens" in usage
-        self.cost = event.get("total_cost_usd")
-        if self.cost is not None and (
-            type(self.cost) not in (float, int) or not math.isfinite(self.cost) or self.cost < 0
-        ):
-            raise ValueError("Invalid Claude total_cost_usd")
+        self.cost = reported_cost(event.get("total_cost_usd"))
+        if self.lifetime:
+            self.add_increments(event.get("model_usage_since_last_result"))
         self.finished = True
+
+    def add_increments(self, models):
+        if models is None:
+            return
+        if not isinstance(models, dict):
+            raise TypeError("Invalid Claude per-model increments")
+        rows = [counts(model, MODEL) for model in models.values()]
+        costs = [reported_cost(model.get("costUSD")) for model in models.values()]
+        self.added_tokens = tuple(map(sum, zip(self.added_tokens, *rows, strict=True)))
+        self.added_cost += math.fsum(cost for cost in costs if cost is not None)
 
     def observe(self, message, helper):
         row = counts(message.get("usage") or {}, CLAUDE)
@@ -104,27 +114,34 @@ class ClaudeRun:
             messages[message["id"]] = row
 
 
+def reported_cost(value):
+    if value is None:
+        return None
+    if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+        raise ValueError("Invalid Claude total_cost_usd or costUSD")
+    return value
+
+
 def streamed(run):
     """An invocation's own usage as its stream showed it, a floor for what it added."""
     total = (0, 0, 0, 0)
     for row in (*run.messages.values(), *run.helpers.values()):
         total = tuple(a + b for a, b in zip(total, row, strict=True))
-    return tuple(max(a, b) for a, b in zip(total, run.turn, strict=True))
+    return tuple(map(max, total, run.turn, run.added_tokens))
 
 
-def unsaved_runs(runs, written, latest):
+def unsaved_runs(runs, written, checkpoint, room):
     """Stopped runs before the latest snapshot that its counter has no room for."""
     # Claude saves its session counter as an invocation ends, so a killed one can be missing.
-    checkpoint = written[latest[0]]
-    assert latest[1].lifetime and len(written) == len(runs)
-    room = latest[1].lifetime
+    assert any(room) and len(written) == len(runs)
+    assert checkpoint in written.values()
     for path, run in runs:
-        if run.lifetime or (run.finished and written[path] < checkpoint):
+        if run.lifetime or (any(run.turn) and written[path] < checkpoint):
             room = tuple(r - n for r, n in zip(room, streamed(run), strict=True))
     stopped = sorted(
         (written[path], path, run)
         for path, run in runs
-        if not run.finished and written[path] < checkpoint
+        if not run.lifetime and not any(run.turn) and written[path] < checkpoint
     )
     missing = set()
     for _, path, run in stopped:
@@ -137,13 +154,19 @@ def unsaved_runs(runs, written, latest):
 
 
 def claude_session(runs):
-    # Each result's modelUsage and dollars include prior invocations of the same session.
+    # Resumes can reset counters or branch from an older snapshot. Per-result increments
+    # count each segment once. Keep any additional usage covered by a cumulative snapshot.
     snapshots = [(path, run) for path, run in runs if run.lifetime]
     latest = max(snapshots, key=lambda item: sum(item[1].lifetime), default=None)
-    rows = [latest[1].lifetime] if latest else []
+    rows = []
+    if latest:
+        increments = tuple(map(sum, zip(*(run.added_tokens for _, run in snapshots), strict=True)))
+        rows.append(tuple(map(max, latest[1].lifetime, increments)))
     written = {path: path.stat().st_mtime_ns for path, _ in runs}
     checkpoint_time = written[latest[0]] if latest and len(snapshots) < len(runs) else None
-    missing = unsaved_runs(runs, written, latest) if checkpoint_time is not None else set()
+    missing = set()
+    if checkpoint_time is not None:
+        missing = unsaved_runs(runs, written, checkpoint_time, rows[0])
     complete = all(run.counts_complete for _, run in runs)
     messages = {}
     pending_thinking = 0
@@ -162,6 +185,8 @@ def claude_session(runs):
             pending_thinking += run.estimated_thinking
     rows.extend(messages.values())
     known = max((run.cost for _, run in runs if run.cost is not None), default=None)
+    if known is not None:
+        known = max(known, math.fsum(run.added_cost for _, run in snapshots))
     covered = latest and latest[1].cost is not None
     exact_cost = (
         known

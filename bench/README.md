@@ -145,7 +145,10 @@ The run records these as `spend_rates`. The controller checks the resulting
 Only reported dollars enter `cost`. Codex cost remains unknown.
 
 Claude messages and streamed thinking estimates cover work in progress.
-Each resumed session's cumulative result replaces its earlier usage.
+Claude can restart its counters or resume from an older checkpoint under
+the same session ID. The meter sums the token and dollar increments in
+`model_usage_since_last_result` across results. It keeps any higher totals
+in the session's cumulative counters, including when increments are absent.
 A stopped Claude run stays counted unless the latest result's counter has
 room for it beyond the streamed usage of the invocations it already covers.
 Codex rollout and CLI totals for the same thread count once, with cached
