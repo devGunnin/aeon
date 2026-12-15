@@ -174,7 +174,7 @@ function wireDialogue(log, scroll, jump) {
   jump.addEventListener("click", toBottom);
   scroll.addEventListener("scroll", () => {
     // Content can grow before this event lands: only moving up from the newest message counts.
-    following = scroll.scrollTop >= newestTop ||
+    following = (following && scroll.scrollTop >= newestTop) ||
       scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR_BOTTOM_PX;
     if (following) jump.hidden = true;
   });
