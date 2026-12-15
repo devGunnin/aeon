@@ -472,14 +472,17 @@ only the API below.
 
 ![A message with images](docs/screenshots/chat-images/after/sent-1440-light.webp)
 
-Paste an image into the message, drop files anywhere on the chat, or pick them with the button
-beside **Commands**. They wait above the text until you send, and each can be removed. A message
-takes up to 8 PNG, JPEG, WebP or GIF images of up to 20 MB and 120 megapixels each. Anything else
-is refused in the composer, by name and with the reason, while the rest stays attached.
+Paste an image or drop files anywhere on the chat, or pick them with the button beside
+**Commands**. They wait above the text until you send, and each can be removed. A message takes
+up to 8 PNG, JPEG, WebP or GIF images of up to 20 MB and 120 megapixels each. Anything else is
+refused in the composer, by name and with the reason, while the rest stays attached.
 
-The orchestrator gets the originals, not a file name: Claude Code puts them before the model and
-Codex opens them. They are kept in `chat/` in Aeon's home and stay with the conversation. If one
-is deleted there, its place in the chat says so and the orchestrator is told that it is missing.
+The orchestrator is given the original files. On Claude Code it sees one of up to 256 KiB right
+away. A larger one, so most photos, reaches it as a path that it is asked to open; it did so each
+time this was tried, but the choice is the model's. Other engines are not verified.
+
+Images are kept in `chat/` in Aeon's home and stay with the conversation. If one is deleted there,
+its place in the chat says so and the orchestrator is told that it is missing.
 
 ### Assets
 

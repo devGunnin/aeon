@@ -281,14 +281,18 @@ Agents write these files, so a page among them must never act for the operator:
 - PNG, JPEG, WebP and GIF, told by their bytes and not by name or claimed type. Up to 8 in a
   message, each up to 20 MB (20,000,000 bytes) and 120 megapixels.
 - A message is stored with all its images or refused with `400` and the reason, which names the
-  file. Nothing is converted or shrunk: the sender makes the `preview` (the app's has a long side
-  of 1280 pixels), which is checked like an image.
+  file. `text` may have 2 MB (2,000,000 bytes). Nothing is converted or shrunk: the sender makes
+  the `preview` (the app's has a long side of 1280 pixels), which is checked like an image but may
+  have only 6 MB (6,000,000 bytes).
 - The files are in `chat/` in Aeon's home under random names, and stay as long as the chat does.
 - The asset origin serves them at `GET /chat/{file}` under the rules of agent files. An address
   never gets other bytes, so a browser may cache it for good. A missing file is a `404` there and
   changes nothing about the message.
-- The orchestrator's turn gets the path of each original as `@"/path"`, which Claude Code turns
-  into an image the model sees; Codex opens the file itself. For a missing file it says so.
+- The orchestrator's turn gets the path of each original as `@"/path"`, with a request to open
+  it if it is not visible yet. Claude Code (2.1.347) turns a file of up to 256 KiB (262,144
+  bytes) into an image in the prompt. A larger one stays a path until the model opens it, which
+  an agent without file tools cannot. Other engines get the same text; that they open the file
+  is not verified. For a missing file the turn says so.
 - Chat commands take no images.
 
 ### Chat commands

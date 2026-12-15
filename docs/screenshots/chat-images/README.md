@@ -9,6 +9,10 @@ are made up.
 Both builds predate the review fixes to the asset shelf (`4134be9`). With those fixes (`2381b56`) the 16
 “after” captures of the composer and transcript were taken again: at most 0.11% of the pixels differ.
 
+The captures of the composer, the transcript, the three ways in, refused and missing files, and the
+viewer predate #86, which moved the Assets link to the top of the sidebar, and were not taken again. The
+held, kept, gone and long-name captures were.
+
 ## Composer at 390px
 
 | | Before | After |
@@ -82,6 +86,27 @@ Five files dropped at once: one good, a PDF, an SVG, a 23.3 MB PNG and a damaged
 ![refused files, 390px dark](after/refused-390-dark.webp)
 ![refused files, 1440px light](after/refused-1440-light.webp)
 
+A damaged image sent between two photos, and a fourth image attached while the message waits for its
+previews. Here “before” is main at `3680c12`: it sends the two photos and says nothing about the third.
+After, the message is held and the reason stays. These four were taken again on the branch merged with
+main (headless Chromium, `scripts/demo.sh`, 4000×3000 photos, the second attach 150 ms after Send).
+
+| | Before | After |
+| --- | --- | --- |
+| 1440px, light | ![sent without the refused image, 1440px light, before](before/held-1440-light.webp) | ![held with the reason, 1440px light, after](after/held-1440-light.webp) |
+| 390px, dark | ![sent without the refused image, 390px dark, before](before/held-390-dark.webp) | ![held with the reason, 390px dark, after](after/held-390-dark.webp) |
+
+In the next three, “before” is `8042459` merged with main `3680c12`, an earlier state of the same
+change. All of them were taken again on the merged tree.
+
+| | Before | After |
+| --- | --- | --- |
+| Another image attached after the message was held, 1440px light | ![Another image attached after the message was held, 1440px light, before](before/kept-1440-light.webp) | ![Another image attached after the message was held, 1440px light, after](after/kept-1440-light.webp) |
+| The same, 390px dark | ![The same, 390px dark, before](before/kept-390-dark.webp) | ![The same, 390px dark, after](after/kept-390-dark.webp) |
+| A file deleted between attaching and sending, 1440px light | ![A file deleted between attaching and sending, 1440px light, before](before/gone-1440-light.webp) | ![A file deleted between attaching and sending, 1440px light, after](after/gone-1440-light.webp) |
+| The same, 390px dark | ![The same, 390px dark, before](before/gone-390-dark.webp) | ![The same, 390px dark, after](after/gone-390-dark.webp) |
+| A refused file with a name of 400,000 characters, 1440px light | ![A refused file with a name of 400,000 characters, 1440px light, before](before/longname-1440-light.webp) | ![A refused file with a name of 400,000 characters, 1440px light, after](after/longname-1440-light.webp) |
+
 A stored file deleted from `chat/` in Aeon’s home:
 
 ![a missing image, 1440px light](after/missing-1440-light.webp)
@@ -95,9 +120,10 @@ A stored file deleted from `chat/` in Aeon’s home:
 
 A running daemon with the real Tau and engines, not the demo. `a.png` was drawn from random words, a
 random code and a random number of shapes, and its content was told to nobody: 6 blue circles,
-“orchid magnet pelican”, ADDFED.
+“orchid magnet pelican”, ADDFED. The photo has 3.2 MB, so it reached the model as a path to open,
+not as an image in the prompt (see [Images in chat](../../../README.md#images-in-chat)).
 
-| | Claude Code (opus, low) | Codex (gpt-6.1-terra, low) |
-| --- | --- | --- |
-| One random image | ![Claude Code reads the random image](engines/claude-code-unguessable.webp) | ![Codex reads the random image](engines/codex-unguessable.webp) |
-| Three images, a 48 MP photo among them | ![Claude Code compares three images](engines/claude-code-three-images.webp) | ![Codex compares three images](engines/codex-three-images.webp) |
+| | Claude Code (opus, low) |
+| --- | --- |
+| One random image | ![Claude Code reads the random image](engines/claude-code-unguessable.webp) |
+| Three images, a 48 MP photo among them | ![Claude Code compares three images](engines/claude-code-three-images.webp) |
