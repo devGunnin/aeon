@@ -139,30 +139,25 @@ export function createComposer(send) {
   async function submit(event) {
     event.preventDefault();
     assert(event.currentTarget === form, "the send came from this composer");
-    if (pending || (!field.value.trim() && attachments.isEmpty())) return;
+    const text = field.value.trim();
+    if (pending || (!text && attachments.isEmpty())) return;
     pending = true;
-    updateButton();
     // What was refused so far has been read. A refusal from here on stays to be.
     attachments.excuse();
-    const images = attachments.isEmpty() ? [] : await attachments.ready();
-    const text = field.value.trim();
-    // One was refused just now: whether to send the rest is the operator's choice.
-    if (images === null || (!text && images.length === 0)) {
-      pending = false;
-      updateButton();
-      return;
-    }
-    attachments.sending(images, true);
     field.value = "";
     updateField();
     assert(button.disabled, "only one request can be sent at a time");
     if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
+    let images = null;
     let sent = false;
     try {
+      images = attachments.isEmpty() ? [] : await attachments.ready();
+      if (images === null || (!text && images.length === 0)) return;
+      attachments.sending(images, true);
       sent = await send(text, images);
     } finally {
       pending = false;
-      attachments.sending(images, false);
+      if (images) attachments.sending(images, false);
       if (sent) {
         attachments.clear(images);
         updateButton();

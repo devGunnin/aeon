@@ -113,9 +113,11 @@ export function createAttachments(field, onChange) {
     if (!items.includes(item)) return;
     try {
       const { preview, canvas } = await shrink(item.file);
+      if (!items.includes(item)) return;
       item.preview = preview;
       item.el.prepend(canvas);
     } catch (err) {
+      if (!items.includes(item)) return;
       refuse(`“${item.file.name}” ${err.message}`);
       remove(item);
     }
@@ -169,8 +171,12 @@ export function createAttachments(field, onChange) {
     /** The images once all are ready to go, or null when one was refused since `excuse`. */
     async ready() {
       await adding;
-      await Promise.all(items.map((item) => item.ready));
-      return refusals.hidden ? [...items] : null;
+      const selected = [...items];
+      await Promise.all(selected.map((item) => item.ready));
+      const active = selected.filter((item) => items.includes(item));
+      assert(active.length <= MAX_IMAGES, "a send respects the attachment limit");
+      assert(active.every((item) => item.preview), "every selected image has a preview");
+      return refusals.hidden ? active : null;
     },
     /** Shows `sent` as on their way; images added meanwhile wait for the next message. */
     sending(sent, on) {

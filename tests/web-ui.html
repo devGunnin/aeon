@@ -1089,6 +1089,54 @@
         field.dispatchEvent(new Event("input"));
       }
     },
+    async an_image_added_during_preparation_waits_for_the_next_message() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const field = form.elements.message;
+      const { fetch, Worker } = window;
+      const workers = [];
+      const sent = [];
+      const first = await pngFile("first.png");
+      const second = await pngFile("second.png");
+      const paste = (file) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([file]), cancelable: true }));
+      window.Worker = class {
+        postMessage(file) { workers.push({ worker: this, file }); }
+        terminate() {}
+      };
+      window.fetch = async (path, options) => {
+        assert(path === "/api/chat/images", "the message carries an image");
+        sent.push(options.body);
+        return Response.json({ messages: [] });
+      };
+      async function complete(index) {
+        const { worker, file } = workers[index];
+        worker.onmessage({ data: { preview: file, tile: await createImageBitmap(file) } });
+      }
+      try {
+        paste(first);
+        await eventually(() => workers.length === 1, "the first preview is preparing");
+        field.value = "First message";
+        field.dispatchEvent(new Event("input"));
+        form.requestSubmit();
+        field.value = "Next message";
+        field.dispatchEvent(new Event("input"));
+        paste(second);
+        await eventually(() => form.querySelectorAll(".attachments li").length === 2, "the second image is queued");
+        await complete(0);
+        await eventually(() => sent.length === 1 && workers.length === 2, "the first send does not wait for the second preview");
+        assert(sent[0].get("text") === "First message" && field.value === "Next message", "the next message's text stays in its draft");
+        assert(sent[0].getAll("image").map((file) => file.name).join() === first.name, "only the original attachment is sent");
+        await complete(1);
+        await eventually(() => form.querySelectorAll(".attachments canvas").length === 1, "the next draft has its preview");
+        assert(form.querySelector(".attachments li").title === second.name, "the later attachment remains in the draft");
+      } finally {
+        form.querySelectorAll(".attachments li:not([inert]) button").forEach((button) => button.click());
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+        window.fetch = fetch;
+        window.Worker = Worker;
+      }
+    },
     async command_selection_survives_a_previous_send_finishing() {
       unmount = mountChat(view);
       const form = view.querySelector(".composer");
