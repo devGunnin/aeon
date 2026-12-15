@@ -479,7 +479,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         ItemState::Succeeded,
         &outcome,
         cleanup_repo,
-        Some(&summary),
+        Some((&summary, &report)),
     )?;
     if !clean && left == 0 {
         return ctx.store.log_event(

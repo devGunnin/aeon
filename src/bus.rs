@@ -399,6 +399,7 @@ pub(crate) async fn wait_for_journal(home: &Path) -> Result<()> {
 }
 
 pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
+    let path = agent_path(ctx)?;
     let mut command = Command::new(&ctx.tau);
     without_provider_keys(&mut command);
     command
@@ -407,7 +408,8 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .arg(ctx.home.join(JOURNAL))
         .env("AEON_HOME", &ctx.home)
         .env(AGENT_ENV, "bus")
-        .env("PATH", agent_path(ctx)?)
+        .env("AEON_PATH", &path)
+        .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .process_group(0)

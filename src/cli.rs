@@ -133,8 +133,8 @@ struct QueueArgs {
     repo: String,
     #[arg(long)]
     title: String,
-    /// All the worker will know. `-` reads it from stdin
-    #[arg(long)]
+    /// Task or extra context. Optional with operator input this turn. `-` reads stdin
+    #[arg(long, default_value = "")]
     brief: String,
     /// Higher runs first
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
@@ -468,11 +468,15 @@ async fn queue(store: &Store, args: QueueArgs, caller: Option<&str>) -> Result<(
         print_repo_profile(store, &item.repo);
         return Ok(());
     }
+    let mut brief = argument_text(&args.brief, "brief")?;
+    if caller == Some("orchestrator") {
+        brief = crate::context::worker_brief(&store.turn_requests()?, brief);
+    }
     let mut new = NewItem {
         key: args.key,
         repo: args.repo,
         title: args.title,
-        brief: argument_text(&args.brief, "brief")?,
+        brief,
         priority: args.priority,
         depends_on: args.after,
         stack_on: args.stack,

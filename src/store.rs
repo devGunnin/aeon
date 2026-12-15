@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS chat (
   at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS pending_chat ON chat (id) WHERE delivered = 0;
 CREATE INDEX IF NOT EXISTS pending_operator ON chat (id) WHERE delivered = 0 AND role = 'operator';
+CREATE TABLE IF NOT EXISTS chat_turn (
+  id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_action (
   id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_retry (
@@ -315,6 +317,26 @@ impl Store {
         let sql = "SELECT COALESCE((SELECT acted_through FROM chat_retry), 0),
                           (SELECT last FROM chat_action)";
         self.read(|conn| Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+    }
+
+    /// The queue CLI runs in a different process. New arrivals belong to the next turn.
+    pub(crate) fn begin_chat_turn(&self, last: i64) -> Result<()> {
+        assert!(last > 0, "chat IDs start at one");
+        self.write(|tx| {
+            let sql = "INSERT OR REPLACE INTO chat_turn (id, last) VALUES (1, ?1)";
+            ensure!(tx.execute(sql, [last])? == 1, "could not record the chat turn");
+            Ok(())
+        })
+    }
+
+    pub(crate) fn turn_requests(&self) -> Result<Vec<String>> {
+        let sql = "SELECT text FROM chat WHERE delivered = 0 AND role = 'operator'
+                   AND id <= (SELECT last FROM chat_turn) ORDER BY id";
+        self.read(|conn| {
+            let mut query = conn.prepare(sql)?;
+            let rows = query.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     /// A crash after a tool call must not trigger automatic replay of the same batch.

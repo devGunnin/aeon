@@ -2,11 +2,11 @@
 
 One orchestrator you talk to, a work queue, and a memory that outlives every session.
 
-You chat with a single orchestrator agent. It turns what you ask into work items; each
-item gets one worker agent in its own git worktree; the worker commits, pushes and
-opens its pull request itself, and the daemon records what it delivered. Agents run through [Tau](https://github.com/devGunnin/tau)
-(Claude Code, Codex or agy, on their subscription logins) and are left to work as they see fit:
-Aeon gives them a brief, not a process.
+You chat with a single orchestrator agent. It turns what you ask into work items.
+Each worker gets its own Git worktree and can return a report or deliver changes
+by commit, push or pull request. The daemon records the result. Agents run through
+[Tau](https://github.com/devGunnin/tau) (Claude Code, Codex or agy, on their
+subscription logins) and decide how to do the work.
 
 ```
 you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ──▶ worker (own worktree) ──▶ commit, push, PR
@@ -73,7 +73,7 @@ shell:
 
 | Command | What it does |
 | --- | --- |
-| `aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X` | Queue an item with an explicit worker choice. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N\|SHA` (work on an existing branch or PR, or start a new branch at a commit), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
+| `aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X` | Queue an item with an explicit worker choice. A brief is optional when the orchestrator has operator input this turn. Options: `--priority N`, `--after ID,ID` (run after these succeeded), `--stack ID` (build on that item's branch), `--onto BRANCH\|#N\|SHA` (work on an existing branch or PR, or start a new branch at a commit), `--heavy`, `--time-limit SECS`, `--spend-limit USD`, `--key K` (idempotency). `--brief -` reads stdin. |
 | `aeon list [--all]`, `show ID`, `status`, `repos` | Read the queue. |
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
@@ -84,6 +84,15 @@ shell:
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
 | `aeon profile show\|set\|suggest\|withdraw [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin; `withdraw` drops the pending suggestion. |
 | `aeon context` | Print the session start again. |
+
+When the orchestrator queues work, Aeon includes the current turn's operator
+messages in order, exactly as stored after redaction. The worker sees separate
+headings for the operator's words and any brief the orchestrator adds. Each item
+keeps that text across retries. Items queued from the terminal or during a turn
+with only events use the supplied brief alone.
+
+If a login shell changes which tools are available, agents can use
+`PATH="$AEON_PATH" aeon help` to run the server's version.
 
 The operator has the same command, plus `aeon chat TEXT`, `aeon repo add|remove` and
 `aeon config [KEY [VALUE]]` (agent cap, load limit, models, default time limit, ...).
@@ -157,7 +166,10 @@ tau inbox
 
 A turn starts for an operator message, an item outcome (succeeded, failed,
 blocked or cancelled), a shipping problem or a message to `orchestrator`.
-This includes final reports from its helpers. Aeon waits 100 ms to group nearby
+Successful deliveries include up to 1,500 characters of the worker's report,
+with `aeon show ID` for longer reports. The operator's chat keeps the short
+delivery notice. No scheduled wakeup is needed for completion.
+Helper reports also start turns. Aeon waits 100 ms to group nearby
 messages, then reads them in inbox order. A turn takes up to 128 messages or
 64 KiB of text. A larger single message goes through intact on its own.
 The rest, including arrivals during a turn, wait in SQLite for the next turn.
@@ -182,8 +194,9 @@ decides for each waiting item whether it starts, and otherwise records why not:
   (default: the CPU count) and an agent is already running.
 
 A worker starts with its item brief as the user message in Tau, followed by one
-delivery line for the repo: commit to the item's branch, push it (`push`, `pr`) and
-open or update its pull request with `gh` (`pr`, and any item on a pull request).
+delivery line for the repo. A review or investigation can finish with a report alone.
+For requested repository changes, the worker commits to the item's branch, pushes it
+(`push`, `pr`) and opens or updates its pull request with `gh` (`pr`, and any item on a pull request).
 The line says plainly what to skip: a `local` worker only commits, a `push` worker
 opens no pull request. Orchestrator briefs leave delivery to this line.
 Merging stays with the orchestrator.

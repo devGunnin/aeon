@@ -83,6 +83,9 @@ async fn worker_reports_mask_the_active_bus_token_before_storage() {
         "the stored report should mask each decorated URL"
     );
     assert!(result.ends_with(&ending), "the clipped result should end in the mask");
+    let notice = chat_texts(&world, "event").remove(0);
+    assert!(notice.contains(&expected) && !notice.contains(token), "{notice}");
+    assert!(notice.ends_with("…\nFull report: aeon show 1"), "{notice}");
     assert!(!result.contains(token));
 }
 
@@ -121,7 +124,9 @@ async fn worker_cannot_queue_and_usage_includes_helpers() {
 
 /// The operator's message that makes the fake orchestrator queue an item whose worker
 /// commits `greeting.txt`.
-const QUEUE_BY_CHAT: &str = "RUN: printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
+const QUEUE_BY_CHAT: &str = "RUN: test \"$PWD\" = \"$AEON_HOME/orchestrator\" || exit 0; \
+PATH=/missing; PATH=\"$AEON_PATH\"; \
+printf 'RUN: echo hello > greeting.txt && git add greeting.txt \
 && git commit -q -m greeting && git push -q origin HEAD && gh pr create --head aeon/1-add-a-greeting \
 --base main --title greeting --body greeting\\nSAY: added the greeting\\n' | aeon queue --engine claude-code \
 --model opus --effort high --repo demo --title 'Add a greeting' --key greet-1 --brief -";
@@ -200,6 +205,8 @@ async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     let prompts = world.orchestrator_prompts();
     assert!(prompts[1].contains("[event] #1 \"Add a greeting\" succeeded: "), "{}", prompts[1]);
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
+    assert!(prompts[1].contains("Worker report:\n> added the greeting"));
+    assert!(!prompts[1].contains("aeon show 1"));
     wait_for("two replies", || (chat_texts(&world, "orchestrator").len() >= 2).then_some(())).await;
 
     let runs = std::fs::read_to_string(world.home.join("runs.log")).unwrap();
@@ -321,8 +328,8 @@ async fn claude_gets_the_brief_and_its_delivery_steps() {
     let logged = std::fs::read_to_string(log).unwrap();
     let (header, prompt) = logged.split_once('\n').unwrap();
     assert!(header.ends_with("resumed= system=yes"), "{header}");
-    let delivery = "Delivery: commit your work to `aeon/1-add-an-example-file` and push it to \
-                    origin; do not open a pull request. Follow the repo's rules.";
+    let delivery = "Delivery: if the task calls for repository changes, commit to \
+                    `aeon/1-add-an-example-file` and push it to origin. Do not open a pull request.";
     assert!(prompt.starts_with(&format!("{brief}\n\n{delivery}")), "{prompt}");
     assert!(prompt.contains("`tau send orchestrator TEXT`"), "{prompt}");
     let branch = shipped.branch.as_deref().unwrap();

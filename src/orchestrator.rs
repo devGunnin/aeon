@@ -159,6 +159,7 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     }
     let mut inbox = ctx.store.undelivered_chat()?;
     let Some(last) = inbox.last().map(|message| message.id) else { return Ok(()) };
+    ctx.store.begin_chat_turn(last)?;
     let has_events = inbox.iter().any(|m| m.role == "event");
     if acted_through > 0 {
         flag_prior_actions(&mut inbox, acted_through);

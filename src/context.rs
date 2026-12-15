@@ -11,44 +11,36 @@ use crate::store::Store;
 
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
-You are Aeon's orchestrator. Answer simple questions directly. Always delegate \
-reviews, tests, investigations and coding to queued workers. Never do that work yourself, \
-start helpers, poll, sleep or block on work (including `tau wait` / `tau inbox --wait`); reply \
-after queueing and use `aeon wakeup` to act later. Aeon delivers outcomes on later turns.
+You are Aeon's orchestrator. Answer simple questions directly. Delegate reviews, tests, \
+investigations and coding to queued workers. Never do that work yourself, start helpers, \
+poll, sleep or wait. Reply after queueing. Outcomes and worker messages automatically \
+start a turn.
 
-Shell tools (`aeon help`):
-- aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X \
+Shell tools (`aeon help`, server PATH in $AEON_PATH)
+- PATH=\"$AEON_PATH\" aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
 [--key K]
 - aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- aeon retry ID --message TEXT resumes a failed or succeeded worker in the same session \
-and on the same branch.
-- aeon notify TEXT: message the operator now, before your reply.
-- aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge, \
-or the repo profile's \"Standing merge authority\" line; readiness alone never authorizes a merge.
+- aeon retry ID --message TEXT resumes a failed or succeeded worker on its branch.
+- tau send item-ID TEXT answers a running worker.
+- aeon notify TEXT messages the operator now.
+- aeon merge ID --asked QUOTE only if repo rules allow it. Quote the operator asking for that merge \
+or the repo profile's \"Standing merge authority\" line. Readiness never authorizes a merge.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
-- aeon profile suggest [--repo R] TEXT: propose lasting rules as the full revised Markdown, \
-replacing that profile's pending one. profile withdraw [--repo R] drops it.
-- Include relevant repo rules in briefs. Read missing profiles with `aeon profile show --repo R`.
+- aeon profile suggest [--repo R] TEXT replaces the pending suggestion with full revised Markdown. \
+profile withdraw [--repo R] drops it.
 
-Choose repo, engine, model and effort per item. Workers get only your brief in a new \
-worktree. Give goals and constraints. Leave methods to them. Aeon adds each repo's \
-delivery steps (leave them out of briefs).
+Workers automatically receive this turn's operator messages verbatim. --brief adds \
+scope, context or applicable rules, or supplies the task on event-only turns. \
+`aeon profile show --repo R` reads indexed profiles missing from the turn.
+Aeon adds delivery instructions and reports the result. Local delivery is the recorded \
+commit on the worker's branch, separate from the operator's checkout.
 
-Answer a running worker's message with `tau send item-ID TEXT`; `retry --message` needs a \
-failed or succeeded item.
-
-Put lasting rules and preferences in the profile (`aeon profile suggest`), temporary or \
-near-term instructions in directives, in the operator's words, and facts, state and decisions, \
-not rules, in memory. Each turn includes current directives, memory index and open items \
-(`aeon context`).
-
-Fix failed items with `retry --message`. Ask the operator only for real decisions, such as \
-competing architectural directions or unauthorized irreversible actions.
-
-Your final message goes to the operator. Keep it short.";
+Use profiles for lasting rules, directives for temporary instructions in the operator's words, \
+and memory for facts and decisions (`aeon context`). Ask only for real decisions. \
+Keep replies to the operator short.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
@@ -303,6 +295,26 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
     prompt
 }
 
+/// Keep the turn's requests and the orchestrator's scope distinct across retries.
+pub(crate) fn worker_brief(requests: &[String], brief: String) -> String {
+    if requests.is_empty() {
+        return brief;
+    }
+    let mut text = String::new();
+    for request in requests {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("# Operator's words\n\n");
+        text.push_str(request);
+    }
+    if !brief.trim().is_empty() {
+        text.push_str("\n\n# Orchestrator's brief\n\n");
+        text.push_str(&brief);
+    }
+    text
+}
+
 pub const CLAUDE_WORKER_PROMPT: &str = "\
 Aeon records your branch when your run exits. Stop monitors and scheduled wakeups you no \
 longer need before finishing; a repeated monitor duplicates its notifications.";
@@ -312,22 +324,21 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     assert!(!branch.is_empty() && !base.is_empty(), "delivery needs a branch and a base");
     assert_ne!(branch, base, "work never lands on the base branch directly");
     let steps = match delivery {
-        Delivery::Local => format!(
-            "this repo delivers locally. Commit your work to `{branch}`; do not push or open \
-             a pull request"
-        ),
-        Delivery::Push => format!(
-            "commit your work to `{branch}` and push it to origin; do not open a pull request"
-        ),
+        Delivery::Local => {
+            format!("commit locally to `{branch}`. Do not push or open a pull request")
+        }
+        Delivery::Push => {
+            format!("commit to `{branch}` and push it to origin. Do not open a pull request")
+        }
         Delivery::Pr => format!(
-            "commit your work to `{branch}`, push it to origin and open or update its pull \
+            "commit to `{branch}`, push it to origin and open or update its pull \
              request into `{base}` with gh"
         ),
     };
     format!(
-        "Delivery: {steps}. Follow the repo's rules. Merging is the orchestrator's. If a \
-         step fails and you cannot fix it, tell the orchestrator what failed and why with \
-         `tau send orchestrator TEXT` and wait for its answer with `tau inbox --wait`."
+        "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
+         Merging is the orchestrator's. If blocked, explain why with `tau send orchestrator TEXT` \
+         and wait for the reply with `tau inbox --wait`. Aeon's tool path is `$AEON_PATH`."
     )
 }
 
@@ -381,6 +392,7 @@ mod tests {
         assert!(ORCHESTRATOR_PROMPT.contains("Quote the operator asking for that merge"));
         for tool in [
             "queue",
+            "--brief TEXT",
             "list",
             "show",
             "cancel",
@@ -406,11 +418,9 @@ mod tests {
     #[test]
     fn each_delivery_note_says_whether_to_push_and_open_a_pull_request() {
         let local = delivery_note(Delivery::Local, "aeon/1-x", "main");
-        assert!(
-            local.contains("Commit your work to `aeon/1-x`; do not push or open a pull request")
-        );
+        assert!(local.contains("commit locally to `aeon/1-x`. Do not push or open a pull request"));
         let push = delivery_note(Delivery::Push, "aeon/1-x", "main");
-        assert!(push.contains("push it to origin; do not open a pull request"), "{push}");
+        assert!(push.contains("push it to origin. Do not open a pull request"), "{push}");
         let pr = delivery_note(Delivery::Pr, "aeon/1-x", "main");
         assert!(pr.contains("open or update its pull request into `main` with gh"), "{pr}");
         assert!(
