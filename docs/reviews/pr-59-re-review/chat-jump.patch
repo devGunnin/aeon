@@ -1,0 +1,53 @@
+--- a/web/chat.js
++++ b/web/chat.js
+@@ -174,7 +174,7 @@
+   jump.addEventListener("click", toBottom);
+   scroll.addEventListener("scroll", () => {
+     // Content can grow before this event lands: only moving up from the newest message counts.
+-    following = scroll.scrollTop >= newestTop ||
++    following = (following && scroll.scrollTop >= newestTop) ||
+       scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR_BOTTOM_PX;
+     if (following) jump.hidden = true;
+   });
+--- a/tests/web-ui.html
++++ b/tests/web-ui.html
+@@ -1305,6 +1305,39 @@
+         frame({ type: "stream", parts: [] });
+       }
+     },
++
++    chat_leaves_a_reader_alone_until_they_reach_the_newest_message() {
++      const host = document.createElement("section");
++      Object.assign(host.style, { height: "500px" });
++      view.replaceChildren(host);
++      const write = (count) => frame({ type: "stream", parts: Array.from({ length: count },
++        (_, index) => ({ kind: "text", text: `Part ${index + 1}` })) });
++      try {
++        write(20);
++        unmount = mountChat(host);
++        const scroller = host.querySelector(".chat-scroll");
++        const scrollTo = (top) => {
++          scroller.scrollTop = top;
++          scroller.dispatchEvent(new Event("scroll"));
++        };
++        const oldEnd = scroller.scrollTop;
++        scrollTo(oldEnd - 200);
++        write(45);
++        scrollTo(oldEnd + 400);
++        const reading = scroller.scrollTop;
++        assert(scroller.scrollHeight - reading - scroller.clientHeight > 200, "the newest part is still far below");
++        write(46);
++        assert(scroller.scrollTop === reading, `reading on past the old end stays put: ${reading} then ${scroller.scrollTop}`);
++        assert(!host.querySelector(".jump").hidden, "what is below is still announced");
++        scrollTo(scroller.scrollHeight);
++        write(47);
++        assert(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2, "reaching the end follows again");
++      } finally {
++        unmount?.();
++        unmount = undefined;
++        frame({ type: "stream", parts: [] });
++      }
++    },
+   };
+ 
+   await start();
