@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::canvas::Block;
 use super::draft::one_line;
 use super::page::{PAGE_BYTES, has_script};
-use crate::assets::{self, Asset};
+use crate::assets;
 
 const LABEL_CHARS: usize = 80;
 const UNIT_CHARS: usize = 12;
@@ -202,22 +202,21 @@ fn moves(head: &[u8]) -> bool {
 }
 
 /// Files whose names say that they are the same thing before and after.
-pub(super) fn pairs(assets: &[Asset]) -> Vec<(&str, &str)> {
+pub(super) fn pairs<'a>(files: &[&'a str]) -> Vec<(&'a str, &'a str)> {
     let stem = |path: &str| {
         let end = path.len() - assets::extension(path).len();
         path[..end].to_lowercase()
     };
-    let twin = |before: &Asset| {
-        let name = stem(&before.path).replace("before", "after");
-        assets
-            .iter()
-            .find(|after| after.kind == before.kind && stem(&after.path) == name)
-            .map(|after| after.path.as_str())
+    let visual = |path: &str| assets::Kind::of_name(path).filter(|kind| kind.is_visual());
+    let twin = |before: &str| {
+        let name = stem(before).replace("before", "after");
+        let same = |after: &&&str| visual(after) == visual(before) && stem(after) == name;
+        files.iter().find(same).copied()
     };
-    assets
+    files
         .iter()
-        .filter(|asset| asset.kind.is_visual() && stem(&asset.path).contains("before"))
-        .filter_map(|before| Some((before.path.as_str(), twin(before)?)))
+        .filter(|path| visual(path).is_some() && stem(path).contains("before"))
+        .filter_map(|before| Some((*before, twin(before)?)))
         .collect()
 }
 

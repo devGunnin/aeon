@@ -6,8 +6,12 @@ use serde_json::json;
 
 use super::canvas::{Block, read};
 use super::draft::{Body, Offer, split};
+use super::evidence::Kept;
 use super::proof::Sources;
-use super::{Answer, Card, Effect, Kind, MergeVerdict, Referent, State};
+use super::record::Pinned;
+use super::{
+    Answer, Card, Effect, Frontend, Kind, Lands, MergeVerdict, Raised, Referent, Shown, State,
+};
 use crate::chat_images::tests::png;
 use crate::items::Outcome;
 use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
@@ -140,8 +144,36 @@ impl Desk {
         self.store.raise_card(&asked).map(|(card, _)| card)
     }
 
+    /// A merge card whose change Aeon has read.
     pub fn merge_card(&self, item: i64) -> Card {
+        let card = self.bare_merge_card(item);
+        self.pin(&card, "main", "+one\n", |_| {})
+    }
+
+    pub fn bare_merge_card(&self, item: i64) -> Card {
         self.ask("Merge it?", |asked| (asked.item, asked.merge) = (Some(item), true)).unwrap()
+    }
+
+    /// Keeps a change beside a merge card, the way Aeon does when its agent starts.
+    pub fn pin(
+        &self,
+        card: &Card,
+        into: &str,
+        diff: &str,
+        change: impl FnOnce(&mut Pinned),
+    ) -> Card {
+        let mut pinned = Pinned {
+            from: Some("base".into()),
+            to: card.commit_sha.clone(),
+            truncated: false,
+            empty: diff.is_empty(),
+            lands: Some(Lands { into: into.into(), commits: 1, earlier: 0, with: Vec::new() }),
+            frontend: None,
+        };
+        change(&mut pinned);
+        let kept = Kept { pinned: &pinned, reach: None, diff };
+        self.store.keep_evidence(&self.home, card.id, Some(kept)).unwrap();
+        self.store.card(card.id).unwrap()
     }
 
     pub fn choose(&self, card: &Card, label: &str) -> anyhow::Result<Card> {
@@ -384,6 +416,179 @@ fn a_card_says_what_waits_for_it_and_when_its_item_moved_on() {
     );
     assert!(gone.blocks.is_empty());
     assert!(desk.events().iter().all(|line| !line.contains("card")), "{:?}", desk.events());
+}
+
+#[test]
+fn a_merge_is_authorized_only_by_an_answer_to_the_change_on_the_card() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    let shipped = desk.succeed(item, "abc1234def");
+    let labels = |card: &Card| {
+        card.options.iter().map(|choice| choice.label.clone()).collect::<Vec<_>>().join(", ")
+    };
+    let refused = |card: &Card| desk.choose(card, "Merge").unwrap_err().to_string();
+
+    let bare = desk.bare_merge_card(item);
+    assert_eq!((labels(&bare).as_str(), bare.revision), ("Not yet", 0));
+    assert_eq!(bare.withheld.as_deref(), Some("Aeon is still reading what this merge brings."));
+    assert!(refused(&bare).contains("cannot authorize a merge now: Aeon is still reading"));
+    // What its agent writes is no change to look at.
+    let (written, _) = desk.write(&bare, "{\"title\": \"Ship it?\"}\nAll is well.").unwrap();
+    assert!(refused(&written).contains("cannot authorize a merge now"), "{written:?}");
+
+    let shown = desk.pin(&written, "main", "+one\n", |_| {});
+    assert_eq!((labels(&shown).as_str(), &shown.withheld), ("Merge, Not yet", &None));
+    assert!(refused(&written).contains("changed while you were reading it"));
+
+    // The same card again, with more work, into another branch, or with another diff only.
+    let stacked = desk.pin(&shown, "main", "+one\n", |now| {
+        now.lands.as_mut().unwrap().with = vec![item];
+    });
+    let elsewhere = desk.pin(&stacked, "production", "+one\n", |_| {});
+    let longer = desk.pin(&elsewhere, "production", "+one\n+two\n", |_| {});
+    for earlier in [&shown, &stacked, &elsewhere] {
+        assert!(refused(earlier).contains("changed while you were reading it"), "{earlier:?}");
+    }
+    desk.choose(&longer, "Merge").unwrap();
+    let shown = Shown { into: "production".into(), from: "base".into() };
+    let verdict = desk.store.merge_verdict(&shipped).unwrap();
+    assert_eq!(verdict, Some(MergeVerdict::Granted { card: 1, shown }));
+}
+
+#[test]
+fn a_merge_without_a_changed_line_can_still_be_answered() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    desk.succeed(item, "abc1234def");
+    let card = desk.pin(&desk.bare_merge_card(item), "main", "", |_| {});
+    assert!(!card.has_diff && card.lands.is_some());
+    desk.choose(&card, "Merge").unwrap();
+}
+
+#[test]
+fn a_merge_that_changes_the_interface_says_when_no_before_and_after_shows_it() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    desk.succeed(item, "abc1234def");
+    let frontend = Frontend { files: 2, first: "web/card.css".into() };
+    let ui = |pinned: &mut Pinned| pinned.frontend = Some(frontend.clone());
+    let card = desk.pin(&desk.bare_merge_card(item), "main", "+one\n", ui);
+    assert_eq!(card.unpictured, Some(frontend.clone()), "also before its agent wrote anything");
+
+    let owner = item.to_string();
+    for name in ["before-home.png", "after-home.png", "idea.png"] {
+        desk.shelve(&owner, name, &png(390, 844));
+    }
+    let (card, notes) = desk.write(&card, "{\"title\": \"Ship?\"}\n![](after-home.png)").unwrap();
+    assert_eq!(card.unpictured, Some(frontend), "one side is no comparison");
+    assert!(notes.iter().any(|note| note.contains("(`web/card.css`)")), "{notes:?}");
+    for canvas in [
+        "```compare\nbefore-home.png -> after-home.png\n```",
+        "![](before-home.png)\n\n![](after-home.png)",
+    ] {
+        let (card, _) = desk.write(&card, canvas).unwrap();
+        assert_eq!(card.unpictured, None, "{canvas}");
+    }
+}
+
+#[test]
+fn a_cancelled_item_takes_no_answer_from_those_that_wait_beside_it() {
+    let desk = Desk::new();
+    let (item, other) = (desk.queue(&[]), desk.queue(&[]));
+    let about = |asked: &mut Referent| (asked.item, asked.blocks) = (Some(item), vec![other]);
+    let card = desk.ask("Which host?", about).unwrap();
+    desk.store.cancel_item(item).unwrap();
+    let told = || {
+        desk.store.overtake_cards().unwrap();
+        desk.events().into_iter().filter(|line| line.contains("card c1")).collect::<Vec<_>>()
+    };
+    let [line] = told().try_into().expect("the orchestrator hears of it");
+    assert!(line.contains("no longer fits: #1 was cancelled. It stays open"), "{line}");
+    assert!(line.contains("because #2 still waits for its answer"), "{line}");
+    assert_eq!(told().len(), 1, "once");
+    let open = desk.store.card(card.id).unwrap();
+    assert_eq!((open.state, open.blocks), (State::Open, vec![other]));
+
+    let answered =
+        desk.store.resolve_card(card.id, &Answer::Words("the small one".into())).unwrap();
+    let items: Vec<i64> = answered.told.iter().map(|told| told.item).collect();
+    assert_eq!(items, [other], "and who still waits has the answer");
+
+    // With nobody left to wait, there is nothing left to ask.
+    let later = desk.queue(&[]);
+    let (gone, last) = (later, desk.queue(&[]));
+    let about = |asked: &mut Referent| (asked.item, asked.blocks) = (Some(gone), vec![last]);
+    let card = desk.ask("Which port?", about).unwrap();
+    for id in [gone, last] {
+        desk.store.cancel_item(id).unwrap();
+        desk.store.overtake_cards().unwrap();
+    }
+    assert_eq!(desk.store.card(card.id).unwrap().state, State::Overtaken);
+}
+
+#[test]
+fn newer_work_leaves_a_merge_card_open_for_those_that_wait_but_merges_nothing() {
+    let desk = Desk::new();
+    let (item, other) = (desk.queue(&[]), desk.queue(&[]));
+    let shipped = Item { session: Some("s".into()), ..desk.succeed(item, "abc1234def") };
+    let asked = |asked: &mut Referent| {
+        (asked.item, asked.merge, asked.blocks) = (Some(item), true, vec![other]);
+    };
+    let card = desk.ask("Merge it?", asked).unwrap();
+    let card = desk.pin(&card, "main", "+one\n", |_| {});
+    desk.store.queue_follow_up(&shipped, Some("one more thing")).unwrap();
+    desk.store.overtake_cards().unwrap();
+    let held = desk.store.card(card.id).unwrap();
+    assert_eq!(held.withheld.as_deref(), Some("#1 has newer work than this card."));
+    let late = desk.choose(&held, "Merge").unwrap_err().to_string();
+    assert!(late.contains("cannot authorize a merge now: #1 has newer work"), "{late}");
+    desk.choose(&held, "Not yet").unwrap();
+}
+
+#[test]
+fn asking_again_adds_what_the_open_card_lacks() {
+    let desk = Desk::new();
+    let (one, two, three) = (desk.queue(&[]), desk.queue(&[]), desk.queue(&[]));
+    let ask = |note: &str, blocks: &[i64]| {
+        desk.store.raise_card(&Referent {
+            question: "Which host?".into(),
+            item: Some(one),
+            note: (!note.is_empty()).then(|| note.into()),
+            blocks: blocks.to_vec(),
+            ..Referent::default()
+        })
+    };
+    let (first, raised) = ask("The lease ends in May.", &[two]).unwrap();
+    assert_eq!(raised, Raised::New);
+    desk.write(&first, "{\"title\": \"Which host?\"}").unwrap();
+    let before = desk.store.card(first.id).unwrap();
+
+    let (card, raised) = ask("", &[two, three, three]).unwrap();
+    assert_eq!(raised, Raised::Added { blocks: vec![three], note: false });
+    assert_eq!((card.id, &card.blocks), (first.id, &vec![one, two, three]));
+    assert!(card.revision > before.revision, "the answer now goes to one more");
+    assert!(desk.choose(&before, "You decide").is_err());
+
+    let (card, raised) = ask("Its price went up.", &[three]).unwrap();
+    assert_eq!(raised, Raised::Added { blocks: vec![], note: true });
+    assert_eq!(card.work, Some("composing"), "its agent has to read the note");
+    let note = desk.store.read(|conn| super::Record::open(conn, card.id)).unwrap().note;
+    assert_eq!(note.as_deref(), Some("The lease ends in May.\nIts price went up."));
+    assert_eq!(ask("Its price went up.", &[two]).unwrap().1, Raised::Same);
+
+    let refused = ask(&"n".repeat(1490), &[]).unwrap_err().to_string();
+    assert!(refused.starts_with("nothing was added: card c1 asks this already"), "{refused}");
+    assert_eq!(desk.store.card(first.id).unwrap().revision, card.revision);
+    assert_eq!(desk.store.cards(true).unwrap().len(), 1);
+}
+
+#[test]
+fn the_same_words_about_another_repository_are_another_question() {
+    let desk = Desk::new();
+    let about = |name: &str| desk.ask("Which way?", |asked| asked.repo = Some(name.into()));
+    let (one, other) = (about("demo").unwrap(), about("other").unwrap());
+    assert_ne!(one.id, other.id);
+    assert_eq!(about("demo").unwrap().id, one.id);
 }
 
 #[test]

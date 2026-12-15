@@ -10,9 +10,13 @@ use serde::{Deserialize, Serialize};
 use super::canvas::Block;
 use super::draft::{Body, Offer};
 use super::facets::{FACETS, REACH, Reading};
-use super::{Card, Choice, Effect, FacetView, Kind, Lands, Resolution, Spent, State, Told};
+use super::proof;
+use super::{
+    Card, Choice, Effect, FacetView, Frontend, Kind, Lands, Resolution, Spent, State, Told,
+};
 use crate::items;
 use crate::model::{Item, ItemState};
+use crate::ship::PullEnd;
 
 pub(super) struct Record {
     pub id: i64,
@@ -35,7 +39,12 @@ pub(super) struct Record {
     /// The diff kept beside the card, which its facets cite.
     pub evidence: Option<Pinned>,
     pub reach: Option<Reading>,
+    /// Moves with everything the card shows, so that an answer says what it was given to.
     pub revision: i64,
+    /// How often its agent saved it.
+    pub saves: i64,
+    /// Why no answer fits, as the orchestrator was told while other items still wait for one.
+    pub moot: Option<String>,
     pub compose: bool,
     pub tries: i64,
     pub problem: Option<String>,
@@ -56,14 +65,25 @@ pub(super) struct Seen {
     attempt: i64,
 }
 
-/// Where the kept diff starts and ends, and whether it was cut short.
+/// The change the card shows: where the kept diff starts and ends, and whether it was cut short.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Pinned {
     pub from: Option<String>,
     pub to: Option<String>,
     pub truncated: bool,
+    /// The diff has no line, as of a merge that brings only empty commits.
+    pub empty: bool,
     /// Set for a merge card.
     pub lands: Option<Lands>,
+    /// Set for a merge card that changes what the operator sees.
+    pub frontend: Option<Frontend>,
+}
+
+/// Why no answer to a card fits what it is about any more.
+pub(super) struct Moot {
+    pub why: String,
+    /// What it asked is decided. Work that went on leaves the question open instead.
+    pub decided: bool,
 }
 
 /// The card agent's conversation, resumed for each follow-up, and what its engine counted.
@@ -131,6 +151,8 @@ impl Record {
             evidence: json(row, "evidence")?,
             reach: json(row, "reach")?,
             revision: row.get("revision")?,
+            saves: row.get("saves")?,
+            moot: row.get("moot")?,
             compose: row.get("compose")?,
             tries: row.get("tries")?,
             problem: row.get("problem")?,
@@ -193,14 +215,45 @@ impl Record {
         known.chain(own).collect()
     }
 
+    /// Why the operator cannot authorize this merge now. They can only for what the card has
+    /// shown them: which work goes into which branch.
+    pub fn withheld(&self, conn: &Connection) -> Result<Option<String>> {
+        if self.kind != Kind::Merge || self.state != State::Open {
+            return Ok(None);
+        }
+        if let Some(moot) = self.moot(conn)? {
+            return Ok(Some(format!("{}.", moot.why)));
+        }
+        let shown = self.evidence.as_ref().is_some_and(|shown| shown.lands.is_some());
+        Ok((!shown).then(|| match self.compose {
+            true => "Aeon is still reading what this merge brings.".into(),
+            false => "Aeon could not read what this merge brings.".into(),
+        }))
+    }
+
+    /// The interface this merge changes, if the canvas compares no before with its after.
+    fn unpictured(&self) -> Option<Frontend> {
+        let frontend = self.evidence.as_ref()?.frontend.clone()?;
+        let canvas = self.body.as_ref().map_or(&[][..], |body| &body.canvas);
+        let files: Vec<&str> = canvas.iter().filter_map(Block::file).collect();
+        let compared = canvas.iter().any(|block| matches!(block, Block::Pair { .. }))
+            || !proof::pairs(&files).is_empty();
+        (!compared).then_some(frontend)
+    }
+
     pub fn view(
         self,
         work: Option<&'static str>,
         blocks: Vec<i64>,
         told: Vec<Told>,
         stale: Option<String>,
+        withheld: Option<String>,
     ) -> Card {
-        let (options, facets) = (self.choices(), self.facets());
+        let (mut options, facets) = (self.choices(), self.facets());
+        if withheld.is_some() {
+            options.retain(|choice| choice.effect != Effect::Merge);
+        }
+        let unpictured = self.unpictured();
         let of_change = facets.iter().any(|facet| facet.key == REACH);
         let body = self.body.unwrap_or_default();
         Card {
@@ -209,6 +262,8 @@ impl Record {
             canvas: body.canvas,
             suggest: body.suggest,
             options,
+            withheld,
+            unpictured,
             facets,
             id: self.id,
             kind: self.kind,
@@ -218,7 +273,8 @@ impl Record {
             item_id: self.item_id,
             pr_url: self.pr_url,
             commit_sha: self.commit_sha,
-            has_diff: self.evidence.is_some() || self.suggestion_id.is_some(),
+            has_diff: self.evidence.as_ref().is_some_and(|shown| !shown.empty)
+                || self.suggestion_id.is_some(),
             change: self.reach.map(|reach| reach.value),
             lands: self.evidence.and_then(|shown| shown.lands),
             revision: self.revision,
@@ -236,24 +292,45 @@ impl Record {
         }
     }
 
-    /// Why no answer to this card would still fit.
-    pub fn overtaken(&self, conn: &Connection) -> Result<Option<String>> {
+    /// What makes this card pointless for the item it is about.
+    pub fn moot(&self, conn: &Connection) -> Result<Option<Moot>> {
         let Some(id) = self.item_id else { return Ok(None) };
-        let Some(item) = items::load(conn, id)? else { return Ok(Some(format!("#{id} is gone"))) };
+        let open = |why: String| Some(Moot { why, decided: false });
+        let Some(item) = items::load(conn, id)? else { return Ok(open(format!("#{id} is gone"))) };
         let was = self.seen.as_ref().map(|seen| seen.state);
         if item.state == ItemState::Cancelled && was != Some(ItemState::Cancelled) {
-            return Ok(Some(format!("#{id} was cancelled")));
+            return Ok(open(format!("#{id} was cancelled")));
         }
         if self.kind != Kind::Merge {
             return Ok(None);
         }
         Ok(if item.merged_at.is_some() {
-            Some(format!("#{id} is merged"))
+            Some(Moot { why: format!("#{id} is merged"), decided: true })
         } else if item.state != ItemState::Succeeded || item.commit_sha != self.commit_sha {
-            Some(format!("#{id} has newer work than this card"))
+            open(format!("#{id} has newer work than this card"))
         } else {
-            self.pull_ended()
+            let decided = self.pr_end.as_deref() == Some(PullEnd::Merged.as_str());
+            self.pull_ended().map(|why| Moot { why, decided })
         })
+    }
+
+    /// The open items the orchestrator named that only an answer lets go on. The one the card
+    /// is about is none of them.
+    pub fn held(&self, conn: &Connection) -> Result<Vec<i64>> {
+        let mut held = Vec::new();
+        for &id in self.blocks.iter().filter(|id| Some(**id) != self.item_id) {
+            if items::load(conn, id)?.is_some_and(|item| item.state.is_open()) {
+                held.push(id);
+            }
+        }
+        Ok(held)
+    }
+
+    /// Why no answer to this card would still fit anybody. One that others wait for is still
+    /// asked when its own item is out of it: nobody has answered them.
+    pub fn overtaken(&self, conn: &Connection) -> Result<Option<String>> {
+        let Some(moot) = self.moot(conn)? else { return Ok(None) };
+        Ok((moot.decided || self.held(conn)?.is_empty()).then_some(moot.why))
     }
 
     pub fn pull_ended(&self) -> Option<String> {

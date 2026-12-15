@@ -250,11 +250,7 @@ pub(crate) struct Drawn {
 }
 
 impl Drawn {
-    /// Whether anything here cites the diff, and so is about that one only.
-    pub fn reads_lines(&self) -> bool {
-        !self.known.is_empty() || self.own.iter().any(|own| !own.reading.evidence.is_empty())
-    }
-
+    /// Drops what cites the diff, and so is about that one only.
     pub fn forget_lines(&mut self) {
         self.known.clear();
         self.own.retain(|own| own.reading.evidence.is_empty());

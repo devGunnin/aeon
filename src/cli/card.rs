@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 
 use super::{argument_text, parse_id};
-use crate::cards::{self, Card, Referent};
+use crate::cards::{self, Card, Raised, Referent};
 use crate::shell::Shell;
 use crate::ship;
 use crate::store::Store;
@@ -73,9 +73,22 @@ pub(super) async fn ask(store: &Store, args: AskArgs) -> Result<()> {
         note: args.note,
         blocks: args.blocks,
     })?;
-    let note = if raised { "in the inbox" } else { "in the inbox already" };
-    println!("{note}: {}", line(&card));
+    println!("in the inbox{}: {}", already(&raised), line(&card));
     Ok(())
+}
+
+/// What became of a question that was asked before.
+fn already(raised: &Raised) -> String {
+    let Raised::Added { blocks, note } = raised else {
+        return if *raised == Raised::New { String::new() } else { " already".into() };
+    };
+    let blocks: Vec<_> = blocks.iter().map(|id| format!("#{id}")).collect();
+    let added = match (blocks.is_empty(), note) {
+        (true, _) => "your note".into(),
+        (false, true) => format!("{} and your note", blocks.join(", ")),
+        (false, false) => blocks.join(", "),
+    };
+    format!(" already, now with {added}")
 }
 
 pub(super) fn list(store: &Store, all: bool) -> Result<()> {

@@ -503,6 +503,181 @@ fn ask_to_merge(world: &World, item: &str) {
     assert!(ok, "{said}");
 }
 
+/// An item that adds to pull request #12, which goes from `feature` into `parent`.
+fn onto_a_pull_request(name: &str) -> World {
+    let world = World::new(name, Delivery::Pr);
+    for (branch, file) in [("parent", "parent.txt"), ("feature", "earlier.txt")] {
+        git(&world.repo, &["checkout", "-qb", branch]);
+        fs::write(world.repo.join(file), "old\n").unwrap();
+        git(&world.repo, &["add", "."]);
+        git(&world.repo, &["commit", "-qm", file]);
+        git(&world.repo, &["push", "-q", "origin", branch]);
+    }
+    git(&world.repo, &["checkout", "-q", "main"]);
+    world.selected_pr("parent", false);
+    let brief = commit_brief("more.txt");
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let work = ["--title", "Extend it", "--brief", &brief, "--onto", "#12"];
+    let (ok, said) = world.aeon(&[&["queue", "--repo", "demo"][..], &model, &work].concat());
+    assert!(ok, "{said}");
+    world
+}
+
+#[tokio::test]
+async fn a_merge_is_not_offered_before_the_card_shows_what_it_brings() {
+    let world = World::new("inbox-unread", Delivery::Local);
+    world.queue("First", &commit_brief("one.txt"), |_| {});
+    world.queue("Second", &commit_brief("two.txt"), |item| item.stack_on = Some(1));
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(2, ItemState::Succeeded).await;
+    // Every card agent is taken, so nobody reads the merge card's change.
+    for number in 1..=3 {
+        let question = format!("Question {number}?");
+        let slow = ["ask", &question, "--note", "CARD SLEEP: 30"];
+        assert!(as_agent(&world, "orchestrator", &slow, "").0);
+    }
+    wait_for("three cards being written", || (runs(&world).len() >= 5).then_some(())).await;
+    ask_to_merge(&world, "2");
+    let bare = card(addr, 4).await["card"].clone();
+    assert_eq!((&bare["lands"], bare["options"].as_array().unwrap().len()), (&Value::Null, 1));
+
+    let merge = json!({ "choice": { "label": "Merge", "revision": bare["revision"] } });
+    let (status, body) = http(addr, "POST", "/api/cards/4/resolve", Some(merge)).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (
+            400,
+            &json!(
+                "card c4 cannot authorize a merge now: Aeon is still reading what this merge brings."
+            )
+        )
+    );
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "2"], "");
+    assert!(!ok && said.contains("no merge card"), "{said}");
+    assert!(!world.repo.join("one.txt").exists());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_merges_into_the_branch_the_card_showed_and_no_other() {
+    let world = World::new("inbox-retarget", Delivery::Pr);
+    // It has everything `main` has, so a merge into it brings nothing unseen.
+    git(&world.repo, &["checkout", "-qb", "production"]);
+    git(&world.repo, &["commit", "--allow-empty", "-qm", "release"]);
+    git(&world.repo, &["push", "-q", "origin", "production"]);
+    git(&world.repo, &["checkout", "-q", "main"]);
+    world.queue("Ship it", &pr_brief("one.txt"), |_| {});
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(1, ItemState::Succeeded).await;
+    ask_to_merge(&world, "1");
+    assert_eq!(choose(addr, 1, "Merge").await["lands"]["into"], "main");
+
+    let status = world.root.join("gh-status.json");
+    let shown = fs::read_to_string(&status).unwrap();
+    let moved = shown.replace("\"main\"", "\"production\"");
+    assert_ne!(moved, shown);
+    fs::write(&status, moved).unwrap();
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    let refused = "it would now go into `production`, and the operator was shown `main`";
+    assert!(!ok && said.contains(refused), "{said}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    fs::write(&status, shown).unwrap();
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(ok, "{said}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_to_what_a_merge_card_showed_before_is_refused() {
+    let world = onto_a_pull_request("inbox-repinned");
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(1, ItemState::Succeeded).await;
+    // It writes the card once. The second time it hangs, so that only the evidence is new.
+    let file = world.root.join("card.txt");
+    fs::write(&file, "{\"title\": \"Merge the small fix?\"}\nOne file.").unwrap();
+    let file = file.display();
+    let note = format!(
+        "CARD RUN: [ ! -e {file}.done ] || exec sleep 30; touch {file}.done; aeon card write < {file}"
+    );
+    let asked = ["ask", "--merge", "--item", "1", "--note", &note];
+    assert!(as_agent(&world, "orchestrator", &asked, "").0);
+    let read = settled_card(addr, 1).await["card"].clone();
+    assert_eq!(
+        (&read["title"], &read["lands"]["commits"]),
+        (&json!("Merge the small fix?"), &json!(2))
+    );
+
+    world.selected_pr("main", false);
+    assert_eq!(http(addr, "POST", "/api/cards/1/recheck", None).await.0, 200);
+    let now = loop {
+        let now = card(addr, 1).await["card"].clone();
+        if now["lands"] != read["lands"] {
+            break now;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    assert_eq!((&now["work"], &now["lands"]["into"]), (&json!("composing"), &json!("main")));
+    let answer =
+        |card: &Value| json!({ "choice": { "label": "Merge", "revision": card["revision"] } });
+    let (status, body) = http(addr, "POST", "/api/cards/1/resolve", Some(answer(&read))).await;
+    let changed = json!("card c1 changed while you were reading it; look again");
+    assert_eq!((status, &body["error"]), (400, &changed));
+    let (status, body) = http(addr, "POST", "/api/cards/1/resolve", Some(answer(&now))).await;
+    assert_eq!(status, 200, "{body}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn items_that_wait_for_a_card_outlast_the_item_it_is_about() {
+    let world = World::new("inbox-cancelled-owner", Delivery::Push);
+    for file in ["one.txt", "two.txt", "three.txt"] {
+        world.queue(file, &commit_brief(file), |_| {});
+    }
+    let note = writes(&world, LEFT_OR_RIGHT);
+    let ask = ["ask", "Which way?", "--item", "1"];
+    let (ok, said) = as_agent(
+        &world,
+        "orchestrator",
+        &[&ask[..], &["--blocks", "2", "--note", &note]].concat(),
+        "",
+    );
+    assert!(ok && said.starts_with("in the inbox: c1"), "{said}");
+    let more = [&ask[..], &["--blocks", "2,3", "--note", "#3 needs it as well"]].concat();
+    let (ok, said) = as_agent(&world, "orchestrator", &more, "");
+    assert!(
+        ok && said.starts_with("in the inbox already, now with #3 and your note: c1"),
+        "{said}"
+    );
+    assert!(said.contains("blocks #1, #2, #3"), "{said}");
+    let (_, said) = as_agent(&world, "orchestrator", &more, "");
+    assert!(said.starts_with("in the inbox already: c1"), "{said}");
+
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    settled_card(addr, 1).await;
+    assert_eq!(http(addr, "POST", "/api/items/1/cancel", None).await.0, 200);
+    wait_for("the orchestrator hears of it", || {
+        let told = "#1 card c1 no longer fits: #1 was cancelled. It stays open, because #2, #3";
+        world.orchestrator_prompts().concat().contains(told).then_some(())
+    })
+    .await;
+    quiet_orchestrator(&world).await;
+    for id in [2, 3] {
+        let item = world.store().item(id).unwrap();
+        assert_eq!(item.state, ItemState::Queued);
+        assert_eq!(item.waiting.as_deref(), Some("waiting for the operator: card c1"));
+    }
+    let told = choose(addr, 1, "Left").await["told"].clone();
+    assert_eq!(told, json!([{ "item": 2, "read": false }, { "item": 3, "read": false }]));
+    for id in [2, 3] {
+        world.wait_item(id, ItemState::Succeeded).await;
+    }
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_merge_card_shows_the_stacked_work_that_comes_along() {
     let world = World::new("inbox-stacked", Delivery::Local);
@@ -542,21 +717,7 @@ async fn a_merge_card_shows_the_stacked_work_that_comes_along() {
 
 #[tokio::test]
 async fn a_merge_card_shows_the_whole_pull_request_an_item_was_added_to() {
-    let world = World::new("inbox-onto", Delivery::Pr);
-    for (branch, file) in [("parent", "parent.txt"), ("feature", "earlier.txt")] {
-        git(&world.repo, &["checkout", "-qb", branch]);
-        fs::write(world.repo.join(file), "old\n").unwrap();
-        git(&world.repo, &["add", "."]);
-        git(&world.repo, &["commit", "-qm", file]);
-        git(&world.repo, &["push", "-q", "origin", branch]);
-    }
-    git(&world.repo, &["checkout", "-q", "main"]);
-    world.selected_pr("parent", false);
-    let brief = commit_brief("more.txt");
-    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
-    let work = ["--title", "Extend it", "--brief", &brief, "--onto", "#12"];
-    let (ok, said) = world.aeon(&[&["queue", "--repo", "demo"][..], &model, &work].concat());
-    assert!(ok, "{said}");
+    let world = onto_a_pull_request("inbox-onto");
     let daemon = world.start().await;
     let addr = daemon.addr;
     world.wait_item(1, ItemState::Succeeded).await;
@@ -574,7 +735,8 @@ async fn a_merge_card_shows_the_whole_pull_request_an_item_was_added_to() {
     choose(addr, 1, "Merge").await;
     world.selected_pr("main", false);
     let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
-    assert!(!ok && said.contains("would bring more than the operator was shown"), "{said}");
+    let refused = "it would now go into `main`, and the operator was shown `parent`";
+    assert!(!ok && said.contains(refused), "{said}");
     assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
     world.selected_pr("parent", false);
     let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");

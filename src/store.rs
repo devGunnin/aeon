@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS cards (
   question TEXT NOT NULL, note TEXT, repo TEXT, item_id INTEGER, pr_url TEXT,
   suggestion_id INTEGER UNIQUE, commit_sha TEXT, seen TEXT, blocks TEXT,
   body TEXT, evidence TEXT, reach TEXT, revision INTEGER NOT NULL DEFAULT 0,
+  saves INTEGER NOT NULL DEFAULT 0, moot TEXT,
   compose INTEGER NOT NULL DEFAULT 1, tries INTEGER NOT NULL DEFAULT 0, problem TEXT,
   resolution TEXT, settled_why TEXT, settled_after INTEGER, taken_back_by INTEGER,
   pr_end TEXT, session TEXT,

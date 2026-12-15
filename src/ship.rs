@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::cards::{MergeVerdict, Refusal};
+use crate::cards::{MergeVerdict, Refusal, Shown};
 use crate::items::{clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::shell::Shell;
@@ -472,7 +472,8 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -
         Route::Local => {
             check_local_base(store, &repo, &item)?;
             let tip = local_tip(shell, Path::new(&repo.path), &repo.base).await?;
-            consent.check_shown(shell, &repo, &item, &tip).await?;
+            let target = Target { branch: repo.base.clone(), tip };
+            consent.check_shown(shell, &repo, &item, &target).await?;
             merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
         }
     };
@@ -484,15 +485,31 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -
 struct Consent {
     /// Recorded with the merge.
     quote: String,
-    /// Where the change starts that the operator was shown, when a card showed them one.
-    shown_from: Option<String>,
+    /// The merge that a card showed. `None`: the operator's own words, which say no more than
+    /// that the item be merged.
+    shown: Option<Shown>,
 }
 
 impl Consent {
-    /// A base that was reset or retargeted since would take more than the card showed.
-    async fn check_shown(&self, shell: &Shell, repo: &Repo, item: &Item, tip: &str) -> Result<()> {
-        let Some(from) = &self.shown_from else { return Ok(()) };
-        let holds = ["merge-base", "--is-ancestor", from, tip];
+    /// A card authorizes the merge it showed: into that branch, and no more than it brought then.
+    /// A base that was reset since would take more.
+    async fn check_shown(
+        &self,
+        shell: &Shell,
+        repo: &Repo,
+        item: &Item,
+        target: &Target,
+    ) -> Result<()> {
+        let Some(Shown { into, from }) = &self.shown else { return Ok(()) };
+        ensure!(
+            *into == target.branch,
+            "merge refused: it would now go into `{}`, and the operator was shown `{into}` ({}); \
+             ask again with `aeon ask --merge --item {}`",
+            target.branch,
+            self.quote,
+            item.id
+        );
+        let holds = ["merge-base", "--is-ancestor", from, &target.tip];
         ensure!(
             shell.ask("git", Path::new(&repo.path), &holds).await?.is_some(),
             "merge refused: the branch it goes into changed, so this merge would bring more than \
@@ -509,11 +526,9 @@ impl Consent {
 fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     let id = item.id;
     let refused = match store.merge_verdict(item)? {
-        Some(MergeVerdict::Granted { card, shown_from }) => {
-            return Ok(Consent {
-                quote: format!("inbox card c{card}, answered Merge"),
-                shown_from,
-            });
+        Some(MergeVerdict::Granted { card, shown }) => {
+            let quote = format!("inbox card c{card}, answered Merge");
+            return Ok(Consent { quote, shown: Some(shown) });
         }
         Some(MergeVerdict::Refused(refusal)) => Some(refusal),
         None => None,
@@ -562,7 +577,7 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
          line of the {} profile; words that name other items do not count",
         item.repo
     );
-    Ok(Consent { quote: asked.to_string(), shown_from: None })
+    Ok(Consent { quote: asked.to_string(), shown: None })
 }
 
 async fn merge_pr(
@@ -592,15 +607,24 @@ async fn merge_pr(
         return Ok(merged);
     }
     ensure!(pr.state == "OPEN", "merge refused: pull request {url} is {}", pr.state);
-    if consent.shown_from.is_some() {
+    if consent.shown.is_some() {
         let tip = origin_tip(shell, &dir, &pr.base_ref_name).await?;
-        consent.check_shown(shell, &repo, item, &tip).await?;
+        let target = Target { branch: pr.base_ref_name.clone(), tip };
+        consent.check_shown(shell, &repo, item, &target).await?;
     }
     let method = format!("--{}", store.setting("merge_method")?);
     let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
     shell.run("gh", &dir, &args).await?;
-    let state = pr_status(shell, &dir, item.id, url, shipped).await?.state;
+    let after = pr_status(shell, &dir, item.id, url, shipped).await?;
+    let state = after.state;
     ensure!(state == "MERGED", "pull request {url} is still {state} after gh merge");
+    // gh can hold a merge to a head commit, not to a base branch.
+    if after.base_ref_name != pr.base_ref_name {
+        merged.push_str(&format!(
+            "; WARNING: it was pointed at another branch meanwhile and went into `{}`, not `{}`",
+            after.base_ref_name, pr.base_ref_name
+        ));
+    }
     Ok(merged)
 }
 

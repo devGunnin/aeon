@@ -78,6 +78,14 @@ impl Block {
         }
     }
 
+    /// The one file this block shows.
+    pub fn file(&self) -> Option<&str> {
+        match self {
+            Block::File { file, .. } => Some(&file.path),
+            _ => None,
+        }
+    }
+
     /// The file this block shows, if it made it for this card.
     pub fn page(&self) -> Option<&str> {
         match self {

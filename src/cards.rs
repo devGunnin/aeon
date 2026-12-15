@@ -7,6 +7,7 @@ mod canvas;
 mod draft;
 mod evidence;
 mod facets;
+mod frontend;
 mod kind;
 mod page;
 mod patch;
@@ -33,6 +34,7 @@ pub use answers::Told;
 pub(crate) use answers::{Handed, SENDER, holds, tell};
 pub use canvas::Block;
 pub(crate) use evidence::evidence;
+pub use frontend::Frontend;
 pub use kind::{Effect, Kind};
 use patch::Patch;
 use proof::{Source, Sources};
@@ -160,7 +162,12 @@ pub struct Card {
     /// Set for a merge card once Aeon has read what the merge brings.
     pub lands: Option<Lands>,
     pub title: Option<String>,
+    /// Every answer it takes now.
     pub options: Vec<Choice>,
+    /// Why an open merge card does not offer to merge.
+    pub withheld: Option<String>,
+    /// The interface a merge changes, when the canvas compares no before with its after.
+    pub unpictured: Option<Frontend>,
     pub suggest: Option<String>,
     /// What the card agent made to show the decision, from top to bottom.
     pub canvas: Vec<Block>,
@@ -168,7 +175,8 @@ pub struct Card {
     pub facets: Vec<FacetView>,
     /// Whether the canvas shows anything the operator can check for themselves.
     pub backed: bool,
-    /// Counts the times the card was written. An answer names the one the operator read.
+    /// Counts the times that what the card shows changed. An answer names the one the operator
+    /// read.
     pub revision: i64,
     /// `composing` or `replying` while the card agent has work to do.
     pub work: Option<&'static str>,
@@ -203,12 +211,30 @@ pub struct CardMessage {
 /// The operator's last word on a merge, given on a card.
 #[derive(Debug, PartialEq)]
 pub(crate) enum MergeVerdict {
-    Granted {
-        card: i64,
-        /// The commit the change on the card started from, if it showed one.
-        shown_from: Option<String>,
-    },
+    Granted { card: i64, shown: Shown },
     Refused(Refusal),
+}
+
+/// The merge the operator had before them when they authorized it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Shown {
+    /// The branch it goes into.
+    pub into: String,
+    /// The commit the change starts from.
+    pub from: String,
+}
+
+/// What asking came to.
+#[derive(Debug, PartialEq)]
+pub enum Raised {
+    New,
+    /// The question was open already, and these were added to it.
+    Added {
+        blocks: Vec<i64>,
+        note: bool,
+    },
+    /// The question was open already, with all of this.
+    Same,
 }
 
 #[derive(Debug, PartialEq)]
@@ -262,8 +288,9 @@ fn shelf_dir_of(id: i64) -> String {
 }
 
 impl Store {
-    /// Puts a question in the inbox. The same open question twice is one card (`false`).
-    pub fn raise_card(&self, asked: &Referent) -> Result<(Card, bool)> {
+    /// Puts a question in the inbox. The same open question twice is one card, which then has
+    /// what either asked for.
+    pub fn raise_card(&self, asked: &Referent) -> Result<(Card, Raised)> {
         let question = draft::line(&asked.question, QUESTION_CHARS).map_err(|why| {
             anyhow::anyhow!("the question {why}; the card agent reads the item, diff and PR itself")
         })?;
@@ -294,12 +321,13 @@ impl Store {
                 check_mergeable(item)?;
             }
             let commit = item.as_ref().and_then(|item| item.commit_sha.clone());
-            let sql = "SELECT id FROM cards WHERE state = 'open' AND kind = ?1 AND item_id IS ?2
-                         AND commit_sha IS ?3 AND (kind = 'merge' OR question = ?4)";
-            let args = params![kind.as_str(), asked.item, commit, question];
-            let same: Option<i64> = tx.query_row(sql, args, |row| row.get(0)).optional()?;
-            if let Some(id) = same {
-                return Ok((self.card_in(tx, id)?, false));
+            let same = "state = 'open' AND kind = ?1 AND item_id IS ?2 AND commit_sha IS ?3
+                          AND (kind = 'merge' OR question = ?4)
+                          AND (item_id IS NOT NULL OR (repo IS ?5 AND pr_url IS ?6))";
+            let args =
+                params![kind.as_str(), asked.item, commit, question, asked.repo, asked.pr_url];
+            if let Some(open) = Record::select(tx, same, args)?.pop() {
+                return self.add_to_card(tx, open, note.as_deref(), &asked.blocks);
             }
             let repo = item.as_ref().map(|item| &item.repo).or(asked.repo.as_ref());
             let pr_url = item.as_ref().and_then(|item| item.pr_url.as_ref());
@@ -320,8 +348,50 @@ impl Store {
                 now()
             ];
             tx.execute(sql, args)?;
-            Ok((self.card_changed(tx, tx.last_insert_rowid())?, true))
+            Ok((self.card_changed(tx, tx.last_insert_rowid())?, Raised::New))
         })
+    }
+
+    /// Adds what an open card lacks of the same question asked again. Its agent reads the card
+    /// anew for a note.
+    fn add_to_card(
+        &self,
+        tx: &Transaction,
+        open: Record,
+        note: Option<&str>,
+        blocks: &[i64],
+    ) -> Result<(Card, Raised)> {
+        let id = open.id;
+        let mut all = open.blocks.clone();
+        for &item in blocks {
+            if !all.contains(&item) {
+                all.push(item);
+            }
+        }
+        let added = all.split_off(open.blocks.len());
+        let said = open.note.as_deref().unwrap_or_default();
+        let note = note.filter(|note| !said.contains(note));
+        if added.is_empty() && note.is_none() {
+            return Ok((self.card_in(tx, id)?, Raised::Same));
+        }
+        if !added.is_empty() {
+            let blocks = serde_json::to_string(&[open.blocks, added.clone()].concat())?;
+            let sql = "UPDATE cards SET blocks = ?2, revision = revision + 1 WHERE id = ?1";
+            tx.execute(sql, params![id, blocks])?;
+        }
+        if let Some(note) = note {
+            let both = format!("{said}\n{note}");
+            ensure!(
+                both.trim().chars().count() <= NOTE_CHARS,
+                "nothing was added: card c{id} asks this already, and its note and this one are \
+                 over {NOTE_CHARS} characters together"
+            );
+            let sql = "UPDATE cards SET note = ?2 WHERE id = ?1";
+            tx.execute(sql, params![id, both.trim()])?;
+            compose_again(tx, id)?;
+        }
+        let card = self.card_changed(tx, id)?;
+        Ok((card, Raised::Added { blocks: added, note: note.is_some() }))
     }
 
     pub fn card(&self, id: i64) -> Result<Card> {
@@ -364,10 +434,7 @@ impl Store {
     pub fn recheck_card(&self, id: i64) -> Result<Card> {
         self.write(|tx| {
             Record::open(tx, id)?;
-            tx.execute(
-                "UPDATE cards SET compose = 1, tries = 0, problem = NULL WHERE id = ?1",
-                [id],
-            )?;
+            compose_again(tx, id)?;
             self.card_changed(tx, id)
         })
     }
@@ -381,6 +448,9 @@ impl Store {
                 bail!("card c{id} no longer fits: {why}");
             }
             let resolution = self.resolution(&record, answer)?;
+            if let (Effect::Merge, Some(why)) = (resolution.effect, record.withheld(tx)?) {
+                bail!("card c{id} cannot authorize a merge now: {why}");
+            }
             settle(tx, id, State::Resolved, Some(&resolution), None)?;
             let told = self.carry_out(tx, &record, &resolution)?;
             if let Some(line) = handed_back(tx, &record, &resolution, &told)? {
@@ -463,33 +533,60 @@ impl Store {
         })
     }
 
-    /// Closes the cards whose subject is gone, so that nobody spends thought on them.
+    /// Closes the cards whose subject is gone, so that nobody spends thought on them. One that
+    /// other items wait for stays, and the orchestrator hears of it.
     pub(crate) fn overtake_cards(&self) -> Result<()> {
-        let gone = self.read(|conn| {
-            let mut gone = Vec::new();
+        let changed = self.read(|conn| {
+            let mut changed = Vec::new();
             for record in Record::select(conn, "state = 'open' AND item_id IS NOT NULL", [])? {
-                if record.overtaken(conn)?.is_some() {
-                    gone.push(record.id);
+                // Most cards fit all along, and this runs at every tick.
+                let moot = record.moot(conn)?.map(|moot| moot.why);
+                if moot != record.moot || record.overtaken(conn)?.is_some() {
+                    changed.push(record.id);
                 }
             }
-            Ok(gone)
+            Ok(changed)
         })?;
-        for id in gone {
+        for id in changed {
             self.write(|tx| {
                 // The operator may have answered, or the item come back, since the look above.
                 let record = Record::find(tx, id)?.filter(|card| card.state == State::Open);
-                let Some(record) = record else { return Ok(()) };
-                if let Some(why) = record.overtaken(tx)? {
-                    settle(tx, id, State::Overtaken, None, Some(&why))?;
-                    self.card_changed(tx, id)?;
-                    // Everything else that overtakes a card, the orchestrator did or was told.
-                    if record.pull_ended().as_ref() == Some(&why) {
-                        let line = format!("{} no longer fits: {why}.", record.name());
-                        self.insert_chat(tx, "event", &line, false)?;
-                    }
-                }
-                Ok(())
+                record.map_or(Ok(()), |record| self.follow_item(tx, &record))
             })?;
+        }
+        Ok(())
+    }
+
+    fn follow_item(&self, tx: &Transaction, record: &Record) -> Result<()> {
+        let id = record.id;
+        let moot = record.moot(tx)?;
+        let held = record.held(tx)?;
+        let names = held.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(", ");
+        let wait = if held.len() == 1 { "waits" } else { "wait" };
+        let line = match &moot {
+            Some(moot) if moot.decided || held.is_empty() => {
+                settle(tx, id, State::Overtaken, None, Some(&moot.why))?;
+                // Everything else that overtakes a card, the orchestrator did or was told.
+                let said = !held.is_empty() || record.pull_ended().as_ref() == Some(&moot.why);
+                let mut line = format!("{} no longer fits: {}.", record.name(), moot.why);
+                if !held.is_empty() {
+                    line.push_str(&format!(" {names} no longer {wait} for it."));
+                }
+                said.then_some(line)
+            }
+            Some(moot) if record.moot.as_ref() != Some(&moot.why) => Some(format!(
+                "{} no longer fits: {}. It stays open, because {names} still {wait} for its \
+                 answer. Leave it to the operator, or ask anew with --blocks and then take it back \
+                 with `aeon card withdraw {id}`, which lets them go on.",
+                record.name(),
+                moot.why
+            )),
+            _ => None,
+        };
+        tx.execute("UPDATE cards SET moot = ?2 WHERE id = ?1", params![id, moot.map(|m| m.why)])?;
+        self.card_changed(tx, id)?;
+        if let Some(line) = line {
+            self.insert_chat(tx, "event", &line, false)?;
         }
         Ok(())
     }
@@ -505,9 +602,14 @@ impl Store {
         let answer = record.resolution.context("a resolved card has an answer")?;
         let this_commit = record.commit_sha == item.commit_sha;
         if answer.effect == Effect::Merge {
-            let granted = this_commit && record.item_id == Some(item.id);
-            let shown_from = record.evidence.and_then(|shown| shown.from);
-            return Ok(granted.then_some(MergeVerdict::Granted { card, shown_from }));
+            if !this_commit || record.item_id != Some(item.id) {
+                return Ok(None);
+            }
+            let unseen = || format!("card c{card} was answered Merge, but shows no merge");
+            let shown = record.evidence.with_context(unseen)?;
+            let into = shown.lands.with_context(unseen)?.into;
+            let shown = Shown { into, from: shown.from.with_context(unseen)? };
+            return Ok(Some(MergeVerdict::Granted { card, shown }));
         }
         let said = answer.label.or(answer.words).context("an answer has content")?;
         let after = record.settled_after.context("an answer has its place in the events")?;
@@ -605,7 +707,7 @@ impl Store {
             let item = now.item_id.map(|item| items::load(tx, item)).transpose()?.flatten();
             let seen = item.map(|item| serde_json::to_string(&Seen::of(&item))).transpose()?;
             let sql = "UPDATE cards SET body = ?2, seen = ?3, revision = revision + 1,
-                         problem = NULL WHERE id = ?1";
+                         saves = saves + 1, problem = NULL WHERE id = ?1";
             tx.execute(sql, params![id, serde_json::to_string(&body)?, seen])?;
             self.card_changed(tx, id)
         })?;
@@ -653,7 +755,8 @@ impl Store {
         if !card.canvas.iter().any(visual) {
             let shelf = assets::shelf(home, self, shelf_of(card.item_id))?;
             let count = shelf.assets.iter().filter(|asset| asset.kind.is_visual()).count();
-            match proof::pairs(&shelf.assets).first() {
+            let files: Vec<&str> = shelf.assets.iter().map(|asset| asset.path.as_str()).collect();
+            match proof::pairs(&files).first() {
                 Some((before, after)) => {
                     gaps.push(format!("not used: `{before}` and `{after}` on the shelf"));
                 }
@@ -662,6 +765,13 @@ impl Store {
                 }
                 None => {}
             }
+        }
+        if let Some(frontend) = &card.unpictured {
+            gaps.push(format!(
+                "the merge changes the interface (`{}`) and no `compare` shows it before and \
+                 after: the operator is told so",
+                frontend.first
+            ));
         }
         if !card.backed {
             gaps.push("nothing on it can be checked: the operator is told so".into());
@@ -715,7 +825,7 @@ impl Store {
         let view = |record: Record| {
             if record.state != State::Open {
                 let told = answers::told(conn, record.id)?;
-                return Ok(record.view(None, Vec::new(), told, None));
+                return Ok(record.view(None, Vec::new(), told, None, None));
             }
             let stale = match record.suggestion_id {
                 Some(id) => self
@@ -724,7 +834,8 @@ impl Store {
                 None => record.item_moved(conn)?.or_else(|| record.pull_ended()),
             };
             let (work, blocks) = (work(conn, &record)?, waiting.on(&record));
-            Ok(record.view(work, blocks, Vec::new(), stale))
+            let withheld = record.withheld(conn)?;
+            Ok(record.view(work, blocks, Vec::new(), stale, withheld))
         };
         records.into_iter().map(view).collect()
     }
@@ -802,6 +913,13 @@ fn handed_to(items: &[Item]) -> String {
         _ => text.push_str(&format!(" {} get it once you retry them.", names(&ended))),
     }
     text
+}
+
+/// Has the card agent read everything again, however often it failed before.
+fn compose_again(tx: &Transaction, id: i64) -> Result<()> {
+    let sql = "UPDATE cards SET compose = 1, tries = 0, problem = NULL WHERE id = ?1";
+    tx.execute(sql, [id])?;
+    Ok(())
 }
 
 fn existing(conn: &Connection, id: i64) -> Result<Item> {

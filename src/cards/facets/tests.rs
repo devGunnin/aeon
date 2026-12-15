@@ -197,7 +197,6 @@ fn without_a_diff_a_known_facet_is_one_more_judgement() {
     let (mut drawn, notes) = draw_claims(claims, None);
     assert_eq!((drawn.own[0].label.as_str(), notes.len()), ("Data", 0));
     assert_eq!(drawn.own[0].reading.basis, Basis::Inferred);
-    assert!(!drawn.reads_lines());
     drawn.forget_lines();
     assert_eq!(drawn.own.len(), 1, "another diff says nothing about it");
 

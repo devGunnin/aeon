@@ -388,6 +388,10 @@ mod tests {
                 Some("http://localhost:17420")
             );
         }
+        let v6 = origins("http://[fd00::1]:7420");
+        for same in ["http://[fd00:0:0::1]:7420", "http://[FD00::1]:7420"] {
+            assert!(Site::new(17420, 7420, origins(same), &v6).origins.is_empty(), "{same}");
+        }
         let files = "https://aeon.example.ts.net:8443, https://files.example";
         let site = Site::new(17420, 7420, origins(files), &app);
         for (host, origin) in [

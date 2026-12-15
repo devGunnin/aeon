@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 
-use super::draft::Body;
 use super::facets::{self, Drawn, Reading};
 use super::patch::Patch;
 use super::record::{Pinned, Record};
-use super::{Kind, Lands, card_dir};
+use super::{Frontend, Kind, Lands, card_dir};
 use crate::daemon::Ctx;
 use crate::diff::{self, Diff};
 use crate::model::ItemState;
@@ -46,21 +45,26 @@ pub(crate) fn evidence(ctx: &Ctx, id: i64) -> Result<Diff> {
 }
 
 /// Reads the diff as it is now and keeps it, with what a merge card's merge would bring.
-/// `None`: the card is about no change.
-pub(super) async fn pin(ctx: &Ctx, record: &Record) -> Result<Option<(Diff, Option<Lands>)>> {
-    let (diff, lands) = match record.kind {
-        Kind::Merge => landing(ctx, record).await.map(|(diff, lands)| (Some(diff), Some(lands)))?,
-        _ => (read(ctx, record).await?, None),
+/// `None`: the card is about no change. A merge always is, even one without a changed line.
+pub(super) async fn pin(ctx: &Ctx, record: &Record) -> Result<Option<(Diff, Pinned)>> {
+    let (diff, lands, frontend) = match record.kind {
+        Kind::Merge => {
+            let (diff, lands, frontend) = landing(ctx, record).await?;
+            (Some(diff), Some(lands), frontend)
+        }
+        _ => (read(ctx, record).await?.filter(|diff| !diff.diff.is_empty()), None, None),
     };
-    let Some(diff) = diff.filter(|diff| !diff.diff.is_empty()) else {
-        ctx.store.keep_evidence(record.id, None, None)?;
+    let Some(diff) = diff else {
+        ctx.store.keep_evidence(&ctx.home, record.id, None)?;
         return Ok(None);
     };
     let now = Pinned {
         from: diff.from.clone(),
         to: diff.to.clone(),
         truncated: diff.truncated,
-        lands: lands.clone(),
+        empty: diff.diff.is_empty(),
+        lands,
+        frontend,
     };
     // A kept diff that cannot be read is replaced like an older one.
     let same = record.evidence.as_ref() == Some(&now)
@@ -69,10 +73,10 @@ pub(super) async fn pin(ctx: &Ctx, record: &Record) -> Result<Option<(Diff, Opti
         let patch = Patch::parse(&diff.diff, !diff.truncated);
         // A profile is the operator's own text: the facets of a code change say nothing of it.
         let reach = (record.kind != Kind::Profile).then(|| facets::measure(&patch));
-        ctx.store.keep_evidence(record.id, Some(&now), reach.as_ref())?;
-        save(&ctx.home, record.id, &diff.diff)?;
+        let kept = Kept { pinned: &now, reach: reach.as_ref(), diff: &diff.diff };
+        ctx.store.keep_evidence(&ctx.home, record.id, Some(kept))?;
     }
-    Ok(Some((diff, lands)))
+    Ok(Some((diff, now)))
 }
 
 fn save(home: &Path, id: i64, text: &str) -> Result<()> {
@@ -110,7 +114,7 @@ async fn read(ctx: &Ctx, record: &Record) -> Result<Option<Diff>> {
 
 /// Everything that merging the item puts into its base branch: the diff from where the two
 /// part, which for work built on other work starts before the item did.
-async fn landing(ctx: &Ctx, record: &Record) -> Result<(Diff, Lands)> {
+async fn landing(ctx: &Ctx, record: &Record) -> Result<(Diff, Lands, Option<Frontend>)> {
     let item = ctx.store.item(record.item_id.context("a merge card is about an item")?)?;
     let commit = record.commit_sha.clone().context("a merge card is about a commit")?;
     let repo = ctx.store.repo(&item.repo)?;
@@ -141,7 +145,11 @@ async fn landing(ctx: &Ctx, record: &Record) -> Result<(Diff, Lands)> {
         below = parent.stack_on;
     }
     let lands = Lands { into: target.branch, commits, earlier: commits.saturating_sub(own), with };
-    Ok((diff::committed_diff(ctx, &repo, base, commit).await?, lands))
+    // The diff can be cut short; the names are all there.
+    let names = ["diff", "--name-only", "--no-renames", "-z", &base, &commit, "--"];
+    let names = shell.run_untrimmed("git", dir, &names).await?;
+    let frontend = Frontend::among(names.split('\0').filter(|name| !name.is_empty()));
+    Ok((diff::committed_diff(ctx, &repo, base, commit).await?, lands, frontend))
 }
 
 fn suggested(store: &Store, id: i64) -> Result<Option<Diff>> {
@@ -149,27 +157,36 @@ fn suggested(store: &Store, id: i64) -> Result<Option<Diff>> {
     Ok(found.map(|pending| Diff { diff: pending.diff, ..Diff::default() }))
 }
 
+/// A change that the card shows from here on.
+pub(super) struct Kept<'a> {
+    pub pinned: &'a Pinned,
+    pub reach: Option<&'a Reading>,
+    pub diff: &'a str,
+}
+
 impl Store {
-    /// Facets cite lines of the diff before this one, so they are unread again.
-    fn keep_evidence(
-        &self,
-        id: i64,
-        pinned: Option<&Pinned>,
-        reach: Option<&Reading>,
-    ) -> Result<()> {
+    /// The card shows another change now, so it has another revision: an answer given to what
+    /// it showed before is none to this. Facets cite lines of that diff and are unread again.
+    pub(super) fn keep_evidence(&self, home: &Path, id: i64, kept: Option<Kept>) -> Result<()> {
         self.write(|tx| {
             let record = Record::open(tx, id)?;
-            let pinned = pinned.map(serde_json::to_string).transpose()?;
-            let reach = reach.map(serde_json::to_string).transpose()?;
-            let sql = "UPDATE cards SET evidence = ?2, reach = ?3 WHERE id = ?1";
-            tx.execute(sql, params![id, pinned, reach])?;
-            let read = |body: &Body| body.facets.as_ref().is_some_and(Drawn::reads_lines);
-            if let Some(mut body) = record.body.filter(read) {
-                body.facets.iter_mut().for_each(Drawn::forget_lines);
-                let sql = "UPDATE cards SET body = ?2, revision = revision + 1 WHERE id = ?1";
-                tx.execute(sql, params![id, serde_json::to_string(&body)?])?;
+            if kept.is_none() && record.evidence.is_none() {
+                return Ok(());
             }
-            self.card_changed(tx, id).map(|_| ())
+            let pinned =
+                kept.as_ref().map(|kept| serde_json::to_string(kept.pinned)).transpose()?;
+            let reach = kept.as_ref().and_then(|kept| kept.reach);
+            let reach = reach.map(serde_json::to_string).transpose()?;
+            let mut body = record.body;
+            let facets = body.as_mut().and_then(|body| body.facets.as_mut());
+            facets.into_iter().for_each(Drawn::forget_lines);
+            let body = body.map(|body| serde_json::to_string(&body)).transpose()?;
+            let sql = "UPDATE cards SET evidence = ?2, reach = ?3, body = ?4,
+                         revision = revision + 1 WHERE id = ?1";
+            tx.execute(sql, params![id, pinned, reach, body])?;
+            self.card_changed(tx, id)?;
+            // Last, so that nothing is written beside a card that stays as it was.
+            kept.map_or(Ok(()), |kept| save(home, id, kept.diff))
         })
     }
 }

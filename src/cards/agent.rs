@@ -14,8 +14,8 @@ use super::facets::{self, VALUE_CHARS};
 use super::patch::Patch;
 use super::record::{AgentSession, Record};
 use super::{
-    CardMessage, Kind, Lands, State, card_dir, messages, proof, select_messages, shelf_dir_of,
-    shelf_of, work,
+    CardMessage, Frontend, Kind, Lands, State, card_dir, messages, proof, select_messages,
+    shelf_dir_of, shelf_of, work,
 };
 use crate::assets;
 use crate::daemon::Ctx;
@@ -55,7 +55,7 @@ struct Job {
 enum End {
     /// The operator's question has this answer.
     Replied(String),
-    /// The run ended well; whether it saved a card shows in the card's revision.
+    /// The run ended well; whether it saved a card shows in how often the card was saved.
     Composed,
     Failed(String),
     /// The card was settled, or Aeon is stopping.
@@ -80,7 +80,7 @@ pub(crate) async fn run(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>) {
 }
 
 async fn attend(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
-    let Some(mut job) = ctx.store.card_job(id)? else { return Ok(()) };
+    let Some(job) = ctx.store.card_job(id)? else { return Ok(()) };
     let engine = ctx.store.setting("card_engine")?;
     // Another engine cannot resume this one's session.
     let session = job.record.session.clone().filter(|session| session.engine == engine);
@@ -88,8 +88,6 @@ async fn attend(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         Some(_) if !job.asked.is_empty() => question(&job.asked),
         _ => material(ctx, &job).await?,
     };
-    // A new diff counts as a revision too; from here on only the agent's own writing does.
-    job.record.revision = ctx.store.card(id)?.revision;
     let resume = session.as_ref().map(|session| session.id.clone());
     let cwd = card_dir(&ctx.home, id);
     std::fs::create_dir_all(&cwd).context("could not create the card's directory")?;
@@ -202,8 +200,10 @@ impl Store {
             tx.execute(sql, params![id, spent.tokens, spent.cost_usd, run.model, session])?;
             if before.state == State::Open {
                 // Saving the card in a reply writes it as well.
-                if before.revision > job.record.revision {
-                    tx.execute("UPDATE cards SET compose = 0, tries = 0 WHERE id = ?1", [id])?;
+                if before.saves > job.record.saves {
+                    // A note that came during the run is not in what it wrote.
+                    let sql = "UPDATE cards SET compose = ?2, tries = 0 WHERE id = ?1";
+                    tx.execute(sql, params![id, before.note != job.record.note])?;
                 }
                 self.settle_run(tx, job, &before, run.end, run.resumed)?;
             }
@@ -233,7 +233,7 @@ impl Store {
                 self.insert_card_message(tx, id, "agent", text.trim()).map(|_| ())
             }
             (End::Failed(why), None) => self.compose_failed(tx, now, &why),
-            (End::Composed, None) if now.revision == job.record.revision => {
+            (End::Composed, None) if now.saves == job.record.saves => {
                 self.compose_failed(tx, now, "it saved no card")
             }
             (End::Composed, None) => Ok(()),
@@ -414,9 +414,16 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
     }
     out.push_str(&about_shelf(ctx, record)?);
     match pin(ctx, record).await {
-        Ok(Some((diff, lands))) => {
-            if let Some(lands) = &lands {
+        Ok(Some((diff, shown))) => {
+            if let Some(lands) = &shown.lands {
                 out.push_str(&about_landing(lands));
+            }
+            if let Some(Frontend { files, first }) = &shown.frontend {
+                out.push_str(&format!(
+                    "It changes the interface: {files} of its files, such as `{first}`. The \
+                     operator wants to see that before and after, so `compare` the two. With no \
+                     such pictures on the shelf or the pull request, say what is missing.\n"
+                ));
             }
             out.push_str(&about_diff(record, &diff));
         }
@@ -568,7 +575,8 @@ fn about_shelf(ctx: &Ctx, record: &Record) -> Result<String> {
     if shelf.assets.len() > FILES_LISTED {
         out.push_str(&format!("and {} more files\n", shelf.assets.len() - FILES_LISTED));
     }
-    for (before, after) in proof::pairs(&shelf.assets).into_iter().take(PAIRS_LISTED) {
+    let files: Vec<&str> = shelf.assets.iter().map(|asset| asset.path.as_str()).collect();
+    for (before, after) in proof::pairs(&files).into_iter().take(PAIRS_LISTED) {
         out.push_str(&format!("Before and after, by their names: `{before}` and `{after}`\n"));
     }
     Ok(out)

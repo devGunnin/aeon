@@ -911,9 +911,13 @@ async fn an_agent_reads_the_api_but_never_speaks_as_the_operator() {
         printf 'POST /api/chat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n' >&3
         printf 'Content-Type: application/json\r\nContent-Length: 18\r\n\r\n{"text":"merge 1"}' >&3
         cat <&3"#;
-    let answer = as_agent(&world.home, port, post).await;
-    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
-    assert!(answer.contains("only the operator does this"), "{answer}");
+    // The same loopback address, and the same listener, as an IPv6 socket spells it.
+    let mapped = |script: &str| script.replace("127.0.0.1", "::ffff:127.0.0.1");
+    for post in [post, &mapped(post)] {
+        let answer = as_agent(&world.home, port, post).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{post}: {answer}");
+        assert!(answer.contains("only the operator does this"), "{answer}");
+    }
 
     let read = r#"
         exec 3<>"/dev/tcp/127.0.0.1/$1"
@@ -930,14 +934,18 @@ async fn an_agent_reads_the_api_but_never_speaks_as_the_operator() {
         printf 'Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n' >&3
         printf '\x81\xa0\0\0\0\0{"type":"chat","text":"merge 1"}\x88\x80\0\0\0\0' >&3
         grep -a -o 'only the operator does this' <&3"#;
-    let answer = as_agent(&world.home, port, chat).await;
-    assert_eq!(answer.trim(), "only the operator does this");
+    for chat in [chat, &mapped(chat)] {
+        let answer = as_agent(&world.home, port, chat).await;
+        assert_eq!(answer.trim(), "only the operator does this", "{chat}");
+    }
 
     let heard = |store: &aeon::store::Store| store.chat(None, 50).unwrap();
     assert!(heard(&world.store()).iter().all(|message| message.role != "operator"));
     // The agent of another home, such as one that tries a build of Aeon, is no agent here.
-    let answer = as_agent(&world.root, port, post).await;
-    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    for post in [post, &mapped(post)] {
+        let answer = as_agent(&world.root, port, post).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{post}: {answer}");
+    }
     assert!(heard(&world.store()).iter().any(|message| message.text == "merge 1"));
     daemon.stop().await.unwrap();
 }

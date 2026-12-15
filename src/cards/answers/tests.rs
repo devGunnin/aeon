@@ -62,6 +62,7 @@ fn only_the_kinds_that_say_so_hold_their_item_or_tell_it() {
     let merge = desk
         .ask("Merge it?", |r| (r.item, r.merge, r.blocks) = (Some(shipped), true, vec![next]))
         .unwrap();
+    let merge = desk.pin(&merge, "main", "+one\n", |_| {});
     assert_eq!(held(&desk), [next]);
     desk.choose(&merge, "Merge").unwrap();
     assert_eq!(told(&desk, &merge), [(next, false)], "a merge is nothing its own worker does");

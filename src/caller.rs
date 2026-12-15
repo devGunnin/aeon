@@ -33,12 +33,12 @@ pub(crate) fn is_agent(_home: &std::path::Path, _link: Link) -> anyhow::Result<b
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::HashMap;
-    use std::fs;
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+    use std::{fs, io};
 
-    use anyhow::{Context, Result};
+    use anyhow::{Context, Result, bail, ensure};
 
     use super::Link;
     use crate::orchestrator::AGENT_ENV;
@@ -49,40 +49,84 @@ mod linux {
         marked: bool,
     }
 
-    /// Whether the peer is an agent of the daemon at `home`, or a process one started. A peer
-    /// that cannot be told, such as a tunnel or another user's browser, is none.
+    /// The socket tables of this machine. An IPv6 socket can hold an IPv4 connection, so the
+    /// family of an address does not say which of them has its other end.
+    const TABLES: [&str; 2] = ["/proc/net/tcp", "/proc/net/tcp6"];
+    /// The kernel's inode of a socket that no process holds any more.
+    const ORPHANED: &str = "0";
+
+    /// Whether the peer is an agent of the daemon at `home`, or a process one started. Every peer
+    /// of a loopback listener is on this machine: one that is not found, or is gone before it
+    /// could be looked at, is an error and no operator. One whose files this user may not read,
+    /// such as a tunnel or another user's browser, is no agent.
     pub(crate) fn is_agent(home: &Path, link: Link) -> Result<bool> {
-        let Some(ours) = link.ours else { return Ok(false) };
-        let Some(inode) = socket(link.peer, ours)? else { return Ok(false) };
+        let ours = link.ours.context("the connection closed before it was served")?;
+        let inode = socket(link.peer, ours)?;
         let processes = processes(home)?;
         let mut agents = processes.keys().filter(|pid| descends(&processes, **pid));
-        Ok(agents.any(|pid| holds(*pid, &inode)))
+        if agents.any(|pid| holds(*pid, &inode)) {
+            return Ok(true);
+        }
+        // An agent that ended during the search was not in it. Its socket is not there either.
+        ensure!(socket(link.peer, ours)? == inode, "the caller's connection changed meanwhile");
+        Ok(false)
     }
 
-    /// The inode of the peer's end, if it is on this machine.
-    fn socket(peer: SocketAddr, ours: SocketAddr) -> Result<Option<String>> {
-        let table = if peer.is_ipv4() { "/proc/net/tcp" } else { "/proc/net/tcp6" };
-        let text = fs::read_to_string(table).with_context(|| format!("could not read {table}"))?;
-        let (local, remote) = (kernel_form(peer), kernel_form(ours));
-        for line in text.lines().skip(1) {
+    /// The inode of the peer's end.
+    fn socket(peer: SocketAddr, ours: SocketAddr) -> Result<String> {
+        for table in TABLES {
+            let text = match fs::read_to_string(table) {
+                Ok(text) => text,
+                // The kernel runs without IPv6.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err).with_context(|| format!("could not read {table}")),
+            };
+            let found = find(&text, peer, ours).with_context(|| format!("unexpected {table}"))?;
+            if let Some(inode) = found {
+                ensure!(inode != ORPHANED, "the caller closed its connection");
+                return Ok(inode);
+            }
+        }
+        bail!("the caller's connection is in no socket table of this machine")
+    }
+
+    /// The inode of the socket that goes from `peer` to `ours` in one of the kernel's tables.
+    fn find(table: &str, peer: SocketAddr, ours: SocketAddr) -> Result<Option<String>> {
+        let wanted = (endpoint(peer), endpoint(ours));
+        for line in table.lines().skip(1) {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let inode = fields.get(9).with_context(|| format!("unexpected {table}: {line}"))?;
-            if (fields[1], fields[2]) == (local.as_str(), remote.as_str()) {
-                return Ok(Some((*inode).to_string()));
+            let unexpected = || format!("line `{line}`");
+            let &[_, local, remote, _, _, _, _, _, _, inode, ..] = fields.as_slice() else {
+                bail!(unexpected());
+            };
+            let read = |field| parse_endpoint(field).with_context(unexpected);
+            if (read(local)?, read(remote)?) == wanted {
+                return Ok(Some(inode.to_string()));
             }
         }
         Ok(None)
     }
 
-    /// An address as the kernel prints it: words in the machine's byte order, then the port.
-    fn kernel_form(addr: SocketAddr) -> String {
-        let bytes = match addr {
-            SocketAddr::V4(addr) => addr.ip().octets().to_vec(),
-            SocketAddr::V6(addr) => addr.ip().octets().to_vec(),
+    /// An address as a value, not a spelling: `::ffff:127.0.0.1` is 127.0.0.1.
+    fn endpoint(addr: SocketAddr) -> (IpAddr, u16) {
+        (addr.ip().to_canonical(), addr.port())
+    }
+
+    /// Reads `0100007F:1CFC`: the address in words of the machine's byte order, then the port.
+    fn parse_endpoint(field: &str) -> Option<(IpAddr, u16)> {
+        let (address, port) = field.split_once(':')?;
+        let (words, []) = address.as_bytes().as_chunks::<8>() else { return None };
+        let word = |digits: &[u8; 8]| {
+            let digits = std::str::from_utf8(digits).ok()?;
+            Some(u32::from_str_radix(digits, 16).ok()?.to_ne_bytes())
         };
-        let (words, _) = bytes.as_chunks::<4>();
-        let words = words.iter().map(|word| format!("{:08X}", u32::from_ne_bytes(*word)));
-        format!("{}:{:04X}", words.collect::<String>(), addr.port())
+        let bytes = words.iter().map(word).collect::<Option<Vec<_>>>()?.concat();
+        let ip = match bytes.len() {
+            4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(bytes).ok()?)),
+            16 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(bytes).ok()?)),
+            _ => return None,
+        };
+        Some((ip.to_canonical(), u16::from_str_radix(port, 16).ok()?))
     }
 
     fn processes(home: &Path) -> Result<HashMap<u32, Process>> {
@@ -134,14 +178,55 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
-        use super::kernel_form;
+        use std::net::{TcpListener, TcpStream};
+
+        use super::*;
+
+        /// Loopback sockets as a little-endian kernel prints them.
+        const V4: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when
+   0: 0100007F:1CFC 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 41 1 0
+   1: 0100007F:1CFC 0100007F:C001 01 00000000:00000000 00:00000000 00000000  1000 0 42 1 0
+   2: 0100007F:C001 0100007F:1CFC 01 00000000:00000000 00:00000000 00000000  1000 0 43 1 0
+";
+        const MAPPED: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when
+   0: 0000000000000000FFFF00000100007F:C002 0000000000000000FFFF00000100007F:1CFC 01 \
+00000000:00000000 00:00000000 00000000  1000 0 44 1 0
+   1: 00000000000000000000000001000000:C002 00000000000000000000000001000000:1CFC 01 \
+00000000:00000000 00:00000000 00000000  1000 0 45 1 0
+";
 
         #[test]
         #[cfg(target_endian = "little")]
-        fn addresses_are_written_as_the_kernel_does() {
-            assert_eq!(kernel_form("127.0.0.1:7420".parse().unwrap()), "0100007F:1CFC");
-            let v6 = "00000000000000000000000001000000:0050";
-            assert_eq!(kernel_form("[::1]:80".parse().unwrap()), v6);
+        fn a_peer_is_found_by_its_address_however_the_kernel_spells_it() {
+            let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+            let inode = |table, peer, ours| find(table, at(peer), at(ours)).unwrap();
+            let found = |inode: &str| Some(inode.to_string());
+            assert_eq!(inode(V4, "127.0.0.1:49153", "127.0.0.1:7420"), found("43"));
+            for ours in ["127.0.0.1:7420", "[::ffff:127.0.0.1]:7420"] {
+                assert_eq!(inode(MAPPED, "127.0.0.1:49154", ours), found("44"), "{ours}");
+                assert_eq!(inode(MAPPED, "[::ffff:127.0.0.1]:49154", ours), found("44"), "{ours}");
+            }
+            assert_eq!(inode(MAPPED, "[::1]:49154", "[::1]:7420"), found("45"));
+            assert_eq!(inode(MAPPED, "127.0.0.1:49153", "127.0.0.1:7420"), None);
+            assert!(find("head\n 0: 7F:1 7F:1 01", at("[::1]:1"), at("[::1]:2")).is_err());
+        }
+
+        #[test]
+        fn a_caller_that_cannot_be_found_is_not_taken_for_the_operator() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (served, peer) = listener.accept().unwrap();
+            let link = Link { peer, ours: served.local_addr().ok() };
+            let home = Path::new("/no/such/home");
+            assert!(!is_agent(home, link).unwrap(), "no agent of that home holds it");
+
+            let unserved = is_agent(home, Link { ours: None, ..link }).unwrap_err();
+            assert!(unserved.to_string().contains("closed before"), "{unserved}");
+            drop(client);
+            let closed = is_agent(home, link).unwrap_err();
+            assert!(closed.to_string().contains("the caller closed its connection"), "{closed}");
+            drop(served);
+            assert!(is_agent(home, Link { peer: "127.0.0.1:1".parse().unwrap(), ..link }).is_err());
         }
     }
 }
