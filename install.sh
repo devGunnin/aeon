@@ -2,7 +2,8 @@
 set -eu
 
 install_pair() {
-    version=v0.1.0
+    aeon_version=v0.1.1
+    tau_version=v0.1.0
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) platform=linux-x86_64 ;;
         Darwin-arm64) platform=macos-arm64 ;;
@@ -21,6 +22,10 @@ install_pair() {
             echo "Cannot replace directory $bin/$name" >&2
             exit 1
         fi
+        case "$name" in
+            aeon) version=$aeon_version ;;
+            tau) version=$tau_version ;;
+        esac
         asset=$name-$platform
         url=https://github.com/devGunnin/$name/releases/download/$version/$asset
         curl -fsSL "$url" -o "$asset"
@@ -40,7 +45,7 @@ install_pair() {
 
     mv -f "tau-$platform" "$bin/tau"
     mv -f "aeon-$platform" "$bin/aeon"
-    echo "Installed Aeon and Tau $version in $bin"
+    echo "Installed Aeon $aeon_version and Tau $tau_version in $bin"
     echo "Run: export PATH=\"\$HOME/.local/bin:\$PATH\""
 }
 
