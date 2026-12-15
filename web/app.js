@@ -6,6 +6,7 @@ import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
 import { mountProfile } from "./profile.js";
 import { mountQueue } from "./queue.js";
+import { mountShelf } from "./shelf.js";
 import { mountUsage } from "./usage.js";
 import { addMessages, start, state, subscribe } from "./state.js";
 
@@ -133,13 +134,15 @@ async function boot() {
   const view = document.getElementById("view");
   const nav = document.querySelector("nav");
   const calm = document.getElementById("calm");
+  const shelfToggle = document.getElementById("shelf-toggle");
   const link = document.getElementById("link-state");
-  assert(view && nav && calm && link, "index.html has the app's hosts");
+  assert(view && nav && calm && shelfToggle && link, "index.html has the app's hosts");
   wireTheme(document.querySelector(".appearance"));
   try {
     await start();
   } catch (err) {
     calm.hidden = true;
+    shelfToggle.hidden = true;
     nav.hidden = true;
     const advice = `${err.message}. Check that aeon serve is running.`;
     view.replaceChildren(h("div.page", {}, pageTitle("The daemon didn’t answer.", null, advice),
@@ -148,6 +151,7 @@ async function boot() {
   }
   wireCalm(calm);
   wireNavigation(nav);
+  mountShelf(document.getElementById("shelf"), shelfToggle, view);
   window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", stopMotion);
   subscribe("online", (online) => {
     link.hidden = online;

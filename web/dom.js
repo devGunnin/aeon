@@ -59,6 +59,14 @@ export function tokens(count) {
   return `${(count / 1e6).toFixed(1)}M`;
 }
 
+/** "812 B", "48 KB", "1.3 MB". */
+export function fileSize(bytes) {
+  assert(Number.isFinite(bytes) && bytes >= 0, "a file size is a non-negative number");
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1e6) return `${Math.round(bytes / 1000)} KB`;
+  return `${(bytes / 1e6).toFixed(bytes < 1e8 ? 1 : 0)} MB`;
+}
+
 /** Codex reports no cost: that is "no figure", never "$0.00". */
 export function cost(usd) {
   if (usd === null || usd === undefined) return "no figure";
@@ -84,6 +92,9 @@ export function toast(text, tone = "note") {
   host.append(el);
   window.setTimeout(() => el.remove(), tone === "error" ? 7000 : 3500);
 }
+
+/** The style sheet's `--ease`, for moves started from a script. */
+export const EASE = "cubic-bezier(.2,.75,.2,1)";
 
 /** True when the system asks for reduced motion. Calm mode only changes chat replies. */
 export function still() {
@@ -191,6 +202,17 @@ const paths = {
   running: "M12 3a9 9 0 1 1-9 9M3.6 9l.1-.3M5.4 5.9l.2-.2M8.4 3.8l.3-.1M12 8v8a4 4 0 0 0 0-8Z",
   shipping: "M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6",
   link: "M6 18 18 6M7 6h11v11",
+  assets: "M3 8h13v13H3zM7 8V3h14v14h-5M3 18l4-4 3 3 2-2 4 4",
+  close: "M6 6l12 12M18 6 6 18",
+  expand: "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7",
+  shrink: "M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7",
+  download: "M12 3v13m-5-5 5 5 5-5M4 20h16",
+  zoom: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6M7 10h6M10 7v6",
+  fit: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6M7 10h6",
+  play: "M8 5v14l11-7Z",
+  page: "M3 4h18v16H3zM3 9h18M6 6.5h.5M9 6.5h.5",
+  file: "M6 3h8l5 5v13H6zM14 3v5h5",
+  pdf: "M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5",
   terminal: "m4 6 6 6-6 6m8 0h8", branch: "M6 3v12m12-6c0 6-6 3-10 7m-5 2a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0Z",
 };
 

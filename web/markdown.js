@@ -12,6 +12,7 @@ const GITHUB_PR_URLS = /https?:\/\/[^/\s<>()]+\/[^/\s<>()]+\/[^/\s<>()]+\/pull\/
 const INLINE = new RegExp(
   [
     "(`[^`\\n]+`)",
+    "(!\\[[^\\]\\n]*\\]\\([^\\s)]+\\))",
     "(\\*\\*[^*\\n]+\\*\\*)",
     "(\\*[^*\\s][^*\\n]*\\*)",
     "(\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]+\\))",
@@ -70,8 +71,21 @@ function prUrl(number, { repo = null, text = "" } = {}) {
   return null;
 }
 
+/** `options.image` turns a picture's path into an element; without it the picture is a link. */
+function picture(token, options) {
+  const split = token.indexOf("](");
+  const [label, path] = [token.slice(2, split), token.slice(split + 2, -1)];
+  const shown = options.image?.(path, label);
+  if (shown) return shown;
+  if (!/^https?:/i.test(path)) return document.createTextNode(token);
+  const fragment = document.createDocumentFragment();
+  fragment.append("!", external(path, label || path));
+  return fragment;
+}
+
 function inlineToken(token, options) {
   if (token.startsWith("`")) return h("code", {}, token.slice(1, -1));
+  if (token.startsWith("![")) return picture(token, options);
   if (token.startsWith("**")) return h("strong", {}, inline(token.slice(2, -2), options));
   if (token.startsWith("*")) return h("em", {}, inline(token.slice(1, -1), options));
   if (token.startsWith("[")) {

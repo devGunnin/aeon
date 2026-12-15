@@ -1,0 +1,284 @@
+// The asset panel: what every agent published, beside whatever else is open. It docks where
+// there is room for two surfaces and covers the view where there is not.
+
+import { assetTitle, ownerOf } from "./asset.js";
+import { assert, h, icon, iconButton, present, still, toast } from "./dom.js";
+import { ownerName, shelfGrid, shelvesOf } from "./shelf-grid.js";
+import { stage } from "./stage.js";
+import { loadShelf, state, subscribe } from "./state.js";
+
+const OPEN_KEY = "aeon.shelf";
+const SEEN_KEY = "aeon.shelf.seen";
+/** How long a picture may hold up the move that shows it. */
+const PATIENCE_MS = 140;
+
+/**
+ * Changes the page with `update` and lets the browser blend the two states. `kind` picks, in
+ * the style sheet, which parts move; the page itself is laid out once, not per frame.
+ */
+function transition(kind, update) {
+  if (still() || !document.startViewTransition || document.hidden) return update();
+  const root = document.documentElement;
+  root.dataset.moving = kind;
+  const move = document.startViewTransition(update);
+  const settle = () => { if (root.dataset.moving === kind) delete root.dataset.moving; };
+  move.finished.then(settle, settle);
+  // Rejects when a newer move takes over; `update` has run all the same.
+  move.ready.catch(() => {});
+}
+
+/** Which assets the operator has not had in front of them yet. */
+function seenMarks() {
+  let until = Number(window.localStorage.getItem(SEEN_KEY)) || 0;
+  const shown = new Set();
+  const key = (asset) => `${asset.id} ${asset.src}`;
+  const unseen = (asset) => asset.modified_at > until && !shown.has(key(asset));
+  return {
+    unseen,
+    /** Nothing stands out on the very first visit, when everything would. */
+    isNew: (asset) => until > 0 && (asset.writing || unseen(asset)),
+    see(assets, all) {
+      for (const asset of assets) if (!asset.writing) shown.add(key(asset));
+      if (!all) return;
+      const newest = Math.max(until, ...assets.map((asset) => asset.modified_at ?? 0));
+      if (newest === until) return;
+      until = newest;
+      window.localStorage.setItem(SEEN_KEY, String(until));
+    },
+  };
+}
+
+function ownerPicker(onScope) {
+  const select = h("select", { "aria-label": "Show assets of", onchange: () => {
+    onScope(select.value === "all" ? "all" : select.value === "orchestrator" ? null : Number(select.value));
+  } });
+  const label = h("span");
+  let listed = "";
+  return {
+    el: h("label.scope", {}, label, icon("next", 14), select),
+    show(scope) {
+      const name = (shelf) => (shelf.item_id === null ? "Orchestrator" : `#${shelf.item_id} ${ownerName(shelf)}`);
+      const options = shelvesOf("all").map((shelf) => [String(shelf.item_id ?? "orchestrator"), name(shelf)]);
+      const value = scope === "all" ? "all" : String(scope ?? "orchestrator");
+      if (value !== "all" && !options.some(([id]) => id === value)) {
+        options.unshift([value, scope === null ? "Orchestrator" : `#${scope} ${state.items.get(scope)?.title ?? ""}`]);
+      }
+      options.unshift(["all", "All assets"]);
+      const signature = JSON.stringify(options);
+      // Rebuilding the options would close a list the operator has open.
+      if (signature !== listed) select.replaceChildren(...options.map(([id, text]) => h("option", { value: id }, text)));
+      listed = signature;
+      select.value = value;
+      label.textContent = select.selectedOptions[0].textContent;
+    },
+  };
+}
+
+/**
+ * Runs the panel in `panel`, opened by `toggle`; `view` is the surface it shares the page with.
+ */
+export function mountShelf(panel, toggle, view) {
+  assert(panel && toggle && view, "the panel has its hosts");
+  const narrow = window.matchMedia("(max-width: 1199px)");
+  const marks = seenMarks();
+  /** The whole state of the panel: `render` draws nothing else. */
+  const now = { open: false, wide: false, scope: "all", asset: null };
+
+  const picker = ownerPicker((scope) => scopeTo(scope));
+  const title = h("span.stage-title");
+  const back = h("button.stage-back", { type: "button", "aria-label": "Back to all assets", onclick: () => closeAsset() }, icon("back", 16), title);
+  const widen = iconButton("expand", "Expand", { onclick: () => transition("panel", () => { now.wide = !now.wide; render(); }) });
+  const close = iconButton("close", "Close assets", { onclick: () => closePanel() });
+  const bar = h("header.shelf-bar", {}, picker.el, back, h("div.inline", {}, widen, close));
+  const about = h("div.shelf-about");
+  const groups = h("div.shelf-groups");
+  const list = h("div.shelf-list", {}, about, groups);
+  const show = stage({ onStep: (step) => stepTo(step) });
+  const badge = h("small");
+  const unread = h("span.unread", {}, "Assets");
+  const grid = shelfGrid(groups, { onOpen: (id) => openAsset(id), onScope: (owner) => scopeTo(owner) });
+  panel.replaceChildren(bar, h("div.shelf-body", {}, list, show.el));
+  toggle.replaceChildren(icon("assets", 19), unread, badge);
+  toggle.disabled = false;
+
+  const covering = () => now.wide || narrow.matches;
+  const siblings = () => {
+    const shelf = now.asset === null ? null : state.shelves.get(ownerOf({ id: now.asset }));
+    return shelf?.assets ?? [];
+  };
+  const find = (id) => siblings().find((asset) => asset.id === id);
+
+  function explain() {
+    const { loaded, origin, error } = state.shelfLink;
+    const empty = shelvesOf(now.scope).length === 0;
+    const item = typeof now.scope === "number" ? state.items.get(now.scope) : null;
+    const said = (heading, text) => h("div.shelf-empty", {}, h("h3", {}, heading), h("p", {}, text));
+    const truncated = now.scope !== "all" && state.shelves.get(now.scope)?.truncated;
+    about.replaceChildren(...present([
+      error && said("The assets could not be loaded.", `${error}. They are read again when the connection comes back.`),
+      loaded && !origin && said("Agent files cannot be shown at this address.",
+        "They are only served from an address of their own. Set asset_origin to one that your proxy forwards; the README has the steps."),
+      !error && !loaded && said("Loading…", ""),
+      loaded && !error && empty && said(item ? "Nothing here yet." : "No assets yet.",
+        "Whatever an agent writes to .aeon/assets/ in its worktree appears here as it works."),
+      item && window.location.hash !== `#/item/${item.id}` && h("a.shelf-item.inline", { href: `#/item/${item.id}` }, `Open item #${item.id}`, icon("next", 14)),
+      truncated && h("p.asset-note", {}, "This directory holds more files than the panel lists."),
+    ]));
+  }
+
+  function layout() {
+    const cover = now.open && covering();
+    document.body.dataset.shelf = !now.open ? "closed" : cover ? "cover" : "dock";
+    panel.hidden = !now.open;
+    view.inert = cover;
+    toggle.setAttribute("aria-expanded", String(now.open));
+    widen.hidden = narrow.matches;
+    widen.title = now.wide ? "Dock beside the view" : "Expand";
+    widen.setAttribute("aria-label", widen.title);
+    widen.replaceChildren(icon(now.wide ? "shrink" : "expand"));
+  }
+
+  function count() {
+    const assets = [...state.shelves.values()].flatMap((shelf) => shelf.assets);
+    const unseen = assets.filter(marks.unseen).length;
+    const text = unseen > 99 ? "99+" : String(unseen || "");
+    if (badge.textContent === text) return;
+    badge.textContent = text;
+    toggle.dataset.unseen = unseen > 0 ? "yes" : "no";
+    toggle.setAttribute("aria-label", unseen > 0 ? `Assets, ${unseen} new` : "Assets");
+  }
+
+  function render({ step = 0, arriving = false } = {}) {
+    // A published file can be withdrawn while it is on the stage.
+    if (now.asset !== null && !find(now.asset)) now.asset = null;
+    layout();
+    const asset = now.asset === null ? null : find(now.asset);
+    show.el.hidden = asset === null;
+    list.inert = asset !== null;
+    picker.el.hidden = asset !== null;
+    back.hidden = asset === null;
+    if (asset) {
+      title.textContent = assetTitle(asset);
+      title.title = asset.path;
+      show.show(asset, siblings(), step);
+    } else {
+      show.clear();
+    }
+    if (now.open) {
+      picker.show(now.scope);
+      panel.dataset.scope = now.scope === "all" ? "all" : "one";
+      explain();
+      grid.render(now.scope, { arriving: arriving && asset === null, isNew: marks.isNew });
+      marks.see(shelvesOf(now.scope).flatMap((shelf) => shelf.assets), now.scope === "all");
+    }
+    count();
+  }
+
+  function openPanel(scope = now.scope) {
+    const changes = !now.open || scope !== now.scope || now.asset !== null;
+    if (!changes) return;
+    transition(now.open ? "scope" : "panel", () => {
+      Object.assign(now, { open: true, scope, asset: null });
+      render();
+      list.scrollTop = 0;
+      if (covering()) close.focus({ preventScroll: true });
+    });
+    window.localStorage.setItem(OPEN_KEY, "open");
+  }
+
+  function closePanel() {
+    const returning = panel.contains(document.activeElement);
+    transition("panel", () => {
+      Object.assign(now, { open: false, wide: false, asset: null });
+      render();
+      grid.settle();
+      if (returning) toggle.focus({ preventScroll: true });
+    });
+    window.localStorage.setItem(OPEN_KEY, "closed");
+  }
+
+  function scopeTo(scope) {
+    transition("scope", () => {
+      now.scope = scope;
+      render();
+      list.scrollTop = 0;
+    });
+  }
+
+  /** Names the tile for the move between it and the stage. */
+  function mark(tile) {
+    for (const old of panel.querySelectorAll("[data-morph]")) delete old.dataset.morph;
+    if (tile) tile.querySelector(".thumb").dataset.morph = "yes";
+  }
+
+  async function openAsset(id) {
+    const tile = grid.tile(id);
+    mark(tile);
+    transition("stage", async () => {
+      now.asset = id;
+      render();
+      mark(null);
+      if (tile) delete tile.dataset.fresh;
+      show.el.focus({ preventScroll: true });
+      const patience = new Promise((resolve) => window.setTimeout(resolve, PATIENCE_MS));
+      await Promise.race([show.ready(), patience]);
+    });
+  }
+
+  function closeAsset() {
+    const tile = grid.tile(now.asset);
+    transition("stage", () => {
+      now.asset = null;
+      render();
+      tile?.scrollIntoView({ block: "nearest" });
+      mark(tile);
+      tile?.focus({ preventScroll: true });
+    });
+  }
+
+  function stepTo(step) {
+    const all = siblings();
+    const to = all[all.findIndex((asset) => asset.id === now.asset) + step];
+    if (!to) return;
+    now.asset = to.id;
+    render({ step });
+  }
+
+  function onKey(event) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const typing = event.target.closest("select, video, input");
+    if (event.key === "Escape") {
+      if (now.asset !== null) closeAsset();
+      else closePanel();
+    } else if (now.asset !== null && !typing && !show.zoomed() && event.key === "ArrowLeft") stepTo(-1);
+    else if (now.asset !== null && !typing && !show.zoomed() && event.key === "ArrowRight") stepTo(1);
+    else return;
+    event.preventDefault();
+  }
+
+  async function showItem(id) {
+    if (!state.shelves.has(id) && state.shelfLink.more) {
+      try {
+        await loadShelf(id);
+      } catch (err) {
+        toast(`Could not load the assets of #${id}: ${err.message}`, "error");
+        return;
+      }
+    }
+    openPanel(id);
+  }
+
+  toggle.addEventListener("click", () => (now.open ? closePanel() : openPanel("all")));
+  panel.addEventListener("keydown", onKey);
+  // A covered view is one the operator cannot see: following a link uncovers it.
+  window.addEventListener("hashchange", () => {
+    if (now.open && covering()) closePanel();
+    else if (now.open) explain();
+  });
+  narrow.addEventListener("change", () => render());
+  subscribe("assets", () => render({ arriving: now.open }));
+  subscribe("items", () => { if (now.open) picker.show(now.scope); });
+  subscribe("show-assets", showItem);
+  now.open = window.localStorage.getItem(OPEN_KEY) === "open" && !narrow.matches;
+  render();
+}

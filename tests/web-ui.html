@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="../web/chat.css">
 <link rel="stylesheet" href="../web/profile.css">
 <link rel="stylesheet" href="../web/usage.css">
+<link rel="stylesheet" href="../web/shelf.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -20,6 +21,7 @@
   import { mountItem } from "../web/item.js";
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
+  import { mountShelf } from "../web/shelf.js";
   import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
   import { lineChart } from "../web/usage-charts.js";
@@ -133,9 +135,52 @@
     return Response.json({});
   }
 
+  // Agent files come from an origin of their own; here that is a directory that does not exist.
+  const assetOrigin = new URL("no-such-shelf", window.location.href).href;
+  const files = new Map();
+  const asset = (path, kind, more = {}) => ({
+    id: `1/${path}`, path, kind, src: `1/${path}?v=1`, size: 10, modified_at: now, title: null,
+    caption: null, order: null, excerpt: null, writing: false, problem: null, ...more,
+  });
+  const shelf = (...assets) => ({ item_id: item.id, title: item.title, repo: item.repo, assets, truncated: false });
+  let shelfPanel;
+
+  /** The panel stays mounted once made, as in the app; every case gets it closed and empty. */
+  async function openShelf(...assets) {
+    if (!shelfPanel) {
+      // A dumped page draws hardly any frames for the browser to blend.
+      document.startViewTransition = undefined;
+      window.localStorage.removeItem("aeon.shelf");
+      window.localStorage.removeItem("aeon.shelf.seen");
+      shelfPanel = document.createElement("aside");
+      shelfPanel.id = "shelf";
+      const toggle = document.createElement("button");
+      toggle.id = "shelf-toggle";
+      document.body.append(toggle, shelfPanel);
+      mountShelf(shelfPanel, toggle, view);
+    }
+    replies["/api/assets"] = { origin: assetOrigin, shelves: assets.length ? [shelf(...assets)] : [], more: false };
+    frame({ type: "hello" });
+    await until(() => state.shelfLink.loaded && (state.shelves.get(item.id)?.assets.length ?? 0) === assets.length, "the shelves load");
+    if (shelfPanel.hidden) document.querySelector("#shelf-toggle").click();
+    return shelfPanel;
+  }
+
+  function closeShelf() {
+    if (!shelfPanel.hidden) shelfPanel.querySelector('[aria-label="Close assets"]').click();
+    frame({ type: "assets", shelf: shelf() });
+  }
+
+  /** Opens `name` from its tile and returns what the stage holds. */
+  function showFile(panel, name) {
+    panel.querySelector(`[data-asset="1/${name}"]`).click();
+    return panel.querySelector(".asset-view:not([data-leaving])");
+  }
+
   const usageSample = await fetch("./usage-reply.txt");
   window.fetch = async (path, options) => {
     if (path.startsWith("/api/profile")) return profileRequest(path, options);
+    if (files.has(path)) return new Response(files.get(path));
     if (path === "/api/directives" && options.method === "POST") {
       directive = JSON.parse(options.body).text;
       return Response.json({ directive: { id: 1, text: directive } });
@@ -1342,6 +1387,127 @@
         unmount?.();
         unmount = undefined;
         frame({ type: "stream", parts: [] });
+      }
+    },
+    async a_file_arrives_on_the_shelf_without_disturbing_what_is_there() {
+      const panel = await openShelf(asset("after.png", "image"), asset("notes.txt", "text", { excerpt: "12 passed" }));
+      try {
+        const tiles = () => [...panel.querySelectorAll(".tile")];
+        const before = tiles();
+        assert(before.length === 2 && before[1].textContent.includes("12 passed"), "both files have a tile");
+        assert(!panel.querySelector("[data-fresh]"), "nothing stands out on the first visit");
+        before[1].focus();
+        const writing = asset("demo.mp4", "video", { src: null, modified_at: null, writing: true });
+        const listed = state.shelves.get(item.id).assets;
+        const height = before[0].offsetHeight;
+        frame({ type: "assets", shelf: shelf(writing, ...listed) });
+        assert(tiles()[0].closest("li").offsetHeight === height, "a new tile has its full size at once, so nothing below moves twice");
+        assert(tiles().length === 3 && tiles()[1] === before[0] && tiles()[2] === before[1], "the tiles there are kept");
+        assert(document.activeElement === before[1], "and so is the focus");
+        const [arrived] = tiles();
+        assert(arrived.dataset.state === "writing" && "fresh" in arrived.dataset, "a file under way is marked as new");
+        assert(!arrived.querySelector("video"), "a file under way is not loaded");
+        frame({ type: "assets", shelf: shelf(asset("demo.mp4", "video", { modified_at: now + 1 }), ...listed) });
+        assert(tiles()[0] === arrived && arrived.dataset.state === "ready", "the finished file takes its own tile");
+        frame({ type: "assets", shelf: shelf(...listed) });
+        assert(tiles().length === 2, "a withdrawn file goes");
+      } finally {
+        closeShelf();
+      }
+      assert(panel.hidden && !view.inert, "closing the panel gives the view back");
+    },
+    async agent_pages_never_get_aeons_authority() {
+      const panel = await openShelf(asset("page.html", "html"), asset("drawing.svg", "image"));
+      try {
+        const frameIn = showFile(panel, "page.html").querySelector("iframe");
+        const allowed = [...frameIn.sandbox];
+        assert(frameIn.hasAttribute("sandbox") && !allowed.includes("allow-same-origin"), "an agent's page has no origin");
+        for (const token of allowed) assert(["allow-scripts", "allow-forms"].includes(token), `the sandbox does not allow ${token}`);
+        assert(frameIn.src.startsWith(assetOrigin), "it comes from the asset origin");
+        panel.querySelector(".stage-back").click();
+        const drawing = showFile(panel, "drawing.svg");
+        assert(drawing.querySelector("img") && !drawing.querySelector("svg, iframe, object"), "a drawing is an image, where script never runs");
+      } finally {
+        closeShelf();
+      }
+      assert(!panel.querySelector("iframe"), "a closed panel runs nothing");
+    },
+    async text_files_are_read_as_what_they_are() {
+      const names = { "change.diff": "diff", "data.json": "json", "broken.json": "json", "notes.md": "markdown", "log.txt": "text" };
+      const put = (name, text) => files.set(`${assetOrigin}/1/${name}?v=1`, text);
+      put("change.diff", "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1 @@\n-a\n+<img src=x>\n");
+      put("data.json", '{"passed": true, "files": ["<b>"]}');
+      put("broken.json", "{oops");
+      put("notes.md", "# Result\n\n![Before](before/a.png) ![Tracker](https://example.test/t.png)\n\n<script>bad()<\/script>");
+      put("log.txt", "<b>12</b> passed");
+      const panel = await openShelf(...Object.entries(names).map(([name, kind]) => asset(name, kind)));
+      const read = async (name, selector) => {
+        if (!panel.querySelector(".stage").hidden) panel.querySelector(".stage-back").click();
+        const shown = showFile(panel, name);
+        await until(() => shown.querySelector(selector), `${name} shows ${selector}`);
+        return shown;
+      };
+      try {
+        const diff = await read("change.diff", ".diff .add");
+        assert(diff.querySelector(".add").textContent === "+<img src=x>" && diff.querySelector(".remove"), "a diff keeps its lines apart");
+        const json = await read("data.json", ".json-branch");
+        assert(json.querySelector(".json-boolean").textContent === "true" && json.textContent.includes('"<b>"'), "JSON is a tree");
+        const broken = await read("broken.json", ".plain");
+        assert(broken.textContent.includes("Not valid JSON") && broken.textContent.includes("{oops"), "broken JSON says so and is shown");
+        const notes = await read("notes.md", "h2, h3, h1");
+        const pictures = [...notes.querySelectorAll("img")].map((image) => image.src);
+        assert(pictures.length === 1 && pictures[0] === `${assetOrigin}/1/before/a.png`, `only pictures beside the file load: ${pictures}`);
+        assert(notes.querySelector('a[href="https://example.test/t.png"]') && !notes.querySelector("script"), "others stay links");
+        const log = await read("log.txt", ".plain");
+        assert(log.querySelector(".plain").textContent === "<b>12</b> passed", "text is literal");
+      } finally {
+        closeShelf();
+        files.clear();
+      }
+    },
+    async a_file_of_any_kind_can_be_downloaded_and_stepped_past() {
+      const panel = await openShelf(asset("dump.sqlite", "file"), asset("link.txt", "text", { src: null, problem: "links are not followed" }));
+      try {
+        const shown = showFile(panel, "dump.sqlite");
+        assert(shown.textContent.includes("no preview"), "an unknown file says there is no preview");
+        const download = panel.querySelector('[aria-label="Download"]');
+        assert(!download.hidden && download.href === `${assetOrigin}/1/dump.sqlite?v=1&download=1`, `it can be downloaded: ${download.href}`);
+        const press = (key) => panel.querySelector(".stage").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        press("ArrowRight");
+        assert(panel.querySelector(".stage-title").textContent === "link.txt" && download.hidden, "the next file is a key away");
+        assert(panel.querySelector(".asset-view:not([data-leaving])").textContent.includes("links are not followed"), "a refused file says why");
+        press("Escape");
+        assert(panel.querySelector(".stage").hidden && !panel.hidden, "Escape goes back to the shelf");
+        press("Escape");
+        assert(panel.hidden, "and then closes it");
+      } finally {
+        closeShelf();
+      }
+    },
+    async an_items_page_opens_its_own_shelf() {
+      const panel = await openShelf();
+      closeShelf();
+      unmount = mountItem(view, item.id);
+      await until(() => view.querySelector(".item-state"), "the item loaded");
+      const button = view.querySelector(".item-assets");
+      assert(button.hidden, "an item without assets has no button for them");
+      try {
+        frame({ type: "assets", shelf: shelf(asset("after.png", "image")) });
+        frame({ type: "assets", shelf: { ...shelf({ ...asset("other.png", "image"), id: "2/other.png" }), item_id: titled.id } });
+        assert(!button.hidden && button.textContent === "Assets1", `the button counts them: ${button.textContent}`);
+        const page = view.querySelector(".page");
+        assert(button.getBoundingClientRect().right <= page.getBoundingClientRect().right, "the button fits the page");
+        button.click();
+        await until(() => !panel.hidden, "the panel opens");
+        const shown = [...panel.querySelectorAll(".tile")].map((tile) => tile.dataset.asset);
+        assert(shown.join() === "1/after.png", `it shows that item only: ${shown}`);
+        const picker = panel.querySelector(".scope select");
+        picker.value = "all";
+        picker.dispatchEvent(new Event("change"));
+        assert(panel.querySelectorAll(".tile").length === 2, "the picker widens it to every item");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: titled.id } });
+        closeShelf();
       }
     },
   };

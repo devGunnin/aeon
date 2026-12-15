@@ -135,6 +135,15 @@ async fn a_rendered_asset_has_no_authority() {
         let (status, body) = http_with(daemon.addr, "POST", &cancel, &headers, None).await;
         assert_eq!(status, 403, "{origin}: {body}");
     }
+    // A browser that sends no Origin, as a plugin may, is still told apart from `aeon` and curl.
+    for (from, refused) in [("same-site", true), ("cross-site", true), ("same-origin", false)] {
+        let headers = format!("Host: {}\r\nSec-Fetch-Site: {from}\r\n", daemon.addr);
+        let unknown = "/api/items/99/cancel";
+        let (status, body) = http_with(daemon.addr, "POST", unknown, &headers, None).await;
+        assert_eq!(status == 403, refused, "{from}: {status} {body}");
+        let (status, _) = http_with(daemon.addr, "GET", "/api/items", &headers, None).await;
+        assert_eq!(status, 200, "reading changes nothing: {from}");
+    }
     assert_eq!(http(site, "POST", &cancel, None).await.0, 405, "files are only read");
     assert_eq!(http(site, "GET", "/api/items", None).await.0, 404);
     let rebound = "Host: rebound.example\r\n";

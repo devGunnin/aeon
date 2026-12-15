@@ -93,11 +93,16 @@ fn only(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     values.next().is_none().then_some(value)
 }
 
-pub(crate) async fn bind(app_port: u16) -> Result<TcpListener> {
-    let wanted = match app_port {
+/// Where agent files go for an app on `app_port`; 0, any free port, stays 0.
+fn port_beside(app_port: u16) -> u16 {
+    match app_port {
         0 => 0,
-        port => port.checked_add(PORT_OFFSET).unwrap_or(port - PORT_OFFSET),
-    };
+        port => port.checked_add(PORT_OFFSET).unwrap_or_else(|| port - PORT_OFFSET),
+    }
+}
+
+pub(crate) async fn bind(app_port: u16) -> Result<TcpListener> {
+    let wanted = port_beside(app_port);
     let listener = match TcpListener::bind(("127.0.0.1", wanted)).await {
         Err(err) if err.kind() == io::ErrorKind::AddrInUse && wanted != 0 => {
             eprintln!("aeon: port {wanted} is taken, agent files are served from a free port");
@@ -338,6 +343,15 @@ mod tests {
         assert_eq!(parse_range("bytes=0-", 0), Asked::Nothing);
         for other in ["bytes=4-2", "bytes=0-1,3-4", "bytes=x-", "items=0-1", "bytes=-", ""] {
             assert_eq!(parse_range(other, 10), Asked::Everything, "{other}");
+        }
+    }
+
+    #[test]
+    fn every_app_port_has_one_beside_it() {
+        for (app, files) in
+            [(0, 0), (80, 10_080), (7420, 17_420), (55_536, 45_536), (65_535, 55_535)]
+        {
+            assert_eq!(port_beside(app), files, "{app}");
         }
     }
 

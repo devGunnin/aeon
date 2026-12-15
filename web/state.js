@@ -23,9 +23,14 @@ export const state = {
   bus: emptyBus(),
   /** What the orchestrator wrote and did so far in its running turn. */
   stream: [],
+  /** What each item published, by item id; the orchestrator's own shelf is under null. */
+  shelves: new Map(),
+  /** How the shelves were last loaded; `origin` is null where agent files are out of reach. */
+  shelfLink: { loaded: false, origin: null, more: false, error: null },
 };
 
-const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile"];
+const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile",
+  "assets", "show-assets"];
 const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));
 const messageIds = new Set();
 let newestId = 0;
@@ -114,6 +119,52 @@ async function refreshItem(id) {
   }
 }
 
+function keepShelf(shelf) {
+  assert(shelf.item_id === null || Number.isInteger(shelf.item_id), "a shelf belongs to an item or to the orchestrator");
+  assert(Array.isArray(shelf.assets), "a shelf lists its assets");
+  if (shelf.assets.length > 0) state.shelves.set(shelf.item_id, shelf);
+  else state.shelves.delete(shelf.item_id);
+}
+
+// The owners heard from while a load is under way: the stream is newer than its answer.
+let heard = new Set();
+
+async function loadShelves() {
+  const during = new Set();
+  heard = during;
+  try {
+    const { origin, shelves, more } = await get("/api/assets");
+    assert(Array.isArray(shelves) && typeof more === "boolean", "the shelves come as a list");
+    // A later connection has started its own load.
+    if (heard !== during) return;
+    const listed = new Set(shelves.map((shelf) => shelf.item_id));
+    for (const owner of [...state.shelves.keys()]) {
+      if (!more && !listed.has(owner) && !during.has(owner)) state.shelves.delete(owner);
+    }
+    shelves.filter((shelf) => !during.has(shelf.item_id)).forEach(keepShelf);
+    state.shelfLink = { loaded: true, origin, more, error: null };
+  } catch (err) {
+    if (heard !== during) return;
+    state.shelfLink = { ...state.shelfLink, error: err.message };
+  }
+  emit("assets");
+}
+
+/** Reads one item's shelf: the first load leaves old ones out. */
+export async function loadShelf(itemId) {
+  const { shelves } = await get(`/api/assets?item=${itemId}`);
+  assert(shelves.every((shelf) => shelf.item_id === itemId), "the shelf is the requested item's");
+  if (shelves.length === 0) return;
+  shelves.forEach(keepShelf);
+  emit("assets");
+}
+
+/** Opens the asset panel on what one item published. */
+export function showAssets(itemId) {
+  assert(Number.isInteger(itemId), "assets are shown for an item");
+  emit("show-assets", itemId);
+}
+
 let link = null;
 // True from a `resync` notice until the next connection's hello. What still arrives on
 // the old connection is dropped: applying it would move the cursor past what was missed.
@@ -160,7 +211,11 @@ function applyBus({ reset, runs, messages }) {
 
 function onMessage(message) {
   assert(typeof message?.type === "string", "a live message names its type");
-  if (message.type === "hello") behind = false;
+  if (message.type === "hello") {
+    behind = false;
+    // Shelf changes are not replayed, and from here on the stream carries every one.
+    loadShelves();
+  }
   if (behind) return;
   if (message.type === "event") applyEvent(message.event);
   else if (message.type === "agents") {
@@ -173,6 +228,11 @@ function onMessage(message) {
     emit("stream");
   } else if (message.type === "bus") applyBus(message);
   else if (message.type === "log") emit("log", message.entry);
+  else if (message.type === "assets") {
+    heard.add(message.shelf.item_id);
+    keepShelf(message.shelf);
+    emit("assets");
+  }
   else if (message.type === "resync") {
     // The new connection replays, in order, every event after the last one applied.
     assert(link !== null, "a resync notice comes over the live link");

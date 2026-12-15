@@ -8,6 +8,9 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   [reverse proxy origin](../README.md#open-it-from-another-device-tailnet) also allows
   its exact scheme, host and port for `Origin` and its exact host and port for `Host`.
   The same checks apply to the page, API and WebSocket. Refusals return `403`.
+- [Agent files](#agent-files) have an origin of their own, and the API refuses it although
+  it is a loopback one. A request that changes something and has no `Origin` is also refused
+  when its `Sec-Fetch-Site` says that another site made it.
   Anyone who can reach Aeon through the loopback port or an allowed proxy has
   operator access.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive,
@@ -79,6 +82,27 @@ past the hundredth, and new files that are not shown at all (a link, a nested re
 a name that is not UTF-8 or holds a control character, a file that cannot be read). The
 daemon reads a new file itself and follows no link on the way to it.
 
+**Shelf**: what one item published, or the orchestrator with `item_id` and `title` `null`.
+
+```json
+{"item_id": 4, "title": "Add login", "repo": "demo", "truncated": false, "assets": [
+  {"id": "4/after/login.png", "path": "after/login.png", "kind": "image",
+   "src": "4/after/login.png?v=19b1e2f4a10-4aa6", "size": 19110, "modified_at": 1797112030,
+   "title": "Sign-in", "caption": null, "order": 1, "excerpt": null,
+   "writing": false, "problem": null}]}
+```
+
+- `id` stays the same when the file is rewritten; `src` changes with its content.
+- `kind` is `image`, `video`, `pdf`, `html`, `markdown`, `json`, `diff`, `text` or `file`
+  (anything else: list it and offer the download).
+- `src` is relative to the `origin` that `GET /api/assets` names, and `null` while the file
+  cannot be shown: it is still being written (`writing`), or `problem` says what is wrong.
+  A file with a broken sidecar has both a `src` and a `problem`.
+- `title`, `caption` and `order` come from the sidecar `NAME.meta.json`, and `excerpt` is the
+  start of a text file. All but `order` are redacted; the file itself is not.
+- `assets` are in the order to show them: by `order`, then the newest first.
+- `truncated` is `true` when the directory holds more than the 1000 files listed.
+
 **Stream part**: `{"kind": "tool", "text": "Bash: cargo test"}`; `kind` is `text` or `tool`.
 What the orchestrator wrote and did in the turn it is in: redacted, each at most 4000
 characters, only the last 50.
@@ -113,6 +137,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/items/{id}/log?after=ID&limit=N` | `{"log": [Log entry, ...]}` after `ID`, oldest first (`after=0`: from the first entry); without `after`, the latest `N` (default 200, at most 1000). |
 | `GET /api/items/{id}/diff` | A Diff. |
 | `GET /api/agents` | `{"agents": [...]}` |
+| `GET /api/assets?item=ID` | `{"origin": "http://127.0.0.1:17420", "shelves": [Shelf, ...], "more": false}`. Without `item`, the 50 newest shelves that hold anything, the orchestrator's first; `more` says there are others. `origin` is where this client finds [agent files](#agent-files), or `null` when `asset_origin` is not set for a proxied address. |
 | `GET /api/memory?q=QUERY` | `{"memories": [{"id", "text", "created_at"}]}`, newest first; `q` is words that must all occur, or an id. |
 | `DELETE /api/memory/{id}` | `{"forgotten": id}` |
 | `GET /api/directives` | `{"directives": [{"id", "text", "created_at"}]}` |
@@ -132,6 +157,22 @@ Ids only grow, so a client can resume from the last one it saw.
 The web app's files are built into `aeon`; `aeon serve --web DIR` reads them from `DIR` on
 each request instead (names of letters, digits, `.`, `_` and `-`, not starting with `.`).
 Every file is served with `Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`.
+
+### Agent files
+
+A second loopback listener serves what agents published, at `GET /{item id or orchestrator}/{path}`
+on the `origin` above. It knows no other request, reads only regular files inside the shelf and
+follows no link. `?v=` (part of `src`) lets a browser cache that version for good, `&download=1`
+asks for a download, and single byte ranges are answered.
+
+Agents write these files, so a page among them must never act for the operator:
+
+- Put a page in `<iframe sandbox="allow-scripts allow-forms">`, never with `allow-same-origin`.
+  The listener also sends `Content-Security-Policy: sandbox` with every file except a PDF, so a
+  page opened in a tab of its own is confined as well. An SVG or any other file runs no script.
+- A PDF has no `sandbox`, because Chrome's viewer refuses to run in one. The API's `Origin` and
+  `Sec-Fetch-Site` checks do not depend on it.
+- Only the app's own origins may read the bytes across origins or frame a file.
 
 ### Chat commands
 
@@ -155,6 +196,7 @@ never sees them.
 | `{"type": "agents", "agents": [...]}` | On connect and whenever the overview changed (checked every half second while agents run, `elapsed_secs` included). |
 | `{"type": "bus", "reset": true, "runs": [...], "messages": [...]}` | After `stream` on connect and on registry refresh. Replace both lists. With `reset: false`, upsert runs by id and append messages. |
 | `{"type": "log", "entry": Log entry}` | Every new log entry of any item, live only. |
+| `{"type": "assets", "shelf": Shelf}` | When a shelf changed: the whole shelf, with no `assets` left when it is empty. Not replayed: read `GET /api/assets` after each `hello`. |
 | `{"type": "stream", "parts": [Stream part, ...]}` | Whenever the parts of the orchestrator's turn changed, and always on connect (after `agents`). Empty `parts`: no turn is writing. |
 | `{"type": "event", "event": Event}` | Every stored event after `ID` (`after=0`: all of them), then live. Without `after`, live only. |
 | `{"type": "resync", "after": 88}` | The client read too slowly and missed messages. Apply no later event before the missed ones: reconnect with `?after=88` (or read `GET /api/events?after=88` first), and read the shown items' logs after their last entry. |

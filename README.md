@@ -324,6 +324,9 @@ Only these, and nothing else is policed:
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.
 - **Loopback by default.** The API listens on 127.0.0.1. A reverse proxy's origin
   must be explicitly allowed.
+- **Agent files have no authority.** What an agent publishes is served from an origin of
+  its own, which the API refuses, and a page among those files runs in a sandbox. It can
+  run any script it likes, but it cannot queue, cancel, merge or read anything in Aeon.
 
 Agents run as your user with their permission prompts off (that is how Tau runs the
 CLIs), so these rules guard against mistakes, not against an agent set on breaking them.
@@ -348,6 +351,7 @@ only the API below.
   depends on, and it and any others it waits for name each other. Point at an item to pick
   out everything it waits for and everything that waits for it. An item's page has its brief, dependencies, live log,
   diff, pull request, cost and time, and Cancel and Retry when available.
+- **Assets** shows what the agents produced, as they produce it (see below).
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
 - **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
@@ -355,6 +359,29 @@ only the API below.
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
   blockers and decisions in chat. Agent activity, details and motion stay the same.
   The system’s reduced motion preference stops animation.
+
+### Assets
+
+![The asset shelf beside the chat](docs/screenshots/shelf/after/chat-shelf-1440-light.webp)
+
+An agent publishes a file by writing it to `.aeon/assets/` in its worktree. There is nothing
+to call and nothing to register: the file appears in the panel while you watch, under the item
+that made it. The orchestrator has a shelf too. The directory is a link into Aeon's home
+(`assets/<item>`), so the files outlive the worktree, and Git ignores it.
+
+- Images, video, PDF, Markdown, JSON, diffs, plain text and self-contained HTML open in the
+  panel. Any other file is listed and can be downloaded.
+- **Assets** in the sidebar shows every shelf; an item's page opens its own. The panel sits
+  beside the view from 1200 px, covers it below that, and can be expanded over it.
+- Click a picture to zoom, drag to move, and use the arrow keys or a swipe for the next file.
+- A file named `shot.png.meta.json` beside `shot.png` may set any of `title`, `caption` and
+  `order` (a number; ordered files come first): `{"title": "Sign-in", "order": 1}`.
+- A shelf lists up to 1000 files, six directories deep. Names starting with `.` are left out,
+  and links are not followed. Aeon never deletes a shelf; remove its directory to clear it.
+
+Agent files come from a port of their own, 10000 above Aeon's (17420 by default), or a free
+one when that is taken. The text of a file is shown as it is: unlike chat and logs, it is not
+searched for access tokens.
 
 ### Subscription usage
 
@@ -404,6 +431,16 @@ Open that HTTPS address from your phone while it is on the tailnet. Aeon still
 listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Aeon to the
 public internet, and Aeon has no login. Restrict Serve access to trusted devices.
 [Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
+
+To see [assets](#assets) there too, forward their port to an address of its own and name it:
+
+```sh
+aeon config asset_origin https://aeon.example.ts.net:8443
+tailscale serve --https=8443 17420
+```
+
+Restart Aeon after changing `asset_origin`. It must differ from every address of the app, and
+Aeon refuses to start when it does not. Without it the panel lists the files but shows none.
 
 Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
 list in `AEON_ALLOW_ORIGIN` or save it with
@@ -455,5 +492,6 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |
 | `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `aeon` command. |
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
-| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view. |
+| `src/assets.rs`, `src/asset_site.rs`, `src/origin.rs` | Agents' shelves; serving them from their own origin. |
+| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel. |
 | `scripts/demo.sh`, `scripts/demo-tau` | The demo: a scripted stand-in for Tau. |

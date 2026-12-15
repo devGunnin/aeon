@@ -1,0 +1,189 @@
+// One published file: what it is called, its thumbnail, and the view that shows it in full.
+// Agent files are untrusted. They are loaded from an origin of their own, and a page among
+// them runs in a sandboxed frame; never add `allow-same-origin` there.
+
+import { diffFiles } from "./diff.js";
+import { assert, h, icon } from "./dom.js";
+import { jsonTree } from "./json.js";
+import { markdown } from "./markdown.js";
+import { state } from "./state.js";
+
+const TEXT_BYTES = 512 * 1024;
+const NAMES = { md: "Markdown", markdown: "Markdown", diff: "Diff", patch: "Diff", webp: "WebP" };
+const GLYPHS = { image: "assets", video: "play", pdf: "pdf", html: "page", diff: "branch" };
+/** Just past the start: many recordings open on an empty frame. */
+const POSTER_AT = "#t=0.1";
+
+/** Where the file is served, or null while it cannot be shown. */
+export function assetUrl(asset) {
+  const { origin } = state.shelfLink;
+  if (!asset.src || !origin) return null;
+  return new URL(asset.src, `${origin}/`).href;
+}
+
+export function assetTitle(asset) {
+  return asset.title || asset.path;
+}
+
+export function kindName(asset) {
+  const extension = asset.path.split("/").pop().match(/[^.]\.([^.]{1,5})$/)?.[1].toLowerCase();
+  if (!extension) return asset.kind === "text" ? "Text" : "File";
+  return NAMES[extension] ?? extension.toUpperCase();
+}
+
+/** Marks a picture or a frame once it has something to show; its fade-in is in the style sheet. */
+function revealed(el, event, onError) {
+  el.addEventListener(event, () => { el.dataset.loaded = "yes"; }, { once: true });
+  el.addEventListener("error", onError, { once: true });
+  return el;
+}
+
+/** A vector drawing: its size is the reader's choice, and cropping it loses its meaning. */
+function isDrawing(asset) {
+  return asset.kind === "image" && kindName(asset) === "SVG";
+}
+
+function glyph(asset) {
+  return h("span.glyph", {}, icon(GLYPHS[asset.kind] ?? "file", 26));
+}
+
+function excerpt(asset) {
+  const text = asset.excerpt;
+  // Too small for pictures here; the file itself shows them.
+  if (asset.kind === "markdown") return h("div.excerpt.prose", { inert: true }, markdown(text, { image: () => h("span") }));
+  if (asset.kind !== "diff") return h("pre.excerpt", {}, text);
+  const tone = { "+": "add", "-": "remove" };
+  return h("pre.excerpt", {}, text.split("\n").map((line) => h(`span.${tone[line[0]] ?? "context"}`, {}, `${line}\n`)));
+}
+
+/** The tile's picture. `watch` starts loading a video when its tile comes near the screen. */
+export function thumbnail(asset, watch) {
+  const url = assetUrl(asset);
+  if (asset.excerpt) return excerpt(asset);
+  if (!url || !["image", "video"].includes(asset.kind)) return glyph(asset);
+  const fail = (event) => event.target.replaceWith(glyph(asset));
+  if (asset.kind === "image") {
+    return revealed(h("img", { alt: "", loading: "lazy", decoding: "async", crossorigin: "anonymous", src: url,
+      "data-whole": isDrawing(asset) }), "load", fail);
+  }
+  const video = h("video", { muted: true, playsinline: true, preload: "metadata", crossorigin: "anonymous", tabindex: "-1" });
+  watch(video, () => { video.src = url + POSTER_AT; });
+  return revealed(video, "loadeddata", fail);
+}
+
+async function readText(url, signal) {
+  const response = await fetch(url, { signal, credentials: "omit" });
+  if (!response.ok) throw new Error(`the daemon answered ${response.status}`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let [text, size] = ["", 0];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return { text: text + decoder.decode(), cut: false };
+    size += value.length;
+    text += decoder.decode(value, { stream: true });
+    if (size < TEXT_BYTES) continue;
+    await reader.cancel();
+    return { text, cut: true };
+  }
+}
+
+/** Pictures beside a Markdown file are shown; anything off the asset origin stays a link. */
+function pictureBeside(url) {
+  return (path, label) => {
+    const target = new URL(path, url);
+    if (target.origin !== new URL(url).origin) return null;
+    return h("img", { alt: label, src: target.href, crossorigin: "anonymous", decoding: "async" });
+  };
+}
+
+function textBody(asset, text, url) {
+  if (asset.kind === "markdown") {
+    const repo = state.shelves.get(ownerOf(asset))?.repo ?? null;
+    return h("div.prose", {}, markdown(text, { repo, image: pictureBeside(url) }));
+  }
+  if (asset.kind === "diff" && text.trim()) return diffFiles(text);
+  return h("pre.plain", {}, text);
+}
+
+export function ownerOf(asset) {
+  const name = asset.id.slice(0, asset.id.indexOf("/"));
+  return name === "orchestrator" ? null : Number(name);
+}
+
+async function fillText(pane, asset, url, signal) {
+  const { text, cut } = await readText(url, signal);
+  if (text === "") return pane.replaceChildren(message("This file is empty."));
+  let body;
+  if (asset.kind === "json" && !cut) {
+    try {
+      body = jsonTree(JSON.parse(text));
+    } catch (err) {
+      pane.append(h("p.asset-note", {}, `Not valid JSON, shown as text: ${err.message}`));
+    }
+  }
+  if (cut) pane.append(h("p.asset-note", {}, "The first 512 KB. Download the file for the rest."));
+  pane.append(body ?? textBody(asset, text, url));
+}
+
+function message(text, ...more) {
+  return h("div.asset-message", {}, h("p", {}, text), ...more);
+}
+
+function frame(asset, url) {
+  // A PDF opens in the browser's own viewer, which refuses to run in a sandbox.
+  const sandbox = asset.kind === "pdf" ? null : "allow-scripts allow-forms";
+  return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
+}
+
+/**
+ * Shows an asset in full. `ready` settles when there is something to see.
+ * `.asset-surface` is exactly as large as what it holds: a place on it, as a fraction of its
+ * size, is the same place on the file at any zoom.
+ */
+export function assetView(asset, { signal, onFacts }) {
+  assert(signal instanceof AbortSignal, "an asset view can be stopped");
+  const url = assetUrl(asset);
+  const el = h("div.asset-view", { dataset: { kind: asset.kind, asset: asset.id } });
+  const fail = (why) => el.replaceChildren(message(`This file could not be shown: ${why}`));
+  const done = (...nodes) => {
+    el.append(...nodes);
+    return { el, ready: Promise.resolve() };
+  };
+  if (asset.problem && !url) return done(message(asset.problem));
+  if (asset.writing) return done(message("Still being written."));
+  if (!url) return done(message("Agent files cannot be reached from this address."));
+
+  const refused = () => fail("the browser cannot read it.");
+  if (asset.kind === "image") {
+    const image = h("img", { alt: assetTitle(asset), crossorigin: "anonymous", decoding: "async", src: url, "data-whole": isDrawing(asset) });
+    revealed(image, "load", refused);
+    // A picture that cannot be decoded also fires `error`, which says so in its place.
+    const ready = image.decode().then(() => {
+      image.style.setProperty("--ratio", image.naturalWidth / image.naturalHeight);
+      if (!isDrawing(asset)) onFacts(`${image.naturalWidth} × ${image.naturalHeight}`);
+    }, () => {});
+    el.append(h("div.asset-surface", {}, image));
+    return { el, ready };
+  }
+  if (asset.kind === "video") {
+    const video = h("video", { controls: true, playsinline: true, preload: "metadata", crossorigin: "anonymous", src: url });
+    revealed(video, "loadedmetadata", refused);
+    const ready = new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
+    video.addEventListener("loadedmetadata", () => onFacts(`${video.videoWidth} × ${video.videoHeight}`), { once: true });
+    return Object.assign(done(h("div.asset-surface", {}, video)), { ready });
+  }
+  if (asset.kind === "html" || (asset.kind === "pdf" && navigator.pdfViewerEnabled)) {
+    return done(h("div.asset-surface", {}, revealed(frame(asset, url), "load", refused)));
+  }
+  if (asset.kind === "pdf" || asset.kind === "file") {
+    return done(h("div.asset-message", {}, glyph(asset),
+      h("p", {}, asset.kind === "pdf" ? "This browser shows PDFs in a tab of their own." : "There is no preview for this kind of file.")));
+  }
+  const pane = h("div.asset-surface.asset-text", {});
+  const ready = fillText(pane, asset, url, signal).catch((err) => {
+    if (!signal.aborted) fail(err.message);
+  });
+  el.append(pane);
+  return { el, ready };
+}

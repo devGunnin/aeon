@@ -111,7 +111,13 @@ async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Respo
             },
         )
     });
-    if !host_ok || !origin_ok || hosts.next().is_some() || origins.next().is_some() {
+    // A browser's plugin, such as its PDF viewer, may leave Origin out. It still says whose it is.
+    let site = request.headers().get("sec-fetch-site");
+    let unnamed_ok = request.method().is_safe()
+        || request.headers().contains_key(header::ORIGIN)
+        || site.is_none_or(|site| site == "same-origin");
+    let repeated = hosts.next().is_some() || origins.next().is_some();
+    if !host_ok || !origin_ok || !unnamed_ok || repeated {
         let error = if ctx.allow_origins.is_empty() {
             "only requests from this machine are served"
         } else {
