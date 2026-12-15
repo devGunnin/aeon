@@ -7,6 +7,11 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
+[v0.1.2 validation](evidence/v0.1.2/README.md) recorded 276/288 checks
+and 16/24 passes on Sol, down three checks and three passes from #188.
+Haiku scored 125/174 and 2/16 before the operator pause and one verifier
+timeout left eight slots unscored.
+
 [v0.1.1 Aeon Sol results](evidence/v0.1.1-sol/README.md) flag a drop from
 282 to 279 of 288 checks against #180. Full passes rose from 18 to 19 of 24.
 Music harmony lost five checks and the solver recovered two.
