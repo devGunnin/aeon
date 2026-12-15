@@ -203,6 +203,11 @@
     return shelfPanel;
   }
 
+  function reportChromium() {
+    const value = { brands: [{ brand: "Chromium", version: "152" }] };
+    Object.defineProperty(navigator, "userAgentData", { configurable: true, value });
+  }
+
   function closeShelf() {
     if (!shelfPanel.hidden) shelfPanel.querySelector('[aria-label="Close assets"]').click();
     frame({ type: "assets", shelf: shelf() });
@@ -2180,6 +2185,237 @@
         files.clear();
       }
     },
+    async wrapped_lists_keep_the_reading_place_on_append() {
+      const path = "guide.md";
+      const guide = (version) => asset(path, "markdown", { src: `1/${path}?v=${version}` });
+      const lines = Array.from({ length: 30 }, (_, i) =>
+        `## Section ${i}\n\n` + `1. ${"Read the release notes. ".repeat(8)}\n`.repeat(8));
+      const text = lines.join("\n");
+      files.set(`${assetOrigin}/${guide(1).src}`, text);
+      files.set(`${assetOrigin}/${guide(2).src}`, text + "\nDone");
+      const panel = await openShelf(guide(1));
+      try {
+        const old = showFile(panel, path);
+        await eventually(() => old.querySelectorAll("li").length === lines.length * 8, "the runbook loaded");
+        const pane = old.querySelector(".asset-text");
+        // Simulate reading earlier lists. Headless Chromium may skip all offscreen paint.
+        for (const list of pane.querySelectorAll("ol")) list.style.contentVisibility = "visible";
+        const step = (page) => page.querySelectorAll("li")[23 * 8 + 4];
+        const position = (page) => step(page).getBoundingClientRect().top - page.getBoundingClientRect().top;
+        assert(step(pane).offsetHeight > 50, "the steps wrap");
+        pane.scrollTop = position(pane) - 24;
+        const before = position(pane);
+        frame({ type: "assets", shelf: shelf(guide(2)) });
+        await eventually(() => !old.isConnected, "the appended guide took over");
+        const updated = panel.querySelector(".asset-text");
+        assert(updated.textContent.endsWith("Done"), "the append is visible");
+        assert(Math.abs(position(updated) - before) < 1, `reading place moved from ${before} to ${position(updated)}`);
+      } finally {
+        closeShelf();
+        files.clear();
+      }
+    },
+    async an_update_is_shown_only_after_the_browser_had_frames_to_draw_its_place() {
+      const path = "guide.md";
+      const guide = (version) => asset(path, "markdown", { src: `1/${path}?v=${version}` });
+      const text = Array.from({ length: 30 }, (_, i) => `## Section ${i}\n\n` + `1. ${"Read the release notes. ".repeat(8)}\n`.repeat(8)).join("\n");
+      files.set(`${assetOrigin}/${guide(1).src}`, text);
+      files.set(`${assetOrigin}/${guide(2).src}`, text + "\nDone");
+      const panel = await openShelf(guide(1));
+      const scrollTo = Element.prototype.scrollTo;
+      const seen = {};
+      let ticks = 0;
+      let counting = true;
+      const tick = () => { ticks += 1; if (counting) requestAnimationFrame(tick); };
+      const shown = new MutationObserver(() => {
+        if (panel.querySelector(".asset-view[data-next=shown]")) seen.shown ??= { ticks };
+      });
+      try {
+        const old = showFile(panel, path);
+        await eventually(() => old.querySelectorAll("li").length === 240, "the guide loaded");
+        old.querySelector(".asset-text").scrollTop = 3000;
+        Element.prototype.scrollTo = function (...place) {
+          if (this.closest("[data-next=waiting]") && place[1] > 0 && !seen.placed) {
+            // A browser draws lists skipped by content-visibility a frame after a scroll reaches them.
+            seen.placed = { ticks };
+          }
+          return scrollTo.apply(this, place);
+        };
+        shown.observe(panel, { attributes: true, attributeFilter: ["data-next"], subtree: true });
+        requestAnimationFrame(tick);
+        frame({ type: "assets", shelf: shelf(guide(2)) });
+        await eventually(() => seen.shown, "the update took over");
+        assert(seen.placed, "the new view was scrolled to the reading place");
+        assert(seen.shown.ticks - seen.placed.ticks >= 2, `two frames passed before the swap, not ${seen.shown.ticks - seen.placed.ticks}`);
+      } finally {
+        counting = false;
+        shown.disconnect();
+        Element.prototype.scrollTo = scrollTo;
+        closeShelf();
+        files.clear();
+      }
+    },
+    async withdrawing_the_open_file_keeps_keyboard_focus_in_the_shelf() {
+      const panel = await openShelf(asset("report.pdf", "pdf"));
+      try {
+        showFile(panel, "report.pdf");
+        frame({ type: "assets", shelf: shelf() });
+        assert(document.activeElement === panel.querySelector('[aria-label="Close assets"]'), "focus stays on a visible control");
+        assert(document.querySelector("#toasts").lastChild.textContent.includes("no longer"), "the return to the grid is explained");
+      } finally {
+        closeShelf();
+      }
+    },
+    async an_unlisted_file_may_still_exist() {
+      const panel = await openShelf(asset("report.pdf", "pdf"));
+      try {
+        showFile(panel, "report.pdf");
+        frame({ type: "assets", shelf: { ...shelf(asset("latest.txt", "text")), truncated: true } });
+        assert(document.querySelector("#toasts").lastChild.textContent.includes("no longer listed"), "only the listing is known");
+      } finally {
+        closeShelf();
+      }
+    },
+    async the_overview_says_when_older_shelves_are_missing() {
+      const file = asset("latest.png", "image");
+      const panel = await openShelf(file);
+      const note = () => panel.querySelector(".shelf-about").textContent;
+      try {
+        state.shelfLink.more = true;
+        frame({ type: "assets", shelf: shelf(file) });
+        assert(note().includes("Older shelves"), "the overview explains where to find other shelves");
+        panel.querySelector(".group-head").click();
+        assert(!note().includes("Older shelves"), "the overview limit does not apply within an item");
+      } finally {
+        state.shelfLink.more = false;
+        closeShelf();
+      }
+    },
+    async the_scan_limit_is_distinct_from_the_file_limit() {
+      const file = asset("latest.png", "image");
+      const panel = await openShelf(file);
+      const note = () => panel.querySelector(".shelf-about").textContent;
+      try {
+        frame({ type: "assets", shelf: { ...shelf(file), truncated: true } });
+        assert(note().includes("most recent") && note().includes("#1"), "a complete scan keeps recent files");
+        frame({ type: "assets", shelf: { ...shelf(file), truncated: true, scan_incomplete: true } });
+        assert(note().includes("Incomplete scan (#1)") && !note().includes("most recent"), "a partial scan can miss new files");
+        panel.querySelector(".group-head").click();
+        frame({ type: "assets", shelf: { ...shelf(), truncated: true, scan_incomplete: true } });
+        assert(note().includes("Incomplete scan (#1)") && !note().includes("Nothing here"), "even an empty partial scan is reported");
+      } finally {
+        closeShelf();
+      }
+    },
+    async pdfs_are_downloads_only() {
+      const panel = await openShelf(asset("report.pdf", "pdf", { src: "1/report.pdf?v=1&download=1" }));
+      try {
+        const file = showFile(panel, "report.pdf");
+        assert(!file.querySelector("iframe, object, embed, button") && file.textContent.includes("private"), "no interactive viewer");
+        const links = [...panel.querySelectorAll(".stage-tools a")].filter((link) => !link.hidden);
+        assert(links.length === 1 && links[0].href.endsWith("report.pdf?v=1&download=1"), "only Download is offered");
+      } finally {
+        closeShelf();
+      }
+    },
+    async a_late_policy_response_cannot_run_a_page() {
+      const panel = await openShelf(asset("page.html", "html"));
+      const fetch = window.fetch;
+      const input = document.createElement("input");
+      view.append(input);
+      const pending = Promise.withResolvers();
+      try {
+        reportChromium();
+        window.fetch = () => pending.promise;
+        const preview = showFile(panel, "page.html");
+        const button = preview.querySelector(".asset-run");
+        button.click();
+        const chatAvailable = !view.inert;
+        if (chatAvailable) input.focus();
+        pending.resolve(new Response(null, { headers: { "Connection-Allowlist": "(response-origin)" } }));
+        await until(() => !button.hasAttribute("aria-disabled"), "the check finished");
+        await Promise.resolve();
+        assert(!panel.querySelector('iframe[sandbox~="allow-scripts"]'), "a late check cannot start the page");
+        if (chatAvailable) assert(!view.inert && document.activeElement === input, "typing stays in chat");
+      } finally {
+        input.remove();
+        delete navigator.userAgentData;
+        window.fetch = fetch;
+        closeShelf();
+      }
+    },
+    async a_slow_check_reports_progress_times_out_and_can_be_retried() {
+      const panel = await openShelf(asset("page.html", "html"));
+      const fetch = window.fetch;
+      const timeout = AbortSignal.timeout;
+      const timer = new AbortController();
+      try {
+        reportChromium();
+        AbortSignal.timeout = (ms) => {
+          assert(ms > 0 && ms <= 5000, "the timeout is bounded");
+          return timer.signal;
+        };
+        window.fetch = (_, { signal }) => new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+        const preview = showFile(panel, "page.html");
+        const status = preview.querySelector('[role="status"]');
+        const button = preview.querySelector(".asset-run");
+        button.focus();
+        assert(status?.textContent.includes("Checking") && button.getAttribute("aria-disabled") === "true", "checking is announced");
+        timer.abort();
+        await until(() => status.textContent.includes("timed out"), "a timeout is announced");
+        AbortSignal.timeout = timeout;
+        window.fetch = async () => new Response(null, { headers: { "Connection-Allowlist": "(response-origin)" } });
+        button.click();
+        await until(() => button.textContent === "Run page", "Retry checks again");
+        assert(document.activeElement === button && preview.querySelector("iframe").sandbox.value === "", "retry retains focus and stays a still");
+      } finally {
+        window.fetch = fetch;
+        delete navigator.userAgentData;
+        AbortSignal.timeout = timeout;
+        closeShelf();
+      }
+    },
+    async an_insecure_preview_explains_the_https_requirement() {
+      const panel = await openShelf(asset("page.html", "html"));
+      const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+      try {
+        Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
+        const preview = showFile(panel, "page.html");
+        assert(preview.textContent.includes("HTTPS") && !preview.querySelector(".asset-run"), "an insecure context requires HTTPS");
+      } finally {
+        Object.defineProperty(window, "isSecureContext", secure);
+        closeShelf();
+      }
+    },
+    async running_requires_a_supported_browser_and_network_policy() {
+      const panel = await openShelf(asset("page.html", "html"));
+      const fetch = window.fetch;
+      try {
+        Object.defineProperty(navigator, "userAgentData", { configurable: true, value: undefined });
+        const preview = showFile(panel, "page.html");
+        assert(!preview.querySelector(".asset-run") && preview.querySelector("iframe").sandbox.value === "", "preview only without support");
+        panel.querySelector(".stage-back").click();
+        reportChromium();
+        window.fetch = async () => new Response(null);
+        const still = showFile(panel, "page.html");
+        const button = still.querySelector(".asset-run");
+        button.focus();
+        button.click();
+        await until(() => still.textContent.includes("Preview only"), "missing header is explained");
+        assert(still.isConnected && still.querySelector("iframe").sandbox.value === "", "a missing policy leaves scripts off");
+        assert(!button.disabled && button.textContent === "Retry" && document.activeElement === button, "retry keeps keyboard focus");
+        assert(still.querySelector('[role="status"]')?.textContent.includes("Preview only"), "a refusal is announced");
+        assert(getComputedStyle(button).whiteSpace === "nowrap", "the action stays on one line");
+        button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        assert(panel.querySelector(".stage").hidden, "Escape returns to the grid");
+      } finally {
+        delete navigator.userAgentData;
+        window.fetch = fetch;
+        closeShelf();
+      }
+    },
     async agent_code_never_runs_beside_the_composer() {
       const panel = await openShelf(asset("page.html", "html"), asset("next.html", "html"), asset("drawing.svg", "image"));
       const frames = () => [...panel.querySelectorAll("iframe")];
@@ -2191,8 +2427,16 @@
         }
         return frames().some((each) => each.sandbox.value !== "");
       };
-      const run = () => {
-        panel.querySelector(".asset-view:not([data-leaving]) .asset-run").click();
+      const fetch = window.fetch;
+      window.fetch = async (path, options) => {
+        if (options?.method !== "HEAD") return fetch(path, options);
+        return new Response(null, { headers: { "Connection-Allowlist": "(response-origin)" } });
+      };
+      reportChromium();
+      const run = async () => {
+        const button = panel.querySelector(".asset-view:not([data-leaving]) .asset-run");
+        await until(() => !button.hasAttribute("aria-disabled"), "the network policy was checked");
+        button.click();
         assert(settled("running") && document.body.dataset.shelf === "cover", "Run opens the page in a view of its own");
         const page = panel.querySelector(".asset-view:not([data-leaving]) iframe");
         assert(page.sandbox.value === "allow-scripts", `it may run scripts and nothing else: ${page.sandbox}`);
@@ -2210,14 +2454,14 @@
           previous: () => press("ArrowLeft"),
         };
         for (const [name, go] of Object.entries(leave)) {
-          run();
+          await run();
           frame({ type: "assets", shelf: { ...state.shelves.get(item.id), truncated: true } });
           assert(settled(`an update before ${name}`), "other news does not stop it");
           go();
           assert(!settled(name) && frames().length > 0, `${name} stops the page and shows a still`);
           assert(document.body.dataset.shelf === docked, `${name} gives the view back`);
         }
-        run();
+        await run();
         window.dispatchEvent(new HashChangeEvent("hashchange"));
         assert(frames().length === 0 && panel.hidden, "following a link stops it");
         document.querySelector("#shelf-toggle").click();
@@ -2225,8 +2469,10 @@
         assert(drawing.querySelector("img") && !drawing.querySelector("svg, iframe, object"), "a drawing is an image, where script never runs");
         panel.querySelector(".stage-back").click();
         showFile(panel, "page.html");
-        run();
+        await run();
       } finally {
+        delete navigator.userAgentData;
+        window.fetch = fetch;
         closeShelf();
       }
       assert(!panel.querySelector("iframe"), "a closed panel runs nothing");
@@ -2274,6 +2520,35 @@
       }
       const refs = markdown("PR #1 ".repeat(400_000) + "https://github.com/org/demo/pull/1", { repo: null });
       assert(refs.textContent.startsWith("PR #1 PR #1"), "references are looked up once");
+    },
+    async long_bulleted_lists_defer_offscreen_layout() {
+      const host = document.createElement("div");
+      host.className = "asset-text";
+      const prose = host.appendChild(document.createElement("div"));
+      prose.className = "prose";
+      view.append(host);
+      try {
+        Array.from(addMarkdown(prose, "- a\n".repeat(5000)));
+        const lists = [...prose.querySelectorAll("ul")];
+        assert(lists.length > 1 && prose.querySelectorAll("li").length === 5000, "all bullets are present in parts");
+        assert(lists.every((list) => getComputedStyle(list).contentVisibility === "auto"
+          && Number(list.style.getPropertyValue("--items")) === list.childElementCount), "each part defers layout with space reserved");
+      } finally {
+        host.remove();
+      }
+    },
+    async numbered_steps_keep_counting_across_parts() {
+      const host = document.createElement("div");
+      Array.from(addMarkdown(host, "1. a\n".repeat(5000) + "\n7. Restart"));
+      const lists = [...host.querySelectorAll("ol")];
+      assert(lists.length > 2 && lists.pop().start === 7, "a separate list keeps its own number");
+      let count = 0;
+      for (const list of lists) {
+        assert(list.start === count + 1, "a repeated marker does not start a new list at a cut");
+        assert(Number(list.style.getPropertyValue("--items")) === list.childElementCount, "each part reserves room for its items");
+        count += list.childElementCount;
+      }
+      assert(count === 5000, "every step is present");
     },
     async a_long_file_is_added_in_steps_and_complete() {
       const rows = Array.from({ length: 2000 }, (_, at) => `| ${at} | value |`);

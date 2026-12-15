@@ -138,6 +138,21 @@ async fn the_shelf_of_a_finished_item_stays_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pdf_download_avoids_the_pre_upgrade_inline_cache() {
+    let world = World::new("pdf-download", Delivery::Local);
+    publish(&world, "paper.pdf", b"%PDF-1.4");
+    let daemon = world.start().await;
+    let listing = shelves(&daemon, "").await;
+    let src = listing["shelves"][0]["assets"][0]["src"].as_str().unwrap();
+    assert!(src.ends_with("&download=1"), "must differ from the old immutable URL: {src}");
+    let (status, headers, body) = get(daemon.asset_addr, &format!("/{src}"), "").await;
+    assert_eq!((status, body.as_str()), (200, "%PDF-1.4"));
+    assert!(headers.contains("content-disposition: attachment"), "{headers}");
+    assert!(headers.contains("cache-control: no-store"), "{headers}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_rendered_asset_has_no_authority() {
     let world = World::new("assets-boundary", Delivery::Local);
     let names = ["page.html", "drawing.svg", "notes.md", "data.json", "paper.pdf", "odd.bin"];
@@ -161,18 +176,20 @@ async fn a_rendered_asset_has_no_authority() {
         assert!(head.contains("x-content-type-options: nosniff"), "{name}: {head}");
         assert!(head.contains("connection-allowlist: (response-origin)"), "{name}: {head}");
         assert!(!head.contains("access-control-allow-origin"), "{name}: {head}");
-        assert_eq!(head.contains("content-disposition: attachment"), name == "odd.bin", "{name}");
-        match name {
-            "page.html" => {
-                assert!(policy.contains(" sandbox allow-scripts; "), "{policy}");
-                let loads = format!("default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval';");
-                assert!(policy.contains(&loads), "only files beside it load: {policy}");
-                for closed in ["connect-src 'none'", "form-action 'none'", "webrtc 'block'"] {
-                    assert!(policy.contains(closed), "{closed}: {policy}");
-                }
+        assert_eq!(
+            head.contains("content-disposition: attachment"),
+            matches!(name, "odd.bin" | "paper.pdf"),
+            "{name}"
+        );
+        if name == "page.html" {
+            assert!(policy.contains(" sandbox allow-scripts; "), "{policy}");
+            let loads = format!("default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval';");
+            assert!(policy.contains(&loads), "only files beside it load: {policy}");
+            for closed in ["connect-src 'none'", "form-action 'none'", "webrtc 'block'"] {
+                assert!(policy.contains(closed), "{closed}: {policy}");
             }
-            "paper.pdf" => assert!(policy.contains("form-action 'none'"), "{policy}"),
-            _ => assert!(policy.contains(" sandbox; default-src 'none'"), "{name}: {policy}"),
+        } else {
+            assert!(policy.contains(" sandbox; default-src 'none'"), "{name}: {policy}");
         }
     }
 
@@ -189,6 +206,8 @@ async fn a_rendered_asset_has_no_authority() {
             get(site, "/orchestrator/data.json", &format!("Origin: {origin}\r\n")).await;
         let granted = head.contains(&format!("access-control-allow-origin: {origin}\r\n"));
         assert_eq!(granted, allowed, "{origin}: {head}");
+        let exposed = head.contains("access-control-expose-headers: connection-allowlist");
+        assert_eq!(exposed, allowed, "{origin}: {head}");
     }
 
     // The API takes nothing from the asset origin, and the asset origin has no API.

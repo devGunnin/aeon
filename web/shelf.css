@@ -138,10 +138,12 @@ img[data-whole] {background: #fff !important; color-scheme: light}
 /* A drawing has no size of its own to show: it fills the frame, and twice that when zoomed. */
 .asset-surface > img[data-whole] {--fit: min(100cqw, 100cqh * var(--ratio, 1)); width: var(--fit); aspect-ratio: var(--ratio, 1)}
 [data-zoom="actual"] .asset-surface > img[data-whole] {width: calc(2 * var(--fit))}
-.asset-view:is([data-kind="html"], [data-kind="pdf"]) .asset-surface, .asset-text {width: 100%; height: 100%}
+.asset-view[data-kind="html"] .asset-surface, .asset-text {width: 100%; height: 100%}
 /* A still and the button that runs it: the note takes a row of its own and hides none of the page. */
 .asset-view:has(> .still-note) {grid-template-rows: minmax(0,1fr) auto; gap: 12px}
 .still-note {display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12.5px}
+.asset-run {flex: none; white-space: nowrap}
+.asset-run[aria-disabled="true"] {opacity: .55; cursor: wait}
 .asset-run, .stop {min-height: 32px; padding-block: 5px; color: var(--ink); background: var(--paper)}
 .asset-run svg, .stop svg {fill: currentColor}
 .stop {margin-right: 6px}
@@ -150,6 +152,11 @@ img[data-whole] {background: #fff !important; color-scheme: light}
 .asset-surface > iframe {display: block; width: 100%; height: 100%; border: 0; border-radius: inherit; background: #fff; color-scheme: light; box-shadow: 0 0 0 1px var(--line)}
 .asset-text {overflow: auto; overscroll-behavior: contain; padding: clamp(16px, 4cqi, 40px); background: var(--paper); box-shadow: inset 0 0 0 1px var(--line); line-height: 1.65; animation: appear 200ms ease-out}
 .asset-text .prose {font-size: 15px}
+.asset-text .prose ol {padding-left: calc(var(--digits) * 1ch + .75em)}
+.asset-text .prose :is(ol, ul) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--items) * (1lh + .25em) - .25em);
+}
 .asset-text .prose img {max-width: 100%; border-radius: 8px}
 .asset-text .plain {margin: 0; font: 13px/1.65 var(--mono); white-space: pre-wrap}
 .asset-text .diff + .diff {margin-top: 28px}

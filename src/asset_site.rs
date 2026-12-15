@@ -237,7 +237,8 @@ impl Opened {
             let text = format!("bytes {}-{}/{}", part.start, part.end - 1, self.size);
             set.insert(header::CONTENT_RANGE, text.parse().expect("digits are a header value"));
         }
-        if wanted.download.is_some() || self.mime == UNKNOWN {
+        // Native PDF viewers can submit form input outside the page's network policy.
+        if wanted.download.is_some() || matches!(self.mime, UNKNOWN | PDF) {
             set.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
         }
         response
@@ -262,7 +263,13 @@ impl Opened {
 
     fn cache_rule(&self, wanted: &Wanted) -> &'static str {
         let current = self.permanent || wanted.v.as_deref() == Some(self.version.as_str());
-        if current { "private, max-age=31536000, immutable" } else { "no-cache" }
+        if self.mime == PDF {
+            "no-store"
+        } else if current {
+            "private, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }
     }
 }
 
@@ -364,7 +371,7 @@ fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &
     let framed_by = format!("frame-ancestors {}", app_origins.join(" "));
     let policy = match mime {
         // `sandbox` without allow-same-origin: scripts run in an origin that is nobody's. Only
-        // files beside the page load, and nothing carries out what the operator types into it.
+        // files beside the page load. Connection-Allowlist also covers speculative connections.
         Some(HTML) => {
             // `frame-src` of the app keeps a framed page here. Alone in a tab it could leave.
             let alone = only(asked, SEC_FETCH_DEST) == Some("document");
@@ -374,8 +381,6 @@ fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &
                  connect-src 'none'; form-action 'none'; webrtc 'block'; {framed_by}"
             )
         }
-        // Chrome's PDF viewer refuses to run sandboxed. A PDF has no access to this origin.
-        Some(PDF) => format!("connect-src 'none'; form-action 'none'; {framed_by}"),
         // SVG can carry script; here it, and everything else, runs none.
         _ => format!(
             "sandbox; default-src 'none'; img-src {site} data:; media-src {site}; \
@@ -394,6 +399,10 @@ fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &
     if let Some(app) = asking.and_then(|asking| app_origins.iter().find(|app| *app == asking)) {
         let app = HeaderValue::from_str(app).expect("origins are validated");
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, app);
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("connection-allowlist"),
+        );
     }
 }
 
