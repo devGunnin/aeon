@@ -186,6 +186,19 @@ async fn engines_report_installed_and_signed_in_state_with_suggestions() {
     let daemon = world.start().await;
     let (status, body) = http(daemon.addr, "GET", "/api/engines", None).await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["checking"], true, "the first request only schedules detection");
+    let body = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+        loop {
+            let (status, body) = http(daemon.addr, "GET", "/api/engines", None).await;
+            assert_eq!(status, 200, "{body}");
+            if body["checking"] == false {
+                break body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("engine checks completed");
     let engines = body["engines"].as_array().unwrap();
     let ids: Vec<_> = engines.iter().map(|e| e["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["claude-code", "codex", "agy"]);
@@ -198,6 +211,68 @@ async fn engines_report_installed_and_signed_in_state_with_suggestions() {
     assert_eq!(engines[1]["state"], "not_signed_in");
     assert_eq!(engines[1]["reason"], "Run codex once to sign in.");
     assert_eq!(engines[2]["state"], "unknown");
-    assert_eq!(engines[2]["reason"], "Installed; Aeon cannot check its sign-in.");
+    assert!(engines[2]["reason"].as_str().unwrap().contains("exit status: 2"));
+    assert!(!body.to_string().contains("private"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_resume_retries_with_the_original_choices() {
+    let world = World::new("settings-retry", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    say_and_wait(&world, addr, "SAY: one").await;
+    let (status, _) = put(addr, json!({"orchestrator_effort": "Deep_2-X"})).await;
+    assert_eq!(status, 200);
+    let text = "SLEEP: 1\nFAIL_RESUMED: session lost\nSAY: two";
+    let (status, _) = http(addr, "POST", "/api/chat", Some(json!({ "text": text }))).await;
+    assert_eq!(status, 200);
+    wait_for("the resumed run", || (world.orchestrator_choices().len() == 2).then_some(())).await;
+    let (status, _) = put(addr, json!({
+        "orchestrator_engine": "codex", "orchestrator_model": "X:preview/V2", "orchestrator_effort": "tiny"
+    })).await;
+    assert_eq!(status, 200);
+    wait_for("the retry to finish", || {
+        world
+            .store()
+            .chat(Some(0), 50)
+            .unwrap()
+            .iter()
+            .any(|m| m.role == "orchestrator" && m.text == "two")
+            .then_some(())
+    })
+    .await;
+    say_and_wait(&world, addr, "SAY: three").await;
+    assert_eq!(
+        world.orchestrator_choices(),
+        [
+            "claude-code opus high resumed=",
+            "claude-code opus Deep_2-X resumed=yes",
+            "claude-code opus Deep_2-X resumed=",
+            "codex X:preview/V2 tiny resumed=",
+        ]
+    );
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_readback_is_a_server_error_and_rolls_back_the_batch() {
+    let world = World::new("settings-readback", Delivery::Local);
+    let daemon = world.start().await;
+    let conn = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER skip_model BEFORE INSERT ON settings
+        WHEN NEW.key = 'orchestrator_model' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    let (status, body) = put(
+        daemon.addr,
+        json!({
+            "orchestrator_engine": "codex", "orchestrator_model": "custom"
+        }),
+    )
+    .await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(value(&settings(daemon.addr).await, "orchestrator_engine"), "claude-code");
     daemon.stop().await.unwrap();
 }

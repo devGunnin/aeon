@@ -10,13 +10,13 @@ const KEYS = { engine: "orchestrator_engine", model: "orchestrator_model", effor
 const ENGINE_IDS = ["claude-code", "codex", "agy"];
 const STATUS_WORDS = { ready: "Ready", not_installed: "Not installed", not_signed_in: "Not signed in", unknown: "Unknown" };
 const REMEMBER_KEY = "aeon.orchestrator.last";
-const STALE_MS = 10_000;
+const CHECK_INTERVAL_MS = 200;
 
 // Shared by every mount, so the control does not flash empty when the chat is reopened.
 const MIN_ROOM = 200;
 // Below this the model list stops scrolling on its own and the whole panel scrolls instead.
 const TIGHT_ROOM = 430;
-const shared = { settings: null, effect: null, engines: null, checkedAt: 0, checking: false, revision: 0, writes: Promise.resolve() };
+const shared = { settings: null, effect: null, engines: null, revision: 0, writes: Promise.resolve() };
 
 /** Per engine, the model and effort last chosen, so going back does not lose a typed model. */
 function remembered() {
@@ -54,13 +54,14 @@ export function statement(selected, effect, engine) {
   const lines = [];
   const name = selected.engine;
   if (engine?.state === "not_installed") lines.push(`${name} is not installed, so the orchestrator cannot answer until it is.`);
-  else if (engine?.state === "not_signed_in") lines.push(`${name} is not signed in, so the orchestrator cannot answer until it is.`);
+  else if (engine?.state === "not_signed_in") lines.push(`${name} needs a subscription login before the orchestrator can answer.`);
   else if (engine?.state === "unknown") lines.push(`Aeon could not confirm that ${name} is ready. ${engine.reason}`);
   if (effect.busy) {
     const { running } = effect;
     if (!running) lines.push("A turn is starting and will use this choice.");
     else if (same(running, selected)) lines.push("A turn is running. A change applies from the next turn.");
     else lines.push(`A turn is running on ${label(running)} and finishes as it began. Your choice applies from the next turn.`);
+    if (running && running.engine !== name) lines.push("Switching engines starts a fresh conversation.");
     return lines;
   }
   const because = effect.fresh_because;
@@ -76,6 +77,8 @@ export function mountOrchestrator() {
   let open = false;
   let failure = "";
   let checkFailure = "";
+  let checking = false;
+  let destroyed = false;
   let editingEffort = false;
 
   const dot = h("i.orch-pending", { hidden: true });
@@ -143,6 +146,10 @@ export function mountOrchestrator() {
   function chooseEngine(id) {
     const now = selected();
     if (id === now.engine) return;
+    if (checking && !shared.engines) {
+      checkFailure = "Wait for the engine check before switching engines.";
+      return paint();
+    }
     const entry = engineFor(id);
     const last = remembered()[id];
     const models = entry?.models ?? [];
@@ -183,17 +190,26 @@ export function mountOrchestrator() {
   }
 
   async function check() {
-    if (shared.checking || Date.now() - shared.checkedAt < STALE_MS) return;
-    shared.checking = true;
+    if (checking || destroyed) return;
+    checking = true;
     paint();
     try {
-      shared.engines = await get("/api/engines");
-      shared.checkedAt = Date.now();
+      let result = await get("/api/engines");
+      for (let attempt = 0; result.checking; attempt++) {
+        if (attempt >= 25) throw new Error("The engine check did not finish.");
+        await new Promise((resolve) => setTimeout(resolve, CHECK_INTERVAL_MS));
+        if (destroyed) return;
+        result = await get("/api/engines");
+      }
+      if (destroyed) return;
+      shared.engines = result;
       checkFailure = "";
     } catch (err) {
+      if (destroyed) return;
+      shared.engines = null;
       checkFailure = `Could not check the engines: ${err.message}`;
     }
-    shared.checking = false;
+    checking = false;
     paint();
   }
 
@@ -239,7 +255,7 @@ export function mountOrchestrator() {
     const rows = ENGINE_IDS.map((id) => {
       const entry = engineFor(id);
       const state = entry?.state ?? "checking";
-      const word = entry ? STATUS_WORDS[state] : shared.checking ? "Checking…" : "";
+      const word = entry ? STATUS_WORDS[state] : checking ? "Checking…" : "Unknown";
       return option({ dataset: { id, state }, "aria-selected": String(id === now.engine) },
         h("span.orch-tick"),
         h("span.orch-row", {}, h("b", {}, id), h("small", {}, word)),
@@ -444,6 +460,7 @@ export function mountOrchestrator() {
   let wasBusy = null;
   const stops = [
     subscribe("settings", refresh),
+    subscribe("profile", refresh),
     subscribe("agents", () => {
       const busy = state.agents.some((agent) => agent.kind === "orchestrator" && agent.phase !== "idle");
       if (busy === wasBusy) return;
@@ -454,10 +471,12 @@ export function mountOrchestrator() {
   assert(stops.every((stop) => typeof stop === "function"), "each orchestrator subscription can be removed");
 
   if (shared.settings) paint();
-  refresh().then(check);
+  refresh();
+  check();
   return {
     el: root,
     destroy: () => {
+      destroyed = true;
       stops.forEach((stop) => stop());
       document.removeEventListener("pointerdown", outside);
       window.removeEventListener("resize", onResize);

@@ -406,6 +406,7 @@
       assert(text({ busy: true, running }).includes("running on claude-code · opus · high and finishes as it began"),
         "a running turn is said to finish on its own choice");
       assert(text({ busy: true, running }).includes("applies from the next turn"), "and the change is said to wait");
+      assert(text({ busy: true, running }).includes("starts a fresh conversation"), "switching engine while busy starts fresh next turn");
       assert(text({ fresh_because: null }).includes("continues this conversation (3 of 40 turns)"), "a resumed session says how far it is");
       assert(text({ fresh_because: "the engine changed" }).includes("starts a fresh conversation, because the engine changed"),
         "a new engine says it starts afresh");

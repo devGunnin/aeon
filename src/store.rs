@@ -124,6 +124,15 @@ pub fn now() -> i64 {
     elapsed.as_secs() as i64
 }
 
+#[derive(Debug)]
+pub(crate) struct SettingsWrite;
+
+impl std::fmt::Display for SettingsWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("could not save settings")
+    }
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     pub(crate) profile_dir: PathBuf,
@@ -184,8 +193,13 @@ impl Store {
                 tx.execute(sql, [key, value.as_str()])?;
                 append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
             }
+            // Verify before commit so a skipped write cannot leave a partial batch.
+            for (&(key, _), value) in changes.iter().zip(&stored) {
+                ensure!(setting(tx, key)? == *value, "setting `{key}` did not stick");
+            }
             Ok(())
         })
+        .context(SettingsWrite)
     }
 
     pub fn calm(&self) -> Result<bool> {
