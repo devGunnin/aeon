@@ -91,6 +91,16 @@ After, the message is held and the reason stays.
 | 1440px, light | ![sent without the refused image, 1440px light, before](before/held-1440-light.webp) | ![held with the reason, 1440px light, after](after/held-1440-light.webp) |
 | 390px, dark | ![sent without the refused image, 390px dark, before](before/held-390-dark.webp) | ![held with the reason, 390px dark, after](after/held-390-dark.webp) |
 
+In the next three, “before” is `8042459`, an earlier state of the same change.
+
+| | Before | After |
+| --- | --- | --- |
+| Another image attached after the message was held, 1440px light | ![Another image attached after the message was held, 1440px light, before](before/kept-1440-light.webp) | ![Another image attached after the message was held, 1440px light, after](after/kept-1440-light.webp) |
+| The same, 390px dark | ![The same, 390px dark, before](before/kept-390-dark.webp) | ![The same, 390px dark, after](after/kept-390-dark.webp) |
+| A file deleted between attaching and sending, 1440px light | ![A file deleted between attaching and sending, 1440px light, before](before/gone-1440-light.webp) | ![A file deleted between attaching and sending, 1440px light, after](after/gone-1440-light.webp) |
+| The same, 390px dark | ![The same, 390px dark, before](before/gone-390-dark.webp) | ![The same, 390px dark, after](after/gone-390-dark.webp) |
+| A refused file with a name of 400,000 characters, 1440px light | ![A refused file with a name of 400,000 characters, 1440px light, before](before/longname-1440-light.webp) | ![A refused file with a name of 400,000 characters, 1440px light, after](after/longname-1440-light.webp) |
+
 A stored file deleted from `chat/` in Aeon’s home:
 
 ![a missing image, 1440px light](after/missing-1440-light.webp)
