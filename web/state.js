@@ -163,19 +163,32 @@ async function loadShelves() {
   emit("assets");
 }
 
-/** Reads one item's shelf: the first load leaves old ones out. Its "assets" event names the item. */
-export async function loadShelf(itemId) {
+const shelfReads = new Map();
+
+async function readShelf(itemId, read) {
   const { shelves } = await get(`/api/assets?item=${itemId}`);
+  assert(Array.isArray(shelves) && shelves.length <= 1, "an item has at most one shelf");
   assert(shelves.every((shelf) => shelf.item_id === itemId), "the shelf is the requested item's");
-  if (shelves.length === 0) return;
+  if (read.live || shelves.length === 0) return;
   shelves.forEach(keepShelf);
   emit("assets", itemId);
 }
 
-/** Opens the asset panel on one shelf, the orchestrator's for null, or on one file of it. */
-export function showAssets(itemId, assetId = null) {
-  assert(itemId === null || Number.isInteger(itemId), "a shelf belongs to an item or to the orchestrator");
-  emit("show-assets", { itemId, assetId });
+/** Reads one item's shelf: the first load leaves old ones out. Its "assets" event names the item. */
+export function loadShelf(itemId) {
+  assert(Number.isInteger(itemId), "an item shelf has an integer ID");
+  if (shelfReads.has(itemId)) return shelfReads.get(itemId).pending;
+  const read = { live: false };
+  read.pending = readShelf(itemId, read).finally(() => shelfReads.delete(itemId));
+  shelfReads.set(itemId, read);
+  return read.pending;
+}
+
+/** Opens the asset panel on what one item published. */
+export function showAssets(itemId, assetId = null, trigger = null) {
+  assert(Number.isInteger(itemId) || itemId === null, "assets belong to an item or the orchestrator");
+  assert(assetId === null || assetId.startsWith((itemId ?? "orchestrator") + "/"), "the asset belongs to the requested shelf");
+  emit("show-assets", { itemId, assetId, trigger });
 }
 
 let link = null;
@@ -246,6 +259,8 @@ function onMessage(message) {
   else if (message.type === "log") emit("log", message.entry);
   else if (message.type === "assets") {
     heard.add(message.shelf.item_id);
+    const read = shelfReads.get(message.shelf.item_id);
+    if (read) read.live = true;
     keepShelf(message.shelf);
     emit("assets");
   }

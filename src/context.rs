@@ -37,7 +37,7 @@ authority\" line. Readiness never authorizes a merge.
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - aeon profile suggest [--repo R] TEXT replaces the pending suggestion with full revised Markdown. \
 profile withdraw [--repo R] drops it.
-- Files you write to `.aeon/assets/` are shown to the operator.
+- Link `.aeon/assets/FILE` in your reply to show the file in chat. The operator taps to open it.
 
 Queue and retry --message forward this turn's operator messages verbatim. \
 Select with --operator 1,3 (1-based) or omit all with --operator 0. \
@@ -341,7 +341,8 @@ pub const SHELF_NOTE: &str = "\
 Files you write to `.aeon/assets/` appear in the operator’s Assets panel and stay out of Git. \
 The operator judges by what they can see there. For a visible change publish `before-NAME` and \
 `after-NAME` pictures of the same screen at the same width, and a recording where motion \
-matters. Put other proof, such as measurements and test results, in your final report.";
+matters. Link or name the path in your message to show the file in chat. Put other proof, such \
+as measurements and test results, in your final report.";
 
 /// How a worker delivers, after its brief. The worker does its own Git and pull request work.
 pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {

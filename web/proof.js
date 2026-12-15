@@ -137,7 +137,7 @@ function playButton(host, parts) {
 }
 
 function openFile(card, asset) {
-  return () => showAssets(card.item_id, asset.id);
+  return (event) => showAssets(card.item_id, asset.id, event.currentTarget);
 }
 
 /** A file in its place. A click opens it in the asset panel, where a recording has its sound. */

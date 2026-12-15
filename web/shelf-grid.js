@@ -1,7 +1,7 @@
 // The shelf's tiles, a group per item. Tiles are kept and moved rather than rebuilt, so a
 // file that arrives while the operator watches slides in among the ones already there.
 
-import { assetTitle, kindName, thumbnail } from "./asset.js";
+import { assetTitle, kindName, thumbnail, videoThumbnails } from "./asset.js";
 import { clock, EASE, h, icon, present, still } from "./dom.js";
 import { state } from "./state.js";
 
@@ -99,28 +99,13 @@ function slide(places) {
   }
 }
 
-function lazyVideos() {
-  const starts = new WeakMap();
-  const near = new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) {
-      if (!isIntersecting) continue;
-      near.unobserve(target);
-      starts.get(target)();
-    }
-  }, { rootMargin: "200px" });
-  return (video, start) => {
-    starts.set(video, start);
-    near.observe(video);
-  };
-}
-
 /**
  * The grid in `host`. `render(scope, { arriving, isNew })` shows the shelves of `scope`;
  * with `arriving`, changes move into place instead of appearing.
  */
 export function shelfGrid(host, { onOpen, onScope }) {
   const groups = new Map();
-  const watch = lazyVideos();
+  const { watch } = videoThumbnails();
 
   function fillGroup(group, shelf, limit, isNew) {
     group.title.textContent = ownerName(shelf);
