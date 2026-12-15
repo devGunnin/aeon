@@ -336,7 +336,8 @@ async fn claude_gets_the_brief_and_its_delivery_steps() {
     assert!(prompt.starts_with(&format!("{brief}\n\n{delivery}")), "{prompt}");
     assert!(prompt[brief.len()..].contains(r#"`PATH="$AEON_PATH"`"#));
     assert!(prompt.contains("Aeon forwards your final reply"), "{prompt}");
-    assert!(prompt.contains("`tau send orchestrator TEXT` only for mid-run requests"), "{prompt}");
+    assert!(prompt.contains("`tau send orchestrator TEXT`"), "{prompt}");
+    assert!(prompt.contains("`tau inbox --wait`"), "{prompt}");
     let branch = shipped.branch.as_deref().unwrap();
     assert_eq!(git(&world.remote, &["show", &format!("{branch}:x.txt")]), "x");
     assert_eq!(

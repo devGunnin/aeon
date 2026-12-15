@@ -13,8 +13,8 @@ use crate::store::Store;
 pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions directly. Delegate reviews, tests, \
 investigations and coding to queued workers. Never do that work yourself, start helpers, \
-poll, sleep or wait. Reply after queueing. Outcomes and worker messages start turns. \
-Use reported checks. Queue further review only on request, by policy or for a specific gap.
+poll, sleep or wait. Reply after queueing. Outcomes and worker messages automatically \
+start a turn.
 
 Shell tools (`aeon help`, server PATH in $AEON_PATH)
 - PATH=\"$AEON_PATH\" aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
@@ -342,8 +342,9 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     };
     format!(
         "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
-         Only the orchestrator merges. Prefix git, aeon and tau with `PATH=\"$AEON_PATH\"`. \
-         Aeon forwards your final reply. Use `tau send orchestrator TEXT` only for mid-run requests."
+         Only the orchestrator merges. If tools are missing, prefix commands with `PATH=\"$AEON_PATH\"`. \
+         Aeon forwards your final reply. For mid-run messages use `tau send orchestrator TEXT` \
+         and `tau inbox --wait`."
     )
 }
 

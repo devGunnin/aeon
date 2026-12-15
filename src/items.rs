@@ -431,10 +431,7 @@ impl Store {
         assert!(delivery.is_none_or(|(summary, _)| summary.lines().count() == 1));
         let item = settlement_event(tx, id, state)?;
         let mut line = match delivery {
-            Some((summary, _)) if item.commit_sha.is_some() => {
-                format!("{}: {summary}", outcome_status(&item))
-            }
-            Some((summary, _)) => format!("{} {summary}", outcome_line(&item)),
+            Some((summary, _)) => format!("{}: {summary}", outcome_status(&item)),
             None => outcome_line(&item),
         };
         let sql = "DELETE FROM pending_warnings WHERE item_id = ?1

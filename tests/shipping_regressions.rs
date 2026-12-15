@@ -124,7 +124,7 @@ async fn an_unpushed_branch_is_a_note_not_a_failure() {
 #[tokio::test]
 async fn a_missing_or_stale_pull_request_is_a_note() {
     let world = World::new("record-pr", Delivery::Pr);
-    let item = work(&world, BASE);
+    let mut item = work(&world, BASE);
     let head = commit(&world);
     git(&world.repo, &["push", "-q", "origin", BRANCH]);
 
@@ -132,6 +132,11 @@ async fn a_missing_or_stale_pull_request_is_a_note() {
     assert_eq!((shipped.commit.as_deref(), shipped.pr_url.as_deref()), (Some(head.as_str()), None));
     let summary = shipped.summary(BRANCH);
     assert!(summary.contains(&format!("No open pull request for `{BRANCH}`")), "{summary}");
+
+    item.pr_url = Some(PR_URL.into());
+    let retry = deliver(&world, &item).await.unwrap();
+    assert!(retry.pr_url.is_none());
+    assert!(retry.summary(BRANCH).contains(&format!("Previously recorded pull request: {PR_URL}")));
 
     let stale = json!([{"url": PR_URL, "headRefOid": item.start_sha}]);
     fs::write(world.root.join("gh-list.json"), stale.to_string()).unwrap();
