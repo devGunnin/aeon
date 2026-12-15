@@ -1,0 +1,62 @@
+/* Images in chat: the composer's tray, the pictures in a message, and the viewer. */
+.composer-tools {display: flex; align-items: center; gap: 10px}
+.attach {display: flex; margin-left: -8px}
+.composer[data-drop] {border-color: var(--accent); background: var(--tint); box-shadow: var(--shadow), 0 0 0 3px var(--tint)}
+
+.attachments {display: flex; gap: 10px; list-style: none; margin: -2px 0 12px; padding: 0; overflow-x: auto; scrollbar-width: none}
+.attachments li {
+  position: relative; flex: none; width: 68px; height: 68px; border-radius: 12px; overflow: hidden;
+  background: var(--soft); transition: opacity 160ms; animation: attach 180ms var(--ease);
+}
+@keyframes attach {from {opacity: 0; transform: scale(.9)}}
+.attachments li::after {content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); pointer-events: none}
+.attachments canvas {display: block; width: 100%; height: 100%; animation: appear 160ms ease-out}
+/* A short send never shows this: the delay outlasts it. */
+.attachments [data-sending] {opacity: .45; transition-delay: 200ms}
+.attachments .icon-button {position: absolute; z-index: 1; top: 0; right: 0; width: 32px; height: 32px; color: #fff}
+.attachments .icon-button:hover:enabled {background: none; color: #fff}
+.attachments .icon-button::before {content: ""; position: absolute; inset: 5px; border-radius: 50%; background: #1c1d1bb8; transition: background-color 150ms}
+.attachments .icon-button:hover::before {background: #1c1d1b}
+.attachments .icon-button:focus-visible {outline-offset: -5px; border-radius: 12px}
+.attachments svg {position: relative; width: 12px; height: 12px; stroke-width: 2.6}
+.refusals {display: flex; align-items: flex-start; gap: 8px; margin: -4px -8px 10px 0; font-size: 13px; line-height: 1.5; animation: appear 180ms var(--ease)}
+.refusals > div {flex: 1; min-width: 0; padding-block: 6px; overflow-wrap: anywhere}
+.refusals p {margin: 0}
+
+.shots {--tall: 320px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; width: min(80%, var(--measure))}
+.shots[data-many="yes"] {--tall: 150px}
+/* The shape is known before the picture is: nothing moves when it arrives. */
+.shot {
+  position: relative; flex: none; width: min(100%, var(--tall) * var(--ratio), max(var(--width), 72px)); aspect-ratio: var(--ratio);
+  border-radius: 14px; overflow: hidden; background: var(--soft); color: var(--muted); font-size: 12px; cursor: zoom-in;
+}
+.shot::after {content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); transition: background-color 150ms}
+.shot:hover:enabled::after {background: #7772}
+.shot:disabled {flex-direction: column; opacity: 1; cursor: default}
+.shot:active:not(:disabled) {transform: scale(.985)}
+.shot img {width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 200ms ease-out}
+.shot img[data-loaded] {opacity: 1}
+
+.viewer {
+  width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; color: var(--ink);
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  opacity: 0; transition: opacity 160ms ease-out, display 160ms allow-discrete, overlay 160ms allow-discrete;
+}
+.viewer::backdrop {background: none}
+.viewer[open] {opacity: 1}
+@starting-style {.viewer[open] {opacity: 0}}
+.viewer-stage {display: grid; place-items: center; height: 100%; padding: 64px clamp(12px, 3vw, 48px) clamp(12px, 3vw, 48px); container-type: size; cursor: zoom-out}
+.viewer-picture {position: relative; width: min(100cqw, 100cqh * var(--ratio), var(--width)); aspect-ratio: var(--ratio); cursor: default; animation: viewer-in 220ms var(--ease)}
+@keyframes viewer-in {from {opacity: 0; transform: scale(.97)}}
+.viewer-picture img {position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 8px; transition: opacity 160ms ease-out}
+.viewer-picture img[alt]:not([alt=""], [data-loaded]) {opacity: 0}
+.viewer-picture p {position: absolute; inset: auto 0 12px; text-align: center; font-size: 13px}
+.viewer-tools {position: absolute; top: 14px; right: clamp(12px, 3vw, 24px); display: flex; align-items: center; gap: 4px}
+.viewer-tools a.icon-button {display: inline-flex; align-items: center; justify-content: center}
+.viewer-tools .icon-button:is(a, :enabled):hover {background: var(--hover); color: var(--ink)}
+
+@container view (width < 600px) {
+  .attachments {margin-bottom: 8px}
+  .shots {--tall: 260px; width: 92%}
+  .shots[data-many="yes"] {--tall: 118px}
+}

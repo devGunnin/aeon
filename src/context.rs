@@ -1,9 +1,11 @@
 //! Prompts for the orchestrator and workers.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use anyhow::Result;
 
+use crate::chat_images;
 use crate::items::{clip, named_items};
 use crate::model::{ChatMessage, Delivery, Directive, Item};
 use crate::profile::budget_note;
@@ -277,17 +279,21 @@ fn first_line(text: &str) -> &str {
 }
 
 fn chat_line(message: &ChatMessage) -> String {
-    format!("{}: {}\n", message.role, clip(first_line(&message.text), 160))
+    // The orchestrator works in a directory beside the images'.
+    let images: String =
+        message.images.iter().map(|image| format!(" [image ../{}]", image.src)).collect();
+    format!("{}: {}{images}\n", message.role, clip(first_line(&message.text), 160))
 }
 
 /// The prompt of one orchestrator turn: saved state, incoming messages, then the calm
 /// reminder while calm mode is on.
-pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> String {
+pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> String {
     assert!(!inbox.is_empty(), "a turn needs at least one message");
     assert!(saved_state.starts_with("# "), "every turn starts from the saved state");
     let mut prompt = format!("{saved_state}\n");
     for message in inbox {
         prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
+        prompt.push_str(&chat_images::prompt_lines(home, &message.images));
     }
     if calm {
         prompt.push_str(CALM_LINE);
@@ -533,19 +539,20 @@ mod tests {
             role: role.into(),
             text: text.into(),
             at: 0,
+            images: vec![],
         };
         let inbox = [message("operator", "ship it"), message("event", "#3 \"x\" failed: boom")];
         let store = store();
         store.set_directive("Never merge on Fridays.", None).unwrap();
         store.post_chat("operator", "an earlier message", true).unwrap();
         let parts = ContextParts::load(&store).unwrap();
-        let later = turn_prompt(&turn_start(&parts), false, &inbox);
+        let later = turn_prompt(Path::new("/"), &turn_start(&parts), false, &inbox);
         assert!(later.starts_with("# Your saved state now"), "{later}");
         assert!(later.contains("[d1] Never merge on Fridays."), "{later}");
         assert!(!later.contains("an earlier message"), "a later turn repeats no chat: {later}");
         assert!(later.ends_with("\n\n[operator] ship it\n[event] #3 \"x\" failed: boom\n"));
         assert!(session_start(&parts).contains("operator: an earlier message"));
-        let fresh = turn_prompt("# Session start\n", true, &inbox[..1]);
+        let fresh = turn_prompt(Path::new("/"), "# Session start\n", true, &inbox[..1]);
         assert_eq!(
             fresh,
             "# Session start\n\n[operator] ship it\n\

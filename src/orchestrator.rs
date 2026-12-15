@@ -369,7 +369,7 @@ fn turn_spec(
         cwd,
         resume,
         extra_system: needs_system.then(|| system_prompt(global_profile)),
-        prompt: turn_prompt(&saved_state, ctx.store.calm()?, inbox),
+        prompt: turn_prompt(&ctx.home, &saved_state, ctx.store.calm()?, inbox),
         env: ctx.agent_env("orchestrator".into(), url)?,
         ..RunSpec::default()
     })

@@ -1,14 +1,18 @@
 //! What the operator types: a message for the orchestrator, or one of the chat commands
 //! the harness answers itself (`/calm`, `/status`, `/usage`) without spending a model turn.
 
-use anyhow::{Result, ensure};
+use std::path::Path;
 
+use anyhow::{Result, bail, ensure};
+
+use crate::chat_images::{self, Upload};
 use crate::model::ChatMessage;
 use crate::store::Store;
 
 pub const CALM_ON: &str =
     "Calm mode on: the orchestrator reports only outcomes, blockers and decisions, one line each.";
 pub const CALM_OFF: &str = "Calm mode off.";
+const COMMANDS: [&str; 3] = ["/calm", "/status", "/usage"];
 
 /// Records what the operator said and returns the messages it added to the chat: the
 /// operator's own, and the harness's answer when it was a chat command.
@@ -41,6 +45,28 @@ pub async fn operator_says_fresh(store: &Store, text: &str) -> Result<Vec<ChatMe
         crate::quota::refresh_if_stale(store, crate::quota::FRESH_SECS).await?;
     }
     operator_says(store, text)
+}
+
+/// Records a message with images, which always goes to the orchestrator. Images without a
+/// text are a message too.
+pub(crate) fn operator_shows(
+    store: &Store,
+    home: &Path,
+    text: &str,
+    uploads: &[Upload],
+) -> Result<Vec<ChatMessage>> {
+    let text = text.trim();
+    ensure!(!uploads.is_empty(), "the message has no image");
+    let command = text.split_whitespace().next().filter(|word| COMMANDS.contains(word));
+    if let Some(command) = command {
+        bail!("{command} takes no images; remove them or write a message");
+    }
+    let images = chat_images::save(store, home, uploads)?;
+    let posted = store.post_images(text, &images);
+    if posted.is_err() {
+        chat_images::discard(home, &images);
+    }
+    Ok(vec![posted?])
 }
 
 fn set_calm(store: &Store, on: bool) -> Result<String> {

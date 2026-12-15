@@ -12,7 +12,7 @@ for (const size of ["1440,960", "390,844"]) {
   test(`browser regressions at ${size.replace(",", "×")}`, () => {
     const dom = execFileSync(process.env.CHROMIUM || "chromium", [
       "--headless", "--disable-gpu", "--allow-file-access-from-files", `--window-size=${size}`,
-      "--virtual-time-budget=1000", "--dump-dom", page.href,
+      "--dump-dom", page.href,
     ], { env, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
     const results = dom.match(/<pre id="results" data-complete="yes">([\s\S]*?)<\/pre>/)?.[1];
     assert.ok(results, "the browser ran the test page to completion");

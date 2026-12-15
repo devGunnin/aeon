@@ -1,6 +1,8 @@
 import { post } from "./api.js";
+import { imageForm } from "./attach.js";
 import { choices, mountLive, reportedChoices } from "./agents.js";
-import { runLocal } from "./commands.js";
+import { messageImages } from "./chat-images.js";
+import { refuseImages, runLocal } from "./commands.js";
 import { createComposer } from "./composer.js";
 import { assert, clock, h, icon, readingPlace, returnToPlace, still, toast } from "./dom.js";
 import { inline, markdown } from "./markdown.js";
@@ -51,12 +53,13 @@ function replyHeader(time = null) {
 function turn(message, fresh) {
   assert(ROLES.includes(message.role), `unknown chat role ${message.role}`);
   assert(typeof message.text === "string" && Number.isFinite(message.at), "a message has text and a timestamp");
-  const { id, role, text, at } = message;
+  const { id, role, text, at, images = [] } = message;
   const dataset = { id: id ?? "", at, role, fresh: fresh && !still() ? "yes" : "no" };
   const time = h("time", {}, clock(at));
   switch (role) {
     case "operator":
-      return h("article.turn.you", { dataset, "aria-label": "You" }, h("p.said", {}, text), time);
+      return h("article.turn.you", { dataset, "aria-label": "You" },
+        images.length > 0 && messageImages(images), text && h("p.said", {}, text), time);
     case "orchestrator":
       return h("article.turn.reply", { dataset }, replyHeader(time), h("div.said.prose", {}, markdown(text)));
     case "system":
@@ -117,12 +120,18 @@ function syncDraft(draft, host, before, after, hidden) {
   return true;
 }
 
-/** Returns false when delivery fails so the composer can restore the text. */
-async function send(text) {
-  assert(typeof text === "string" && text.trim(), "chat sends nonempty text");
+async function deliver(text, images) {
+  if (images.length === 0) return post("/api/chat", { text });
+  refuseImages(text);
+  return post("/api/chat/images", imageForm(text, images));
+}
+
+/** Returns false when delivery fails so the composer can restore the message. */
+async function send(text, images) {
+  assert(typeof text === "string" && (text.trim() || images.length > 0), "chat sends text or images");
   try {
-    if (await runLocal(text)) return true;
-    const { messages } = await post("/api/chat", { text });
+    if (images.length === 0 && await runLocal(text)) return true;
+    const { messages } = await deliver(text, images);
     addMessages(messages, { fresh: true });
     return true;
   } catch (err) {
@@ -236,7 +245,9 @@ export function mountChat(root) {
   composer.form.prepend(jump);
   const live = h("aside.live", { "aria-label": "Agents at work" });
   const chat = h("section.chat", {}, heading, scroll, composer.form);
-  root.replaceChildren(h("div.conversation", {}, chat, live));
+  const conversation = h("div.conversation", {}, chat, live);
+  composer.acceptDrops(conversation);
+  root.replaceChildren(conversation);
   const stopLive = mountLive(live);
   composer.refresh();
 

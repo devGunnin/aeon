@@ -81,14 +81,25 @@ export function suggestions(text) {
   return COMMANDS.filter((command) => command.name.startsWith(text.toLowerCase()));
 }
 
+/** The command `text` starts with, if any. */
+function commandOf(text) {
+  const [name] = text.trim().split(/\s/, 1);
+  return COMMANDS.find((command) => command.name === name.toLowerCase());
+}
+
+/** Commands are answered in text: one with images attached is a slip, said before it is sent. */
+export function refuseImages(text) {
+  const command = commandOf(text);
+  if (command) throw new Error(`${command.name} takes no images; remove them or write a message`);
+}
+
 /** Runs a command this app handles itself. False: the text is for the daemon. */
 export async function runLocal(text) {
-  const trimmed = text.trim();
-  const [name] = trimmed.split(/\s/, 1);
-  const command = COMMANDS.find((each) => each.name === name.toLowerCase());
+  const command = commandOf(text);
   if (!command || !command.local) return false;
+  const { name } = command;
   try {
-    await command.local(trimmed.slice(name.length).trimStart());
+    await command.local(text.trim().slice(name.length).trimStart());
   } catch (err) {
     // A refused command is an answer for the operator, shown where they asked.
     addNote(`${name}: ${err.message}`);

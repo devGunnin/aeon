@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::assets::{self, Kind, Owner};
+use crate::chat_images;
 use crate::daemon::Ctx;
 use crate::origin::{self, AllowedOrigin, is_loopback_host};
 
@@ -150,10 +151,7 @@ async fn asset(
         return (StatusCode::FORBIDDEN, "request Host is not allowed").into_response();
     };
     let home = ctx.home.clone();
-    let opened = tokio::task::spawn_blocking(move || match Owner::parse(&owner) {
-        Some(owner) => Opened::new(&home, owner, &path),
-        None => Ok(None),
-    });
+    let opened = tokio::task::spawn_blocking(move || Opened::find(&home, &owner, &path));
     let mut response = match opened.await.context("opening the file stopped") {
         Ok(Ok(Some(file))) => file.respond(&wanted, only(&headers, header::RANGE)),
         Ok(Ok(None)) => (StatusCode::NOT_FOUND, "no such asset").into_response(),
@@ -174,11 +172,19 @@ struct Opened {
     size: u64,
     version: String,
     mime: &'static str,
+    /// The address is never given to other bytes.
+    permanent: bool,
 }
 
 impl Opened {
-    fn new(home: &std::path::Path, owner: Owner, path: &str) -> io::Result<Option<Opened>> {
-        let Some(mut file) = assets::open(home, owner, path)? else { return Ok(None) };
+    fn find(home: &std::path::Path, owner: &str, path: &str) -> io::Result<Option<Opened>> {
+        let permanent = owner == chat_images::DIR;
+        let file = match Owner::parse(owner) {
+            _ if permanent => chat_images::open(home, path)?,
+            Some(owner) => assets::open(home, owner, path)?,
+            None => None,
+        };
+        let Some(mut file) = file else { return Ok(None) };
         let found = file.metadata()?;
         let mime = match known_mime(path) {
             Some(mime) => mime,
@@ -188,7 +194,8 @@ impl Opened {
                 if kind == Kind::Text { PLAIN } else { UNKNOWN }
             }
         };
-        Ok(Some(Opened { size: found.len(), version: assets::version(&found)?, file, mime }))
+        let version = assets::version(&found)?;
+        Ok(Some(Opened { size: found.len(), version, file, mime, permanent }))
     }
 
     fn respond(mut self, wanted: &Wanted, range: Option<&str>) -> Response {
@@ -203,7 +210,7 @@ impl Opened {
         if let Err(err) = self.file.seek(SeekFrom::Start(part.start)) {
             return unreadable(&err.into());
         }
-        let current = wanted.v.as_deref() == Some(self.version.as_str());
+        let current = self.permanent || wanted.v.as_deref() == Some(self.version.as_str());
         let length = part.end - part.start;
         let body = file_body(tokio::fs::File::from_std(self.file).take(length));
         let cache = if current { "private, max-age=31536000, immutable" } else { "no-cache" };

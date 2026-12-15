@@ -192,6 +192,22 @@ pub struct ChatMessage {
     pub role: String,
     pub text: String,
     pub at: i64,
+    /// What the operator attached.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
+}
+
+/// An image in a chat message. `src` and `preview` are paths below Aeon's home and, alike,
+/// below the asset origin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatImage {
+    /// The operator's file name, as untrusted as any other text.
+    pub name: String,
+    pub size: usize,
+    pub width: usize,
+    pub height: usize,
+    pub src: String,
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

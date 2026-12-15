@@ -71,11 +71,16 @@ fn shelf_dir(home: &Path, owner: Owner) -> PathBuf {
 
 /// Opens a published file. `None` for anything but a listed regular file inside the shelf.
 pub(crate) fn open(home: &Path, owner: Owner, path: &str) -> io::Result<Option<File>> {
+    open_below(&shelf_dir(home, owner), path)
+}
+
+/// Opens a regular file below `dir` that is not hidden, following no link.
+pub(crate) fn open_below(dir: &Path, path: &str) -> io::Result<Option<File>> {
     let hidden = path.split('/').any(|part| part.is_empty() || part.starts_with('.'));
     if hidden || path.contains('\0') {
         return Ok(None);
     }
-    let Some(root) = open_worktree(&shelf_dir(home, owner))? else { return Ok(None) };
+    let Some(root) = open_worktree(dir)? else { return Ok(None) };
     let file = match open_beneath(&root, Path::new(path), libc::O_NONBLOCK) {
         Ok(file) => file,
         Err(err) => {

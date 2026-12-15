@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="../web/agents.css">
 <link rel="stylesheet" href="../web/board.css">
 <link rel="stylesheet" href="../web/chat.css">
+<link rel="stylesheet" href="../web/images.css">
 <link rel="stylesheet" href="../web/profile.css">
 <link rel="stylesheet" href="../web/usage.css">
 <link rel="stylesheet" href="../web/shelf.css">
@@ -27,6 +28,10 @@
   import { addMessages, loadShelf, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
   import { lineChart } from "../web/usage-charts.js";
+
+  // The browser writes the page out once it has loaded, which a document still open holds back.
+  const unfinished = document.body.appendChild(Object.assign(document.createElement("iframe"), { hidden: true }));
+  unfinished.contentDocument.open();
 
   const view = document.querySelector("#view");
   const results = document.querySelector("#results");
@@ -177,6 +182,46 @@
   function showFile(panel, name) {
     panel.querySelector(`[data-asset="1/${name}"]`).click();
     return panel.querySelector(".asset-view:not([data-leaving])");
+  }
+
+  const pixel = Object.assign(document.createElement("canvas"), { width: 16, height: 10 }).toDataURL();
+  /** An operator message's image. Its path may be a data URL here, which loads. */
+  const sentImage = (name, path, more = {}) => ({ name, src: path, preview: path, size: 10, width: 1600, height: 1000, ...more });
+  /** The daemon's address for images, or null behind a proxy without one. */
+  async function serveImagesFrom(origin) {
+    replies["/api/assets"] = { origin, shelves: [], more: false };
+    frame({ type: "hello" });
+    await until(() => state.shelfLink.loaded && state.shelfLink.origin === origin, "the address is known");
+  }
+
+  function showMessage(images, text = "") {
+    // Above the ids of earlier cases: chat is kept in order.
+    const id = Math.max(0, ...state.messages.map((message) => message.id ?? 0)) + 1;
+    addMessages([{ id, role: "operator", text, at: now, images }], { fresh: true });
+    return view.querySelector(`.turn[data-id="${id}"]`);
+  }
+
+  async function pngFile(name, width = 40, height = 30) {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width, height }).getContext("2d").fillRect(0, 0, width, height);
+    return new File([await new Promise((resolve) => { canvas.toBlob(resolve); })], name, { type: "image/png" });
+  }
+
+  function carrying(files, text = "") {
+    const data = new DataTransfer();
+    files.forEach((file) => data.items.add(file));
+    if (text) data.setData("text/plain", text);
+    return data;
+  }
+
+  /** Waits for a worker or a decoder. */
+  async function eventually(predicate, message) {
+    for (let attempt = 0; attempt < 500 && !predicate(); attempt += 1) {
+      // A dumped page draws hardly any frames, so a lazy picture never comes into view.
+      view.querySelectorAll("img[loading]").forEach((img) => { img.loading = "eager"; });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert(predicate(), message);
   }
 
   const usageSample = await fetch("./usage-reply.txt");
@@ -865,7 +910,7 @@
       const model = view.querySelector(".chat-model");
       const tool = { kind: "tool", text: "Bash: aeon list" };
       try {
-        await document.fonts.ready;
+        await Promise.all([...document.fonts].map((font) => font.load()));
         assert(scroll.scrollHeight > scroll.clientHeight, "the narrow dialogue has overflow");
         assert(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2, "the initial view shows the latest chat");
         assert(live?.querySelector(".work-heading"), "the conversation mounts live work in its aside");
@@ -951,6 +996,145 @@
         window.fetch = fetch;
         field.value = "";
         field.dispatchEvent(new Event("input"));
+      }
+    },
+    async images_are_pasted_dropped_and_removed() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const { message: field } = form.elements;
+      const tiles = () => [...form.querySelectorAll(".attachments li:not([inert])")];
+      const paste = (data) => {
+        const event = new ClipboardEvent("paste", { clipboardData: data, cancelable: true, bubbles: true });
+        field.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      const files = [await pngFile("one.png"), await pngFile("two.png")];
+      assert(!paste(carrying([], "words")) && !paste(carrying([files[0]], "a cell")), "copied text stays text");
+      assert(paste(carrying([files[0]])), "a copied picture is attached");
+      const drop = new DragEvent("drop", { dataTransfer: carrying([files[1]]), cancelable: true, bubbles: true });
+      view.querySelector(".chat-scroll").dispatchEvent(drop);
+      assert(drop.defaultPrevented, "a file dropped on the conversation is taken");
+      await eventually(() => form.querySelectorAll(".attachments canvas").length === 2, "both show in the composer");
+      assert(!form.querySelector(".send").disabled, "images alone can be sent");
+      form.querySelector('[aria-label="Remove one.png"]').click();
+      assert(tiles().length === 1 && tiles()[0].title === "two.png", "one is removed");
+      paste(carrying([new File(["%PDF-1.7"], "notes.pdf"), new File(["<svg/>"], "logo.png", { type: "image/png" })]));
+      const refusals = form.querySelector(".refusals");
+      await eventually(() => !refusals.hidden, "refused files are named");
+      assert(refusals.textContent.includes("“notes.pdf”, “logo.png”") && refusals.textContent.includes("PNG, JPEG, WebP and GIF"), refusals.textContent);
+      paste(carrying([new File([await files[0].slice(0, 40).arrayBuffer()], "cut.png", { type: "image/png" })]));
+      await eventually(() => refusals.textContent.includes("“cut.png” cannot be opened"), `a damaged file is refused: ${refusals.textContent}`);
+      paste(carrying(Array(9).fill(files[0])));
+      await eventually(() => refusals.textContent.includes("Left out: “one.png”, “one.png”."), `the ninth image is refused: ${refusals.textContent}`);
+      assert(tiles().length === 8, "eight are kept");
+      await eventually(() => tiles().every((tile) => tile.querySelector("canvas")), "all are ready");
+      tiles().forEach((tile) => tile.querySelector("button").click());
+      refusals.querySelector("button").click();
+      await eventually(() => form.querySelector(".attachments").hidden, "the tray closes");
+      assert(form.querySelector(".send").disabled && refusals.hidden, "the composer is empty again");
+    },
+    async a_failed_send_keeps_the_images() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const { message: field } = form.elements;
+      const send = form.querySelector(".send");
+      const submit = (text) => {
+        field.value = text;
+        field.dispatchEvent(new Event("input"));
+        form.requestSubmit();
+      };
+      const fetch = window.fetch;
+      const sent = [];
+      let reply = Response.json({ error: "the disk is full" }, { status: 400 });
+      window.fetch = async (path, options) => {
+        sent.push({ path, form: options.body, headers: options.headers });
+        return reply;
+      };
+      try {
+        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([await pngFile("wide.png", 3000, 1500)]), cancelable: true }));
+        submit("Look");
+        await eventually(() => sent.length === 1 && !send.disabled, "a message sent at once waits for its image");
+        assert(field.value === "Look" && form.querySelectorAll(".attachments li:not([inert])").length === 1, "text and image are back");
+        assert(document.querySelector("#toasts").lastChild.textContent.includes("the disk is full"), "the reason is shown");
+        submit("/status");
+        await eventually(() => field.value === "/status" && !send.disabled, "a command with an image is not sent");
+        assert(sent.length === 1 && document.querySelector("#toasts").lastChild.textContent.includes("/status takes no images"), "it says why");
+        reply = Response.json({ messages: [] });
+        submit("Look");
+        await eventually(() => sent.length === 2 && form.querySelector(".attachments").hidden, "the second try takes the image along");
+        const [{ path, form: body, headers }] = sent.slice(-1);
+        assert(path === "/api/chat/images" && !headers["Content-Type"], "it goes as a form");
+        assert([...body.keys()].join() === "text,image,preview" && body.get("text") === "Look" && body.get("image").name === "wide.png", "with its image");
+        const copy = await createImageBitmap(body.get("preview"));
+        assert(copy.width === 1280 && copy.height === 640, `the copy is small: ${copy.width}×${copy.height}`);
+        const refusals = form.querySelector(".refusals");
+        const pdf = () => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([new File(["%PDF-1.7"], "notes.pdf")]), cancelable: true }));
+        pdf();
+        submit("Wait");
+        await eventually(() => !refusals.hidden && !send.disabled, "a file refused after pressing send holds the message");
+        assert(sent.length === 2 && field.value === "Wait", "nothing was sent without it");
+        let answer;
+        reply = new Promise((resolve) => { answer = resolve; });
+        submit("Go");
+        await eventually(() => sent.length === 3, "sending again goes ahead");
+        pdf();
+        await eventually(() => !refusals.hidden, "a file is refused during the send");
+        answer(Response.json({ messages: [] }));
+        field.value = "Next";
+        await eventually(() => !send.disabled, "the send finishes");
+        assert(refusals.textContent.includes("notes.pdf"), "the refusal is still there to read");
+      } finally {
+        window.fetch = fetch;
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+      }
+    },
+    async an_image_added_during_preparation_waits_for_the_next_message() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const field = form.elements.message;
+      const { fetch, Worker } = window;
+      const workers = [];
+      const sent = [];
+      const first = await pngFile("first.png");
+      const second = await pngFile("second.png");
+      const paste = (file) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([file]), cancelable: true }));
+      window.Worker = class {
+        postMessage(file) { workers.push({ worker: this, file }); }
+        terminate() {}
+      };
+      window.fetch = async (path, options) => {
+        assert(path === "/api/chat/images", "the message carries an image");
+        sent.push(options.body);
+        return Response.json({ messages: [] });
+      };
+      async function complete(index) {
+        const { worker, file } = workers[index];
+        worker.onmessage({ data: { preview: file, tile: await createImageBitmap(file) } });
+      }
+      try {
+        paste(first);
+        await eventually(() => workers.length === 1, "the first preview is preparing");
+        field.value = "First message";
+        field.dispatchEvent(new Event("input"));
+        form.requestSubmit();
+        field.value = "Next message";
+        field.dispatchEvent(new Event("input"));
+        paste(second);
+        await eventually(() => form.querySelectorAll(".attachments li").length === 2, "the second image is queued");
+        await complete(0);
+        await eventually(() => sent.length === 1 && workers.length === 2, "the first send does not wait for the second preview");
+        assert(sent[0].get("text") === "First message" && field.value === "Next message", "the next message's text stays in its draft");
+        assert(sent[0].getAll("image").map((file) => file.name).join() === first.name, "only the original attachment is sent");
+        await complete(1);
+        await eventually(() => form.querySelectorAll(".attachments canvas").length === 1, "the next draft has its preview");
+        assert(form.querySelector(".attachments li").title === second.name, "the later attachment remains in the draft");
+      } finally {
+        form.querySelectorAll(".attachments li:not([inert]) button").forEach((button) => button.click());
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+        window.fetch = fetch;
+        window.Worker = Worker;
       }
     },
     async command_selection_survives_a_previous_send_finishing() {
@@ -1687,6 +1871,42 @@
         closeShelf();
       }
     },
+    // Last: the shelf's cases start from a page that has loaded no address yet.
+    async an_operators_images_have_their_place_before_they_load() {
+      await serveImagesFrom(assetOrigin);
+      unmount = mountChat(view);
+      const name = '<img src=x onerror="window.pwned = true">.png';
+      const turn = showMessage([sentImage(name, pixel), sentImage("gone.png", "chat/gone.png"), sentImage("slip.png", pixel, { width: 9, height: 4000 })]);
+      const [shown, gone, slip] = turn.querySelectorAll(".shot");
+      const { width, height } = shown.getBoundingClientRect();
+      assert(Math.abs(width / height - 1.6) < 0.02, `the box has the picture's shape: ${width}×${height}`);
+      const layout = () => [turn.offsetHeight, ...[shown, gone, slip].flatMap((shot) => [shot.offsetLeft, shot.offsetTop, shot.offsetWidth])].join();
+      const before = layout();
+      assert(slip.getBoundingClientRect().width >= 59, "a sliver of a picture can still be pressed");
+      assert(!turn.querySelector(".said"), "a message of images alone has no empty bubble");
+      assert(turn.scrollWidth <= turn.clientWidth, "the pictures fit the message");
+      await eventually(() => shown.querySelector("img[data-loaded]") && gone.disabled, "one loads, the other is found missing");
+      assert(gone.textContent === "Image unavailable" && gone.title.includes("gone.png"), "a missing file says so in its place");
+      assert(layout() === before, `nothing moved: ${before} became ${layout()}`);
+      assert(shown.querySelector("img").alt === name && turn.querySelectorAll("img").length === 2 && !window.pwned, "a name is only text");
+      shown.focus();
+      shown.click();
+      const viewer = document.querySelector(".viewer");
+      assert(viewer.open && viewer.querySelector(".count").textContent === "1 / 3", "a picture opens large");
+      viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      assert(viewer.getAttribute("aria-label") === "gone.png", "the arrow keys go through the message");
+      viewer.close();
+      await eventually(() => !document.querySelector(".viewer"), "closing removes it");
+    },
+    async images_without_an_address_say_why_and_come_back() {
+      await serveImagesFrom(assetOrigin);
+      unmount = mountChat(view);
+      await serveImagesFrom(null);
+      const [shot] = showMessage([sentImage("a.png", pixel)]).querySelectorAll(".shot");
+      assert(shot.disabled && shot.title.includes("asset_origin"), `it says what to set: ${shot.title}`);
+      await serveImagesFrom(assetOrigin);
+      await eventually(() => shot.querySelector("img[data-loaded]") && !shot.disabled, "the picture comes once there is an address");
+    },
   };
 
   await start();
@@ -1702,4 +1922,5 @@
     }
   }
   results.dataset.complete = "yes";
+  unfinished.contentDocument.close();
 </script>

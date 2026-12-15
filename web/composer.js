@@ -1,3 +1,4 @@
+import { attachButton, createAttachments } from "./attach.js";
 import { suggestions } from "./commands.js";
 import { assert, h, icon } from "./dom.js";
 
@@ -100,7 +101,10 @@ function bindShortcuts(form, commands, shortcut) {
   });
 }
 
-/** Builds the composer. A failed send restores the text in front of any new input. */
+/**
+ * Builds the composer around `send(text, images)`. A failed send restores the text in front of
+ * any new input; the images stay in the tray until they are sent.
+ */
 export function createComposer(send) {
   assert(typeof send === "function", "the composer needs send()");
   const field = h("textarea.composer-field", {
@@ -113,15 +117,21 @@ export function createComposer(send) {
   }, h("kbd", {}, "/"), "Commands");
   const commands = createSuggestions(field, shortcut);
   const button = h("button.send", { type: "submit", "aria-label": "Send message", disabled: true }, icon("up", 19));
-  const form = h("form.composer", {}, commands.list, field, h("div.between", {}, shortcut, button));
+  const attachments = createAttachments(field, () => updateButton());
+  const tools = h("div.composer-tools", {}, attachButton((files) => attachments.add(files)), shortcut);
+  const form = h("form.composer", {}, commands.list, attachments.refusals, attachments.tray, field, h("div.between", {}, tools, button));
   assert(field.form === form && button.form === form, "composer controls belong to the same form");
   let pending = false;
+
+  function updateButton() {
+    button.disabled = pending || (!field.value.trim() && attachments.isEmpty());
+  }
 
   function updateField() {
     field.style.height = "auto";
     field.style.height = `${Math.min(field.scrollHeight, MAX_FIELD_PX)}px`;
     shortcut.disabled = field.value !== "" && field.value !== "/";
-    button.disabled = pending || !field.value.trim();
+    updateButton();
     if (document.activeElement === field) commands.offer();
     else commands.close();
   }
@@ -130,19 +140,28 @@ export function createComposer(send) {
     event.preventDefault();
     assert(event.currentTarget === form, "the send came from this composer");
     const text = field.value.trim();
-    if (pending || !text) return;
+    if (pending || (!text && attachments.isEmpty())) return;
     pending = true;
+    // What was refused so far has been read. A refusal from here on stays to be.
+    attachments.excuse();
     field.value = "";
     updateField();
     assert(button.disabled, "only one request can be sent at a time");
     if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
+    let images = null;
     let sent = false;
     try {
-      sent = await send(text);
+      images = attachments.isEmpty() ? [] : await attachments.ready();
+      if (images === null || (!text && images.length === 0)) return;
+      attachments.sending(images, true);
+      sent = await send(text, images);
     } finally {
       pending = false;
-      if (sent) button.disabled = !field.value.trim();
-      else {
+      if (images) attachments.sending(images, false);
+      if (sent) {
+        attachments.clear(images);
+        updateButton();
+      } else {
         field.value = [text, field.value].filter(Boolean).join("\n");
         updateField();
       }
@@ -151,6 +170,7 @@ export function createComposer(send) {
 
   field.addEventListener("input", updateField);
   bindShortcuts(form, commands, shortcut);
+  field.addEventListener("paste", attachments.onPaste);
   form.addEventListener("submit", submit);
-  return { form, field, refresh: updateField };
+  return { form, field, refresh: updateField, acceptDrops: (area) => attachments.acceptDrops(area, form) };
 }
