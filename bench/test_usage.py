@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from usage import Meter
+from usage import MODEL, Meter
 
 
 def append(path, *events):
@@ -28,6 +28,20 @@ def result(session, tokens, cost):
         "type": "result",
         "session_id": session,
         "modelUsage": {"main": {"inputTokens": tokens, "outputTokens": 0}},
+        "total_cost_usd": cost,
+    }
+
+
+def snapshot(total, cost, delta, added_cost):
+    assert 0 <= sum(delta) <= sum(total)
+    assert len(total) == len(delta) == len(MODEL)
+    return {
+        "type": "result",
+        "session_id": "worker",
+        "modelUsage": {"main": dict(zip(MODEL, total, strict=True))},
+        "model_usage_since_last_result": {
+            "main": dict(zip(MODEL, delta, strict=True), costUSD=added_cost)
+        },
         "total_cost_usd": cost,
     }
 
@@ -92,6 +106,152 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(totals["tokens"], 330708)
         self.assertAlmostEqual(totals["cost"], 0.0116476)
         self.assertEqual(totals["estimated_usd"], 0.330708)
+
+    def test_restart_after_result_without_increments(self):
+        first = self.logs / "claude.first.jsonl"
+        append(first, result("worker", 100, 0.010))
+        os.utime(first, ns=(1, 1))
+        delta = (40, 0, 0, 0)
+        append(self.logs / "claude.restart.jsonl", snapshot(delta, 0.004, delta, 0.004))
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 140)
+        self.assertAlmostEqual(totals["cost"], 0.014)
+
+    def test_restart_without_increments_keeps_live_turn_usage(self):
+        first = self.logs / "claude.first.jsonl"
+        initial = (100, 0, 0, 0)
+        append(first, snapshot(initial, 0.010, initial, 0.010))
+        os.utime(first, ns=(1, 1))
+        restart = self.logs / "claude.restart.jsonl"
+        append(restart, assistant("worker", "new", input_tokens=40))
+        self.assertEqual(self.sample()["tokens"], 140)
+        event = result("worker", 40, 0.004)
+        event["usage"] = {"input_tokens": 40, "output_tokens": 0}
+        append(restart, event)
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 140)
+        self.assertAlmostEqual(totals["cost"], 0.014)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.000140)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_saved_interruption_and_restart_in_one_log(self):
+        path = self.logs / "claude.worker.jsonl"
+        append(path, result("worker", 0, 0), assistant("worker", "saved", input_tokens=10))
+        self.assertEqual(self.sample()["tokens"], 10)
+        append(path, snapshot((40, 0, 0, 0), 0.004, (30, 0, 0, 0), 0.003))
+        self.assertEqual(self.sample()["tokens"], 40)
+        delta = (5, 0, 0, 0)
+        append(path, snapshot(delta, 0.0005, delta, 0.0005))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], 45)
+        self.assertAlmostEqual(totals["cost"], 0.0045)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.000045)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_equal_timestamps_do_not_establish_order_across_logs(self):
+        invocation(self.logs / "claude.stopped.jsonl", "worker", [10], written=1)
+        self.assertEqual(self.sample()["tokens"], 10)
+        resume = self.logs / "claude.resume.jsonl"
+        append(resume, snapshot((40, 0, 0, 0), 0.004, (30, 0, 0, 0), 0.003))
+        os.utime(resume, ns=(1, 1))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], 50)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_saved_interruption_before_independent_restart(self):
+        invocation(self.logs / "claude.stopped.jsonl", "worker", [10], written=1)
+        resume = self.logs / "claude.resume.jsonl"
+        append(resume, snapshot((40, 0, 0, 0), 0.004, (30, 0, 0, 0), 0.003))
+        os.utime(resume, ns=(2, 2))
+        delta = (5, 0, 0, 0)
+        append(self.logs / "claude.restart.jsonl", snapshot(delta, 0.0005, delta, 0.0005))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertIsNone(totals["cost"])
+        self.assertEqual(totals["observed_tokens"], 45)
+
+    def test_empty_result_preserves_previous_usage_in_same_log(self):
+        path = self.logs / "claude.worker.jsonl"
+        delta = (100, 0, 0, 0)
+        append(path, snapshot(delta, 0.010, delta, 0.010))
+        self.assertEqual(self.sample()["tokens"], 100)
+        append(path, result("worker", 0, 0))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], 100)
+        self.assertAlmostEqual(totals["cost"], 0.010)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.0001)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_zero_increment_repeat_exported_before_original(self):
+        repeat = self.logs / "claude.repeat.jsonl"
+        append(repeat, dict(result("worker", 100, 0.010), model_usage_since_last_result={}))
+        os.utime(repeat, ns=(1, 1))
+        delta = (100, 0, 0, 0)
+        append(self.logs / "claude.first.jsonl", snapshot(delta, 0.010, delta, 0.010))
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 100)
+        self.assertAlmostEqual(totals["cost"], 0.010)
+
+    def test_layout_worker_counter_restarts_after_empty_resume(self):
+        # Layout 1 had four invocations in one session. File order changed on export.
+        first = (74, 24258, 1546475, 48494)
+        third = (10, 4363, 323440, 5255)
+        fourth = (50, 15443, 1821205, 20967)
+        last_delta = (40, 11080, 1497765, 15712)
+        append(self.logs / "claude.first.jsonl", snapshot(first, 0.03729995, first, 0.03729995))
+        empty = self.logs / "claude.empty.jsonl"
+        append(
+            empty,
+            result("worker", 0, 0),
+            assistant(
+                "worker",
+                "partial",
+                input_tokens=2,
+                output_tokens=3,
+                cache_read_input_tokens=61440,
+                cache_creation_input_tokens=1171,
+            ),
+        )
+        os.utime(empty, ns=(1, 1))
+        append(self.logs / "claude.third.jsonl", snapshot(third, 0.00646790, third, 0.00646790))
+        append(
+            self.logs / "claude.last.jsonl", snapshot(fourth, 0.03013195, last_delta, 0.02366405)
+        )
+
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], sum(first) + 62616 + sum(fourth))
+        self.assertAlmostEqual(totals["cost"], 0.03729995 + 0.03013195)
+        self.assertEqual(self.sample(final=True), totals)
+
+    def test_resumes_from_a_shared_checkpoint_count_only_new_usage(self):
+        base = (100, 0, 0, 0)
+        first = self.logs / "claude.first.jsonl"
+        append(first, snapshot(base, 0.01, base, 0.01))
+        append(first, snapshot((120, 0, 0, 0), 0.012, (20, 0, 0, 0), 0.002))
+        self.assertEqual(self.sample()["tokens"], 120)
+        for name, extra in (("second", 30), ("third", 40)):
+            append(
+                self.logs / f"claude.{name}.jsonl",
+                snapshot(
+                    (120 + extra, 0, 0, 0), (120 + extra) / 10000, (extra, 0, 0, 0), extra / 10000
+                ),
+            )
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 190)
+        self.assertAlmostEqual(totals["cost"], 0.019)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.00019)
+
+    def test_invalid_increment_does_not_change_meter_on_retry(self):
+        event = snapshot((100, 0, 0, 0), 0.01, (100, 0, 0, 0), -0.01)
+        append(self.logs / "claude.bad.jsonl", event)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "costUSD"):
+                self.sample()
+        self.assertEqual(next(iter(self.meter.claude.values())).added_tokens, (0, 0, 0, 0))
 
     def test_interrupted_resume_then_final_result_with_missing_cost(self):
         append(self.logs / "claude.old.jsonl", result("s", 100, 0.005))

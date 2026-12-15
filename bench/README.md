@@ -7,7 +7,13 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
-The [v0.1.0 results](evidence/v0.1.0/README.md) combine a fresh Aeon arm
+[v0.1.0 try 2](evidence/v0.1.0-try-2/README.md) met the operator's bar
+on the 23 slots scored in item #89. Aeon `3a922aa` and Tau `9927a58`
+completed all 48 new release trials. The orchestrator skipped the Haiku
+exploratory trials to save Claude credits. Two unscored Claude records
+from item #89 still prevent the four-arm statistical comparison.
+
+The [v0.1.0 try 1 results](evidence/v0.1.0/README.md) combine a fresh Aeon arm
 on `98d54eb` and Tau `8548c16` with the three comparison arms from item #89.
 The report includes both panels, the item audit and the comparison with
 [PR #28](https://github.com/devGunnin/aeon/pull/28). The combined records
@@ -145,9 +151,16 @@ The run records these as `spend_rates`. The controller checks the resulting
 Only reported dollars enter `cost`. Codex cost remains unknown.
 
 Claude messages and streamed thinking estimates cover work in progress.
-Each resumed session's cumulative result replaces its earlier usage.
-A stopped Claude run stays counted unless the latest result's counter has
-room for it beyond the streamed usage of the invocations it already covers.
+Claude can restart its counters or resume from an older checkpoint under
+the same session ID. The meter keeps each result separately and adds
+only the increment when it recognizes the starting checkpoint. Otherwise
+it advances the running total by the reported increment and keeps any
+higher cumulative count. If increments are missing, the meter uses the
+invocation's own turn and streamed usage to infer its contribution.
+Only the remaining checkpoint growth can cover earlier interruptions.
+Event order establishes precedence within a file. Across files the
+meter requires a strictly earlier modification time.
+Empty results leave earlier measurements intact and coverage partial.
 Codex rollout and CLI totals for the same thread count once, with cached
 input split out. Distinct helpers count separately. Interrupted totals
 remain unknown, with observed counts kept separately. This guard depends on
