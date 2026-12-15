@@ -2393,13 +2393,13 @@
       const page = (path, more = {}) => ({ kind: "file", file: { path, width: null, height: null, moves: false }, caption: null, height: 240, scripted: false, ...more });
       const panel = await openShelf(asset("day.html", "html", { title: "A day" }), asset("live.html", "html"));
       panel.querySelector('[aria-label="Close assets"]').click();
-      const shows = { item_id: item.id, backed: true, canvas: [page("day.html"), page("live.html", { scripted: true, caption: "Try it" })] };
+      const shows = { item_id: item.id, backed: true, canvas: [page("day.html"), page("live.html", { scripted: true, caption: "Try it", height: 80 })] };
       const inbox = openInbox(view, [card(176, shows)], 176);
       const [still, live] = inbox.querySelectorAll(".card-canvas .proof");
       const frames = () => [...inbox.querySelectorAll("iframe")];
       const [first, second] = frames();
       assert(frames().every((each) => each.getAttribute("sandbox") === ""), "no page gets anything past the sandbox, whatever it has in it");
-      assert(still.querySelector(".canvas-page").offsetHeight === 240, "it is as tall as its agent said");
+      assert(first.offsetHeight === 240 && second.offsetHeight === 80, `it is as tall as its agent said, and covers nothing below it: ${first.offsetHeight}, ${second.offsetHeight}`);
       assert(still.textContent.includes("Drawn by an agent") && live.textContent === "Try itOpen to run it", "and is never taken for Aeon's own");
       let loads = 0;
       first.addEventListener("load", () => { loads += 1; });

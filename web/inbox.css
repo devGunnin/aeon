@@ -137,7 +137,7 @@ kbd {font: 11px/18px var(--mono)}
 .canvas-text th {font-weight: 560}
 .canvas-text :is(th, td) {padding: 6px 18px 6px 0; vertical-align: top; font-variant-numeric: tabular-nums}
 /* On the card's own ground: the page itself decides what it looks like. */
-.canvas-page {display: grid; height: var(--tall)}
+.canvas-page {display: grid; grid-template-rows: minmax(0,1fr); height: var(--tall)}
 .canvas-page iframe {width: 100%; height: 100%; border: 0; opacity: 0; transition: opacity 220ms ease-out}
 .canvas-page iframe[data-loaded] {opacity: 1}
 .canvas-broken {padding: 12px 16px; border: 1.5px dashed var(--edge); border-radius: 12px; color: var(--muted); font-size: 13.5px}
