@@ -80,9 +80,10 @@ enum Command {
     /// Merge a shipped item. Only when the operator asked for it or granted standing authority
     Merge {
         id: i64,
-        /// Quoted from the chat, a directive, or the profile's standing merge authority line
+        /// Quoted from the chat, a directive, or the profile's standing merge authority line.
+        /// Not needed once the operator answered the item's merge card
         #[arg(long)]
-        asked: String,
+        asked: Option<String>,
     },
     /// Send the operator a message right now
     Notify { text: String },
@@ -309,7 +310,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         Command::Merge { id, asked } => {
             ensure!(caller.as_deref() != Some("worker"), "only the orchestrator merges");
             let _lock = delivery_lock(home, id)?;
-            println!("{}", ship::merge(&store, &Shell::default(), id, &asked).await?)
+            println!("{}", ship::merge(&store, &Shell::default(), id, asked.as_deref()).await?)
         }
         Command::Notify { text } => {
             store.post_chat("orchestrator", &text, true)?;

@@ -360,12 +360,42 @@ pub fn operator_said(asked: &str, id: i64, operator_texts: &[String]) -> bool {
     })
 }
 
-/// Merges a shipped item, only when `asked` is something the operator said, or quotes the
-/// standing merge authority in the repo's profile.
-pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result<String> {
+/// Merges a shipped item, only when the operator authorized it.
+pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -> Result<String> {
     let item = store.item(id)?;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
+    let consent = consent(store, &item, asked)?;
+    let repo = store.repo(&item.repo)?;
+    let merged = match &item.pr_url {
+        Some(url) => merge_pr(store, shell, &item, url).await?,
+        None if delivery(&repo, &item) == Delivery::Pr => bail!(
+            "item #{id} has no open pull request on record; have its worker push and open \
+             one with `aeon retry {id} --message TEXT`, then merge"
+        ),
+        None => {
+            check_local_base(store, &repo, &item)?;
+            merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
+        }
+    };
+    store.set_merged(id, &consent)?;
+    Ok(merged)
+}
+
+/// What authorizes merging the item, to be recorded with the merge: the operator's answer to a
+/// card about this very commit, or words in `asked` that they said, or that stand in the repo's
+/// profile as merge authority.
+fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<String> {
+    if let Some(card) = store.merge_approval(item)? {
+        return Ok(format!("inbox card c{card}, answered Merge"));
+    }
+    let id = item.id;
+    let asked = asked.with_context(|| {
+        format!(
+            "merge refused: no merge card for the recorded commit of item #{id} was approved; \
+             quote the operator with --asked, or ask with `aeon ask --merge --item {id}`"
+        )
+    })?;
     // Words older than the item's own request, or already answered by a merge before it
     // existed, are not about this item. A directive counts only with words said in chat.
     let recent = store.operator_words_about(id)?;
@@ -391,20 +421,7 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: &str) -> Result
          line of the {} profile; words that name other items do not count",
         item.repo
     );
-    let repo = store.repo(&item.repo)?;
-    let merged = match &item.pr_url {
-        Some(url) => merge_pr(store, shell, &item, url).await?,
-        None if delivery(&repo, &item) == Delivery::Pr => bail!(
-            "item #{id} has no open pull request on record; have its worker push and open \
-             one with `aeon retry {id} --message TEXT`, then merge"
-        ),
-        None => {
-            check_local_base(store, &repo, &item)?;
-            merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
-        }
-    };
-    store.set_merged(id, asked)?;
-    Ok(merged)
+    Ok(asked.to_string())
 }
 
 async fn merge_pr(store: &Store, shell: &Shell, item: &Item, url: &str) -> Result<String> {

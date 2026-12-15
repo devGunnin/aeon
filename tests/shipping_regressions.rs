@@ -205,7 +205,7 @@ fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {
 
 async fn merge(world: &World, item: &Item) -> anyhow::Result<String> {
     let shell = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
-    ship::merge(&world.store(), &shell, item.id, ASKED).await
+    ship::merge(&world.store(), &shell, item.id, Some(ASKED)).await
 }
 
 async fn merge_refused(test: &str, state: &str, wrong_head: bool, reason: &str) {
