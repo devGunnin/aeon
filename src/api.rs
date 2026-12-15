@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
+use crate::caller::{self, Link};
 use crate::chat_images::{MAX_MESSAGE_BYTES, Upload};
 use crate::daemon::Ctx;
 use crate::orchestrator::{self, stream_message};
@@ -58,7 +59,7 @@ impl IntoResponse for ApiError {
 type Reply = Result<Json<Value>, ApiError>;
 
 pub async fn serve(listener: TcpListener, ctx: Arc<Ctx>, mut stopped: watch::Receiver<bool>) {
-    let app = router(ctx);
+    let app = router(ctx).into_make_service_with_connect_info::<Link>();
     let shutdown = async move {
         // An error means the daemon handle is gone, which also ends the server.
         let _ = stopped.wait_for(|stop| *stop).await;
@@ -104,6 +105,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/engines", get(engines))
         .route("/api/ws", get(ws))
         .layer(middleware::from_fn(json_errors))
+        .layer(middleware::from_fn_with_state(ctx.clone(), check_caller))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
         .with_state(ctx)
 }
@@ -141,6 +143,33 @@ async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Respo
         return (StatusCode::FORBIDDEN, body).into_response();
     }
     next.run(request).await
+}
+
+/// What an agent changes here would pass for the operator's word. Reading is open to it.
+async fn check_caller(
+    State(ctx): Shared,
+    ConnectInfo(link): ConnectInfo<Link>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !request.method().is_safe()
+        && let Err(err) = only_operator(&ctx, link).await
+    {
+        let body = Json(json!({ "error": format!("{err:#}") }));
+        return (StatusCode::FORBIDDEN, body).into_response();
+    }
+    next.run(request).await
+}
+
+async fn only_operator(ctx: &Ctx, link: Link) -> anyhow::Result<()> {
+    let home = ctx.home.clone();
+    let asked = tokio::task::spawn_blocking(move || caller::is_agent(&home, link));
+    let is_agent = asked.await.context("the check stopped")?;
+    ensure!(
+        !is_agent.context("could not tell who is asking")?,
+        "only the operator does this, in a browser of their own; agents have the `aeon` command"
+    );
+    Ok(())
 }
 
 /// Gives every refusal the documented shape: a body or query the server could not read
@@ -501,12 +530,17 @@ struct Since {
     after: Option<i64>,
 }
 
-async fn ws(State(ctx): Shared, Query(since): Query<Since>, upgrade: WebSocketUpgrade) -> Response {
+async fn ws(
+    State(ctx): Shared,
+    ConnectInfo(link): ConnectInfo<Link>,
+    Query(since): Query<Since>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     upgrade.on_upgrade(move |socket| async move {
         let mut stopped = ctx.stopped.clone();
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => {}
-            result = stream(socket, ctx, since.after) => {
+            result = stream(socket, ctx, link, since.after) => {
                 if let Err(err) = result {
                     eprintln!("aeon: a WebSocket client was dropped: {err:#}");
                 }
@@ -547,7 +581,12 @@ async fn greet(socket: &mut WebSocket, ctx: &Ctx, last_event_id: i64) -> anyhow:
 
 /// One client: the greeting, the stored events after `after` when it is given
 /// (0 = all), then every event as it happens. The client may send a `chat` message.
-async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> anyhow::Result<()> {
+async fn stream(
+    mut socket: WebSocket,
+    ctx: Arc<Ctx>,
+    link: Link,
+    after: Option<i64>,
+) -> anyhow::Result<()> {
     let (mut live, snapshot) = {
         let bus = ctx.bus.lock().unwrap();
         (ctx.live.subscribe(), bus.snapshot())
@@ -577,7 +616,7 @@ async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> any
                 Err(RecvError::Closed) => return Ok(()),
             },
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => receive(&mut socket, &ctx, &text).await?,
+                Some(Ok(Message::Text(text))) => receive(&mut socket, &ctx, link, &text).await?,
                 Some(Ok(Message::Close(_))) | None => return Ok(()),
                 Some(Ok(_)) => {}
                 Some(Err(_)) => return Ok(()),
@@ -586,14 +625,17 @@ async fn stream(mut socket: WebSocket, ctx: Arc<Ctx>, after: Option<i64>) -> any
     }
 }
 
-async fn receive(socket: &mut WebSocket, ctx: &Ctx, text: &str) -> anyhow::Result<()> {
+async fn receive(socket: &mut WebSocket, ctx: &Ctx, link: Link, text: &str) -> anyhow::Result<()> {
     let parsed: Result<Value, _> = serde_json::from_str(text);
     let said = match &parsed {
         Ok(value) if value["type"] == "chat" => value["text"].as_str(),
         _ => None,
     };
     let outcome = match said {
-        Some(said) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
+        Some(said) => match only_operator(ctx, link).await {
+            Ok(()) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
+            Err(err) => Err(err),
+        },
         None => Err(anyhow::anyhow!("expected {{\"type\":\"chat\",\"text\":...}}")),
     };
     if let Err(err) = outcome {

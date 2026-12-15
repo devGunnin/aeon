@@ -167,7 +167,8 @@ A line that drops a table or deletes rows must be cited, at level 3 unless marke
 judgement. Those read **≈**, and a facet nobody looked at reads **not checked**. To add a
 facet, add a row to `FACETS` in `src/cards/facets.rs`.
 
-- **Answer** with an option, or in your own words. An answer is final.
+- **Answer** with an option, or in your own words. An answer is final. Agents cannot answer for
+  you: on Linux Aeon refuses what they send to its [API](docs/api.md).
 - **Merge** on a merge card is your authorization, for the commit the card shows and no other.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
   counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
@@ -587,7 +588,8 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/cards.rs`, `src/cards/` | The inbox: a card's life, its agent (`agent.rs`), what a card may say (`draft.rs`) and its facets (`facets.rs`). |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |
-| `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `aeon` command. |
+| `src/api.rs`, `src/caller.rs` | HTTP/WebSocket; keeping agents from speaking as the operator there. |
+| `src/chat.rs`, `src/cli.rs` | Chat commands, the `aeon` command. |
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
 | `src/assets.rs`, `src/asset_site.rs`, `src/origin.rs` | Agents' shelves; serving them from their own origin. |
 | `src/chat_images.rs` | Images the operator attaches: checked, stored and named in a turn's prompt. |

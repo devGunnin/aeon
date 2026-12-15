@@ -12,7 +12,11 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   it is a loopback one. A request that changes something and has no `Origin` is also refused
   when its `Sec-Fetch-Site` says that another site made it.
   Anyone who can reach Aeon through the loopback port or an allowed proxy has
-  operator access.
+  operator access, except Aeon's own agents.
+- Aeon's agents may read, but a change or a chat message from one is refused with `403`: here it
+  would pass for the operator's word. On Linux Aeon looks up the process at the other end of the
+  connection. It cannot tell one that comes through a proxy or hides where it came from, and on
+  macOS it tells none.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, card, memory, directive,
   pending profile suggestion, web file or path and `400` for everything else, a body or
   query that cannot be read included.
