@@ -102,8 +102,9 @@ function bindShortcuts(form, commands, shortcut) {
 }
 
 /**
- * Builds the composer around `send(text, images)`. A failed send restores the text in front of
- * any new input; the images stay in the tray until they are sent.
+ * Builds the composer around `send(text, images)`. A message is what is there when it is sent;
+ * what comes later is for the next. A failed send restores the text in front of any new input,
+ * and the images stay in the tray until they are sent.
  */
 export function createComposer(send) {
   assert(typeof send === "function", "the composer needs send()");
@@ -142,8 +143,6 @@ export function createComposer(send) {
     const text = field.value.trim();
     if (pending || (!text && attachments.isEmpty())) return;
     pending = true;
-    // What was refused so far has been read. A refusal from here on stays to be.
-    attachments.excuse();
     field.value = "";
     updateField();
     assert(button.disabled, "only one request can be sent at a time");
@@ -151,17 +150,15 @@ export function createComposer(send) {
     let images = null;
     let sent = false;
     try {
-      images = attachments.isEmpty() ? [] : await attachments.ready();
-      if (images === null || (!text && images.length === 0)) return;
-      attachments.sending(images, true);
-      sent = await send(text, images);
+      images = await attachments.take();
+      sent = images !== null && await send(text, images);
     } finally {
       pending = false;
-      if (images) attachments.sending(images, false);
       if (sent) {
         attachments.clear(images);
         updateButton();
       } else {
+        if (images) attachments.putBack(images);
         field.value = [text, field.value].filter(Boolean).join("\n");
         updateField();
       }
@@ -170,7 +167,10 @@ export function createComposer(send) {
 
   field.addEventListener("input", updateField);
   bindShortcuts(form, commands, shortcut);
-  field.addEventListener("paste", attachments.onPaste);
   form.addEventListener("submit", submit);
-  return { form, field, refresh: updateField, acceptDrops: (area) => attachments.acceptDrops(area, form) };
+  return {
+    form, field, refresh: updateField,
+    onPaste: attachments.onPaste,
+    acceptDrops: (area) => attachments.acceptDrops(area, form),
+  };
 }

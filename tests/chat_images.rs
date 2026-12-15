@@ -144,7 +144,8 @@ async fn an_upload_that_cannot_be_kept_is_refused_whole() {
     let mut large = png(4, 4);
     large.resize(20_000_001, 0);
     let many = vec![("image", "a.png", image.as_slice()); 9];
-    let cases: [(&[Field], &str); 8] = [
+    let endless = vec![b'T'; 2_000_001];
+    let cases: [(&[Field], &str); 9] = [
         (
             &[("image", "ok.png", &image), ("image", "x.svg", b"<svg/>")],
             "“x.svg” was refused: only PNG, JPEG, WebP and GIF",
@@ -159,6 +160,10 @@ async fn an_upload_that_cannot_be_kept_is_refused_whole() {
         (&[("text", "", b"/calm on"), ("image", "a.png", &image)], "/calm takes no images"),
         (&[("file", "a.png", &image)], "unknown form field `file`"),
         (&many, "a message takes up to 8 images"),
+        (
+            &[("text", "", &endless), ("image", "a.png", &image)],
+            "the text is too long: beside images it can have up to 2 MB",
+        ),
     ];
     for (fields, why) in cases {
         let (status, body) = upload(daemon.addr, "", fields).await;
@@ -180,6 +185,13 @@ async fn an_upload_that_cannot_be_kept_is_refused_whole() {
     let (_, chat) = http(daemon.addr, "GET", "/api/chat", None).await;
     assert_eq!(chat["messages"].as_array().unwrap().len(), 0, "{chat}");
     assert_eq!(stored(&world.home), Vec::<String>::new());
+
+    fs::remove_file(world.home.join("chat")).unwrap();
+    let longest = &endless[1..];
+    let (status, body) =
+        upload(daemon.addr, "", &[("text", "", longest), ("image", "a.png", &image)]).await;
+    assert_eq!(status, 200, "two million bytes are allowed");
+    assert_eq!(body["messages"][0]["text"].as_str().unwrap().len(), longest.len());
     daemon.stop().await.unwrap();
 }
 

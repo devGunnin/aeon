@@ -21,8 +21,13 @@ pub(crate) const MAX_IMAGES: usize = 8;
 pub(crate) const MAX_IMAGE_BYTES: usize = 20_000_000;
 /// A small file can unpack to a picture no browser tab survives.
 const MAX_PIXELS: usize = 120_000_000;
-/// Room for every image at its limit, the previews and the text.
-pub(crate) const MAX_MESSAGE_BYTES: usize = MAX_IMAGES * MAX_IMAGE_BYTES + 16_000_000;
+/// Twice the largest WebP the app makes. `web/shrink.js` draws a larger PNG smaller.
+const MAX_PREVIEW_BYTES: usize = 6_000_000;
+/// About what `/api/chat` takes. Every client that opens the chat has to draw it.
+pub(crate) const MAX_TEXT_BYTES: usize = 2_000_000;
+/// Room for every part at its limit, and the form around them.
+pub(crate) const MAX_MESSAGE_BYTES: usize =
+    MAX_IMAGES * (MAX_IMAGE_BYTES + MAX_PREVIEW_BYTES) + MAX_TEXT_BYTES + 100_000;
 const NAME_CHARS: usize = 120;
 
 /// An image as it arrived: nothing about it is known to be true yet.
@@ -76,6 +81,10 @@ fn describe(upload: &Upload, id: &str) -> Result<ChatImage> {
     let name = clean_name(&upload.name);
     let size = upload.bytes.len();
     ensure!(size <= MAX_IMAGE_BYTES, "“{name}” is too large: an image can have up to 20 MB");
+    ensure!(
+        upload.preview.as_ref().is_none_or(|preview| preview.len() <= MAX_PREVIEW_BYTES),
+        "the preview of “{name}” is too large: it can have up to 6 MB"
+    );
     let full = Picture::read(&upload.bytes).with_context(|| format!("“{name}” was refused"))?;
     let preview = upload.preview.as_deref().map(Picture::read).transpose();
     let preview = preview.with_context(|| format!("the preview of “{name}” was refused"))?;
@@ -129,8 +138,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)
 }
 
-/// What a turn's prompt says about a message's images, one line each. Claude Code puts a file
-/// mentioned as `@"PATH"` before the model as an image; other engines open the path.
+/// What a turn's prompt says about a message's images, one line each. Claude Code turns `@"PATH"`
+/// into an image up to 256 KiB. Past that, and in other engines, the model has to open the path.
 pub(crate) fn prompt_lines(home: &Path, images: &[ChatImage]) -> String {
     let mut lines = String::new();
     for (index, image) in images.iter().enumerate() {
@@ -185,6 +194,12 @@ pub(crate) mod tests {
         large.resize(MAX_IMAGE_BYTES + 1, 0);
         assert!(refused(upload("a", large, None)).contains("up to 20 MB"));
         assert!(refused(upload("a", png(1, 1), Some(vec![1]))).contains("the preview of “a”"));
+        let mut preview = png(1, 1);
+        preview.resize(MAX_PREVIEW_BYTES, 0);
+        assert!(describe(&upload("a", png(1, 1), Some(preview.clone())), "id").is_ok());
+        preview.push(0);
+        let why = refused(upload("a", png(1, 1), Some(preview)));
+        assert_eq!(why, "the preview of “a” is too large: it can have up to 6 MB");
     }
 
     #[test]
