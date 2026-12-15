@@ -25,7 +25,7 @@ use crate::orchestrator::{self, stream_message};
 use crate::origin::{self, is_loopback_host};
 use crate::profile::MODE;
 use crate::store::{SETTINGS, setting};
-use crate::{assets, chat, diff, engines, quota, web};
+use crate::{assets, cards, chat, diff, engines, quota, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -45,6 +45,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let message = format!("{:#}", self.0);
         let missing = message.starts_with("no item #")
+            || message.starts_with("no card c")
             || message.starts_with("no memory")
             || message.starts_with("no directive")
             || message.starts_with("no pending profile suggestion")
@@ -80,6 +81,12 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/items/{id}/retry", post(item_retry))
         .route("/api/items/{id}/log", get(item_log))
         .route("/api/items/{id}/diff", get(item_diff))
+        .route("/api/cards", get(card_list))
+        .route("/api/cards/{id}", get(card))
+        .route("/api/cards/{id}/evidence", get(card_evidence))
+        .route("/api/cards/{id}/messages", post(card_say))
+        .route("/api/cards/{id}/recheck", post(card_recheck))
+        .route("/api/cards/{id}/resolve", post(card_resolve))
         .route("/api/agents", get(agents))
         .route("/api/assets", get(shelves))
         .route("/api/memory", get(memory))
@@ -339,6 +346,34 @@ async fn item_log(State(ctx): Shared, Path(id): Path<i64>, Query(page): Query<Lo
 
 async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     Ok(Json(serde_json::to_value(diff::item_diff(&ctx, id).await?)?))
+}
+
+async fn card_list(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
+    Ok(Json(json!({ "cards": ctx.store.cards(query.all)? })))
+}
+
+async fn card(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!({ "card": ctx.store.card(id)?, "messages": ctx.store.card_messages(id)? })))
+}
+
+async fn card_evidence(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!(cards::evidence(&ctx, id)?)))
+}
+
+async fn card_say(State(ctx): Shared, Path(id): Path<i64>, Json(body): Json<Text>) -> Reply {
+    Ok(Json(json!({ "message": ctx.store.say_to_card(id, &body.text)? })))
+}
+
+async fn card_recheck(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!({ "card": ctx.store.recheck_card(id)? })))
+}
+
+async fn card_resolve(
+    State(ctx): Shared,
+    Path(id): Path<i64>,
+    Json(answer): Json<cards::Answer>,
+) -> Reply {
+    Ok(Json(json!({ "card": ctx.store.resolve_card(id, &answer)? })))
 }
 
 async fn agents(State(ctx): Shared) -> Reply {

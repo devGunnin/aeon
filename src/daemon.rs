@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use crate::asset_site::{self, Site};
 use crate::assets::{self, Owner, Scan};
 use crate::bus::{self, Bus};
+use crate::cards;
 use crate::items::Outcome;
 use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
@@ -33,6 +34,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
 /// The shelf of an agent that has ended is looked at once in this many ticks.
 const SHELF_TURNS: i64 = 10;
+/// Card agents at once. They only read, so they cost the machine little.
+const CARD_AGENTS: usize = 3;
 const LOCK_TRIES: u32 = 40;
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 
@@ -92,7 +95,7 @@ impl Ctx {
         name: String,
         url: String,
     ) -> Result<Vec<(String, std::ffi::OsString)>> {
-        let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
+        let role = orchestrator::role_of(&name);
         let path = orchestrator::agent_path(self)?;
         Ok(vec![
             ("TAU_BUS".into(), url.into()),
@@ -200,7 +203,11 @@ impl Daemon {
         }
         let lock = lock_home(&config.home).await?;
         let store = Arc::new(Store::open(&config.home.join("aeon.db"))?);
-        store.write(|tx| store.announce_profile_suggestions(tx))?;
+        store.write(|tx| {
+            store.announce_profile_suggestions(tx)?;
+            // Suggestions announced before Aeon had an inbox.
+            store.raise_profile_cards(tx)
+        })?;
         let allow_origins = match config.allow_origins {
             Some(origins) => origins,
             None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
@@ -285,6 +292,12 @@ struct Queue {
     ctx: Arc<Ctx>,
     workers: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
     orchestrator: Option<(Cancel<Stop>, JoinHandle<()>)>,
+    /// Card agents. They count against neither `max_agents` nor the orchestrator's turns.
+    cards: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
+    /// The last event when open cards were compared with what they are about.
+    cards_checked: i64,
+    /// What the live stream last heard each open card blocks, and whether it is stale.
+    cards_sent: HashMap<i64, (Vec<i64>, Option<String>)>,
     event_cursor: i64,
     log_cursor: i64,
     agents_sent: String,
@@ -304,6 +317,9 @@ impl Queue {
             ctx,
             workers: HashMap::new(),
             orchestrator: None,
+            cards: HashMap::new(),
+            cards_checked: 0,
+            cards_sent: HashMap::new(),
             event_cursor: 0,
             log_cursor: 0,
             agents_sent: String::new(),
@@ -328,6 +344,9 @@ impl Queue {
             }
             if let Err(err) = self.tick().await {
                 eprintln!("aeon: queue tick failed: {err:#}");
+            }
+            if let Err(err) = self.tend_cards() {
+                eprintln!("aeon: the inbox was not looked after: {err:#}");
             }
             self.watch_shelves();
         }
@@ -402,6 +421,39 @@ impl Queue {
         self.broadcast()
     }
 
+    /// Closes overtaken cards and starts the agents of cards that have work for one. A step of
+    /// its own, so that nothing about the inbox can hold up the queue.
+    fn tend_cards(&mut self) -> Result<()> {
+        let store = &self.ctx.store;
+        let last = store.last_event_id()?;
+        if last != self.cards_checked {
+            store.overtake_cards()?;
+            self.cards_checked = last;
+        }
+        self.cards.retain(|_, (_, task)| !task.is_finished());
+        let due = store.cards_due()?;
+        for (id, (cancel, _)) in &self.cards {
+            // Its card was settled: nobody reads what it would still write.
+            if !due.contains(id) {
+                cancel.cancel(Stop::Operator);
+            }
+        }
+        if self.ctx.bus.lock().unwrap().url().is_err() {
+            return Ok(());
+        }
+        for id in due {
+            if self.cards.len() >= CARD_AGENTS {
+                break;
+            }
+            self.cards.entry(id).or_insert_with(|| {
+                let cancel = Cancel::default();
+                let task = tokio::spawn(cards::run(self.ctx.clone(), id, cancel.clone()));
+                (cancel, task)
+            });
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, decision: Decision, waiting: &HashMap<i64, String>) -> Result<()> {
         match decision {
             Decision::Start { id } => {
@@ -466,6 +518,7 @@ impl Queue {
                 self.event_cursor = event;
                 self.log_cursor = log;
                 self.agents_sent.clear();
+                self.cards_sent.clear();
                 if session.sent_parts != session.parts {
                     session.sent_parts = session.parts.clone();
                 }
@@ -477,11 +530,16 @@ impl Queue {
             let session = self.ctx.session.lock().expect("session lock");
             (session.parts != session.sent_parts).then(|| session.parts.clone())
         };
+        let mut cards_may_differ = false;
         for event in self.ctx.store.events(self.event_cursor, 500)? {
             assert!(event.id > self.event_cursor, "events come back in id order");
             self.event_cursor = event.id;
+            cards_may_differ |= event.item_id.is_some() || event.kind == "profile";
             self.ctx
                 .publish(Some(event.id), json!({ "type": "event", "event": event }).to_string());
+        }
+        if cards_may_differ {
+            self.broadcast_cards()?;
         }
         for entry in self.ctx.store.log_after(self.log_cursor, 500)? {
             assert!(entry.id > self.log_cursor, "log rows come back in id order");
@@ -497,6 +555,20 @@ impl Queue {
             let mut session = self.ctx.session.lock().expect("session lock");
             self.ctx.publish(None, stream_message(&parts));
             session.sent_parts = parts;
+        }
+        Ok(())
+    }
+
+    /// Sends the open cards whose items moved under them: no event of their own says so.
+    fn broadcast_cards(&mut self) -> Result<()> {
+        let mut open = self.ctx.store.cards(false)?;
+        self.cards_sent.retain(|id, _| open.iter().any(|card| card.id == *id));
+        open.retain(|card| {
+            let now = (card.blocks.clone(), card.stale.clone());
+            self.cards_sent.insert(card.id, now.clone()) != Some(now)
+        });
+        if !open.is_empty() {
+            self.ctx.publish(None, json!({ "type": "cards", "cards": open }).to_string());
         }
         Ok(())
     }
@@ -523,7 +595,8 @@ impl Queue {
     }
 
     async fn shut_down(&mut self) {
-        let tasks = self.workers.drain().map(|(_, pair)| pair).chain(self.orchestrator.take());
+        let agents = self.workers.drain().chain(self.cards.drain()).map(|(_, pair)| pair);
+        let tasks = agents.chain(self.orchestrator.take());
         let tasks: Vec<_> = tasks.collect();
         for (cancel, _) in &tasks {
             cancel.cancel(Stop::Shutdown);

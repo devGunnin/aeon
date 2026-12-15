@@ -11,6 +11,8 @@
 #   FINAL_COST: <usd>  report this cost with the result only
 #   EXIT               die without a result
 #   UNSAVED            a stopped Claude run leaves the session counter unchanged
+# A card agent obeys only lines that start with `CARD `, as in `CARD SAY: text`: its prompt quotes
+# the brief of an item, whose directives are the worker's.
 # The orchestrator's prompts go to $AEON_HOME/fake-tau.log, a worker's beside its directory;
 # its engine, model, effort and resumption to $AEON_HOME/orchestrator-choices.log.
 if [ "$1" = serve ]; then
@@ -52,6 +54,9 @@ log=$PWD.prompts.log
   printf '%s %s %s resumed=%s\n' "$engine" "$model" "$effort" "${resume:+yes}" >> "$AEON_HOME/orchestrator-choices.log"
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"
 
+if [ "$AEON_AGENT" = card ]; then
+  prompt=$(printf '%s\n' "$prompt" | sed -n 's/^\(\[operator\] \|The orchestrator adds: \)\{0,1\}CARD //p')
+fi
 directive() { printf '%s\n' "$prompt" | sed -n "s/^\(\[operator\] \)\{0,1\}$1: //p"; }
 cost=$(directive COST | head -n 1)
 own=$(directive OWN_TOKENS | head -n 1)

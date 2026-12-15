@@ -352,3 +352,14 @@ fn a_referent_must_be_thin_and_about_something_that_exists() {
     assert_eq!(told("Why?", |r| r.blocks = vec![9]), "no item #9");
     assert!(desk.store.cards(true).unwrap().is_empty());
 }
+
+#[test]
+fn the_example_in_the_prompt_is_a_card_that_passes() {
+    let prompt = super::agent::system_prompt(Path::new("/opt/it's here/aeon"));
+    assert!(prompt.contains(r"'/opt/it'\''s here/aeon' card write <<'CARD'"), "{prompt}");
+    let example = prompt.split("<<'CARD'\n").nth(1).unwrap().split("\nCARD").next().unwrap();
+    let mut card: Value = serde_json::from_str(example).unwrap();
+    card.as_object_mut().unwrap().remove("facets");
+    card["options"].as_array_mut().unwrap().push(json!({ "label": "Keep it" }));
+    check_as(Kind::Decision, card, None).unwrap();
+}

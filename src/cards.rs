@@ -1,6 +1,7 @@
 //! The decision inbox. Whatever needs the operator is one card: a referent the orchestrator
 //! hands over, a body the card agent writes, the talk under it, and one answer.
 
+mod agent;
 mod draft;
 mod evidence;
 mod facets;
@@ -20,6 +21,7 @@ use crate::items::{self, clip};
 use crate::model::{Item, ItemState};
 use crate::store::{Store, append_event, now};
 
+pub(crate) use agent::{NAME_PREFIX, run};
 use draft::{Draft, Rules};
 pub(crate) use evidence::evidence;
 use patch::Patch;

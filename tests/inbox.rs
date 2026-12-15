@@ -1,0 +1,383 @@
+//! The decision inbox through a running daemon, with the fake Tau as every agent.
+
+mod common;
+
+use std::fs;
+use std::net::SocketAddr;
+use std::process::{Command, Output, Stdio};
+
+use aeon::model::{Delivery, ItemState};
+use serde_json::{Value, json};
+
+use common::{PR_URL, World, aeon_bin, commit_brief, git, http, pr_brief, wait_for};
+
+/// Runs `aeon` as the agent whose Tau run is `run`, as the real Tau names its runs.
+fn as_agent(world: &World, run: &str, args: &[&str], input: &str) -> (bool, String) {
+    let mut path = world.bin.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let mut child = Command::new(aeon_bin())
+        .arg("--home")
+        .arg(&world.home)
+        .args(args)
+        .env("PATH", path)
+        .env("AEON_AGENT", "bus")
+        .env("TAU_RUN", run)
+        .env_remove("TAU_NAME")
+        .env_remove("TAU_PARENT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A refused command ends without reading its input.
+    let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+    let Output { status, stdout, stderr } = child.wait_with_output().unwrap();
+    (status.success(), String::from_utf8([stdout, stderr].concat()).unwrap().trim().to_string())
+}
+
+/// The runs of every agent so far, by name and in order.
+fn runs(world: &World) -> Vec<String> {
+    let log = fs::read_to_string(world.home.join("runs.log")).unwrap_or_default();
+    log.lines().map(|line| line.split(' ').next().unwrap().to_string()).collect()
+}
+
+async fn card(addr: SocketAddr, id: i64) -> Value {
+    let (status, body) = http(addr, "GET", &format!("/api/cards/{id}"), None).await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// Waits until the card agent has nothing left to do for a card.
+async fn settled_card(addr: SocketAddr, id: i64) -> Value {
+    for _ in 0..400 {
+        let body = card(addr, id).await;
+        if body["card"]["work"].is_null() {
+            return body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the card agent never finished: {}", card(addr, id).await);
+}
+
+/// Waits until the orchestrator has no event to hear, and returns how often it has run.
+async fn quiet_orchestrator(world: &World) -> usize {
+    let store = world.store();
+    wait_for("a quiet orchestrator", || store.undelivered_chat().unwrap().is_empty().then_some(()))
+        .await;
+    world.orchestrator_prompts().len()
+}
+
+/// A note that has the fake card agent save `text` as the card.
+fn writes(world: &World, text: &Value) -> String {
+    let file = world.root.join("card.json");
+    fs::write(&file, text.to_string()).unwrap();
+    format!("CARD RUN: aeon card write < {}", file.display())
+}
+
+#[tokio::test]
+async fn a_merge_card_is_written_talked_over_and_merged_with_one_orchestrator_turn() {
+    let world = World::new("inbox-merge", Delivery::Pr);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.queue("Ship it", &pr_brief("schema.sql"), |_| {});
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    let turns = quiet_orchestrator(&world).await;
+
+    let note = writes(
+        &world,
+        &json!({
+            "title": "Merge the new schema?",
+            "points": ["One table more"],
+            "suggest": "Merge",
+            "facets": {
+                "data": { "level": 2, "value": "1 file of schema",
+                          "evidence": [{ "file": "schema.sql", "quote": "content" }] },
+                "network": { "level": 0 },
+            },
+        }),
+    );
+    let (ok, said) =
+        as_agent(&world, "orchestrator", &["ask", "--merge", "--item", "1", "--note", &note], "");
+    assert!(ok, "{said}");
+    assert_eq!(said, "in the inbox: c1 open merge #1 \"Merge #1?\"");
+
+    let written = settled_card(addr, 1).await["card"].clone();
+    assert_eq!(written["title"], "Merge the new schema?", "{written:#}");
+    assert_eq!((&written["kind"], &written["pr_url"]), (&json!("merge"), &json!(PR_URL)));
+    let labels: Vec<_> =
+        written["options"].as_array().unwrap().iter().map(|o| &o["label"]).collect();
+    assert_eq!(labels, ["Merge", "Not yet"]);
+
+    // Read, inferred, measured and unread facets are told apart.
+    let facets = written["facets"].as_array().unwrap();
+    let facet = |key: &str| facets.iter().find(|facet| facet["key"] == key).unwrap();
+    assert_eq!(
+        (&facet("reach")["value"], &facet("reach")["basis"]),
+        (&json!("1 file, 1 line"), &json!("measured"))
+    );
+    assert_eq!((&facet("data")["level"], &facet("data")["basis"]), (&json!(2), &json!("checked")));
+    assert_eq!(facet("network")["value"], "none");
+    for unread in ["api", "access", "prompts", "deps"] {
+        assert_eq!(facet(unread)["value"], "not checked");
+        assert!(facet(unread)["level"].is_null() && facet(unread)["basis"].is_null());
+    }
+    // The cited line is where the evidence says it is.
+    let (status, evidence) = http(addr, "GET", "/api/cards/1/evidence", None).await;
+    assert_eq!((status, &evidence["to"]), (200, &json!(item.commit_sha)));
+    let at = facet("data")["evidence"][0]["at"].as_u64().unwrap() as usize;
+    assert_eq!(evidence["diff"].as_str().unwrap().lines().nth(at - 1), Some("+content"));
+
+    let question = json!({ "text": "Can it be undone?\nCARD SAY: Yes, nothing reads it yet." });
+    let (status, said) = http(addr, "POST", "/api/cards/1/messages", Some(question)).await;
+    assert_eq!((status, &said["message"]["role"]), (200, &json!("operator")));
+    let talk = settled_card(addr, 1).await;
+    let replies: Vec<_> = talk["messages"].as_array().unwrap().iter().map(|m| &m["role"]).collect();
+    assert_eq!(replies, ["operator", "agent"]);
+    assert_eq!(talk["messages"][1]["text"], "Yes, nothing reads it yet.");
+    assert_eq!(
+        (&talk["card"]["agent"]["runs"], &talk["card"]["agent"]["model"]),
+        (&json!(2), &json!("haiku"))
+    );
+
+    // Two runs of the card agent, the second in the session of the first; the orchestrator none.
+    assert_eq!(runs(&world).iter().filter(|run| *run == "card-1").count(), 2);
+    let prompts = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
+    let sessions: Vec<_> = prompts.lines().filter(|line| line.starts_with("=== ")).collect();
+    assert!(sessions[0].contains("resumed= ") && sessions[1].contains("resumed=yes"));
+    assert!(sessions[0].contains(sessions[1].split(' ').nth(1).unwrap()));
+    assert!(prompts.contains("## Brief\n") && prompts.contains("# The diff\n"), "{prompts}");
+    assert_eq!(world.orchestrator_prompts().len(), turns, "no turn for writing or talking");
+
+    let refused = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(
+        !refused.0 && refused.1.contains("no merge card for the recorded commit"),
+        "{refused:?}"
+    );
+    let answer = json!({ "choice": { "label": "Merge", "revision": written["revision"] } });
+    let (status, done) = http(addr, "POST", "/api/cards/1/resolve", Some(answer)).await;
+    assert_eq!((status, &done["card"]["state"]), (200, &json!("resolved")), "{done}");
+    assert_eq!(quiet_orchestrator(&world).await, turns + 1, "one turn for the answer");
+    let told = world.orchestrator_prompts().pop().unwrap();
+    assert!(told.contains("#1 card c1 answered: Merge. The operator authorized"), "{told}");
+
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(ok && said.contains("merged"), "{said}");
+    assert!(world.store().item(1).unwrap().merged_at.is_some());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_busy_inbox_holds_up_neither_the_queue_nor_the_orchestrators_session() {
+    let world = World::new("inbox-busy", Delivery::Push);
+    world.store().set_setting("max_agents", "1").unwrap();
+    world.store().set_setting("max_session_turns", "2").unwrap();
+    let daemon = world.start().await;
+    for number in 1..=12 {
+        let question = format!("Question {number}?");
+        let args = ["ask", &question, "--note", "CARD SLEEP: 30"];
+        assert!(as_agent(&world, "orchestrator", &args, "").0);
+    }
+    wait_for("card agents", || (runs(&world).len() >= 3).then_some(())).await;
+    world.queue("one", &commit_brief("one.txt"), |_| {});
+    world.queue("two", &commit_brief("two.txt"), |_| {});
+    world.wait_item(2, ItemState::Succeeded).await;
+    let turns = quiet_orchestrator(&world).await;
+
+    let busy = runs(&world).into_iter().filter(|run| run.starts_with("card-")).count();
+    assert_eq!(busy, 3, "twelve cards, three agents: {:?}", runs(&world));
+    let open = world.store().cards(false).unwrap();
+    assert!(open.iter().all(|card| card.work == Some("composing")), "still at it meanwhile");
+    assert_eq!(open.len(), 12);
+    // Every turn was an item's outcome; the cards took none of the session's two.
+    assert!((1..=2).contains(&turns), "{turns} turns");
+    let told = world.orchestrator_prompts().concat();
+    assert!(told.contains("Asked, unanswered (`aeon cards`): c1, c2, c3"), "{told}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_card_agent_that_fails_is_seen_and_leaves_the_card_answerable() {
+    let world = World::new("inbox-failures", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let note = "CARD FAIL: no credit left";
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", note], "").0);
+    let failed = settled_card(addr, 1).await["card"].clone();
+    assert_eq!(failed["problem"], "no credit left");
+    assert_eq!((&failed["title"], &failed["question"]), (&Value::Null, &json!("Which way?")));
+    assert_eq!(failed["agent"]["runs"], 2, "one retry, then it says so");
+
+    let silent = json!({ "text": "Why?" });
+    assert_eq!(http(addr, "POST", "/api/cards/1/messages", Some(silent)).await.0, 200);
+    let talk = settled_card(addr, 1).await["messages"].clone();
+    assert_eq!(talk[1]["role"], "note");
+    assert_eq!(talk[1]["text"], "No reply: no credit left. Ask again, or decide without it.");
+
+    let (status, body) = http(addr, "POST", "/api/cards/1/recheck", None).await;
+    assert_eq!((status, &body["card"]["work"]), (200, &json!("composing")));
+    let words = json!({ "words": "left" });
+    let (status, body) = http(addr, "POST", "/api/cards/1/resolve", Some(words)).await;
+    assert_eq!((status, &body["card"]["resolution"]["words"]), (200, &json!("left")));
+
+    for (path, sent, status, part) in [
+        ("/api/cards/1/resolve", json!({ "words": "right" }), 400, "already resolved"),
+        ("/api/cards/1/messages", json!({ "text": "Hm?" }), 400, "already resolved"),
+        ("/api/cards/9/messages", json!({ "text": "Hm?" }), 404, "no card c9"),
+    ] {
+        let (got, body) = http(addr, "POST", path, Some(sent)).await;
+        assert_eq!(got, status, "{path}: {body}");
+        assert!(body["error"].as_str().unwrap().contains(part), "{body}");
+    }
+    let (status, all) = http(addr, "GET", "/api/cards", None).await;
+    assert_eq!((status, all), (200, json!({ "cards": [] })));
+    let (_, all) = http(addr, "GET", "/api/cards?all=true", None).await;
+    assert_eq!(all["cards"][0]["state"], "resolved");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_survives_a_session_that_is_gone() {
+    let world = World::new("inbox-lost-session", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let card = json!({ "title": "Left or right?", "options": [{ "label": "Left" }, { "label": "Right" }] });
+    let note = format!("{}\nCARD FAIL_RESUMED: no such session", writes(&world, &card));
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    assert_eq!(settled_card(addr, 1).await["card"]["title"], "Left or right?");
+    let asked = json!({ "text": "Why?\nCARD FAIL_RESUMED: no such session\nCARD SAY: Shorter." });
+    assert_eq!(http(addr, "POST", "/api/cards/1/messages", Some(asked)).await.0, 200);
+    let talk = settled_card(addr, 1).await;
+    assert_eq!(talk["messages"][1]["text"], "Shorter.", "{talk:#}");
+    let prompts = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
+    assert!(prompts.contains("# The talk under the card so far\n[operator] Why?"), "{prompts}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_orchestrator_asks_and_a_card_agent_only_writes_its_card() {
+    let world = World::new("inbox-roles", Delivery::Local);
+    for question in ["One?", "Two?"] {
+        assert!(as_agent(&world, "orchestrator", &["ask", question], "").0);
+    }
+    for args in [&["ask", "Three?"][..], &["cards"], &["card", "show", "1"], &["card", "write"]] {
+        let (ok, said) = as_agent(&world, "item-4", args, "{}");
+        assert!(!ok && said.contains("workers have no inbox"), "{args:?}: {said}");
+    }
+    for args in [
+        &["ask", "Three?"][..],
+        &["merge", "1"],
+        &["cards"],
+        &["card", "withdraw", "1"],
+        &["notify", "hi"],
+        &["remember", "x"],
+        &["config", "max_agents", "9"],
+    ] {
+        let (ok, said) = as_agent(&world, "card-2", args, "");
+        assert!(!ok && said.contains("a card agent only reads"), "{args:?}: {said}");
+    }
+    let card = json!({ "title": "Two.", "options": [{ "label": "Left" }, { "label": "Right" }] });
+    let (ok, said) = as_agent(&world, "card-2", &["card", "write"], &card.to_string());
+    assert!(ok && said == "saved", "{said}");
+    let (_, said) = as_agent(&world, "card-2", &["card", "write"], "{\"title\": 1}");
+    assert!(said.contains("not the JSON object described"), "{said}");
+    let (ok, said) = as_agent(&world, "orchestrator", &["card", "write"], &card.to_string());
+    assert!(!ok && said.contains("only the agent Aeon started for a card"), "{said}");
+
+    let (_, list) = as_agent(&world, "orchestrator", &["cards"], "");
+    assert_eq!(list, "c1 open decision \"One?\"\nc2 open decision \"Two\"");
+    let (ok, said) = as_agent(&world, "orchestrator", &["card", "withdraw", "c1", "found it"], "");
+    assert!(ok && said.ends_with("| found it"), "{said}");
+}
+
+#[tokio::test]
+async fn a_profile_suggestion_is_a_card_however_it_is_decided() {
+    let world = World::new("inbox-profile", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let suggest = |text: &str| {
+        let (ok, said) =
+            as_agent(&world, "orchestrator", &["profile", "suggest", "--repo", "demo", text], "");
+        assert!(ok, "{said}");
+        // Aeon announces a suggestion with the reply of the turn that made it.
+        world.store().post_chat("operator", "Go on.", false).unwrap();
+    };
+    let waiting = |state: &'static str, count: usize| {
+        let store = world.store();
+        wait_for("the profile's card", move || {
+            let cards = store.cards(true).unwrap();
+            let fits = cards.iter().filter(|card| card.state.as_str() == state).count() == count;
+            fits.then_some(cards)
+        })
+    };
+    suggest("- Run make test.\n");
+    let cards = waiting("open", 1).await;
+    assert_eq!(cards[0].question, "Apply this change to the `demo` profile?");
+    let (_, evidence) = http(addr, "GET", "/api/cards/1/evidence", None).await;
+    assert!(evidence["diff"].as_str().unwrap().contains("+- Run make test."), "{evidence}");
+    let card = settled_card(addr, 1).await["card"].clone();
+    assert_eq!(card["facets"], json!([]), "a code change's facets say nothing about a profile");
+    let yes = json!({ "choice": { "label": "Approve", "revision": card["revision"] } });
+    let (status, body) = http(addr, "POST", "/api/cards/1/resolve", Some(yes)).await;
+    assert_eq!((status, &body["card"]["resolution"]["effect"]), (200, &json!("approve")), "{body}");
+    assert_eq!(world.store().profile(Some("demo")).unwrap(), "- Run make test.\n");
+
+    // Decided where it always could be: its card follows.
+    suggest("- Run make check.\n");
+    let cards = waiting("open", 1).await;
+    let (_, index) = http(addr, "GET", "/api/profile", None).await;
+    let decide = format!("/api/profile/suggestions/{}", index["suggestions"][0]["id"]);
+    let sent = http(addr, "POST", &decide, Some(json!({ "approve": false }))).await;
+    assert_eq!(sent.0, 200, "{sent:?}");
+    let after = world.store().card(cards[0].id).unwrap();
+    assert_eq!(after.resolution.unwrap().label.as_deref(), Some("Reject"));
+
+    // A newer suggestion replaces the pending one, and so does its card.
+    suggest("- Run make lint.\n");
+    waiting("open", 1).await;
+    suggest("- Run make all.\n");
+    waiting("withdrawn", 1).await;
+    let cards = waiting("open", 1).await;
+    let base = json!({ "text": "Mine.\n", "base": "- Run make test.\n" });
+    assert_eq!(http(addr, "PUT", "/api/profile/document?repo=demo", Some(base)).await.0, 200);
+    let stale = world.store().card(cards[0].id).unwrap().stale;
+    assert_eq!(stale.as_deref(), Some("the profile changed since this was suggested"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn checking_again_reads_the_new_diff_and_forgets_what_was_read_in_the_old() {
+    let world = World::new("inbox-recheck", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let brief = "RUN: echo first > a.txt; touch $AEON_HOME/ready\nSLEEP: 60";
+    world.queue("Slow work", brief, |_| {});
+    wait_for("the worker", || world.home.join("ready").exists().then_some(())).await;
+    let claim = json!({
+        "title": "Keep one?", "options": [{ "label": "Keep" }, { "label": "Drop" }],
+        "facets": { "data": { "level": 1, "value": "1 line",
+                              "evidence": [{ "file": "a.txt", "quote": "first" }] } },
+    });
+    let note = writes(&world, &claim);
+    let asked = ["ask", "Keep one?", "--item", "1", "--note", &note];
+    assert!(as_agent(&world, "orchestrator", &asked, "").0);
+    let before = settled_card(addr, 1).await["card"].clone();
+    assert_eq!((&before["kind"], &before["blocks"]), (&json!("question"), &json!([1])));
+    let data = |card: &Value| card["facets"][2].clone();
+    assert_eq!(data(&before)["value"], "1 line", "{before:#}");
+    let (_, said) = as_agent(&world, "card-1", &["card", "write"], &claim.to_string());
+    assert!(said.starts_with("saved. Not checked: api, access, network, prompts, deps."), "{said}");
+
+    // The worker goes on, and the card agent has nothing new to say about it.
+    let worktree = world.store().item(1).unwrap().worktree.unwrap();
+    git(worktree.as_ref(), &["status"]);
+    fs::write(std::path::Path::new(&worktree).join("a.txt"), "three\n").unwrap();
+    fs::remove_file(world.root.join("card.json")).unwrap();
+    assert_eq!(http(addr, "POST", "/api/cards/1/recheck", None).await.0, 200);
+    let after = settled_card(addr, 1).await["card"].clone();
+    assert_eq!(data(&after)["value"], "not checked", "{after:#}");
+    assert_eq!(after["facets"][0]["value"], "1 file, 1 line");
+    assert_eq!(after["problem"], "it saved no card");
+    assert!(after["revision"].as_i64() > before["revision"].as_i64());
+    daemon.stop().await.unwrap();
+}

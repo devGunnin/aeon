@@ -13,11 +13,11 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   when its `Sec-Fetch-Site` says that another site made it.
   Anyone who can reach Aeon through the loopback port or an allowed proxy has
   operator access.
-- Errors are `{"error": "..."}` with status `404` for an unknown item, memory, directive,
+- Errors are `{"error": "..."}` with status `404` for an unknown item, card, memory, directive,
   pending profile suggestion, web file or path and `400` for everything else, a body or
   query that cannot be read included.
-- There is deliberately no endpoint that merges: a merge happens only when the operator
-  asks the orchestrator for it in chat.
+- There is deliberately no endpoint that merges. The operator asks the orchestrator for it in
+  chat, or answers Merge on a merge card, which authorizes the orchestrator to merge that commit.
 
 ## Objects
 
@@ -67,6 +67,46 @@ since the daemon started) or `worker` (state `running` or `shipping`).
   yet in this run), `thinking`, `tool` or `shipping`.
 - `quiet_secs`: seconds since the agent last wrote or called a tool in this run, counted
   from the run's start until it does; `0` for an idle orchestrator.
+
+**Card**: one thing that needs the operator. Every kind has the same fields.
+
+```json
+{"id": 5, "kind": "merge", "state": "open", "question": "Merge the audit log export?",
+ "repo": "api", "item_id": 1, "pr_url": null, "commit_sha": "4f2a9c1...", "has_diff": true,
+ "title": "Merge the audit log export?", "points": ["Index build locks audit_log, about 40 s"],
+ "options": [{"label": "Merge", "detail": "authorizes this commit, no other", "effect": "merge"},
+             {"label": "Not yet", "detail": "nothing is merged", "effect": "answer"}],
+ "suggest": "Merge",
+ "facets": [{"key": "data", "label": "Data", "level": 2, "value": "1 index added",
+             "basis": "checked", "evidence": [{"file": "db/0007_audit.sql", "at": 41}]},
+            {"key": "network", "label": "Network", "level": null, "value": "not checked",
+             "basis": null, "evidence": []}],
+ "show": ["export.png"], "revision": 1, "work": null, "problem": null, "blocks": [3],
+ "stale": null, "resolution": null, "settled_why": null,
+ "agent": {"model": "haiku", "runs": 1, "tokens": 178787, "cost_usd": 0.0065},
+ "created_at": 1797112030, "settled_at": null}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `decision`, `question` (its item's worker is running, and waiting), `merge` or `profile`. A kind differs from the others only in the answers it always offers. |
+| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, or has newer work than a merge card). Only an open card changes. |
+| `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
+| `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit. |
+| `options` | What can be chosen. `effect` is `answer` (only tells the orchestrator), `defer` (tells it to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
+| `suggest` | The label of the option the card agent would pick, or `null`. |
+| `facets` | What the change does, always all of them in the same order; empty when the card is about no change. `level` is 0 (untouched) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `checked` (read by the card agent in lines that Aeon found in the diff, or for level 0 in a diff where Aeon's own search found no sign) or `inferred` (its judgement). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. |
+| `show` | Paths on the item's shelf that show the result. |
+| `revision` | Counts how often the card was written. An answer names it. |
+| `work` | `composing` or `replying` while the card agent has work to do, else `null`. |
+| `blocks` | Open items that cannot go on before the answer. |
+| `stale` | What moved since the card was written, such as `#4 was running, now failed`, or `null`. |
+| `resolution` | `{"label", "words", "effect"}`: the option chosen, or the operator's own words. |
+| `settled_why` | Why the card was withdrawn or overtaken, if known. |
+| `agent` | What the card agent has used on this card, replies included. |
+
+**Card message**: `{"id": 9, "card_id": 5, "role": "agent", "text": "...", "at": 1797112030}`.
+`role` is `operator`, `agent`, or `note` (Aeon says why there is no reply or no diff).
 
 **Log entry**: `{"id": 301, "item_id": 4, "at": 1797112030, "kind": "tool", "text": "Bash: cargo test"}`.
 What a worker's runs said and did. `kind` is `text` (a message of the agent), `tool`
@@ -123,7 +163,9 @@ Ids only grow, so a client can resume from the last one it saw.
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
 | `wakeup` | `{"what": "scheduled" or "cancelled", "id": ..}`. A firing wakeup posts an `event` chat message. |
 | `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh the document and pending suggestions. |
-| `merge` | `{"asked": "the operator's words"}` for `item_id`. |
+| `card` | A Card, with its `item_id` if it is about an item. Sent whenever the card itself changed. |
+| `card_message` | A Card message. |
+| `merge` | `{"asked": "the operator's words"}` for `item_id`, or `"inbox card c5, answered Merge"`. |
 | `worktree` | `{"kept": "/path", "files": 2}` or `{"kept": "/path", "why": "..."}`: a shipped item's worktree was kept, for its uncommitted files or because it could not be removed. |
 | `limit` | `{"limit": "time limit of 60 s reached", "tokens": ..}` for `item_id`. |
 | `setting`, `repo` | The change. A `setting` is `{"key", "value"}`. |
@@ -136,6 +178,12 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |
+| `GET /api/cards?all=true` | `{"cards": [...]}`: the open cards, longest wait first, and with `all` the last 100 settled ones. |
+| `GET /api/cards/{id}` | `{"card": ..., "messages": [Card message, ...]}` |
+| `GET /api/cards/{id}/evidence` | The Diff the card's facets were read from, kept when it was written. For a `profile` card the suggested change. Empty when the card is about no change. |
+| `POST /api/cards/{id}/messages` `{"text": "..."}` | The operator asks the card agent something, in at most 4000 characters. `{"message": ...}`; the reply arrives later, as an event. |
+| `POST /api/cards/{id}/recheck` | Has the card agent read everything again and write the card anew. `{"card": ...}` |
+| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"words": "..."}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, was written anew since `revision`, or no longer fits its item. Words never merge or approve: on a `profile` card they reject. |
 | `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
@@ -226,6 +274,7 @@ never sees them.
 | `{"type": "bus", "reset": true, "runs": [...], "messages": [...]}` | After `stream` on connect and on registry refresh. Replace both lists. With `reset: false`, upsert runs by id and append messages. |
 | `{"type": "log", "entry": Log entry}` | Every new log entry of any item, live only. |
 | `{"type": "assets", "shelf": Shelf}` | When a shelf changed: the whole shelf, with no `assets` left when it is empty. Not replayed: read `GET /api/assets` after each `hello`. |
+| `{"type": "cards", "cards": [Card, ...]}` | When other work changed what open cards block, or made them stale: those cards. Not replayed: read `GET /api/cards` after each `hello`. |
 | `{"type": "stream", "parts": [Stream part, ...]}` | Whenever the parts of the orchestrator's turn changed, and always on connect (after `agents`). Empty `parts`: no turn is writing. |
 | `{"type": "event", "event": Event}` | Every stored event after `ID` (`after=0`: all of them), then live. Without `after`, live only. |
 | `{"type": "resync", "after": 88}` | The client read too slowly and missed messages. Apply no later event before the missed ones: reconnect with `?after=88` (or read `GET /api/events?after=88` first), and read the shown items' logs after their last entry. |
@@ -254,7 +303,8 @@ Reconnect for a fresh snapshot after a disconnect or `resync`.
 ### Loading initial snapshots
 
 1. Read `last_event_id` from `/api/status` and save it.
-2. Load `/api/chat`, `/api/items?all=true` and `/api/agents`.
+2. Load `/api/chat`, `/api/items?all=true` and `/api/agents`, and for the inbox
+   `/api/cards?all=true`.
 3. Connect to `/api/ws?after=ID` using the saved cursor to replay events that arrived
    while the snapshots were loading. Deduplicate replayed events by event ID and
-   upsert items and chat messages by their IDs since they can already be in the snapshots.
+   upsert items, cards and chat messages by their IDs since they can already be in the snapshots.

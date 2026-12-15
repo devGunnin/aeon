@@ -26,8 +26,12 @@ Shell tools (`aeon help`, server PATH in $AEON_PATH)
 - PATH=\"$AEON_PATH\" aeon retry ID --message TEXT resumes a failed or succeeded worker on its branch.
 - tau send item-ID TEXT answers a running worker.
 - aeon notify TEXT messages the operator now.
-- aeon merge ID --asked QUOTE only if repo rules allow it. Quote the operator asking for that merge \
-or the repo profile's \"Standing merge authority\" line. Readiness never authorizes a merge.
+- aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--note TEXT]: the operator's inbox, when \
+you cannot go on or a wrong guess is costly. Give only the question and what only you know. \
+The answer is an event. card withdraw ID once moot.
+- aeon merge ID: if repo rules allow it, once its `ask --merge` card is approved or with \
+--asked QUOTE. Quote the operator asking for that merge or the repo profile's \"Standing merge \
+authority\" line. Readiness never authorizes a merge.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
@@ -42,7 +46,7 @@ Use --brief only for extra scope or instructions. \
 Aeon supplies delivery instructions. Local commits stay on the worker's branch.
 
 Use profiles for lasting rules, directives for temporary instructions in the operator's words, \
-and memory for facts and decisions (`aeon context`). Ask only for real decisions. \
+and memory for facts and decisions (`aeon context`). \
 Keep replies to the operator short.";
 
 pub const CALM_LINE: &str = "\
@@ -156,6 +160,7 @@ impl ContextParts {
         let (memory_lines, memory_count) = memory_index(store)?;
         let mut item_lines =
             store.read(|conn| crate::summary::open_lines(conn, ITEM_LINE_CHARS))?;
+        item_lines.splice(0..0, store.read(crate::cards::open_line)?);
         for line in &mut item_lines {
             *line = format!("{}\n", clip(first_line(line), ITEM_LINE_CHARS));
         }
@@ -415,6 +420,8 @@ mod tests {
             "cancel",
             "retry ID --message TEXT",
             "notify",
+            "ask QUESTION",
+            "card withdraw",
             "merge",
             "remember",
             "forget",

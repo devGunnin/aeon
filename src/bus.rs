@@ -140,7 +140,9 @@ impl Bus {
             m.to = ctx.store.redactor.redact(&m.to);
             m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
-                if let Some(offset) = new_offset {
+                // A card comes back when the operator answered it, never as a message of its agent.
+                let from_card = m.from.starts_with(crate::cards::NAME_PREFIX);
+                if let Some(offset) = new_offset.filter(|_| !from_card) {
                     let from = &m.from;
                     // Only a running worker's own message can still get a reply.
                     let text = if sent_directly && from.starts_with("item-") {

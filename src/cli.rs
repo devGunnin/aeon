@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
 use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
-use crate::orchestrator::AGENT_ENV;
+use crate::orchestrator::{AGENT_ENV, role_of};
 use crate::origin::AllowedOrigin;
 use crate::profile::{MODE, budget_note};
 use crate::shell::Shell;
@@ -20,6 +20,7 @@ use crate::store::{SETTINGS, Store};
 use crate::wakeup::{next_local_time, parse_span};
 use crate::{chat, ship};
 
+mod card;
 mod target;
 
 #[derive(Parser)]
@@ -84,6 +85,19 @@ enum Command {
         /// Not needed once the operator answered the item's merge card
         #[arg(long)]
         asked: Option<String>,
+    },
+    /// Put a question in the operator's inbox. Say what it is about; a card agent does the rest
+    Ask(card::AskArgs),
+    /// List the cards waiting for the operator
+    Cards {
+        /// Include settled cards
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show or withdraw a card
+    Card {
+        #[command(subcommand)]
+        action: card::CardAction,
     },
     /// Send the operator a message right now
     Notify { text: String },
@@ -248,6 +262,9 @@ struct ProfileWrite {
     text: String,
 }
 
+const NO_INBOX: &str = "workers have no inbox: say what blocks you and what you need with \
+                        `tau send orchestrator TEXT`";
+
 pub fn home_dir(given: Option<PathBuf>) -> Result<PathBuf> {
     let home = match given.or_else(|| std::env::var_os("AEON_HOME").map(PathBuf::from)) {
         Some(home) => home,
@@ -262,9 +279,9 @@ pub fn home_dir(given: Option<PathBuf>) -> Result<PathBuf> {
     home.canonicalize().with_context(|| format!("could not resolve {}", home.display()))
 }
 
-/// An id as the orchestrator sees it (`m12`, `d3`, `w2`, `#7`) or bare (`12`).
+/// An id as the orchestrator sees it (`m12`, `d3`, `w2`, `c5`, `#7`) or bare (`12`).
 fn parse_id(text: &str) -> Result<i64> {
-    let digits = text.trim_start_matches(['m', 'd', 'w', '#']);
+    let digits = text.trim_start_matches(['m', 'd', 'w', 'c', '#']);
     digits.parse().with_context(|| format!("`{text}` is not an id"))
 }
 
@@ -275,8 +292,8 @@ fn agent_role() -> Option<String> {
         return caller;
     }
     let root = std::env::var_os("TAU_PARENT").is_none();
-    let orchestrator = root && std::env::var("TAU_RUN").as_deref() == Ok("orchestrator");
-    Some(if orchestrator { "orchestrator" } else { "worker" }.into())
+    let run = std::env::var("TAU_RUN").ok().filter(|_| root);
+    Some(role_of(run.as_deref().unwrap_or_default()).into())
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
@@ -294,6 +311,18 @@ pub async fn run(cli: Cli) -> Result<()> {
 
 async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
     let caller = agent_role();
+    let is_agent = matches!(caller.as_deref(), Some("worker" | "card"));
+    if caller.as_deref() == Some("card") {
+        let reads = matches!(
+            command,
+            Command::Show { .. }
+                | Command::List { .. }
+                | Command::Recall { .. }
+                | Command::Status
+                | Command::Card { action: card::CardAction::Write | card::CardAction::Show { .. } }
+        );
+        card::check_card_agent(reads)?;
+    }
     match command {
         Command::Serve { .. } => unreachable!("handled above"),
         Command::Queue(args) => queue(&store, *args, caller.as_deref()).await?,
@@ -308,9 +337,21 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
             println!("{}", line(&item));
         }
         Command::Merge { id, asked } => {
-            ensure!(caller.as_deref() != Some("worker"), "only the orchestrator merges");
+            ensure!(!is_agent, "only the orchestrator merges");
             let _lock = delivery_lock(home, id)?;
             println!("{}", ship::merge(&store, &Shell::default(), id, asked.as_deref()).await?)
+        }
+        Command::Ask(args) => {
+            ensure!(!is_agent, "{NO_INBOX}");
+            card::ask(&store, args).await?
+        }
+        Command::Cards { all } => {
+            ensure!(!is_agent, "{NO_INBOX}");
+            card::list(&store, all)?
+        }
+        Command::Card { action } => {
+            ensure!(caller.as_deref() != Some("worker"), "{NO_INBOX}");
+            card::run(&store, home, action)?
         }
         Command::Notify { text } => {
             store.post_chat("orchestrator", &text, true)?;
