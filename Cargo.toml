@@ -1,6 +1,7 @@
 [package]
 name = "aeon"
 version = "0.1.0"
+license = "Apache-2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "One orchestrator, a work queue, long-term memory: a lean harness for coding agents."
