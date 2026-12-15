@@ -49,7 +49,8 @@ async fn first_worker_follow_up(world: World) {
     .await;
     daemon.stop().await.unwrap();
     let prompt = prompt.expect("the worker's message started the first turn");
-    assert!(prompt.contains("[event] item-1: please queue the follow-up"), "{prompt}");
+    let event = "[event] item-1 says (reply with `tau send item-1 TEXT` while it runs): please";
+    assert!(prompt.contains(&format!("{event} queue the follow-up")), "{prompt}");
 }
 
 #[tokio::test]
@@ -1300,7 +1301,7 @@ async fn stuck_worker(world: World) {
     let daemon = world.start().await;
     let asked = wait_for("the orchestrator's turn", || {
         let prompts = world.orchestrator_prompts();
-        prompts.into_iter().find(|p| p.contains("[event] item-1: push rejected"))
+        prompts.into_iter().find(|p| p.contains("while it runs): push rejected"))
     })
     .await;
     assert!(

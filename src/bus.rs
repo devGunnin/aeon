@@ -139,7 +139,11 @@ impl Bus {
             m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
                 if let Some(offset) = new_offset {
-                    let text = format!("{}: {}", m.from, m.text);
+                    let from = &m.from;
+                    let text = format!(
+                        "{from} says (reply with `tau send {from} TEXT` while it runs): {}",
+                        m.text
+                    );
                     record_once(ctx, offset, |tx| {
                         ctx.store.insert_chat(tx, "event", &text, false)?;
                         Ok(())

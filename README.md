@@ -167,9 +167,9 @@ opens no pull request. Orchestrator briefs leave delivery to this line.
 Merging stays with the orchestrator.
 A worker that cannot fix a failed step tells the orchestrator with
 `tau send orchestrator TEXT` and waits for the answer with `tau inbox --wait`;
-the message starts an orchestrator turn at once, as `[event] item-ID: TEXT`.
-The orchestrator answers a running worker with `tau send`; `aeon retry --message`
-is for items that have already failed or succeeded.
+the message starts an orchestrator turn at once, as
+``[event] item-ID says (reply with `tau send item-ID TEXT` while it runs): TEXT``.
+`aeon retry --message` is for items that have already failed or succeeded.
 The orchestrator's `tau send item-ID TEXT` reaches a running worker when its current
 tool call returns. Codex workers need Tau with
 [devGunnin/tau#11](https://github.com/devGunnin/tau/pull/11) for this. Without it,

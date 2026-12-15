@@ -1,0 +1,17 @@
+#!/bin/bash
+# Fake Aeon CLI for replaying orchestrator turns: item 1 is always running.
+echo "aeon $*" >> "$REPLAY_LOG"
+case "$1" in
+  queue) echo "queued: #1 queued task \"$TITLE\"";;
+  list|status) echo "#1 running task \"$TITLE\" | $ACTIVITY";;
+  show) printf '{\n  "id": 1,\n  "state": "running",\n  "repo": "task",\n  "branch": "aeon/1-task",\n  "activity": "%s",\n  "result": null,\n  "commit_sha": null\n}\n' "$ACTIVITY";;
+  retry)
+    if [[ " $* " == *" --message "* ]]; then
+      echo "aeon: item #1 is running, --message requires a failed or succeeded item" >&2; exit 1
+    fi
+    echo "aeon: item #1 is running" >&2; exit 1;;
+  repos) echo "task /app (base main, delivery local)";;
+  profile) echo "(no profile for task)";;
+  help|--help) echo "One orchestrator, a work queue, long-term memory. Commands: queue list show cancel retry merge notify remember forget recall directive profile repos status";;
+  *) echo "ok";;
+esac
