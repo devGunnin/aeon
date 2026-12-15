@@ -81,6 +81,14 @@ mod tests {
     }
 }
 EOF
+# The demo's card agent does not cite this file, so the card says that there is more to look at.
+cat > openapi.yaml <<'EOF'
+paths:
+  /audit/export.csv:
+    get:
+      summary: The audit log of some days, as CSV
+      responses: { "200": { content: { text/csv: {} } } }
+EOF
 cat > docs/audit.md <<'EOF'
 # Audit log
 
