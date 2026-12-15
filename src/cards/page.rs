@@ -32,6 +32,9 @@ svg, img, video { display: block; max-width: 100%; height: auto; }
 </style>
 ";
 
+/// A drawing fits the height it was given, however wide the card is.
+const DRAWING: &str = "<style>body > svg { width: 100%; height: 100vh; }</style>\n";
+
 pub(super) struct Page {
     /// On the shelf. Named after the content: a page that did not change keeps its file.
     pub path: String,
@@ -48,7 +51,7 @@ impl Page {
         if drawing && !text.contains("<svg") {
             return Err("there is no <svg> element in it".into());
         }
-        let html = format!("{HEAD}{text}\n");
+        let html = format!("{HEAD}{}{text}\n", if drawing { DRAWING } else { "" });
         let mut hash = DefaultHasher::new();
         html.hash(&mut hash);
         let path = format!("{dir}/{PREFIX}{:016x}{ENDING}", hash.finish());

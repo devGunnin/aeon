@@ -1,17 +1,18 @@
-// One card: the decision, what the change does, the answers, and the talk under it.
+// One card: the decision, the canvas its agent made to show it, the answers, and the talk.
 
 import { post } from "./api.js";
+import { canvasView, gapView } from "./canvas.js";
 import { cardTalk } from "./card-talk.js";
+import { chatAssets } from "./chat-assets.js";
 import { assert, cost, EASE, h, icon, nowSecs, present, signal, still, tokens } from "./dom.js";
 import { evidencePane } from "./evidence.js";
-import { facetStrip } from "./facets.js";
-import { optionSides, proofView, shownFiles, sidesView } from "./proof.js";
+import { facetStrip, isOwn } from "./facets.js";
 import { loadShelf, putCard, state, subscribe } from "./state.js";
 import { span } from "./usage.js";
 
-// As in inbox.css: from here on the evidence has a column of its own.
-const ROOMY = 1400;
-const KINDS = { merge: "Merge", decision: "Decision", question: "Question", profile: "Profile" };
+const KINDS = { direction: "Direction", question: "Question", merge: "Merge", profile: "Profile" };
+/** Opens the whole change, where no facet stands for it. No facet has this key. */
+const CHANGE = ":change";
 
 /** What a card is: a kind this version does not know is still a decision to make. */
 export const kindOf = (card) => KINDS[card.kind] ?? "Decision";
@@ -35,15 +36,27 @@ function consequence(card) {
   if (card.state === "withdrawn") return why ? `The orchestrator took it back: ${why}` : "The orchestrator took it back.";
   if (card.state === "overtaken") return `No answer is needed any more: ${why}`;
   const commit = card.commit_sha?.slice(0, 7);
+  const further = card.told.length > 0 ? ", and this work too:" : ".";
   return {
     merge: card.taken_back_by
       ? [`You had authorized merging ${commit}. `, h("a.inline", { href: `#/inbox/${card.taken_back_by}` }, "A later answer"), " took that back."]
       : `You authorized merging ${commit}. The orchestrator merges it.`,
     approve: "The profile is changed.",
     reject: "The profile stays as it is.",
-    defer: "The orchestrator decides.",
-    answer: card.kind === "merge" ? "The orchestrator has your answer. Nothing is merged, and an earlier permission no longer counts." : "The orchestrator has your answer.",
+    defer: `The orchestrator decides${card.told.length > 0 ? ". This work knows:" : "."}`,
+    answer: card.kind === "merge"
+      ? `Nothing is merged, and an earlier permission no longer counts. The orchestrator has your answer${further}`
+      : `The orchestrator has your answer${further}`,
   }[card.resolution.effect];
+}
+
+/** Where an answer is on its way to one item: the worker has it, or when it will. */
+function arrival({ item: id, read }) {
+  if (read) return "has read it";
+  const item = state.items.get(id);
+  if (!item) return "gets it";
+  if (item.merged_at || item.state === "cancelled") return "no longer needs it";
+  return { queued: "starts with it", blocked: "starts with it", running: "reads it at its next step" }[item.state] ?? "reads it when it runs again";
 }
 
 function itemLink(id, { named = true } = {}) {
@@ -65,7 +78,6 @@ function heading(card) {
   return present([
     h("p.card-about", {}, h("span", {}, kindOf(card)), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo), lands && h("span", {}, "into ", h("code", {}, lands.into)), pr, h("span.card-age")),
     h("h1", {}, titleOf(card)),
-    card.about && h("p.card-what", {}, card.about),
     lands?.earlier > 0 && alsoLands(lands),
     card.blocks.length > 0 && h("div.card-blocks", {}, h("strong", {}, "Waiting for this"), h("ul", {}, card.blocks.map((id) => h("li", {}, itemLink(id, { named: id !== card.item_id }))))),
   ]);
@@ -74,7 +86,7 @@ function heading(card) {
 /** Says what is wrong with a card or what moved under it, and offers to have it read again. */
 function notice(card, recheck) {
   if (card.state !== "open") return [];
-  if (card.work === "composing") return [h("p.card-working", {}, signal("thinking"), card.title ? "Reading it again…" : "Reading the change…")];
+  if (card.work === "composing") return [h("p.card-working", {}, signal("thinking"), card.title ? "Reading it again…" : "Writing this card…")];
   const said = card.problem ? `The card agent could not write this card: ${card.problem}` : card.stale && `This may be out of date: ${card.stale}.`;
   if (!said) return [];
   return [h("p.card-notice", {}, h("span", {}, said), h("button.button", { type: "button", onclick: recheck }, card.problem ? "Try again" : "Check again"))];
@@ -84,7 +96,7 @@ function optionRow(option, index, suggested) {
   return h("label.option", {},
     h("input", { type: "radio", name: "answer", value: option.label, "aria-label": option.label }),
     h("span.option-key", { "aria-hidden": "true" }, h("span", {}, index + 1), icon("check", 14)),
-    h("span.option-text", {}, h("strong", {}, option.label), option.detail && h("span", {}, option.detail), optionSides(option)),
+    h("span.option-text", {}, h("strong", {}, option.label), option.detail && h("span", {}, option.detail)),
     suggested && h("span.option-suggested", {}, "Suggested"));
 }
 
@@ -116,10 +128,10 @@ function answerForm(card, resolve) {
   return form;
 }
 
-function outcome(card, next) {
+function outcome(card, arrivals, next) {
   const words = card.resolution?.words;
   const given = h("p.outcome-answer", {}, icon(card.state === "resolved" ? "check" : "cancelled", 18), h("strong", {}, outcomeOf(card)));
-  return h("div.outcome", {}, given, words && h("blockquote", {}, words), h("p.muted", {}, consequence(card)), next);
+  return h("div.outcome", {}, given, words && h("blockquote", {}, words), h("p.muted", {}, consequence(card)), arrivals, next);
 }
 
 /** The chosen answer moves to where the outcome is told; the others are simply gone. */
@@ -134,6 +146,22 @@ function settleInto(host, ended) {
   const given = ended.querySelector(".outcome-answer strong");
   const to = given.getBoundingClientRect();
   given.animate([{ transform: `translate(${chosen.x - to.x}px, ${chosen.y - to.y}px)` }, { transform: "none" }], move);
+}
+
+/** A written card that has nothing to see for oneself. A profile card shows its change itself. */
+function lacksEvidence(card) {
+  return card.title !== null && !card.backed && card.kind !== "profile";
+}
+
+/** Whether there is a change that no facet on the card leads to. */
+function hidesChange(card) {
+  return card.has_diff && card.kind !== "profile" && card.facets.every(isOwn);
+}
+
+/** The size of the change, where no facet stands for it: a click shows the change itself. */
+function changeButton(card, onclick) {
+  return h("button.change-open", { type: "button", onclick, "aria-expanded": "false", dataset: { facet: CHANGE } },
+    icon("branch", 15), h("span", {}, "The change"), card.change && h("span.muted", {}, card.change));
 }
 
 function spentLine({ model, runs, tokens: used, cost_usd }) {
@@ -164,7 +192,8 @@ function part(tag, shows, build) {
 export function cardView(id, { back, next }) {
   let card = state.cards.get(id);
   assert(card, "an open view has its card");
-  let facet = null;
+  /** The key of the facet whose evidence is open, or `CHANGE`. */
+  let opened = null;
 
   const resolve = async (body) => putCard((await post(`/api/cards/${id}/resolve`, body)).card);
   const recheck = async (event) => {
@@ -178,67 +207,93 @@ export function cardView(id, { back, next }) {
     }
   };
 
-  const talk = cardTalk(card, { answer: (words) => resolve({ words }) });
+  const assets = chatAssets();
+  const referencesOf = ({ repo, item_id }) => ({ repo, ...assets.options(item_id) });
+  const talk = cardTalk(card, { answer: (words) => resolve({ words }), references: referencesOf(card) });
   const evidence = evidencePane(id, { onClose: () => pick(null) });
-  const parts = [
-    part("header.card-head", ({ kind, item_id, repo, pr_url, lands, title, question, about, blocks }) =>
-      [kind, item_id, repo, pr_url, lands, title, question, about, blocks, [...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading),
-    part("div.card-notices", ({ state: now, work, problem, stale }) => [now, work === "composing", problem, stale], (now) => notice(now, recheck)),
-    part("div.card-facets", ({ facets }) => facets, ({ facets }) => (facets.length > 0 ? [facetStrip(facets, (key) => look(facet === key ? null : key))] : [])),
-    part("div.card-proof", (now) => [now.title === null, now.state === "open", now.kind, now.proof, now.proof.length === 0 && now.work, shownFiles(now)], (now) => proofView(now, now.state === "open" ? findProof : null)),
-    part("div.card-sides", ({ pros, cons }) => [pros, cons], (now) => present([sidesView(now)])),
-  ];
-  const [head, notices, strip, proof, sides] = parts;
+  const toggle = (key) => look(opened === key ? null : key);
+
+  const head = part("header.card-head", ({ kind, item_id, repo, pr_url, lands, title, question, blocks }) =>
+    [kind, item_id, repo, pr_url, lands, title, question, blocks, [...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading);
+  const notices = part("div.card-notices", ({ state: now, work, problem, stale, title }) => [now, work === "composing", problem, stale, title === null], (now) => notice(now, recheck));
+  const strip = part("div", ({ facets }) => facets, ({ facets }) => [facetStrip(facets, toggle)]);
+  const facets = h("div.card-facets", {}, strip.el);
+  const canvas = canvasView(facets, referencesOf);
+  const gap = part("div.card-gap", (now) => [lacksEvidence(now), now.state === "open" && now.work], (now) => (lacksEvidence(now) ? [gapView(now.state === "open" && !now.work ? findProof : null)] : []));
+  const changeOpener = part("div", (now) => [hidesChange(now), now.change], (now) => (hidesChange(now) ? [changeButton(now, () => toggle(CHANGE))] : []));
+  const change = h("div.card-change", {}, changeOpener.el);
+  const shelfProblem = h("p.problem", { role: "alert", hidden: true });
+  const arrivals = part("ul.told", ({ told }) => told.map((each) => [each, arrival(each), state.items.get(each.item)?.title]),
+    ({ told }) => told.map((each) => h("li", {}, itemLink(each.item), h("span.muted", {}, arrival(each)))));
+  const parts = [head, notices, strip, canvas, gap, changeOpener, arrivals];
   const answers = h("div.card-answers");
   const spent = h("p.card-spent.muted");
-  const column = h("div.card-column", {}, back, head.el, notices.el, proof.el, sides.el, strip.el, evidence.el, answers, talk.el, spent);
-  const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, column);
+  const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, h("div.card-column", {}, back,
+    h("div.card-read", {}, head.el, notices.el, canvas.el, shelfProblem, gap.el, change),
+    h("div.card-act", {}, answers, talk.el, spent)));
 
-  /** The facets from the weightiest down: the order in which their evidence is worth reading. */
-  const byWeight = () => [...card.facets].sort((a, b) => (b.level ?? -1) - (a.level ?? -1)).map(({ key }) => key);
+  /** What can be opened: the facets from the weightiest down, then the change. */
+  const openers = () => [
+    ...[...card.facets].sort((a, b) => (b.level ?? -1) - (a.level ?? -1)).map(({ key }) => key),
+    ...(hidesChange(card) ? [CHANGE] : []),
+  ];
 
   function pick(key) {
-    facet = key;
-    for (const button of strip.el.querySelectorAll(".facet")) button.setAttribute("aria-expanded", String(button.dataset.facet === key));
-    const found = card.facets.find((each) => each.key === key);
-    const ask = card.state === "open" ? askAbout : null;
-    if (found) return evidence.showFacet(found, card.revision, ask);
-    if (card.kind === "profile" && card.has_diff) return evidence.showDiff(card.revision);
+    opened = openers().includes(key) ? key : null;
+    for (const button of el.querySelectorAll("[data-facet]")) button.setAttribute("aria-expanded", String(button.dataset.facet === opened));
+    (opened === null || opened === CHANGE ? change : facets).append(evidence.el);
+    if (opened === CHANGE) return evidence.showFiles(card.revision);
+    if (opened !== null) return evidence.showFacet(card.facets.find((each) => each.key === opened), card.revision, card.state === "open" ? askAbout : null);
+    if (card.kind === "profile" && card.has_diff) return evidence.showText(card.revision);
     evidence.hide();
   }
 
-  /** Opens the evidence and brings it into view, but never scrolls its facet out of it. */
+  /** Opens the evidence and brings it into view, but never scrolls what it belongs to out of it. */
   async function look(key) {
     await pick(key);
-    const opened = strip.el.querySelector('[aria-expanded="true"]');
-    if (facet !== key || !opened) return;
+    const opener = el.querySelector('[data-facet][aria-expanded="true"]');
+    if (opened !== key || !opener) return;
     const pane = el.parentElement.getBoundingClientRect();
     const below = evidence.el.getBoundingClientRect().bottom - pane.bottom;
-    const above = opened.getBoundingClientRect().top - pane.top;
+    const above = opener.getBoundingClientRect().top - pane.top;
     const by = Math.min(below + 12, above - 12);
     if (by > 0) el.parentElement.scrollBy({ top: by, behavior: still() ? "auto" : "smooth" });
   }
 
-  async function askAbout({ label }) {
+  async function askAbout(facet) {
+    const question = isOwn(facet) ? `“${facet.label}”: what does that rest on?` : `Check “${facet.label}”: what does the change do there? Put it on the card.`;
     try {
-      await talk.ask(`Check “${label}”: what does the change do there? Put it on the card.`);
+      await talk.ask(question);
     } catch (err) {
       evidence.el.append(h("p.problem", { role: "alert" }, `Not asked: ${err.message}`));
     }
   }
 
-  const findProof = () => talk.ask("Find evidence for this card: pictures of before and after, a recording, measurements or test output. Put it on the card, or say why there is none.");
+  const findProof = () => talk.ask("Find something I can see for myself: pictures of before and after, a recording, measurements or test output. Put it on the card, or say why there is none.");
+
+  /** The orchestrator's shelf always comes with the page; an old item's has to be asked for. */
+  let shelfAsked = false;
+  function bringFiles() {
+    const owner = card.item_id;
+    const needed = owner !== null && !state.shelves.has(owner) && card.canvas.some(({ kind }) => kind === "file" || kind === "pair");
+    if (!needed || shelfAsked) return;
+    shelfAsked = true;
+    loadShelf(owner).catch((err) => {
+      shelfProblem.textContent = `Could not load its files: ${err.message}`;
+      shelfProblem.hidden = false;
+    });
+  }
 
   /** Both the answers and the evidence belong to one revision of one card. */
   let drawn = "";
   function drawAnswers() {
-    const now = JSON.stringify([card.state, card.revision, card.options, card.resolution, card.taken_back_by]);
+    const now = JSON.stringify([card.state, card.revision, card.options, card.resolution, card.taken_back_by, card.told.length > 0]);
     if (now === drawn) return;
     const answering = answers.contains(document.activeElement) || talk.sending();
     const first = drawn === "";
     drawn = now;
     if (card.state === "open") return answers.replaceChildren(answerForm(card, resolve));
-    const ended = outcome(card, next());
+    const ended = outcome(card, arrivals.el, next());
     if (first) return answers.replaceChildren(ended);
     settleInto(answers, ended);
     if (answering) (ended.querySelector("button") ?? el).focus({ preventScroll: true });
@@ -253,9 +308,10 @@ export function cardView(id, { back, next }) {
     for (const each of parts) each.update(card);
     drawAnswers();
     talk.update(card);
+    bringFiles();
     spent.textContent = spentLine(card.agent);
     // The strip was drawn anew, or the diff behind it is another one.
-    if (revised || facetsBefore !== JSON.stringify(card.facets)) pick(facet);
+    if (revised || facetsBefore !== JSON.stringify(card.facets)) pick(opened);
     age();
   }
 
@@ -265,22 +321,14 @@ export function cardView(id, { back, next }) {
 
   const stops = [
     subscribe("cards", (changed) => { if (changed === id) update(); }),
-    subscribe("items", () => head.update(card)),
-    subscribe("assets", () => proof.update(card)),
+    subscribe("items", () => [head, arrivals].forEach((each) => each.update(card))),
+    subscribe("assets", () => canvas.update(card)),
   ];
   update();
   pick(null);
-  // The orchestrator's shelf always comes with the page; an old item's has to be asked for.
-  if (shownFiles(card) && card.item_id !== null && !state.shelves.has(card.item_id)) {
-    loadShelf(card.item_id).catch((err) => proof.el.append(h("p.problem", { role: "alert" }, `Could not load its files: ${err.message}`)));
-  }
   return {
     el, age,
-    shown() {
-      talk.shown();
-      // Its evidence has that column; without any, the weightiest facet has.
-      if (facet === null && card.proof.length === 0 && el.clientWidth >= ROOMY) pick(byWeight()[0] ?? null);
-    },
+    shown: () => talk.shown(),
     ask: () => talk.focus(),
     choose(number) {
       const input = answers.querySelectorAll(".option input")[number - 1];
@@ -292,18 +340,19 @@ export function cardView(id, { back, next }) {
     },
     /** Opens the weightiest facet, then steps through the rest. */
     evidence() {
-      const order = byWeight();
+      const order = openers();
       if (order.length === 0) return;
-      look(order[order.indexOf(facet) + 1] ?? null);
-      strip.el.querySelector('[aria-expanded="true"]')?.focus({ preventScroll: true });
+      look(order[order.indexOf(opened) + 1] ?? null);
+      el.querySelector('[data-facet][aria-expanded="true"]')?.focus({ preventScroll: true });
     },
     closeEvidence() {
-      if (facet === null) return false;
+      if (opened === null) return false;
       pick(null);
       return true;
     },
     leave() {
       talk.leave();
+      assets.destroy();
       stops.forEach((stop) => stop());
     },
   };

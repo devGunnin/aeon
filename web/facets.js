@@ -6,11 +6,18 @@ import { assert, h } from "./dom.js";
 export const STEPS = 3;
 const WEIGHTS = ["Nothing found", "Small, easy to undo", "Needs care", "Breaks others or cannot be undone"];
 const SIZES = ["No change", "A small change", "A medium change", "A large change"];
+/** A facet the card agent made up says how much there is of it, not how hard it is to undo. */
+const AMOUNTS = ["None", "Low", "Medium", "High"];
 const GROUNDS = {
   measured: "Counted by Aeon.",
   cited: "The card agent’s reading of the cited lines. Aeon checked only that they are in the diff.",
   inferred: "The card agent’s judgement: the diff does not say it outright.",
 };
+
+/** Made up for one card, so it compares with no other card's. */
+export function isOwn({ key }) {
+  return key.startsWith("own:");
+}
 
 /** How a facet is drawn: an unknown basis counts as unchecked, never as certain. */
 export function standing({ level, basis }) {
@@ -24,6 +31,7 @@ export function reading(facet) {
   const basis = standing(facet);
   if (basis === "unchecked") return { weight: "Not checked", grounds: "Nobody read the diff for this." };
   if (basis === "measured") return { weight: SIZES[facet.level], grounds: GROUNDS.measured };
+  if (isOwn(facet)) return { weight: AMOUNTS[facet.level], grounds: basis === "cited" ? GROUNDS.cited : "The card agent’s judgement." };
   const grounds = facet.level === 0 ? "The card agent’s judgement, not proof." : GROUNDS[basis];
   return { weight: WEIGHTS[facet.level], grounds };
 }
@@ -69,12 +77,14 @@ export function facetStrip(facets, onPick) {
   const drawn = new Set(facets.filter(({ level }) => level !== 0).map(standing));
   const keys = Object.keys(KEYS).filter((basis) => drawn.has(basis));
   return h("div.facet-strip", {},
-    h("div.facets", { role: "group", "aria-label": "What the change does" }, facets.map((facet) => facetButton(facet, onPick))),
+    h("div.facets", { role: "group", "aria-label": "At a glance" }, facets.map((facet) => facetButton(facet, onPick))),
     keys.length > 0 && h("p.facet-keys", {}, keys.map((basis) => h("span", { dataset: { basis } }, h("i"), KEYS[basis]))));
 }
 
-/** The same strip as a fingerprint, for a row of the list. */
-export function fingerprint(facets) {
+/** The facets that every card about a change has, as a fingerprint for a row of the list. */
+export function fingerprint(all) {
+  const facets = all.filter((facet) => !isOwn(facet));
+  if (facets.length === 0) return null;
   const bars = facets.map((facet) => {
     const bar = h("i", { dataset: { basis: standing(facet) } });
     bar.style.setProperty("--level", facet.level ?? 0);

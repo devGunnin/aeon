@@ -4,7 +4,7 @@
 import { get } from "./api.js";
 import { patchFiles, patchLine } from "./diff.js";
 import { assert, h, icon, iconButton } from "./dom.js";
-import { missedText, reading, standing, valueText } from "./facets.js";
+import { isOwn, missedText, reading, standing, valueText } from "./facets.js";
 
 /** Lines shown before and after the one that is cited. */
 const AROUND = 6;
@@ -80,14 +80,19 @@ function fileList(files) {
   return list;
 }
 
+function askButton(words, onclick) {
+  return h("button.button", { type: "button", onclick }, words);
+}
+
 function facetBody(facet, files, askAgent) {
   const basis = standing(facet);
   if (basis === "measured") return [fileList(files)];
   if (basis === "unchecked") {
-    const ask = askAgent && h("button.button", { type: "button", onclick: () => askAgent(facet) }, `Ask the card agent to check ${facet.label}`);
+    const ask = askAgent && askButton(`Ask the card agent to check ${facet.label}`, () => askAgent(facet));
     return [h("div.unchecked", {}, ask), fileList(files)];
   }
   if (facet.evidence.length === 0) {
+    assert(!isOwn(facet), "what rests on no line has no evidence to load");
     const said = "The card agent saw nothing of it in the diff. Aeon’s search, which knows only the usual names, found no sign either.";
     return [h("p.muted", {}, said), fileList(files)];
   }
@@ -112,10 +117,7 @@ function wordsChanged(file) {
   return h("div.changes", {}, file.lines.slice(from).map(patchLine));
 }
 
-/**
- * The pane under (or, on a wide screen, beside) the strip. `show(facet)` fills it; a card
- * about text of the operator's own has no facets, and shows the whole diff instead.
- */
+/** The pane with the ground of one facet, or with the whole change. */
 export function evidencePane(cardId, { onClose }) {
   const body = h("div.evidence-body");
   const title = h("h2");
@@ -154,6 +156,12 @@ export function evidencePane(cardId, { onClose }) {
     }
   }
 
+  function tell(said, ask) {
+    latest += 1;
+    body.removeAttribute("aria-busy");
+    body.replaceChildren(h("p.muted", {}, said), ...(ask ? [h("div.unchecked", {}, ask)] : []));
+  }
+
   return {
     el,
     showFacet(facet, revision, askAgent) {
@@ -162,9 +170,19 @@ export function evidencePane(cardId, { onClose }) {
       about.textContent = standing(facet) === "unchecked" ? grounds : `${weight}. ${grounds}`;
       close.hidden = false;
       el.hidden = false;
+      if (isOwn(facet) && facet.evidence.length === 0) return tell("No line of a change stands behind it.", askAgent && askButton("Ask what it rests on", () => askAgent(facet)));
       return fill(revision, (diff) => facetBody(facet, diff.files, askAgent));
     },
-    showDiff(revision) {
+    /** Every file of the change: what there is to see when no facet stands for it. */
+    showFiles(revision) {
+      title.textContent = "Its files";
+      about.textContent = "Open one to read its lines.";
+      close.hidden = false;
+      el.hidden = false;
+      return fill(revision, (diff) => [fileList(diff.files)]);
+    },
+    /** Text of the operator's own, changed: all of it, always. */
+    showText(revision) {
       title.textContent = "The change";
       about.textContent = "";
       close.hidden = true;

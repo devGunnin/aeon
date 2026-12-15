@@ -9,17 +9,17 @@ const MAX_FIELD_PX = 180;
 /** What the operator typed under a card and did not send, by card id. */
 const drafts = new Map();
 
-function turn(message, repo) {
+function turn(message, references) {
   const { role, text, at } = message;
   assert(["operator", "agent", "note"].includes(role), "a message under a card has a known role");
-  const said = role === "agent" ? h("div.prose", {}, markdown(text, { repo })) : h("p.said", {}, text);
+  const said = role === "agent" ? h("div.prose", {}, markdown(text, references)) : h("p.said", {}, text);
   return h("li.card-turn", { dataset: { message: message.id, from: role }, title: clock(at) }, said);
 }
 
 /** `answer(words)` settles the card with the operator's own words; `ask(text)` only talks.
  *  `changed` is called when the field may have become worth keeping on a closed card, or not. */
 function composer(card, { ask, answer, changed }) {
-  const label = "Ask about this, or answer in your own words";
+  const label = "Ask, or answer in your own words";
   const field = h("textarea", { rows: 1, name: "message", "aria-label": label, placeholder: `${label}…`, autocomplete: "off" });
   const send = h("button.button.primary", { type: "submit" }, "Ask");
   const words = { profile: "Reject with this note", merge: "Answer without merging" }[card.kind] ?? "Answer with this";
@@ -86,8 +86,9 @@ function composer(card, { ask, answer, changed }) {
   };
 }
 
-/** The talk of one card, kept current until `leave()`. */
-export function cardTalk(card, { answer }) {
+/** The talk of one card, kept current until `leave()`. `references` is how a reply's text finds
+ *  files, items and pull requests. */
+export function cardTalk(card, { answer, references }) {
   const turns = h("ol.card-turns");
   const status = h("div.card-working", { role: "status" });
   const problem = h("div.problem", { role: "alert", hidden: true });
@@ -99,7 +100,7 @@ export function cardTalk(card, { answer }) {
     if (message.card_id !== card.id || shown.has(message.id)) return;
     shown.add(message.id);
     const after = [...turns.children].find((row) => Number(row.dataset.message) > message.id);
-    const row = turn(message, card.repo);
+    const row = turn(message, references);
     if (fresh) row.dataset.fresh = "yes";
     turns.insertBefore(row, after ?? null);
     if (fresh) row.scrollIntoView({ block: "nearest" });

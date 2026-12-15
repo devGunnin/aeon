@@ -189,6 +189,12 @@ function frame(asset, url, running) {
   return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
 }
 
+/** A page as it stands, without its scripts: the one way it is shown before it is asked to run. */
+export function stillPage(asset) {
+  assert(asset.kind === "html" && assetUrl(asset), "only a page that can be reached is shown in place");
+  return revealed(frame(asset, assetUrl(asset), false), "load", () => {});
+}
+
 /** A page or a PDF: running when asked to, else a page without its scripts or words in place of a PDF. */
 function runnable(asset, url, running, onRun, refused) {
   const run = (label) => h("button.button.asset-run", { type: "button", onclick: onRun }, icon("play", 13), label);

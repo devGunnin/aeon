@@ -27,7 +27,7 @@ function rowContent(card) {
   return present([
     h("span.row-title", {}, titleOf(card)),
     h("span.row-about", {}, present(about).map((text) => h("span", {}, text)), open ? h("span.row-age") : h("span", {}, outcomeOf(card))),
-    open && card.facets.length > 0 && fingerprint(card.facets),
+    open && fingerprint(card.facets),
     open && held && h("span.row-blocks", {}, `Holds up ${held}`),
     open && card.stale && h("span.row-stale", {}, "May be out of date"),
     open && card.work === "composing" && h("span.row-work", {}, "Being written"),

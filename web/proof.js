@@ -1,5 +1,5 @@
-// The evidence on a card: two pictures as one comparison, recordings, measurements and copied
-// output. Files are drawn by asset.js, from the asset origin; every other word is only text.
+// What a card can show beside words: two pictures as one comparison, recordings, measurements
+// and copied output. Files come from the asset origin; every other word is only text.
 
 import { assetTitle, assetUrl, thumbnail } from "./asset.js";
 import { assert, h, icon, present, still } from "./dom.js";
@@ -11,20 +11,22 @@ const PAGE_RATIO = 0.4;
 const SAME_SHAPE = 0.02;
 const DEFAULT_RATIO = 16 / 10;
 const SOURCES = { report: "From the worker’s report", log: "From the worker’s log" };
-const UNCONFIRMED = "The card agent’s word: not found in the worker’s report or log";
+const WORD = "The card agent’s word";
+/** How long a file just saved may take to show up on its shelf. */
+const ARRIVES_MS = 2500;
 
-/** The file of the card's shelf that `shown` names, if it is still there. */
-function assetOf(card, shown) {
+/** The file of the card's shelf that `shown` names, if it is there. */
+export function assetOf(card, shown) {
   return state.shelves.get(card.item_id)?.assets.find((asset) => asset.path === shown.path) ?? null;
 }
 
-/** The files a card shows, with whatever decides how they look: a change draws them anew. */
-export function shownFiles(card) {
-  const files = card.proof.flatMap(({ before, after, file, kind }) => (kind === "pair" ? [before, after] : present([file])));
-  if (files.length === 0) return null;
+/** The files a block shows, with whatever decides how they look: a change draws it anew. */
+export function filesShown(card, { kind, before, after, file }) {
+  const files = { pair: [before, after], file: [file] }[kind];
+  if (!files) return null;
   const { origin, loaded, error } = state.shelfLink;
-  return [origin, loaded, error, files.map((file) => {
-    const asset = assetOf(card, file);
+  return [origin, loaded, error, files.map((shown) => {
+    const asset = assetOf(card, shown);
     return asset && [asset.src, asset.kind, asset.title, asset.excerpt, asset.writing];
   })];
 }
@@ -51,7 +53,6 @@ function shapePlace(host, card, files) {
   });
 }
 
-/** What stands in for a file that cannot be shown, and why. */
 function absence(asset, path) {
   const { loaded, origin, error } = state.shelfLink;
   if (error) return `The shelf could not be loaded: ${error}`;
@@ -60,6 +61,16 @@ function absence(asset, path) {
   if (asset.writing) return `${path} is still being written.`;
   if (!origin) return "Agent files cannot be shown at this address.";
   return asset.problem ?? `${path} cannot be shown.`;
+}
+
+/** What stands in for a file that cannot be shown, and why. It may only be on its way. */
+export function absent(asset, path) {
+  const el = h("p.proof-absent", {}, absence(asset, path));
+  if (state.shelfLink.loaded && (!asset || asset.writing)) {
+    el.textContent = "Loading…";
+    window.setTimeout(() => { el.textContent = absence(asset, path); }, ARRIVES_MS);
+  }
+  return el;
 }
 
 /** An animated picture cannot be stopped itself: a canvas with its first frame stands in for it. */
@@ -82,7 +93,7 @@ function holdable(img) {
 function visual(card, shown) {
   const asset = assetOf(card, shown);
   const url = asset && !asset.writing ? assetUrl(asset) : null;
-  if (!url) return { asset, nodes: [h("p.proof-absent", {}, absence(asset, shown.path))] };
+  if (!url) return { asset, nodes: [absent(asset, shown.path)] };
   const failed = (event) => event.target.replaceWith(h("p.proof-absent", {}, `${shown.path} could not be read.`));
   const ready = (event) => { event.target.dataset.loaded = "yes"; };
   if (asset.kind === "video") {
@@ -136,7 +147,7 @@ function playButton(host, parts) {
   return button;
 }
 
-function openFile(card, asset) {
+export function openFile(card, asset) {
   return (event) => showAssets(card.item_id, asset.id, event.currentTarget);
 }
 
@@ -156,7 +167,7 @@ function keepShape(host, card, files, parts) {
   for (const { video } of parts) video?.addEventListener("loadedmetadata", () => shapePlace(host, card, files));
 }
 
-function caption(text, ...tools) {
+export function caption(text, ...tools) {
   const shown = present(tools);
   return (text || shown.length > 0) && h("figcaption", {}, h("span", {}, text ?? ""), shown);
 }
@@ -178,7 +189,7 @@ function slider(host) {
   return { range, button };
 }
 
-function pairView(card, proof) {
+export function pairView(card, proof) {
   const files = [proof.before, proof.after];
   const parts = [frame(card, proof.before, "Before"), frame(card, proof.after, "After")];
   const host = h("div.proof-pair", { dataset: { view: "beside" } }, parts.map((part) => part.el));
@@ -190,7 +201,7 @@ function pairView(card, proof) {
   return h("figure.proof", {}, host, caption(proof.caption, playButton(host, parts), slide?.button));
 }
 
-function fileView(card, proof) {
+export function fileView(card, proof) {
   const asset = assetOf(card, proof.file);
   if (asset && !["image", "video"].includes(asset.kind)) {
     return h("figure.proof", {}, h("button.tile.proof-tile", { type: "button", onclick: openFile(card, asset) },
@@ -220,13 +231,14 @@ function difference({ before, after, unit }) {
   return present([`${sign}${amount(Math.abs(change), unit)}`, unit !== "%" && percent]).join(", ");
 }
 
-function sourceLine(source, quote = null) {
+function sourceLine(card, { source, quote = null }) {
   assert(source === null || SOURCES[source], `unknown source ${source}`);
-  return h("p.proof-source", { dataset: { found: source ? "yes" : "no" } }, SOURCES[source] ?? UNCONFIRMED, quote && [": ", h("q", {}, quote)]);
+  const from = SOURCES[source] ?? (card.item_id === null ? WORD : `${WORD}: not found in the worker’s report or log`);
+  return h("p.proof-source", { dataset: { found: source ? "yes" : "no" } }, from, quote && h("q", {}, quote));
 }
 
 /** Bars from zero, on one scale. What is below zero has no length, so then there are only numbers. */
-function measureView(proof) {
+export function measureView(card, proof) {
   const { label, before, after, unit } = proof;
   const most = Math.max(before ?? 0, after);
   const drawn = before !== null && most > 0 && Math.min(before, after) >= 0;
@@ -240,59 +252,10 @@ function measureView(proof) {
   return h("figure.proof.measure", { dataset: { drawn: drawn ? "yes" : "no" } },
     h("figcaption", {}, h("strong", {}, label), before !== null && h("span", {}, difference(proof))),
     h("div.measure-bars", {}, present(rows.flat())),
-    sourceLine(proof.source, proof.quote));
+    sourceLine(card, proof));
 }
 
-function quoteView(proof) {
+export function quoteView(card, proof) {
   return h("figure.proof.copied", {}, proof.caption && h("figcaption", {}, h("strong", {}, proof.caption)),
-    h("pre", {}, proof.text), sourceLine(proof.source));
-}
-
-const VIEWS = {
-  pair: pairView,
-  file: fileView,
-  measure: (_, proof) => measureView(proof),
-  quote: (_, proof) => quoteView(proof),
-};
-
-/**
- * The evidence of a card, or the gap where it should be. `onFind` asks the card agent to look
- * for some; null when nobody can any more.
- */
-export function proofView(card, onFind) {
-  // Not written yet, or the change itself is on the card.
-  if (card.title === null || (card.proof.length === 0 && card.kind === "profile")) return [];
-  if (card.proof.length > 0) {
-    // A kind this version does not know is better named than left out unseen.
-    return card.proof.map((proof) => (VIEWS[proof.kind] ?? (() => h("p.proof-absent", {}, `Aeon cannot show this: ${proof.kind}`)))(card, proof));
-  }
-  const problem = h("p.problem", { role: "alert", hidden: true });
-  const find = onFind && h("button.button", { type: "button", disabled: card.work !== null, onclick: async () => {
-    [find.disabled, problem.hidden] = [true, true];
-    try {
-      await onFind();
-    } catch (err) {
-      problem.textContent = `Not asked: ${err.message}`;
-      problem.hidden = false;
-    }
-    find.disabled = false;
-  } }, "Look for some");
-  return [h("div.proof-gap", {}, h("p", {}, h("strong", {}, "No evidence"), h("span", {}, "Nothing on this card shows that it is so.")), find, problem)];
-}
-
-const SIDES = { pros: "Pros", cons: "Cons" };
-
-/** Pros and cons as two sides of one balance. A side without any says so. */
-export function sidesView(reasons) {
-  if (reasons.pros.length + reasons.cons.length === 0) return null;
-  return h("div.sides", {}, Object.entries(SIDES).map(([side, name]) =>
-    h("section", { dataset: { side } }, h("h2", {}, name),
-      reasons[side].length > 0 ? h("ul", {}, reasons[side].map((reason) => h("li", {}, reason))) : h("p.muted", {}, "None named"))));
-}
-
-/** The same within one answer, where the marks alone say which side a reason is on. */
-export function optionSides(option) {
-  const sides = Object.entries(SIDES).filter(([side]) => option[side].length > 0);
-  return sides.length > 0 && h("span.sides", {}, sides.map(([side, name]) =>
-    h("ul", { "aria-label": name, dataset: { side } }, option[side].map((reason) => h("li", {}, reason)))));
+    h("pre", {}, proof.text), sourceLine(card, proof));
 }

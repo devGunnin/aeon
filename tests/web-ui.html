@@ -141,13 +141,15 @@
   let lastEvent = 1000;
   const facet = (key, level, value, basis, evidence = [], places = []) =>
     ({ key, label: key, level, value, basis, evidence, missed: { files: places.length, places } });
-  const option = (label, effect = "answer", more = {}) => ({ label, detail: null, effect, pros: [], cons: [], ...more });
+  const option = (label, effect = "answer") => ({ label, detail: null, effect });
   const card = (id, more = {}) => ({
-    id, kind: "decision", state: "open", question: `Question ${id}?`, repo: "demo", item_id: null, pr_url: null,
-    commit_sha: null, has_diff: false, title: `Card ${id}`, about: null, pros: [], cons: [], proof: [], options: [option("Yes"), option("No"), option("You decide", "defer")],
-    lands: null, suggest: null, facets: [], revision: 1, work: null, problem: null, blocks: [], stale: null, resolution: null,
+    id, kind: "direction", state: "open", question: `Question ${id}?`, repo: "demo", item_id: null, pr_url: null,
+    commit_sha: null, has_diff: false, change: null, title: `Card ${id}`, canvas: [], backed: false, options: [option("Yes"), option("No"), option("You decide", "defer")],
+    lands: null, suggest: null, facets: [], revision: 1, work: null, problem: null, blocks: [], told: [], stale: null, resolution: null,
     settled_why: null, taken_back_by: null, agent: { model: "haiku", runs: 1, tokens: 900, cost_usd: 0.01 }, created_at: now - 30, settled_at: null, ...more,
   });
+  /** The canvas of a card that shows its facets and nothing else. */
+  const withFacets = (...facets) => ({ facets, canvas: [{ kind: "facets" }] });
   function cardEvent(data, kind = "card") {
     frame({ type: "event", event: { id: ++lastEvent, kind, data } });
   }
@@ -2165,7 +2167,7 @@
       assert(inbox.querySelector(".option input:checked")?.value === "Yes", "a live update keeps the choice");
       assert(document.activeElement === field && field.value === "What about", "it keeps the draft and the keyboard");
       assert(inbox.querySelector(".card-notice").textContent.includes("new commits since"), "a card that went stale says why");
-      cardEvent(card(121, { revision: 2, about: "A new fact." }));
+      cardEvent(card(121, { revision: 2, canvas: [{ kind: "text", text: "A new fact." }] }));
       assert(!inbox.querySelector(".option input:checked") && inbox.querySelector(".answer-commit button").disabled,
         "a card written anew has to be chosen from again");
       assert(field.value === "What about", "the draft survives that too");
@@ -2222,10 +2224,10 @@
       const patch = ["diff --git a/api.rs b/api.rs", "--- a/api.rs", "+++ b/api.rs", "@@ -1,2 +1,3 @@", " one",
         "+route <img src=x>\u202e", " two", "diff --git a/gone.sql b/gone.sql", "--- a/gone.sql", "+++ /dev/null", "@@ -1 +0,0 @@", "-drop"];
       replies["/api/cards/131/evidence"] = { diff: patch.join("\n") + "\n", from: "a", to: "b", truncated: false };
-      const inbox = openInbox(view, [card(131, { kind: "merge", has_diff: true, facets: [
+      const inbox = openInbox(view, [card(131, { kind: "merge", has_diff: true, ...withFacets(
         facet("reach", 1, "2 files, 2 lines", "measured"), facet("api", 2, "1 route", "cited", [{ file: "api.rs", at: 6 }], [{ file: "gone.sql", at: 12 }]),
         facet("data", 3, "a table goes", "inferred", [{ file: "gone.sql", at: 12 }]), facet("network", null, "not checked", null),
-        facet("prompts", 0, "none seen", "inferred")] })], 131);
+        facet("prompts", 0, "none seen", "inferred")) })], 131);
       const button = (key) => inbox.querySelector(`.facet[data-facet="${key}"]`);
       const cells = (key) => button(key).querySelectorAll(".facet-meter i[data-on]").length;
       assert(cells("api") === 2 && cells("data") === 3 && cells("prompts") === 0, "the meter shows the level");
@@ -2271,7 +2273,7 @@
     },
     async a_card_says_when_it_could_not_be_written_or_traced() {
       settleAll();
-      const inbox = openInbox(view, [card(141, { title: null, problem: "it saved no card", facets: [facet("reach", 1, "1 file", "measured")] })], 141);
+      const inbox = openInbox(view, [card(141, { title: null, problem: "it saved no card", ...withFacets(facet("reach", 1, "1 file", "measured")) })], 141);
       assert(inbox.querySelector(".card h1").textContent === "Question 141?", "the question stands in for the card");
       assert(inbox.querySelector(".card-notice").textContent.includes("it saved no card"), "the reason is on the card");
       assert(inbox.querySelectorAll(".option").length === 3, "and it can still be answered");
@@ -2314,16 +2316,16 @@
       const panel = await openShelf(...files);
       panel.querySelector('[aria-label="Close assets"]').click();
       const shown = (path) => ({ path, width: 1440, height: 900, moves: false });
-      const proof = [{ kind: "pair", before: shown("before.png"), after: shown("after.png"), caption: "Login" },
-        { kind: "file", file: { ...shown("phone.png"), width: 390, height: 844 }, caption: null }];
-      const inbox = openInbox(view, [card(171, { item_id: item.id, proof })], 171);
+      const canvas = [{ kind: "pair", before: shown("before.png"), after: shown("after.png"), caption: "Login" },
+        { kind: "file", file: { ...shown("phone.png"), width: 390, height: 844 }, caption: null, height: null, scripted: false }];
+      const inbox = openInbox(view, [card(171, { item_id: item.id, canvas })], 171);
       const pair = inbox.querySelector(".proof-pair");
       // Nothing answers at the shelf's address here.
       for (const img of inbox.querySelectorAll(".proof-media img")) img.src = img.closest(".proof-one") ? blank(390, 844) : pixel;
       const places = () => [...pair.querySelectorAll(".proof-media")].map((place) => place.getBoundingClientRect());
       const [before, after] = places();
       assert(Math.abs(before.width / before.height - 1.6) < 0.02 && before.height === after.height, `both have their place before they load, at one size: ${before.width}×${before.height}, ${after.width}×${after.height}`);
-      const stacked = pair.clientWidth < 560;
+      const stacked = pair.closest(".card").clientWidth < 620;
       assert(stacked ? after.top > before.top : after.top === before.top, "beside each other, or above each other on a phone");
       const phone = inbox.querySelector(".proof-one .proof-media");
       phone.scrollIntoView();
@@ -2344,26 +2346,31 @@
         pair.querySelectorAll(".proof-frame")[1].click();
         assert(!panel.hidden && panel.querySelector(".stage-title").textContent === "New login", "a picture opens in the asset panel");
         frame({ type: "assets", shelf: shelf(files[1]) });
-        await until(() => inbox.querySelector(".proof-absent")?.textContent === "before.png is no longer on the shelf.", "a picture that went says so");
+        assert(inbox.querySelector(".proof-absent").textContent === "Loading…", "a picture that is not there yet may be on its way");
+        await eventually(() => inbox.querySelector(".proof-absent").textContent === "before.png is no longer on the shelf.", "and one that went says so");
         assert(!inbox.querySelector(".proof-slide"), "and there is nothing left to lay over it");
       } finally {
         closeShelf();
       }
     },
-    async evidence_is_text_and_says_where_it_is_from() {
+    async a_canvas_is_text_and_says_where_its_numbers_are_from() {
       settleAll();
       const bad = '<img src=x onerror="window.pwned = true">';
       const name = `${bad}.webm`;
-      await openShelf(asset(name, "video", { title: bad, src: "1/gone.webm" }), asset("page.html", "html", { title: bad }));
+      await openShelf(asset(name, "video", { title: bad, src: "1/gone.webm" }));
       shelfPanel.querySelector('[aria-label="Close assets"]').click();
-      const file = (path) => ({ kind: "file", file: { path, width: null, height: null, moves: false }, caption: bad });
+      const file = { kind: "file", file: { path: name, width: null, height: null, moves: false }, caption: bad, height: null, scripted: false };
       const measure = (before, after, unit, more = {}) => ({ kind: "measure", label: bad, before, after, unit, quote: null, source: null, ...more });
-      const inbox = openInbox(view, [card(172, {
-        item_id: item.id, about: bad, pros: [bad], options: [option("Yes", "answer", { cons: [bad] }), option("No")],
-        proof: [measure(200, 50, "ms", { quote: `200 to 50 ms ${bad}`, source: "report" }), measure(-5, 5, "%"), { kind: "quote", text: `${bad}\n  ok`, caption: bad, source: null },
-          file(name), file("page.html"), { kind: "hologram" }],
-      })], 172);
-      const [rising, below, copied, recording, page] = inbox.querySelectorAll(".proof");
+      const inbox = openInbox(view, [card(172, { item_id: item.id, backed: true, canvas: [
+        { kind: "text", text: `${bad}\n\n[go](javascript:alert(1))` },
+        measure(200, 50, "ms", { quote: `200 to 50 ms ${bad}`, source: "report" }), measure(-5, 5, "%"),
+        { kind: "quote", text: `${bad}\n  ok`, caption: bad, source: null }, file,
+        { kind: "sides", title: bad, pros: [bad], cons: [] }, { kind: "diff", text: `-old\n+${bad}‮`, caption: bad },
+        { kind: "broken", what: "compare", why: `${bad} is not there`, text: bad }, { kind: "hologram" },
+      ] })], 172);
+      const canvas = inbox.querySelector(".card-canvas");
+      const [words, rising, below, copied, recording, weighed, lines, broken, unknown] = canvas.children;
+      assert(words.textContent.includes(bad) && !words.querySelector("a"), "prose is never markup, and its links go nowhere unsafe");
       const [was, is] = [...rising.querySelectorAll(".measure-bars i")].map((bar) => bar.getBoundingClientRect().width);
       assert(Math.abs(is / was - 0.25) < 0.02, `a bar is as long as its number: ${was} and ${is}`);
       assert(rising.textContent.includes("−150 ms, −75%") && rising.querySelector(".proof-source").textContent.startsWith("From the worker’s report"), "with the difference and its source");
@@ -2371,14 +2378,37 @@
       assert(copied.querySelector("pre").textContent === `${bad}\n  ok` && copied.textContent.includes("not found in the worker’s report"), "what nobody confirmed says so");
       const video = recording.querySelector("video");
       assert(video.muted && !video.autoplay && recording.querySelector(".proof-tool").textContent === (still() ? "Play" : "Stop"), "a recording is silent and can be stopped");
-      assert(page.querySelector(".proof-tile") && !page.querySelector("iframe"), "a page does not run on a card");
-      assert(inbox.querySelector(".card-proof").lastElementChild.textContent.includes("hologram"), "evidence of a later version is not passed over");
-      assert(!inbox.querySelector(".card img") && !window.pwned, "and nothing an agent wrote is markup");
-      const [pros, cons] = inbox.querySelectorAll(".card-sides section");
+      const [pros, cons] = weighed.querySelectorAll("section");
       assert(pros.querySelector("li").textContent === bad && cons.textContent === "ConsNone named", "a side without reasons says so");
-      assert(inbox.querySelector('.option ul[aria-label="Cons"] li').textContent === bad, "an answer has its own");
+      assert(lines.querySelector(".add").textContent === `+${bad}⟨U+202E⟩` && lines.textContent.includes("Copied by the card agent"), "lines of a patch are text, and not Aeon's word");
+      assert(broken.textContent.startsWith(`A comparison cannot be shown: ${bad} is not there.`) && broken.querySelector("pre").textContent === bad, "what could not be shown says why");
+      assert(unknown.textContent.includes("hologram"), "a kind of a later version is not passed over");
+      assert(!inbox.querySelector(".card img") && !window.pwned, "and nothing an agent wrote is markup");
       await until(() => recording.textContent.includes("could not be read"), "a recording that does not load says so");
       assert(recording.querySelector(".proof-tool").hidden, "and offers nothing to play");
+      closeShelf();
+    },
+    async an_agents_page_stands_on_its_card_without_its_scripts() {
+      settleAll();
+      const page = (path, more = {}) => ({ kind: "file", file: { path, width: null, height: null, moves: false }, caption: null, height: 240, scripted: false, ...more });
+      const panel = await openShelf(asset("day.html", "html", { title: "A day" }), asset("live.html", "html"));
+      panel.querySelector('[aria-label="Close assets"]').click();
+      const shows = { item_id: item.id, backed: true, canvas: [page("day.html"), page("live.html", { scripted: true, caption: "Try it" })] };
+      const inbox = openInbox(view, [card(176, shows)], 176);
+      const [still, live] = inbox.querySelectorAll(".card-canvas .proof");
+      const frames = () => [...inbox.querySelectorAll("iframe")];
+      const [first, second] = frames();
+      assert(frames().every((each) => each.getAttribute("sandbox") === ""), "no page gets anything past the sandbox, whatever it has in it");
+      assert(still.querySelector(".canvas-page").offsetHeight === 240, "it is as tall as its agent said");
+      assert(still.textContent.includes("Drawn by an agent") && live.textContent === "Try itOpen to run it", "and is never taken for Aeon's own");
+      let loads = 0;
+      first.addEventListener("load", () => { loads += 1; });
+      cardEvent(card(176, { ...shows, stale: "new commits since", canvas: [...shows.canvas, { kind: "text", text: "One more thing" }] }));
+      assert(inbox.querySelector(".card-canvas").children.length === 3 && frames()[0] === first && frames()[1] === second, "what is there already stays when the card grows");
+      cardEvent(card(176, { ...shows, canvas: [{ kind: "text", text: "First of all" }, ...shows.canvas] }));
+      assert(frames()[0] === first && loads < 2, "and a page is not loaded again");
+      live.querySelector(".proof-tool").click();
+      assert(!panel.hidden && panel.querySelector(".stage-title").textContent === "live.html", "it runs in the asset panel, when asked to");
       closeShelf();
     },
     async a_card_without_evidence_shows_the_gap() {
@@ -2393,9 +2423,9 @@
       gap().querySelector("button").click();
       await until(() => inbox.querySelector('.card-turn[data-from="operator"]'), "its agent can be asked to look for some");
       cardEvent(card(173, { work: "replying" }));
-      assert(gap().querySelector("button").disabled, "not again while it looks");
+      assert(!gap().querySelector("button"), "not again while it looks");
       cardEvent(card(173));
-      assert(!gap().querySelector("button").disabled, "but again when it came back with nothing");
+      assert(gap().querySelector("button"), "but again when it came back with nothing");
       assert(inbox.querySelectorAll(".option").length === 3, "and it can be decided without");
       cardEvent(card(173, { state: "withdrawn", settled_at: now }));
       assert(gap() && !gap().querySelector("button"), "a settled card keeps the gap, with nobody left to ask");
@@ -2404,7 +2434,38 @@
         assert(!gap(), "none on a card that shows its change itself, or is not written yet");
       }
     },
-    // Last: the shelf's cases start from a page that has loaded no address yet.
+    async a_direction_says_whom_the_answer_reached() {
+      settleAll();
+      putItem({ ...item, id: 31, title: "Sign-in expiry", state: "blocked" });
+      putItem({ ...item, id: 32, title: "Session store", state: "running" });
+      const inbox = openInbox(view, [card(181, { blocks: [31] })], 181);
+      assert(inbox.querySelector(".card-about").textContent.startsWith("Direction") && inbox.querySelector(".card-blocks").textContent.includes("#31 Sign-in expiry"), "what waits for a direction is named");
+      const given = { state: "resolved", settled_at: now, resolution: { label: "Yes", words: null, effect: "answer" } };
+      cardEvent(card(181, { ...given, told: [{ item: 31, read: false }, { item: 32, read: false }] }));
+      await until(() => inbox.querySelectorAll(".told li").length === 2, "the outcome names the work that gets the answer");
+      const told = () => [...inbox.querySelectorAll(".told li")].map((row) => row.textContent);
+      assert(told()[0].endsWith("starts with it") && told()[1].endsWith("reads it at its next step"), `and when: ${told()}`);
+      cardEvent(card(181, { ...given, told: [{ item: 31, read: false }, { item: 32, read: true }] }));
+      await until(() => told()[1].endsWith("has read it"), "and that it was read");
+      putItem({ ...item, id: 31, title: "Sign-in expiry", state: "cancelled" });
+      await until(() => told()[0].endsWith("no longer needs it"), "or that nobody needs it any more");
+    },
+    async a_cards_own_facets_stand_beside_the_whole_change() {
+      settleAll();
+      replies["/api/cards/182/evidence"] = { diff: "diff --git a/one b/one\n@@ -1 +1 @@\n+x\n", from: "a", to: "b", truncated: false };
+      const own = { ...facet("own:Effort", 2, "two days", "inferred"), label: "Effort" };
+      const inbox = openInbox(view, [card(182, { has_diff: true, change: "1 file, 1 line", ...withFacets(own) })], 182);
+      const opener = inbox.querySelector(".change-open");
+      const evidence = inbox.querySelector(".evidence");
+      assert(opener.textContent === "The change1 file, 1 line", "where no facet leads to the change, it has a way of its own");
+      press("e", document.body);
+      await until(() => evidence.textContent.includes("No line of a change stands behind it"), "a facet that rests on nothing says so");
+      press("e");
+      await until(() => evidence.querySelector(".changed-file"), "the next step shows the change");
+      assert(opener.getAttribute("aria-expanded") === "true" && document.activeElement === opener, "and the keyboard is on it");
+      press("Escape");
+      assert(evidence.hidden && opener.getAttribute("aria-expanded") === "false", "Escape closes it");
+    },
     async chat_previews_the_senders_shelf_and_opens_only_on_a_tap() {
       const panel = await openShelf();
       closeShelf();
