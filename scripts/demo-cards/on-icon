@@ -1,0 +1,2 @@
+RUN aeon ask "The icon font is still imported by 14 components. Move them too?" --item 2
+RUN printf -- '- Run `npm test -- auth` before opening a pull request that touches src/auth.\n' | aeon profile suggest --repo web -

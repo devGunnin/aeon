@@ -1,0 +1,10 @@
+{"title": "Merge the audit log export?",
+ "points": ["Admins can download every account’s IP address", "Building the index blocks audit writes, about 40 seconds"],
+ "options": [{"label": "Drop the index first", "detail": "long exports stay slow until a quiet hour"}],
+ "suggest": "Drop the index first",
+ "facets": {
+  "api": {"level": 1, "value": "1 route added", "evidence": [{"file": "src/routes.rs", "quote": ".route(\"/audit/export.csv\""}]},
+  "data": {"level": 2, "value": "1 index, busy table", "evidence": [{"file": "migrations/0007_audit_created_at.sql", "quote": "CREATE INDEX audit_log_created_at"}]},
+  "access": {"level": 3, "value": "emails and IPs leave", "inferred": true, "evidence": [{"file": "src/audit/export.rs", "quote": "row.actor_email.clone()"}, {"file": "src/audit/export.rs", "quote": "row.ip_address.to_string()"}, {"file": "src/routes.rs", "quote": "require_role(Role::Admin)"}]},
+  "prompts": {"level": 0},
+  "deps": {"level": 1, "value": "adds csv 1.3", "evidence": [{"file": "Cargo.toml", "quote": "csv = \"1.3\""}]}}}

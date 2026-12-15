@@ -39,25 +39,32 @@ nap() {
 napping=
 trap '[ -n "$napping" ] && kill "$napping"; finish cancelled stopped; exit 130' TERM INT
 
-# A worker plays the file its brief names (`PLAY: name`); the orchestrator the first
-# `when-<word>` whose word the operator just said, else it repeats the queue's news.
-told=$(printf '%s\n' "$prompt" | grep '^\[\(operator\|event\)\] ')
-if [ "$AEON_AGENT" = orchestrator ]; then
-  play=
-  for candidate in "$plays"/when-*; do
-    word=${candidate##*/when-}
-    if printf '%s\n' "$told" | grep -q '^\[operator\] .*'"$word"; then play=$candidate; break; fi
+# The plays `$1-<word>` whose word is in the text `$2`.
+plays_for() {
+  for candidate in "$plays/$1"-*; do
+    if printf '%s\n' "$2" | grep -qi -- "${candidate##*/"$1"-}"; then printf '%s\n' "$candidate"; fi
   done
-  news=$(printf '%s\n' "$told" | sed -n '/^\[event\] /{s/ (aeon show [0-9]*)$//;s/^\[event\] /- /p;}')
-  said=$(json "Noted.~~$news" | tr '\n' '~')
-else
-  name=$(printf '%s\n' "$prompt" | sed -n 's/^PLAY: //p' | head -n 1)
-  play=$plays/$name
-fi
+}
+# A worker plays the file its brief names (`PLAY: name`). The orchestrator plays the first
+# `when-<word>` the operator just said, else every `on-<word>` of the queue's news, which it
+# repeats. A card agent plays `card-<word>` of the open question, or `reply-<word>` to the operator.
+case $AEON_AGENT in
+  orchestrator)
+    told=$(printf '%s\n' "$prompt" | grep '^\[\(operator\|event\)\] ')
+    play=$(plays_for when "$(printf '%s\n' "$told" | grep '^\[operator\] ')" | head -n 1)
+    [ -n "$play" ] || play=$(plays_for on "$(printf '%s\n' "$told" | grep '^\[event\] ')")
+    news=$(printf '%s\n' "$told" | sed -n '/^\[event\] /{s/ (aeon show [0-9]*)$//;s/^\[event\] /- /p;}')
+    said=$(json "Noted.~~$news" | tr '\n' '~') ;;
+  card)
+    asked=${prompt##*The operator asks under the card:}
+    if [ "$asked" != "$prompt" ]; then play=$(plays_for reply "$asked" | head -n 1)
+    else play=$(plays_for card "$(printf '%s\n' "$prompt" | grep '^The open question: ')" | head -n 1); fi ;;
+  *) play=$plays/$(printf '%s\n' "$prompt" | sed -n 's/^PLAY: //p' | head -n 1) ;;
+esac
+steps=$(printf '%s\n' "$play" | while IFS= read -r file; do [ ! -f "$file" ] || cat -- "$file"; done)
 
 printf '{"type":"session","id":"%s"}\n' "$session"
 usage
-[ -f "$play" ] || play=/dev/null
 while IFS= read -r step; do
   verb=${step%% *}
   rest=${step#* }
@@ -73,7 +80,9 @@ while IFS= read -r step; do
     FAIL) finish failed "" "$(json "$rest")"; exit 1 ;;
     SAY) said=$(json "$rest") ;;
   esac
-done < "$play"
+done <<STEPS
+$steps
+STEPS
 said=$(printf '%s' "$said" | sed 's/~/\\n/g')
 printf '{"type":"text","text":"%s"}\n' "$said"
 finish ok "$said"

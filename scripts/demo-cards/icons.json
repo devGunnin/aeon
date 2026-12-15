@@ -1,0 +1,9 @@
+{"title": "Move the 14 leftover icons to the sprite too?",
+ "points": ["Legacy admin pages still import the icon font", "The build fails until one of them goes"],
+ "options": [
+  {"label": "Move them too", "detail": "14 components, about an hour, one look everywhere"},
+  {"label": "Keep both for now", "detail": "admin keeps the font, every page loads 90 KB more"}],
+ "suggest": "Move them too",
+ "facets": {
+  "api": {"level": 0}, "data": {"level": 0}, "access": {"level": 0}, "prompts": {"level": 0}, "network": {"level": 0},
+  "deps": {"level": 2, "value": "icon-font left out", "inferred": true, "evidence": [{"file": "package.json", "quote": "\"react\": \"19.1.0\""}]}}}

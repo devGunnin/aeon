@@ -17,6 +17,7 @@ entries=$(ls -A "$demo") || { echo "demo: $demo cannot be listed; give AEON_DEMO
 [ -z "$entries" ] || { echo "demo: $demo is not empty; give AEON_DEMO_DIR a new or empty directory" >&2; exit 1; }
 # Made here and new: no `git init` ever runs in a directory that was already there.
 mkdir "$home" "$plays" "$demo/web" "$demo/api"
+cp "$root"/scripts/demo-cards/* "$plays"
 aeon() { "$aeon" --home "$home" "$@"; }
 
 for repo in web api; do
@@ -61,12 +62,13 @@ EOF
 cat > "$plays/audit" <<EOF
 TOOL 1 Read: src/audit/mod.rs
 TOOL 1 Edit: src/audit/export.rs
-RUN printf 'pub fn export_csv(rows: &[Row]) -> String {\n    rows.iter().map(Row::to_csv).collect()\n}\n' > export.rs && git add export.rs && git commit -q -m "feat: export the audit log as csv"
+RUN sh "\$AEON_DEMO_PLAYS/audit.sh"
 TOOL 1 Bash: cargo test audit
 SAY Added \`GET /audit/export.csv\` with a streaming CSV writer and a test for quoting.
 EOF
 cat > "$plays/icons" <<EOF
 TOOL 1 Bash: rg -l icon-font src/
+RUN sh "\$AEON_DEMO_PLAYS/icons.sh"
 TOOL 2 Bash: npm run build
 FAIL the build failed: 14 components still import the icon font
 EOF

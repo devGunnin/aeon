@@ -1,0 +1,2 @@
+TOOL 1 Bash: aeon show 4
+RUN aeon card write < "$AEON_DEMO_PLAYS/limits.json"

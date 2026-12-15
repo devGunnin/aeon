@@ -78,7 +78,9 @@ shell:
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
-| `aeon merge ID --asked QUOTE` | Merge an item's recorded head. Refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
+| `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. Open items that depend on the item are found without `--blocks`. The same open question twice is one card. |
+| `aeon cards [--all]`, `card show ID`, `card withdraw ID [WHY]` | List the open cards, read one, or take back one that stopped mattering. |
+| `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
@@ -111,8 +113,9 @@ condense profiles above roughly 1500 tokens globally or 1000 per repo. Use direc
 instructions you expect to clear soon.
 
 When the orchestrator learns a durable preference, `aeon profile suggest [--repo R] TEXT`
-posts a diff in chat and in Profile at the end of the turn. Approve or reject it in Profile,
-or reply `yes` immediately after the diff when there is only one pending suggestion.
+posts a diff in chat and a card in the [inbox](#the-inbox) at the end of the turn. Approve or
+reject it on the card, or reply `yes` immediately after the diff in chat when there is only one
+pending suggestion. An answer in your own words rejects it and goes to the orchestrator.
 Each profile has at most one pending suggestion: a new one replaces it, and
 `aeon profile withdraw [--repo R]` drops it.
 `aeon config profile_updates auto` applies future suggestions immediately and posts a
@@ -122,6 +125,62 @@ or with `aeon profile set`. Profiles, approval mode and pending suggestions surv
 Write repo rules in plain language, such as “Never merge this repo” or “Run `make test`
 before pushing.” The orchestrator follows these rules when deciding what work to do and
 what to ask of a worker.
+
+## The inbox
+
+Everything that needs you is a card in **Inbox**: a decision, a merge, a change to a profile,
+what a blocked worker needs to know. They share one schema and are read and answered the same
+way.
+
+```
+orchestrator ── aeon ask (a referent) ──▶ card ◀── writes, replies ── card agent (small model)
+     ▲                                     │ ▲                              │
+     │                                     │ └──── you ask, you answer      └─ reads item, diff,
+     └──────── one event: your answer ─────┘                                   PR, report, log
+```
+
+**The orchestrator hands over a referent and nothing more:** the item or pull request, the open
+question in one line, and a note with what only it knows. Aeon starts a small agent for the
+card, which reads the rest itself, writes the card, and answers what you ask under it. The
+orchestrator runs no turn for any of that. It hears of the card once, when you have answered.
+Workers have no inbox: they tell the orchestrator what blocks them, and it decides whether to ask.
+
+A card has a title, up to three points, two to four answers, and for a change the **facets** of
+what it does:
+
+| Facet | Says |
+| --- | --- |
+| Reach | Files and lines changed. Aeon counts them. |
+| API | Routes, commands, flags or formats that callers use. |
+| Data | Schema, migrations, stored formats, deletions. |
+| Access | Secrets, permissions, origins, sandboxing, CI rights. |
+| Network | New calls out, listeners, hosts. |
+| Prompts | Text that agents read. |
+| Packages | Dependencies added, removed or moved. |
+
+Each has a level from 0 (untouched) to 3 (breaks others or cannot be undone). Click one for the
+lines of the diff it was read from. Aeon refuses a facet whose quoted line is not in the diff,
+and a "none" where its own search found a sign of the facet. A facet nobody looked at reads
+**not checked**, and a judgement reads **inferred**. "None" on any other facet means the agent
+found nothing and neither did Aeon's search, which knows only the usual names. To add a facet,
+add a row to `FACETS` in `src/cards/facets.rs`.
+
+- **Answer** with an option, or in your own words. An answer is final.
+- **Merge** on a merge card is your authorization, for the commit the card shows and no other.
+  The orchestrator then runs `aeon merge ID`, which finds it. Newer work on the item closes the
+  card, and the authorization does not carry over. Words never authorize a merge.
+- **What waits** for a card is listed on it, and cards that hold up work come first.
+- A card says when its item moved on since it was written, and offers to check again. A card
+  whose item was merged or cancelled closes by itself, and the orchestrator can withdraw one.
+- If the card agent fails, the card shows the bare question and the reason, and can be answered.
+
+Nothing limits how many cards the orchestrator raises. Up to three card agents run at once,
+beside the queue: they do not count against `max_agents` or `max_session_turns`. Each works in
+`$AEON_HOME/cards/ID/`, where Aeon keeps the diff the card was read from. Choose their model with
+`aeon config card_engine`, `card_model` and `card_effort` (default Claude Code, `haiku`, `low`).
+
+In the web app, `J` and `K` move through the cards, `1` to `9` choose, `Enter` answers, `R` asks,
+`E` opens the evidence and `Esc` goes back.
 
 ## Memory: why it never forgets
 
@@ -322,9 +381,10 @@ Only these, and nothing else is policed:
   the daemon's environment is kept from every process it starts, so agents work on the
   subscription login. Text from agents and commands is stripped of anything shaped like
   an access token before it enters Aeon's chat or logs.
-- **Merge only on the operator's word.** `aeon merge` needs their quoted words, recent
-  enough to be about that item, or the standing merge authority they put in the repo's
-  profile, and merges only the recorded head; the API has no merge.
+- **Merge only on the operator's word.** `aeon merge` needs their Merge on the item's card,
+  their quoted words, recent enough to be about that item, or the standing merge authority
+  they put in the repo's profile, and merges only the recorded head. Answering a card through
+  the API records the authorization; no request merges.
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.
 - **Limits.** The agent cap, the load guard, and per-item time and spend limits.
@@ -355,6 +415,8 @@ only the API below.
   per agent with its subagents below it. Click an agent for its activity, model, usage
   and messages. The activity marks slow down while an agent thinks and stop when it has
   been quiet for five minutes.
+- **Inbox** holds what needs you, as cards you can decide from without reading code
+  ([see above](#the-inbox)).
 - **Queue** groups running, waiting, finished and failed items on a board or in a list.
   **Tree** draws open items by what they wait for: each hangs below the deepest item it
   depends on, and it and any others it waits for name each other. Point at an item to pick
@@ -362,7 +424,8 @@ only the API below.
   diff, pull request, cost and time, and Cancel and Retry when available.
 - **Assets** shows what the agents produced, as they produce it (see below).
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
-- **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
+- **Profile** edits global and repo preferences and sets approval mode. Suggested changes
+  arrive in the Inbox.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
   runs out before the reset, and spend and limits over the last 7 or 30 days (see below).
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
@@ -479,8 +542,8 @@ wildcard. Host names are case-insensitive.
 
 ## API
 
-HTTP and WebSocket on 127.0.0.1: chat, items, their logs and diffs, live agents, memory,
-directives, profiles, events. See [docs/api.md](docs/api.md). `/calm` and `/status` are chat
+HTTP and WebSocket on 127.0.0.1: chat, the inbox, items, their logs and diffs, live agents,
+memory, directives, profiles, events. See [docs/api.md](docs/api.md). `/calm` and `/status` are chat
 commands the harness answers itself.
 
 ## Release benchmark
@@ -516,11 +579,12 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/daemon.rs` | The loop: recover, plan, start agents, feed the live stream. |
 | `src/worker.rs`, `src/ship.rs` | An item's run; recording its delivery; merge. |
 | `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Aeon writes. |
+| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its agent (`agent.rs`), what a card may say (`draft.rs`) and its facets (`facets.rs`). |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |
 | `src/api.rs`, `src/chat.rs`, `src/cli.rs` | HTTP/WebSocket, chat commands, the `aeon` command. |
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
 | `src/assets.rs`, `src/asset_site.rs`, `src/origin.rs` | Agents' shelves; serving them from their own origin. |
 | `src/chat_images.rs` | Images the operator attaches: checked, stored and named in a turn's prompt. |
-| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel. |
-| `scripts/demo.sh`, `scripts/demo-tau` | The demo: a scripted stand-in for Tau. |
+| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel; `inbox.js` lists the cards, `card.js` draws one. |
+| `scripts/demo.sh`, `scripts/demo-tau`, `scripts/demo-cards/` | The demo: a scripted stand-in for Tau, and its cards. |

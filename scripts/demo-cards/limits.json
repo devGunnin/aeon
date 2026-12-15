@@ -1,0 +1,5 @@
+{"title": "Rate limits: per API key, or per plan?",
+ "points": ["#4 waits at its config format", "You chose per key on 2 December, before plans existed"],
+ "options": [
+  {"label": "Per key", "detail": "as decided, ships today"},
+  {"label": "Per plan", "detail": "needs a plan lookup on every request, a day more"}]}
