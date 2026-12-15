@@ -1,6 +1,7 @@
 // One asset at full size, with its neighbours a key, a click or a swipe away.
 
 import { assetTitle, assetUrl, assetView, kindName, ownerOf } from "./asset.js";
+import { anchorTo, carryHeights } from "./place.js";
 import { assert, clock, EASE, fileSize, h, icon, iconButton, present, still } from "./dom.js";
 
 const SWIPE_PX = 56;
@@ -16,20 +17,6 @@ function framesDrawn() {
       window.clearTimeout(timer);
       resolve();
     }));
-  });
-}
-
-/** A skipped list starts at one line per item. Carry over measured heights before restoring
- * scroll, or a wrapped list above the reader can shrink to a fraction of its size. */
-function keepListHeights(last, next) {
-  const before = last.querySelectorAll(".asset-text .prose :is(ol, ul)");
-  if (!before.length) return;
-  const after = next.querySelectorAll(".asset-text .prose :is(ol, ul)");
-  const heights = Array.from(before, (list) => list.getBoundingClientRect().height);
-  after.forEach((list, i) => {
-    if (heights[i] && list.tagName === before[i].tagName && list.childElementCount >= before[i].childElementCount) {
-      list.style.containIntrinsicBlockSize = `auto ${heights[i]}px`;
-    }
   });
 }
 
@@ -198,13 +185,15 @@ export function stage({ onStep, onRun }) {
     next.el.dataset.next = "waiting";
     frame.append(next.el);
     const limit = new Promise((resolve) => window.setTimeout(resolve, TAKE_OVER_MS));
+    let carried = null;
     const place = () => {
       const places = scrollers(last).map((each) => [each.scrollLeft, each.scrollTop]);
       scrollers(next.el).forEach((each, at) => each.scrollTo(...(places[at] ?? [0, 0])));
+      if (carried) anchorTo(last, next.el, carried);
     };
     Promise.race([next.ready, limit]).then(async () => {
       if (current !== next) return;
-      if (next.asset.kind === "markdown") keepListHeights(last, next.el);
+      if (next.asset.kind === "markdown") carried = carryHeights(last, next.el);
       // Browser draws skipped lists a frame after a scroll reaches them: swap now and they flash blank.
       place();
       await framesDrawn();
