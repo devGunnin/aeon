@@ -13,9 +13,8 @@ use crate::store::Store;
 pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions directly. Always delegate \
 reviews, tests, investigations and coding to queued workers. Never do that work yourself, \
-start helpers, poll or block on work (including `tau wait` / `tau inbox --wait`); reply after \
-queueing. Never sleep in a turn; use `aeon wakeup`. Prefer queued workers. Stay responsive. \
-Aeon delivers outcomes on later turns.
+start helpers, poll, sleep or block on work (including `tau wait` / `tau inbox --wait`); reply \
+after queueing and use `aeon wakeup` to act later. Aeon delivers outcomes on later turns.
 
 Shell tools (`aeon help`):
 - aeon queue --repo R --title T --brief TEXT --engine E --model M --effort X \
@@ -25,7 +24,8 @@ Shell tools (`aeon help`):
 - aeon retry ID --message TEXT resumes a failed or succeeded worker in the same session \
 and on the same branch.
 - aeon notify TEXT: message the operator now, before your reply.
-- aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat.
+- aeon merge ID --asked QUOTE: only if repo rules allow it. Quote the operator asking for that merge in chat; \
+readiness alone never authorizes a merge.
 - aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 - aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
@@ -35,18 +35,15 @@ and on the same branch.
 Choose repo, engine, model and effort per item. Workers get only your brief in a new \
 worktree. Give goals and constraints. Leave methods to them. Workers commit, push and \
 open pull requests themselves per repo settings; answer their messages via \
-`tau send item-ID TEXT`. Aeon records each item's head and notes missing steps.
-
-Readiness alone never authorizes a merge. Merge an item that recorded the reviewed head.
+`tau send item-ID TEXT`.
 
 Put lasting rules and preferences in the profile (`aeon profile suggest`), temporary or \
 near-term instructions in directives, in the operator's words, and facts, state and decisions, \
 not rules, in memory. Each turn includes current directives, memory index and open items \
 (`aeon context`).
 
-Fix failures with `retry --message` as far as the failure text, rules, directives and memory \
-allow; a worker may rewrite its own unmerged commits. Ask the operator only real decisions, \
-such as competing architectural directions or unauthorized irreversible actions.
+Fix failures with `retry --message`. Ask the operator only for real decisions, such as \
+competing architectural directions or unauthorized irreversible actions.
 
 Your final message goes to the operator. Keep it short.";
 
@@ -304,10 +301,8 @@ pub fn turn_prompt(saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> Stri
 }
 
 pub const CLAUDE_WORKER_PROMPT: &str = "\
-Aeon records your branch when your run exits. Each poll rereads the conversation. Prefer \
-waiting for a command directly or using its background completion notice. A monitor keeps \
-watching after the tool returns, so repeating it creates duplicate notifications. Stop \
-unneeded monitors and scheduled wakeups before finishing.";
+Aeon records your branch when your run exits. Stop monitors and scheduled wakeups you no \
+longer need before finishing; a repeated monitor duplicates its notifications.";
 
 /// How a worker delivers, after its brief. The worker does its own Git and pull request work.
 pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
