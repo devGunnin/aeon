@@ -1,10 +1,10 @@
 # v0.1.1 release benchmark · Aeon on Sol medium
 
 **Flag for tag review.** Aeon lost three checks against [#180](../v0.1.0-sol-rerun/README.md)
-and gained one full pass. Music harmony accounted for the entire decline.
-The solver recovered two checks. Ten other tasks matched their previous
-scores in both repetitions. With two runs per task and historical controls,
-these differences cannot establish which change caused them.
+and gained one full pass. Music harmony lost five checks and one pass.
+The solver gained two checks and two passes. Ten other tasks matched their
+previous scores in both repetitions. With two runs per task and historical
+controls, these differences cannot establish which change caused them.
 
 | Scored arm | Checks | Full passes | List USD | Tokens | Trial wall s |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -56,12 +56,13 @@ List cost fell 2.2% from #180 while tokens grew 0.8% and trial time rose
 combined fell by 102,642. Aeon matched both peers on passes but used 34%
 more tokens, 17% more list USD and 14% more trial time than native Codex.
 
-- **Completion replies.** The three consecutive pairs of orchestrator
-  completion replies in #180 dropped to zero across the scored chats after
-  PR #77. Total orchestrator launches stayed at 52. Four extra turns beyond
-  dispatch and completion responded to progress updates in embedding, CAD
-  (twice) and retro-console repetition 1. Orchestrator usage fell from
-  1,164,561 to 1,121,675 tokens. Finance had no second reviewer this time.
+- **Completion replies.** The scored chats showed three consecutive pairs of
+  orchestrator completion replies in #180 and zero in #188. Total
+  orchestrator launches stayed at 52. Four turns beyond dispatch and
+  completion responded to worker progress updates, all in repetition 1
+  of embedding, CAD (twice) and retro-console. Orchestrator usage fell from
+  1,164,561 to 1,121,675 tokens. Finance used one worker per repetition in
+  #188 and added an independent reviewer in repetition 1 of #180.
 - **Verification claims.** In music repetition 1 the worker reported that
   all 31 bass notes were preserved. Aeon repeated that assurance in its
   final reply. The verifier found MIDI 47 instead of 49 on the first note.
@@ -111,16 +112,21 @@ We used the same host and ChatGPT subscription, Codex 0.177.4 and the
 [runner](../../README.md) in reference mode with `run.ARMS = ("Aeon",)`
 in memory. Tau, Git and Codex binary hashes, Terminal-Bench 4.1.0 manifest,
 unattended prompt hashes and panel configurations matched both references.
-The runner used ten slots, two repetitions, the default $0.50 shared
-guard and no agent deadline. No trial was replaced.
+The hashes cover the task request. Each arm retained its own system
+instructions and delegation behavior. The runner used ten slots, two
+repetitions, the default $0.50 shared guard and no agent deadline. No trial
+was replaced.
 
-The bus and CLI records show Codex `gpt-6.2-sol` medium for all 94 measured
-launches (64 orchestrator, 30 worker). Every worker received the original
-request verbatim. No nested helpers launched. Read-only turn sampling
-confirmed all 60 threads and 90 turns, including every worker. Four
-orchestrator resumes lacked a separate sample. No settings warnings occurred.
+The bus and CLI records show Codex `gpt-6.2-sol` medium for all 94 scored
+and exploratory launches (64 orchestrator, 30 worker). Every worker
+received the original request verbatim. No nested helpers launched.
+Read-only turn sampling confirmed the settings in all 60 threads and 90
+turns, including every worker. Four orchestrator resumes lacked a
+separate sample. No settings warnings occurred.
 
 We checked the verifier counts and rewards, replayed the usage meter and
-independently summed job tokens. List USD use #161's rates per million
-tokens ($2 uncached input, $0.10 cached input, $10 output). Subscription
+independently summed job tokens. The published records include failed check
+names and per-job usage. Chat and verifier messages come from the private
+trial logs. List USD use #161's rates per million tokens ($2 uncached
+input, $0.10 cached input, $10 output). Subscription
 charges are unknown. The records retain the separate guard estimate.
