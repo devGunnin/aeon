@@ -1,0 +1,303 @@
+// One card: the decision, what the change does, the answers, and the talk under it.
+
+import { assetTitle, thumbnail } from "./asset.js";
+import { post } from "./api.js";
+import { cardTalk } from "./card-talk.js";
+import { assert, cost, EASE, h, icon, nowSecs, present, signal, still, tokens } from "./dom.js";
+import { evidencePane } from "./evidence.js";
+import { facetStrip } from "./facets.js";
+import { loadShelf, putCard, showAssets, state, subscribe } from "./state.js";
+import { span } from "./usage.js";
+
+// As in inbox.css: from here on the evidence has a column of its own.
+const ROOMY = 1400;
+const KINDS = { merge: "Merge", decision: "Decision", question: "Question", profile: "Profile" };
+
+/** What a card is: a kind this version does not know is still a decision to make. */
+export const kindOf = (card) => KINDS[card.kind] ?? "Decision";
+export const titleOf = (card) => card.title ?? card.question;
+
+export function waited(card) {
+  const secs = nowSecs() - card.created_at;
+  return secs < 60 ? "just now" : `${span(secs)} ago`;
+}
+
+/** How a settled card ended, in a word or two. */
+export function outcomeOf(card) {
+  if (card.state === "withdrawn") return "Withdrawn";
+  if (card.state === "overtaken") return "Overtaken";
+  assert(card.resolution, "a resolved card has an answer");
+  return card.resolution.label ?? "Answered in words";
+}
+
+function consequence(card) {
+  const why = card.settled_why;
+  if (card.state === "withdrawn") return why ? `The orchestrator took it back: ${why}` : "The orchestrator took it back.";
+  if (card.state === "overtaken") return `No answer is needed any more: ${why}`;
+  const commit = card.commit_sha?.slice(0, 7);
+  return {
+    merge: `You authorized merging ${commit}. The orchestrator merges it.`,
+    approve: "The profile is changed.",
+    reject: "The profile stays as it is.",
+    defer: "The orchestrator decides.",
+    answer: card.kind === "merge" ? "The orchestrator has your answer. Nothing is merged." : "The orchestrator has your answer.",
+  }[card.resolution.effect];
+}
+
+function itemLink(id, { named = true } = {}) {
+  const title = named && state.items.get(id)?.title;
+  return h("a.item-link", { href: `#/item/${id}` }, h("span.ref", {}, `#${id}`), title && ` ${title}`);
+}
+
+function heading(card) {
+  const pr = card.pr_url && /^https:\/\//.test(card.pr_url)
+    && h("a.inline", { href: card.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Pull request", icon("link", 13));
+  return present([
+    h("p.card-about", {}, h("span", {}, kindOf(card)), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo), pr, h("span.card-age")),
+    h("h1", {}, titleOf(card)),
+    card.points.length > 0 && h("ul.card-points", {}, card.points.map((point) => h("li", {}, point))),
+    card.blocks.length > 0 && h("div.card-blocks", {}, h("strong", {}, "Waiting for this"), h("ul", {}, card.blocks.map((id) => h("li", {}, itemLink(id, { named: id !== card.item_id }))))),
+  ]);
+}
+
+/** Says what is wrong with a card or what moved under it, and offers to have it read again. */
+function notice(card, recheck) {
+  if (card.state !== "open") return [];
+  if (card.work === "composing") return [h("p.card-working", {}, signal("thinking"), card.title ? "Reading it again…" : "Reading the change…")];
+  const said = card.problem ? `The card agent could not write this card: ${card.problem}` : card.stale && `This may be out of date: ${card.stale}.`;
+  if (!said) return [];
+  return [h("p.card-notice", {}, h("span", {}, said), h("button.button", { type: "button", onclick: recheck }, card.problem ? "Try again" : "Check again"))];
+}
+
+/** The files of the item's shelf that the card points at, opened in the asset panel. */
+function shownFiles(card) {
+  const assets = state.shelves.get(card.item_id)?.assets ?? [];
+  return card.show.map((path) => assets.find((asset) => asset.path === path)).filter(Boolean).map((asset) =>
+    h("button.tile", { type: "button", onclick: () => showAssets(card.item_id, asset.id) },
+      h("span.thumb", {}, h("span.thumb-layer", {}, thumbnail(asset, (_, load) => load()))),
+      h("span.tile-name", {}, assetTitle(asset))));
+}
+
+function optionRow(option, index, suggested) {
+  return h("label.option", {},
+    h("input", { type: "radio", name: "answer", value: option.label }),
+    h("span.option-key", { "aria-hidden": "true" }, h("span", {}, index + 1), icon("check", 14)),
+    h("span.option-text", {}, h("strong", {}, option.label), option.detail && h("span", {}, option.detail)),
+    suggested && h("span.option-suggested", {}, "Suggested"));
+}
+
+/** The answers as one group of choices: picking one commits nothing, the button under it does. */
+function answerForm(card, resolve) {
+  const submit = h("button.button.primary", { type: "submit", disabled: true }, "Choose an answer");
+  const problem = h("p.problem", { role: "alert", hidden: true });
+  const options = h("div.options", { role: "radiogroup", "aria-label": "Answers" },
+    card.options.map((option, index) => optionRow(option, index, option.label === card.suggest)));
+  const picked = () => options.querySelector("input:checked")?.value ?? null;
+  const form = h("form.answers", {}, options, h("div.answer-commit", {}, submit), problem);
+  form.addEventListener("change", () => {
+    submit.disabled = false;
+    submit.textContent = picked();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (picked() === null || submit.disabled) return;
+    submit.disabled = true;
+    problem.hidden = true;
+    try {
+      await resolve({ choice: { label: picked(), revision: card.revision } });
+    } catch (err) {
+      problem.textContent = `Not answered: ${err.message}`;
+      problem.hidden = false;
+      submit.disabled = false;
+    }
+  });
+  return form;
+}
+
+function outcome(card, next) {
+  const words = card.resolution?.words;
+  const given = h("p.outcome-answer", {}, icon(card.state === "resolved" ? "check" : "cancelled", 18), h("strong", {}, outcomeOf(card)));
+  return h("div.outcome", {}, given, words && h("blockquote", {}, words), h("p.muted", {}, consequence(card)), next);
+}
+
+/** The chosen answer moves to where the outcome is told; the others are simply gone. */
+function settleInto(host, ended) {
+  const chosen = host.querySelector(".option:has(:checked) strong")?.getBoundingClientRect();
+  const height = host.offsetHeight;
+  host.replaceChildren(ended);
+  if (still()) return;
+  const move = { duration: 280, easing: EASE };
+  host.animate([{ height: `${height}px` }, { height: `${host.offsetHeight}px` }], move);
+  if (!chosen) return;
+  const given = ended.querySelector(".outcome-answer strong");
+  const to = given.getBoundingClientRect();
+  given.animate([{ transform: `translate(${chosen.x - to.x}px, ${chosen.y - to.y}px)` }, { transform: "none" }], move);
+}
+
+function spentLine({ model, runs, tokens: used, cost_usd }) {
+  if (!runs) return "";
+  return `Written by ${model} in ${runs} ${runs === 1 ? "run" : "runs"}, ${tokens(used)} tokens, ${cost(cost_usd)}.`;
+}
+
+/** Rebuilds a part of the card only when what it shows has changed: the rest keeps its state. */
+function part(tag, shows, build) {
+  const el = h(tag);
+  let drawn = null;
+  return {
+    el,
+    update(card) {
+      const now = JSON.stringify(shows(card));
+      if (now === drawn) return;
+      drawn = now;
+      el.replaceChildren(...build(card));
+      el.hidden = el.childElementCount === 0;
+    },
+  };
+}
+
+/**
+ * Shows one card and keeps it current until `leave()`. `next` is the button that leads on
+ * from a settled card.
+ */
+export function cardView(id, { back, next }) {
+  let card = state.cards.get(id);
+  assert(card, "an open view has its card");
+  let facet = null;
+
+  const resolve = async (body) => putCard((await post(`/api/cards/${id}/resolve`, body)).card);
+  const recheck = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      putCard((await post(`/api/cards/${id}/recheck`)).card);
+    } catch (err) {
+      button.after(h("span.problem", { role: "alert" }, `It could not be read again: ${err.message}`));
+      button.disabled = false;
+    }
+  };
+
+  const talk = cardTalk(card, { answer: (words) => resolve({ words }) });
+  const evidence = evidencePane(id, { onClose: () => pick(null) });
+  const parts = [
+    part("header.card-head", ({ kind, item_id, repo, pr_url, title, question, points, blocks }) =>
+      [kind, item_id, repo, pr_url, title, question, points, blocks, blocks.map((each) => state.items.get(each)?.title)], heading),
+    part("div.card-notices", ({ state: now, work, problem, stale }) => [now, work === "composing", problem, stale], (now) => notice(now, recheck)),
+    part("div.card-facets", ({ facets }) => facets, ({ facets }) => (facets.length > 0 ? [facetStrip(facets, (key) => look(facet === key ? null : key))] : [])),
+    part("div.card-files", ({ show, item_id }) => [show, show.length > 0 && state.shelves.get(item_id)?.assets], shownFiles),
+  ];
+  const [head, notices, strip, files] = parts;
+  const answers = h("div.card-answers");
+  const spent = h("p.card-spent.muted");
+  const column = h("div.card-column", {}, back, head.el, notices.el, strip.el, evidence.el, files.el, answers, talk.el, spent);
+  const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, column);
+
+  /** The facets from the weightiest down: the order in which their evidence is worth reading. */
+  const byWeight = () => [...card.facets].sort((a, b) => (b.level ?? -1) - (a.level ?? -1)).map(({ key }) => key);
+
+  function pick(key) {
+    facet = key;
+    for (const button of strip.el.querySelectorAll(".facet")) button.setAttribute("aria-expanded", String(button.dataset.facet === key));
+    const found = card.facets.find((each) => each.key === key);
+    const ask = card.state === "open" ? askAbout : null;
+    if (found) return evidence.showFacet(found, card.revision, ask);
+    if (card.kind === "profile" && card.has_diff) return evidence.showDiff(card.revision);
+    evidence.hide();
+  }
+
+  /** Opens the evidence and brings it into view, but never scrolls its facet out of it. */
+  async function look(key) {
+    await pick(key);
+    const opened = strip.el.querySelector('[aria-expanded="true"]');
+    if (facet !== key || !opened) return;
+    const pane = el.parentElement.getBoundingClientRect();
+    const below = evidence.el.getBoundingClientRect().bottom - pane.bottom;
+    const above = opened.getBoundingClientRect().top - pane.top;
+    const by = Math.min(below + 12, above - 12);
+    if (by > 0) el.parentElement.scrollBy({ top: by, behavior: still() ? "auto" : "smooth" });
+  }
+
+  async function askAbout({ label }) {
+    try {
+      await talk.ask(`Check “${label}”: what does the change do there? Put it on the card.`);
+    } catch (err) {
+      evidence.el.append(h("p.problem", { role: "alert" }, `Not asked: ${err.message}`));
+    }
+  }
+
+  /** Both the answers and the evidence belong to one revision of one card. */
+  let drawn = "";
+  function drawAnswers() {
+    const now = JSON.stringify([card.state, card.revision, card.options, card.resolution]);
+    if (now === drawn) return;
+    const answering = answers.contains(document.activeElement) || talk.sending();
+    const first = drawn === "";
+    drawn = now;
+    if (card.state === "open") return answers.replaceChildren(answerForm(card, resolve));
+    const ended = outcome(card, next());
+    if (first) return answers.replaceChildren(ended);
+    settleInto(answers, ended);
+    if (answering) (ended.querySelector("button") ?? el).focus({ preventScroll: true });
+  }
+
+  function update() {
+    const revised = state.cards.get(id).revision !== card.revision;
+    const facetsBefore = JSON.stringify(card.facets);
+    card = state.cards.get(id);
+    el.dataset.kind = card.kind;
+    el.dataset.state = card.state;
+    for (const each of parts) each.update(card);
+    drawAnswers();
+    talk.update(card);
+    spent.textContent = spentLine(card.agent);
+    // The strip was drawn anew, or the diff behind it is another one.
+    if (revised || facetsBefore !== JSON.stringify(card.facets)) pick(facet);
+    age();
+  }
+
+  function age() {
+    el.querySelector(".card-age").textContent = `Asked ${waited(card)}`;
+  }
+
+  const stops = [
+    subscribe("cards", (changed) => { if (changed === id) update(); }),
+    subscribe("items", () => head.update(card)),
+    subscribe("assets", () => files.update(card)),
+  ];
+  update();
+  pick(null);
+  if (card.show.length > 0 && !state.shelves.has(card.item_id)) {
+    loadShelf(card.item_id).catch((err) => files.el.replaceChildren(h("p.problem", {}, `Could not load its files: ${err.message}`)));
+  }
+  return {
+    el, age,
+    shown() {
+      talk.shown();
+      if (facet === null && el.clientWidth >= ROOMY) pick(byWeight()[0] ?? null);
+    },
+    ask: () => talk.focus(),
+    choose(number) {
+      const input = answers.querySelectorAll(".option input")[number - 1];
+      if (!input) return false;
+      input.click();
+      input.focus({ preventScroll: true });
+      input.closest(".option").scrollIntoView({ block: "nearest" });
+      return true;
+    },
+    /** Opens the weightiest facet, then steps through the rest. */
+    evidence() {
+      const order = byWeight();
+      if (order.length === 0) return;
+      look(order[order.indexOf(facet) + 1] ?? null);
+      strip.el.querySelector('[aria-expanded="true"]')?.focus({ preventScroll: true });
+    },
+    closeEvidence() {
+      if (facet === null) return false;
+      pick(null);
+      return true;
+    },
+    leave() {
+      talk.leave();
+      stops.forEach((stop) => stop());
+    },
+  };
+}

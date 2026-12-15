@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="../web/usage.css">
 <link rel="stylesheet" href="../web/shelf.css">
 <link rel="stylesheet" href="../web/orchestrator.css">
+<link rel="stylesheet" href="../web/inbox.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -21,6 +22,7 @@
   import { runLocal } from "../web/commands.js";
   import { addDiff, diffFiles } from "../web/diff.js";
   import { assert, restoreScroll, still } from "../web/dom.js";
+  import { mountInbox } from "../web/inbox.js";
   import { mountItem } from "../web/item.js";
   import { addMarkdown, markdown } from "../web/markdown.js";
   import { mountOrchestrator, statement } from "../web/orchestrator.js";
@@ -80,6 +82,7 @@
     "/api/items/1/log?limit=501": { log: [] },
     "/api/chat?limit=300": { messages: [] },
     "/api/agents": { agents: [] },
+    "/api/cards?all=true": { cards: [] },
     "/api/usage": {
       checked_at: now - 120,
       providers: [
@@ -108,12 +111,7 @@
   const repoName = "org/demo & docs";
   const repoDocument = `/api/profile/document?repo=${encodeURIComponent(repoName)}`;
   const literalDiff = "--- global\n+++ global\n@@ -1 +1 @@\n+  <img src=x>" + "long".repeat(90);
-  const profile = {
-    mode: "ask", repos: [repoName], suggestions: [
-      { id: 31, repo: null, diff: literalDiff },
-      { id: 32, repo: repoName, diff: "+  Work in drafts." },
-    ],
-  };
+  const profile = { mode: "ask", repos: [repoName] };
   const documents = new Map([
     ["/api/profile/document", "# Global\r\n"],
     [repoDocument, "# Repo\n"],
@@ -131,18 +129,45 @@
     if (path === "/api/profile/mode") {
       assert(method === "PUT", "mode updates use PUT");
       profile.mode = data.mode;
-    } else if (documents.has(path)) {
-      assert(method === "PUT", "document updates use PUT");
+    } else {
+      assert(method === "PUT" && documents.has(path), "document updates use PUT");
       if (data.base !== documents.get(path)) return Response.json({ error: "The document changed" }, { status: 409 });
       documents.set(path, data.text);
-    } else {
-      assert(method === "POST" && path.startsWith("/api/profile/suggestions/"), "suggestions use POST");
-      const id = Number(path.split("/").at(-1));
-      assert(profile.suggestions.some((entry) => entry.id === id), "the suggestion is pending");
-      profile.suggestions = profile.suggestions.filter((entry) => entry.id !== id);
     }
     return Response.json({});
   }
+
+  // Cards, as the daemon sends them. Each case makes its own, under ids no other case uses.
+  let lastEvent = 1000;
+  const facet = (key, level, value, basis, evidence = []) => ({ key, label: key, level, value, basis, evidence });
+  const option = (label, effect = "answer") => ({ label, detail: null, effect });
+  const card = (id, more = {}) => ({
+    id, kind: "decision", state: "open", question: `Question ${id}?`, repo: "demo", item_id: null, pr_url: null,
+    commit_sha: null, has_diff: false, title: `Card ${id}`, points: [], options: [option("Yes"), option("No"), option("You decide", "defer")],
+    suggest: null, facets: [], show: [], revision: 1, work: null, problem: null, blocks: [], stale: null, resolution: null,
+    settled_why: null, agent: { model: "haiku", runs: 1, tokens: 900, cost_usd: 0.01 }, created_at: now - 30, settled_at: null, ...more,
+  });
+  function cardEvent(data, kind = "card") {
+    frame({ type: "event", event: { id: ++lastEvent, kind, data } });
+  }
+  /** Raises cards and opens the inbox in `root`, on the one given. */
+  function openInbox(root, cards, id = null) {
+    for (const each of cards) {
+      replies[`/api/cards/${each.id}`] = { card: each, messages: [] };
+      cardEvent(each);
+    }
+    unmount = mountInbox(root, id);
+    return root.querySelector(".inbox");
+  }
+  function settleAll() {
+    for (const each of state.cards.values()) {
+      if (each.state === "open") cardEvent({ ...each, state: "withdrawn", settled_at: now });
+    }
+  }
+  function press(key, on = document.activeElement) {
+    on.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  }
+  const rowIds = (root) => [...root.querySelectorAll(".card-rows.open li:not([inert]) .card-row")].map((row) => Number(row.dataset.card));
 
   // Agent files come from an origin of their own; here that is a directory that does not exist.
   const assetOrigin = new URL("no-such-shelf", window.location.href).href;
@@ -261,7 +286,9 @@
       return Response.json({ directive: { id: 1, text: directive } });
     }
     assert(Object.hasOwn(replies, path), `unexpected request ${path}`);
-    return Response.json(replies[path]);
+    if (options?.method === "POST") mutations.push({ method: "POST", path, data: JSON.parse(options.body) });
+    const reply = replies[path];
+    return typeof reply === "function" ? reply() : Response.json(reply);
   };
 
   async function until(predicate, message) {
@@ -300,6 +327,9 @@
       show(savedItems);
     }
   }
+
+  // Lists are drawn once a frame, and a dumped page draws hardly any.
+  window.requestAnimationFrame = (draw) => window.setTimeout(draw, 0);
 
   const cases = {
     async orchestrator_control_offers_suggestions_but_sends_what_is_typed() {
@@ -1307,9 +1337,9 @@
       field.value = "# Global\n\n  Keep this Markdown.\n";
       field.focus();
       field.dispatchEvent(new Event("input"));
-      profile.suggestions.push({ id: 33, repo: null, diff: "+ Another preference" });
       frame({ type: "event", event: { id: 30, kind: "profile", data: {} } });
-      await until(() => view.querySelector('[data-suggestion="33"]'), "the live suggestion appeared");
+      frame({ type: "cards", cards: [card(901, { kind: "profile" })] });
+      await until(() => view.textContent.includes("1 waits in the Inbox"), "the page says where the suggestion waits");
       assert(document.activeElement === field && field.value.includes("  Keep"), "live refresh keeps focus and draft");
       scope.value = repoName;
       scope.dispatchEvent(new Event("change"));
@@ -1329,7 +1359,7 @@
       const written = mutations.find(({ path }) => path === "/api/profile/document");
       assert(written.data.text === text && written.data.base === "# Global\r\n", "PUT preserves Markdown and sends the original base");
     },
-    async profile_flags_conflicts_and_reviews_suggestions_in_a_narrow_view() {
+    async profile_flags_conflicts_in_a_narrow_view() {
       const phone = document.createElement("section");
       phone.style.width = "280px";
       view.replaceChildren(phone);
@@ -1358,16 +1388,7 @@
       mode.value = "ask";
       mode.dispatchEvent(new Event("change"));
       await until(() => profile.mode === "ask" && !mode.disabled, "the mode changes from the web");
-      const diff = phone.querySelector('[data-suggestion="31"] pre');
-      assert(diff.textContent === literalDiff && !diff.querySelector("img"), "the card shows a literal diff");
-      assert(diff.clientWidth > 0 && diff.scrollWidth <= diff.clientWidth && phone.scrollWidth <= phone.clientWidth,
-        "the long diff is visible and wraps within the narrow view");
-      phone.querySelector('[data-suggestion="31"] button').click();
-      phone.querySelector('[data-suggestion="32"] button:last-child').click();
-      await until(() => !phone.querySelector('[data-suggestion="31"], [data-suggestion="32"]'), "resolved cards disappear");
-      const actions = mutations.filter(({ path }) => path.includes("/suggestions/"));
-      assert(actions.length === 2 && actions[0].data.approve === true && actions[1].data.approve === false,
-        "the approval and rejection send distinct decisions");
+      assert(phone.scrollWidth <= phone.clientWidth, "the page fits the narrow view");
       profile.repos.push("new repo");
       frame({ type: "event", event: { id: 32, kind: "repo", data: {} } });
       await until(() => [...scope.options].some((option) => option.value === "new repo"), "repo events refresh the scope options");
@@ -2006,6 +2027,182 @@
         frame({ type: "assets", shelf: { ...shelf(), item_id: titled.id } });
         closeShelf();
       }
+    },
+    async inbox_puts_blockers_first_and_keeps_its_rows_through_updates() {
+      settleAll();
+      const inbox = openInbox(view, [card(101), card(102), card(103, { blocks: [7] })]);
+      assert(rowIds(inbox).join() === "103,101,102", `what holds up work comes first: ${rowIds(inbox)}`);
+      const row = inbox.querySelector('[data-card="102"]');
+      row.focus();
+      cardEvent(card(102, { title: "Reworded" }));
+      cardEvent(card(104));
+      await until(() => rowIds(inbox).length === 4, "the new card arrives");
+      assert(rowIds(inbox).join() === "103,101,102,104", "a new card takes its place and moves no other");
+      assert(inbox.querySelector('[data-card="102"]') === row && row.textContent.includes("Reworded"), "a row is updated in place");
+      assert(document.activeElement === row, "the keyboard stays on its row");
+      frame({ type: "cards", cards: [card(102, { title: "Reworded", blocks: [8] })] });
+      await until(() => rowIds(inbox)[0] === 102, "a card that now holds up work moves up");
+      assert(document.activeElement === row, "the keyboard moves with it");
+    },
+    async inbox_is_read_and_answered_from_the_keyboard() {
+      settleAll();
+      const inbox = openInbox(view, [card(111, { blocks: [7] }), card(112)], 111);
+      press("2", document.body);
+      const chosen = inbox.querySelector(".option input:checked");
+      const commit = inbox.querySelector(".answer-commit button");
+      assert(chosen?.value === "No" && commit.textContent === "No" && !commit.disabled, "a digit picks an answer");
+      assert(!mutations.some(({ path }) => path === "/api/cards/111/resolve"), "picking commits nothing");
+      replies["/api/cards/111/resolve"] = () => Response.json({ error: "the card was written anew" }, { status: 400 });
+      chosen.form.requestSubmit();
+      await until(() => inbox.querySelector(".answers .problem:not([hidden])"), "a refused answer says so");
+      assert(inbox.querySelector(".answers .problem").textContent.includes("written anew") && !commit.disabled, "with the reason, and can be given again");
+      const answered = card(111, { state: "resolved", settled_at: now, resolution: { label: "No", words: null, effect: "answer" } });
+      replies["/api/cards/111/resolve"] = { card: answered };
+      chosen.form.requestSubmit();
+      await until(() => inbox.querySelector(".outcome"), "the outcome is told");
+      const sent = mutations.find(({ path }) => path === "/api/cards/111/resolve");
+      assert(JSON.stringify(sent.data) === '{"choice":{"label":"No","revision":1}}', `the answer names what was read: ${JSON.stringify(sent.data)}`);
+      assert(document.activeElement.textContent === "Next card", "the keyboard is on the way to the next card");
+      document.activeElement.click();
+      assert(inbox.querySelector(".card h1").textContent === "Card 112", "it leads to the next card");
+      cardEvent(card(111));
+      await until(() => rowIds(inbox).join() === "112", "the answered card left the list");
+      assert(state.cards.get(111).state === "resolved", "a late event does not reopen an answered card");
+    },
+    async a_choice_outlives_updates_but_never_a_rewritten_card() {
+      settleAll();
+      const inbox = openInbox(view, [card(121)], 121);
+      const field = inbox.querySelector(".card-composer textarea");
+      field.value = "What about";
+      field.dispatchEvent(new Event("input"));
+      field.focus();
+      inbox.querySelector('.option input[value="Yes"]').click();
+      cardEvent(card(121, { stale: "new commits since", work: "replying" }));
+      cardEvent({ id: 5001, card_id: 121, role: "agent", text: "An answer", at: now }, "card_message");
+      assert(inbox.querySelector(".option input:checked")?.value === "Yes", "a live update keeps the choice");
+      assert(document.activeElement === field && field.value === "What about", "it keeps the draft and the keyboard");
+      assert(inbox.querySelector(".card-notice").textContent.includes("new commits since"), "a card that went stale says why");
+      cardEvent(card(121, { revision: 2, points: ["A new fact"] }));
+      assert(!inbox.querySelector(".option input:checked") && inbox.querySelector(".answer-commit button").disabled,
+        "a card written anew has to be chosen from again");
+      assert(field.value === "What about", "the draft survives that too");
+      replies["/api/cards/121/messages"] = () => Response.json({ error: "The daemon is stopping" }, { status: 503 });
+      inbox.querySelector(".card-composer").requestSubmit();
+      await until(() => inbox.querySelector(".card-composer .problem:not([hidden])"), "a message that was not sent says so");
+      assert(field.value === "What about", "and is still there to send again");
+      const taken = { message: { id: 5002, card_id: 121, role: "operator", text: "What about", at: now } };
+      replies["/api/cards/121/messages"] = taken;
+      inbox.querySelector(".card-composer").requestSubmit();
+      await until(() => field.value === "", "a message that was sent leaves the field");
+      field.value = "What about";
+      field.dispatchEvent(new Event("input"));
+      unmount();
+      unmount = mountInbox(view, 121);
+      assert(view.querySelector(".card-composer textarea").value === "What about", "the draft is there after leaving the page");
+    },
+    async words_stay_where_they_are_typed_when_their_card_closes() {
+      settleAll();
+      const inbox = openInbox(view, [card(161), card(162, { options: [option("Merge", "merge"), option("Not yet")] })], 161);
+      const field = inbox.querySelector(".card-composer textarea");
+      const note = inbox.querySelector(".card-composer .problem");
+      const write = (text) => {
+        field.value = text;
+        field.dispatchEvent(new Event("input"));
+      };
+      field.focus();
+      write("Just ");
+      cardEvent(card(161, { state: "overtaken", settled_why: "#4 was cancelled", settled_at: now }));
+      assert(inbox.querySelector(".outcome").textContent.includes("#4 was cancelled"), "the card says why it closed");
+      assert(field.offsetHeight > 0 && document.activeElement === field && field.value === "Just ", "the words and the keyboard stay in the field");
+      write("Just 1");
+      const sent = mutations.length;
+      for (const key of ["j", "1", "Enter"]) press(key);
+      assert(mutations.length === sent && inbox.querySelector(".card h1").textContent === "Card 161", "typing on answers no other card");
+      assert(!note.hidden && note.textContent.includes("not sent"), "and it says that nothing was sent");
+      write("");
+      field.blur();
+      assert(!field.offsetHeight, "an empty field leaves the closed card");
+      inbox.querySelector('[data-card="162"]').click();
+      const answered = card(162, { state: "resolved", settled_at: now, resolution: { label: null, words: "After Friday", effect: "answer" } });
+      replies["/api/cards/162/resolve"] = { card: answered };
+      const own = inbox.querySelector(".card-composer textarea");
+      own.focus();
+      own.value = "After Friday";
+      own.dispatchEvent(new Event("input"));
+      inbox.querySelector(".card-composer .button:not(.primary)").click();
+      await until(() => inbox.querySelector(".outcome blockquote, .outcome-answer"), "an answer in words settles the card");
+      await until(() => !own.offsetHeight && own.value === "", "and leaves no field behind");
+      assert(document.activeElement === inbox.querySelector(".card"), "with no card to go on to, the keyboard stays on this one");
+    },
+    async a_facet_leads_to_its_lines_and_unchecked_never_looks_clear() {
+      settleAll();
+      const patch = ["diff --git a/api.rs b/api.rs", "--- a/api.rs", "+++ b/api.rs", "@@ -1,2 +1,3 @@", " one",
+        "+route <img src=x>\u202e", " two", "diff --git a/gone.sql b/gone.sql", "--- a/gone.sql", "+++ /dev/null", "@@ -1 +0,0 @@", "-drop"];
+      replies["/api/cards/131/evidence"] = { diff: patch.join("\n") + "\n", from: "a", to: "b", truncated: false };
+      const inbox = openInbox(view, [card(131, { kind: "merge", has_diff: true, facets: [
+        facet("reach", 1, "2 files, 2 lines", "measured"), facet("api", 2, "1 route", "checked", [{ file: "api.rs", at: 6 }]),
+        facet("data", 3, "a table goes", "inferred", [{ file: "gone.sql", at: 12 }]), facet("network", null, "not checked", null),
+        facet("prompts", 0, "none", "checked")] })], 131);
+      const button = (key) => inbox.querySelector(`.facet[data-facet="${key}"]`);
+      const cells = (key) => button(key).querySelectorAll(".facet-meter i[data-on]").length;
+      assert(cells("api") === 2 && cells("data") === 3 && cells("prompts") === 0, "the meter shows the level");
+      assert(button("network").querySelectorAll(".facet-meter i").length === 0 && button("network").textContent.includes("not checked"),
+        "what nobody checked has no meter at all");
+      assert(button("data").textContent.includes("≈"), "a judgement is marked as one");
+      assert(button("network").dataset.basis === "unchecked" && inbox.querySelector(".facet-keys").textContent.includes("not checked"), "and the strip says how it is drawn");
+      const evidence = inbox.querySelector(".evidence");
+      button("api").click();
+      await until(() => evidence.querySelector("[data-cited]"), "one click shows the lines");
+      assert(evidence.querySelector("[data-cited]").textContent === "+route <img src=x>⟨U+202E⟩" && !evidence.querySelector("img"), "the cited line is marked, as text");
+      assert(evidence.querySelectorAll("[data-cited]").length === 1 && !evidence.textContent.includes("-drop"), "and only what was cited");
+      button("data").click();
+      await until(() => evidence.textContent.includes("-drop"), "another facet shows its own lines");
+      replies["/api/cards/131/messages"] = { message: { id: 5101, card_id: 131, role: "operator", text: "Check it", at: now } };
+      button("network").click();
+      await until(() => evidence.querySelector(".unchecked button"), "an unchecked facet offers to be checked");
+      evidence.querySelector(".unchecked button").click();
+      await until(() => inbox.querySelector('.card-turn[data-from="operator"]'), "asking goes to the card agent");
+      button("network").click();
+      assert(evidence.hidden, "the facet closes its evidence again");
+    },
+    async a_card_says_when_it_could_not_be_written_or_traced() {
+      settleAll();
+      const inbox = openInbox(view, [card(141, { title: null, problem: "it saved no card", facets: [facet("reach", 1, "1 file", "measured")] })], 141);
+      assert(inbox.querySelector(".card h1").textContent === "Question 141?", "the question stands in for the card");
+      assert(inbox.querySelector(".card-notice").textContent.includes("it saved no card"), "the reason is on the card");
+      assert(inbox.querySelectorAll(".option").length === 3, "and it can still be answered");
+      replies["/api/cards/141/evidence"] = () => Response.json({ error: "The diff is gone" }, { status: 500 });
+      inbox.querySelector(".facet").click();
+      await until(() => inbox.querySelector(".evidence .problem"), "evidence that cannot be shown says so");
+      assert(inbox.querySelector(".evidence .problem").textContent.includes("The diff is gone"), "with the reason");
+      replies["/api/cards/141/evidence"] = { diff: "diff --git a/one b/one\n@@ -1 +1 @@\n+x\n", from: "a", to: "b", truncated: true };
+      inbox.querySelector(".evidence-body button").click();
+      await until(() => inbox.querySelector(".changed-file"), "trying again reads it again");
+      assert(inbox.querySelector(".evidence .asset-note").textContent.includes("longer than Aeon keeps"), "a cut diff says it was cut");
+      replies["/api/cards/141/recheck"] = () => Response.json({ error: "The card is being written" }, { status: 409 });
+      inbox.querySelector(".card-notice button").click();
+      await until(() => inbox.querySelector(".card-notice .problem"), "a failed retry says so");
+    },
+    async a_profile_card_shows_its_change_literally_in_a_narrow_view() {
+      settleAll();
+      const phone = document.createElement("section");
+      phone.style.cssText = "width: 280px; container: view / inline-size";
+      view.replaceChildren(phone);
+      replies["/api/cards/151/evidence"] = { diff: literalDiff, from: null, to: null, truncated: false };
+      const inbox = openInbox(phone, [card(151, { kind: "profile", has_diff: true, options: [option("Approve", "approve"), option("Reject", "reject")] })], 151);
+      await until(() => inbox.querySelector(".evidence .changes"), "the change is on the card");
+      const diff = inbox.querySelector(".evidence .changes");
+      assert(diff.textContent === literalDiff.split("\n").at(-1) && !diff.querySelector("img"), "the change is shown as text");
+      assert(diff.clientWidth > 0 && diff.scrollWidth <= diff.clientWidth && phone.scrollWidth <= phone.clientWidth, "a long line wraps within the narrow view");
+      const turn = { id: 5201, card_id: 151, role: "agent", text: '<img src="x" onerror="alert(1)"> [go](javascript:alert(1))', at: now };
+      cardEvent(turn, "card_message");
+      const said = inbox.querySelector('.card-turn[data-from="agent"]');
+      assert(!said.querySelector("img, a[href^='javascript']") && said.textContent.includes("onerror"), "what the card agent says is never markup");
+      inbox.querySelector(".card-back").click();
+      assert(inbox.dataset.pane === "list", "a narrow view goes back to the list");
+      settleAll();
+      await until(() => inbox.hasAttribute("data-empty"), "an inbox without open cards is quiet");
+      assert(inbox.querySelector(".inbox-list .inbox-quiet").textContent.includes("Nothing needs you."), "and says so");
     },
     // Last: the shelf's cases start from a page that has loaded no address yet.
     async an_operators_images_have_their_place_before_they_load() {

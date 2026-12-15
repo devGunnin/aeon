@@ -1,5 +1,6 @@
-import { get, post, put } from "./api.js";
+import { get, put } from "./api.js";
 import { assert, h, pageTitle, toast } from "./dom.js";
+import { openCards } from "./inbox.js";
 import { subscribe } from "./state.js";
 
 const PROFILE = "/api/profile";
@@ -176,69 +177,24 @@ class DocumentEditor {
   }
 }
 
-function suggestionDiff(diff) {
-  assert(typeof diff === "string", "a proposed change is plain text");
-  const lines = diff.split(/(?<=\n)/).map((line) => {
-    if (line.startsWith("+") && !line.startsWith("+++ ")) return h("span.add", {}, line);
-    if (line.startsWith("-") && !line.startsWith("--- ")) return h("span.remove", {}, line);
-    return h("span", {}, line);
-  });
-  const patch = h("pre.changes", {}, lines);
-  assert(patch.textContent === diff, "formatting preserves the full suggestion");
-  return patch;
-}
-
-function suggestionCard({ id, repo, diff }, refresh) {
-  const review = async (approve) => {
-    approveButton.disabled = true;
-    rejectButton.disabled = true;
-    try {
-      await post(`${PROFILE}/suggestions/${id}`, { approve });
-      card.remove();
-      refresh();
-    } catch (err) {
-      toast(`Could not ${approve ? "approve" : "reject"} suggestion #${id}: ${err.message}`, "error");
-      approveButton.disabled = false;
-      rejectButton.disabled = false;
-      refresh();
-    }
-  };
-  const approveButton = h("button.button.primary", { type: "button", onclick: () => review(true) }, "Approve");
-  const rejectButton = h("button.button", { type: "button", onclick: () => review(false) }, "Reject");
-  const card = h("li.proposal", { dataset: { suggestion: id } },
-    h("h3", {}, repo ?? "Global", h("small", {}, `Suggestion #${id}`)),
-    suggestionDiff(diff),
-    h("div.inline", {}, approveButton, rejectButton));
-  return card;
-}
-
-function pendingSuggestions(refresh) {
-  const empty = h("p.muted", {}, "No pending suggestions.");
-  const list = h("ul", {});
+/** Suggested changes are decided in the inbox: this only leads there. */
+function suggested() {
+  const line = h("p.muted");
   return {
-    element: h("section", {}, h("h2", {}, "Pending suggestions"), list, empty),
-    update(suggestions) {
-      const cards = new Map([...list.children].map((card) => [Number(card.dataset.suggestion), card]));
-      suggestions.forEach((suggestion, index) => {
-        const card = cards.get(suggestion.id) ?? suggestionCard(suggestion, refresh);
-        if (list.children[index] !== card) list.insertBefore(card, list.children[index] ?? null);
-        cards.delete(suggestion.id);
-      });
-      for (const card of cards.values()) card.remove();
-      empty.hidden = suggestions.length > 0;
+    element: h("section", {}, h("h2", {}, "Suggested changes"), line),
+    update() {
+      const waiting = openCards().filter((card) => card.kind === "profile");
+      const many = `${waiting.length} ${waiting.length === 1 ? "waits" : "wait"} in the Inbox`;
+      line.replaceChildren(waiting.length === 0 ? "None." : h("a.ref", { href: `#/inbox/${waiting[0].id}` }, many));
     },
   };
 }
 
-function checkMetadata({ mode, repos, suggestions }) {
+function checkMetadata({ mode, repos }) {
   assert(mode === "ask" || mode === "auto", "profile mode is ask or auto");
   assert(Array.isArray(repos) && repos.every((repo) => typeof repo === "string" && repo.length > 0),
     "registered repositories have names");
   assert(new Set(repos).size === repos.length, "registered repository names are unique");
-  assert(Array.isArray(suggestions) && suggestions.every((entry) => Number.isInteger(entry?.id)
-    && (entry.repo === null || typeof entry.repo === "string") && typeof entry.diff === "string"),
-    "a suggestion has an id, a scope and a plain text diff");
-  assert(new Set(suggestions.map((entry) => entry.id)).size === suggestions.length, "suggestion ids are unique");
 }
 
 export function mountProfile(root) {
@@ -246,7 +202,7 @@ export function mountProfile(root) {
   let latest = 0;
   const editor = new DocumentEditor();
   const mode = approvalMode(refresh);
-  const pending = pendingSuggestions(refresh);
+  const pending = suggested();
   const status = h("p.muted", { role: "status" }, "Loading profile…");
   const retry = h("button.button", { type: "button", hidden: true, onclick: refresh }, "Retry");
   const content = h("div.profile-parts", { hidden: true }, mode.element, editor.element, pending.element);
@@ -264,7 +220,6 @@ export function mountProfile(root) {
       checkMetadata(profile);
       mode.update(profile.mode);
       editor.setRepos(profile.repos);
-      pending.update(profile.suggestions);
       content.hidden = false;
       status.hidden = true;
       retry.hidden = true;
@@ -276,11 +231,12 @@ export function mountProfile(root) {
     }
   }
 
-  const stop = subscribe("profile", refresh);
+  const stops = [subscribe("profile", refresh), subscribe("cards", pending.update)];
+  pending.update();
   refresh();
   return () => {
     live = false;
     editor.live = false;
-    stop();
+    stops.forEach((stop) => stop());
   };
 }

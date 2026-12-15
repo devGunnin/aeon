@@ -2,7 +2,8 @@ import { post } from "./api.js";
 import { ignoreStrayDrops } from "./attach.js";
 import { mountAgentsPage, workingCount } from "./agents.js";
 import { mountChat } from "./chat.js";
-import { assert, h, icon, iconButton, pageTitle, restoreScroll, still, toast } from "./dom.js";
+import { assert, EASE, h, icon, iconButton, pageTitle, restoreScroll, still, toast } from "./dom.js";
+import { mountInbox, openCards } from "./inbox.js";
 import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
 import { mountProfile } from "./profile.js";
@@ -13,6 +14,7 @@ import { addMessages, start, state, subscribe } from "./state.js";
 
 const ROUTES = {
   chat: mountChat,
+  inbox: mountInbox,
   agents: mountAgentsPage,
   queue: mountQueue,
   memory: mountMemory,
@@ -26,9 +28,9 @@ const ROWS = { queue: "job", memory: "note", directives: "note" };
 
 function parseRoute(hash) {
   const [name, arg] = hash.replace(/^#\/?/, "").split("/");
-  if (name === "item" && /^\d+$/.test(arg) && Number(arg) > 0 && Number.isSafeInteger(Number(arg))) {
-    return { name, id: Number(arg) };
-  }
+  const id = /^\d+$/.test(arg) && Number(arg) > 0 && Number.isSafeInteger(Number(arg)) ? Number(arg) : null;
+  if (name === "item" && id !== null) return { name, id };
+  if (name === "inbox") return { name, id };
   return { name: Object.hasOwn(ROUTES, name) ? name : "chat" };
 }
 
@@ -53,7 +55,7 @@ function mountRouter(view, nav) {
     const route = parseRoute(window.location.hash);
     unmount();
     selectSection(nav, route.name === "item" ? "queue" : route.name);
-    const leave = route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view);
+    const leave = route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view, route.id);
     assert(view.firstElementChild, `the ${route.name} view has content`);
     assert(typeof leave === "function", `the ${route.name} view returns its unmount`);
     const key = route.name === "item" ? `item/${route.id}` : route.name;
@@ -99,22 +101,33 @@ function wireCalm(button) {
 function wireNavigation(nav) {
   const agents = h("small");
   const queue = h("small");
+  const inbox = h("small");
+  const counts = { agents, queue, inbox };
   for (const route of Object.keys(ROUTES)) {
     const label = route[0].toUpperCase() + route.slice(1);
-    const count = route === "agents" ? agents : route === "queue" ? queue : null;
-    nav.append(h("a", { href: `#/${route}`, dataset: { route, label } }, icon(route, 19), label, count));
+    nav.append(h("a", { href: `#/${route}`, dataset: { route, label } }, icon(route, 19), label, counts[route]));
   }
-  assert(agents.isConnected && queue.isConnected, "both counts have a navigation link");
+  assert(Object.values(counts).every((count) => count.isConnected), "every count has a navigation link");
   const countAgents = () => { agents.textContent = workingCount() || ""; };
   const countWaiting = () => {
     const waiting = (item) => item.state === "queued" || item.state === "blocked";
     queue.textContent = [...state.items.values()].filter(waiting).length || "";
   };
+  const countCards = () => {
+    const before = Number(inbox.textContent);
+    const open = openCards().length;
+    inbox.textContent = open || "";
+    if (open > before && !still()) {
+      inbox.animate([{ transform: "scale(.6)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 260, easing: EASE });
+    }
+  };
+  subscribe("cards", countCards);
   subscribe("agents", countAgents);
   subscribe("bus", countAgents);
   subscribe("items", countWaiting);
   countAgents();
   countWaiting();
+  countCards();
 }
 
 function wireTheme(group) {

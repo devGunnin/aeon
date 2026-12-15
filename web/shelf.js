@@ -197,14 +197,15 @@ export function mountShelf(panel, toggle, view) {
     count();
   }
 
-  function openPanel(scope = now.scope) {
-    const changes = !now.open || scope !== now.scope || now.asset !== null;
+  function openPanel(scope = now.scope, asset = null) {
+    const changes = !now.open || scope !== now.scope || now.asset !== asset;
     if (!changes) return;
     transition(now.open ? "scope" : "panel", () => {
-      Object.assign(now, { open: true, scope, asset: null });
+      Object.assign(now, { open: true, scope, asset });
       render();
       list.scrollTop = 0;
-      if (covering()) close.focus({ preventScroll: true });
+      if (now.asset !== null) show.el.focus({ preventScroll: true });
+      else if (covering()) close.focus({ preventScroll: true });
     });
     window.localStorage.setItem(OPEN_KEY, "open");
   }
@@ -291,16 +292,16 @@ export function mountShelf(panel, toggle, view) {
     event.preventDefault();
   }
 
-  async function showItem(id) {
-    if (!state.shelves.has(id) && state.shelfLink.more) {
+  async function showItem({ itemId, assetId }) {
+    if (!state.shelves.has(itemId) && state.shelfLink.more) {
       try {
-        await loadShelf(id);
+        await loadShelf(itemId);
       } catch (err) {
-        toast(`Could not load the assets of #${id}: ${err.message}`, "error");
+        toast(`Could not load the assets of #${itemId}: ${err.message}`, "error");
         return;
       }
     }
-    openPanel(id);
+    openPanel(itemId, assetId);
   }
 
   toggle.addEventListener("click", () => (now.open ? closePanel() : openPanel("all")));
