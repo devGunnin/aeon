@@ -210,7 +210,10 @@ impl Daemon {
                 .context("invalid allow_origin setting")?,
         };
         let asset_origins = AllowedOrigin::parse_list(&store.setting(origin::ASSET_SETTING)?)
-            .context("invalid asset_origin setting")?;
+            .unwrap_or_else(|err| {
+                eprintln!("aeon: ignoring invalid asset_origin: {err:#}");
+                Vec::new()
+            });
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await;
         let listener =
             listener.with_context(|| format!("could not bind 127.0.0.1:{}", config.port))?;
@@ -218,7 +221,7 @@ impl Daemon {
         assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
         let asset_listener = asset_site::bind(config.port).await?;
         let asset_addr = asset_listener.local_addr()?;
-        let site = Site::new(asset_addr.port(), addr.port(), asset_origins, &allow_origins)?;
+        let site = Site::new(asset_addr.port(), addr.port(), asset_origins, &allow_origins);
         let mut shell = Shell::with_path_prefix(&config.path_prefix)?;
         shell.redactor = store.redactor.clone();
         let (stop, stopped) = watch::channel(false);

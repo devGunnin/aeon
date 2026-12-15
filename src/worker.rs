@@ -69,7 +69,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         return Ok(());
     }
     let cwd = prepared?;
-    let has_shelf = attach_shelf(ctx, id, &cwd)?;
+    let has_shelf = attach_shelf(ctx, id, &cwd);
     let resume = item.session.as_ref().filter(|_| !fresh);
     let resuming_delivery = follow_up.is_some();
     let message = match follow_up {
@@ -98,8 +98,9 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         prompt,
         env: ctx.agent_env(format!("item-{id}"), url)?,
     };
-    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, message.is_some()).await?;
-    detach_shelf(ctx, id, &spec.cwd)?;
+    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, message.is_some()).await;
+    detach_shelf(ctx, id, &spec.cwd);
+    let done = done?;
     if resuming_delivery
         && done.status == "failed"
         && let Err(err) = release_unchanged_tree(ctx, &item, Path::new(&repo.path), &spec.cwd).await
@@ -110,19 +111,24 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
 }
 
 /// A shelf is for showing work: without one the work itself still goes on.
-fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> Result<bool> {
+fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> bool {
     if let Err(err) = assets::attach(&ctx.home, Owner::Item(id), dir) {
-        ctx.store.append_warning(id, &format!("no asset shelf for this run: {err:#}"))?;
-        return Ok(false);
+        shelf_warning(ctx, id, &format!("no asset shelf for this run: {err:#}"));
+        return false;
     }
-    Ok(true)
+    true
 }
 
-fn detach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> Result<()> {
-    if let Err(err) = assets::detach(dir) {
-        ctx.store.append_warning(id, &format!("the asset link stays in the worktree: {err:#}"))?;
+fn detach_shelf(ctx: &Ctx, id: i64, dir: &Path) {
+    if let Err(err) = assets::detach(&ctx.home, Owner::Item(id), dir) {
+        shelf_warning(ctx, id, &format!("could not clean up the asset link: {err:#}"));
     }
-    Ok(())
+}
+
+fn shelf_warning(ctx: &Ctx, id: i64, warning: &str) {
+    if let Err(err) = ctx.store.append_warning(id, warning) {
+        eprintln!("aeon: item #{id}: {warning} (could not record the warning: {err:#})");
+    }
 }
 
 /// A new worker's brief, followed by how this repo wants the work delivered.
@@ -148,7 +154,7 @@ async fn prepare_claimed(
 ) -> Result<PathBuf> {
     // A daemon that was killed left the link behind; the checks below would take it for work.
     if let Some(dir) = &item.worktree {
-        detach_shelf(ctx, item.id, Path::new(dir))?;
+        detach_shelf(ctx, item.id, Path::new(dir));
     }
     if let Some(branch) = &item.branch {
         ensure!(branch != &repo.base, "{}", on_base(branch));
@@ -238,10 +244,7 @@ async fn run_agent(
         // After `git clean -x` the next file would otherwise land in the tree, not on the shelf.
         let can_heal = has_shelf && matches!(event, Event::Tool { .. });
         if can_heal && !assets::is_attached(&spec.cwd) {
-            match attach_shelf(ctx, item.id, &spec.cwd) {
-                Ok(attached) => has_shelf = attached,
-                Err(err) => _ = write_error.get_or_insert(err),
-            }
+            has_shelf = attach_shelf(ctx, item.id, &spec.cwd);
         }
     })
     .await;
@@ -485,6 +488,9 @@ pub(super) async fn begin_shipping(
 pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let mut item = ctx.store.item(id)?;
     ensure!(item.state == ItemState::Shipping, "item #{id} is not shipping");
+    if let Some(dir) = &item.worktree {
+        detach_shelf(ctx, id, Path::new(dir));
+    }
     let report = item.result.take().unwrap_or_default();
     let shipped = match ship::ship(&ctx.shell, repo, &item).await {
         Ok(shipped) => shipped,
@@ -498,7 +504,6 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         }
     };
     let dir = item.worktree.as_deref().context("the item has no worktree")?;
-    detach_shelf(ctx, id, Path::new(dir))?;
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let left = shipped.uncommitted();
     let clean = shipped.can_clean_up();

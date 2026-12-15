@@ -20,7 +20,7 @@ use crate::store::Store;
 pub const LINK: &str = ".aeon/assets";
 /// Keeps the link out of commits without touching the repository's own ignore rules.
 const IGNORE_FILE: &str = ".aeon/.gitignore";
-const IGNORE_ALL: &str = "*\n";
+const SHELF_IGNORE: &str = "# Aeon asset shelf\n/assets\n/.gitignore\n";
 /// `shot.png.meta.json` describes `shot.png`.
 const SIDECAR: &str = ".meta.json";
 const SIDECAR_BYTES: u64 = 16 * 1024;
@@ -105,19 +105,35 @@ pub(crate) fn attach(home: &Path, owner: Owner, dir: &Path) -> Result<()> {
     // A link here would put the shelf, and what cleanup removes, somewhere else.
     let real = fs::symlink_metadata(parent)?.is_dir();
     ensure!(real, "{} is not a directory", parent.display());
-    match File::create_new(dir.join(IGNORE_FILE)) {
-        Ok(mut file) => io::Write::write_all(&mut file, IGNORE_ALL.as_bytes())?,
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err).context("could not keep .aeon out of Git"),
+    assert!(shelf.is_absolute(), "the shelf link needs an absolute target");
+    if let Some(target) = link_target(&link)? {
+        ensure!(target == shelf, "{} already exists and is not Aeon's", link.display());
+        return Ok(());
     }
-    match std::os::unix::fs::symlink(&shelf, &link) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            let ours = fs::read_link(&link).is_ok_and(|target| target == shelf);
-            ensure!(ours, "{} already exists and is not Aeon's", link.display());
-            Ok(())
-        }
-        Err(err) => Err(err).with_context(|| format!("could not link {}", link.display())),
+    let ignore = dir.join(IGNORE_FILE);
+    if own_ignore(&ignore)? {
+        return std::os::unix::fs::symlink(&shelf, &link)
+            .with_context(|| format!("could not link {}", link.display()));
+    }
+    let mut file = File::create_new(&ignore).with_context(|| {
+        format!("could not create the shelf ignore file at {}", ignore.display())
+    })?;
+    let setup = io::Write::write_all(&mut file, SHELF_IGNORE.as_bytes())
+        .and_then(|()| std::os::unix::fs::symlink(&shelf, &link));
+    if let Err(err) = setup {
+        fs::remove_file(&ignore).with_context(|| {
+            format!("shelf setup failed ({err}); could not remove {}", ignore.display())
+        })?;
+        return Err(err).with_context(|| format!("could not set up {}", link.display()));
+    }
+    Ok(())
+}
+
+fn link_target(link: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::read_link(link) {
+        Ok(target) => Ok(Some(target)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -125,24 +141,53 @@ pub(crate) fn is_attached(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join(LINK)).is_ok()
 }
 
-/// Takes Aeon's own files out of a worktree, so that they never keep it from being removed.
-/// The published files stay on the shelf, and anything else in `.aeon` stays where it is.
-pub(crate) fn detach(dir: &Path) -> Result<()> {
+/// Removes the link for this owner. Published files and repository files stay where they are.
+pub(crate) fn detach(home: &Path, owner: Owner, dir: &Path) -> Result<()> {
     let link = dir.join(LINK);
     let parent = link.parent().expect("the link has a parent");
-    if !fs::symlink_metadata(parent).is_ok_and(|found| found.is_dir()) {
+    let shelf = shelf_dir(home, owner);
+    assert!(shelf.is_absolute(), "the shelf link must have an absolute target");
+    let info = match fs::symlink_metadata(parent) {
+        Ok(info) => info,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("could not inspect {}", parent.display()));
+        }
+    };
+    if !info.is_dir() || !is_shelf_link(&link, &shelf)? {
         return Ok(());
     }
-    if fs::symlink_metadata(&link).is_ok_and(|found| found.is_symlink()) {
-        fs::remove_file(&link).with_context(|| format!("could not unlink {}", link.display()))?;
-    }
-    let only_ignore = fs::read_dir(parent)?.count() == 1;
     let ignore = dir.join(IGNORE_FILE);
-    if only_ignore && fs::read(&ignore).is_ok_and(|text| text == IGNORE_ALL.as_bytes()) {
+    if own_ignore(&ignore)? {
         fs::remove_file(&ignore)?;
-        fs::remove_dir(parent)?;
     }
-    Ok(())
+    fs::remove_file(&link).with_context(|| format!("could not unlink {}", link.display()))?;
+    match fs::remove_dir(parent) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("could not remove {}", parent.display())),
+    }
+}
+
+fn is_shelf_link(link: &Path, shelf: &Path) -> io::Result<bool> {
+    match link_target(link) {
+        Ok(target) => Ok(target.as_deref() == Some(shelf)),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn own_ignore(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let expected = SHELF_IGNORE.as_bytes();
+    if !metadata.is_file() || metadata.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    Ok(fs::read(path)? == expected)
 }
 
 /// One look at a shelf's directory. Comparing two tells whether anything changed.
@@ -184,15 +229,16 @@ impl Scan {
 
 pub(crate) fn scan(home: &Path, owner: Owner) -> Result<Scan> {
     let mut scan = Scan::default();
-    walk(&shelf_dir(home, owner), "", 1, now_ms()?, &mut scan);
+    let mut remaining = MAX_LOOKED_AT;
+    walk(&shelf_dir(home, owner), "", 1, now_ms()?, &mut scan, &mut remaining);
     scan.files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(keep_newest(scan))
 }
 
 /// Lists what is below `dir`. A directory that cannot be read is listed itself, with the reason:
 /// it must neither hide the files around it nor go unnoticed.
-fn walk(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) {
-    let Err(err) = list(dir, prefix, depth, now, scan) else { return };
+fn walk(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan, remaining: &mut usize) {
+    let Err(err) = list(dir, prefix, depth, now, scan, remaining) else { return };
     if err.kind() == io::ErrorKind::NotFound {
         return;
     }
@@ -203,8 +249,22 @@ fn walk(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) {
     scan.files.push(Found { path: path.into(), state, arrived_ms: i64::MAX });
 }
 
-fn list(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) -> io::Result<()> {
+fn list(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    now: i64,
+    scan: &mut Scan,
+    remaining: &mut usize,
+) -> io::Result<()> {
+    assert!((1..=MAX_DEPTH).contains(&depth));
+    assert!(*remaining <= MAX_LOOKED_AT);
     for entry in fs::read_dir(dir)? {
+        if *remaining == 0 {
+            scan.truncated = true;
+            return Ok(());
+        }
+        *remaining -= 1;
         let entry = entry?;
         let name = entry.file_name();
         if name.as_encoded_bytes().starts_with(b".") {
@@ -213,12 +273,8 @@ fn list(dir: &Path, prefix: &str, depth: usize, now: i64, scan: &mut Scan) -> io
         let path = format!("{prefix}{}", name.to_string_lossy());
         let kind = entry.file_type()?;
         if kind.is_dir() && depth < MAX_DEPTH {
-            walk(&entry.path(), &format!("{path}/"), depth + 1, now, scan);
+            walk(&entry.path(), &format!("{path}/"), depth + 1, now, scan, remaining);
             continue;
-        }
-        if scan.files.len() >= MAX_LOOKED_AT {
-            scan.truncated = true;
-            return Ok(());
         }
         let found = match entry.metadata() {
             Ok(found) => found,
@@ -789,22 +845,48 @@ mod tests {
         let tree = home.tree();
         home.publish("shot.png", b"x", 60);
         attach(&home.0, Owner::Item(3), &tree).unwrap();
-        detach(&tree).unwrap();
-        detach(&tree).unwrap();
+        detach(&home.0, Owner::Item(3), &tree).unwrap();
+        detach(&home.0, Owner::Item(3), &tree).unwrap();
         assert!(!tree.join(".aeon").exists());
         assert_eq!(paths(&home.shelf()), ["shot.png"]);
 
         fs::create_dir_all(tree.join(LINK)).unwrap();
         fs::write(tree.join(LINK).join("own.png"), "x").unwrap();
         assert!(attach(&home.0, Owner::Item(3), &tree).is_err());
-        detach(&tree).unwrap();
+        detach(&home.0, Owner::Item(3), &tree).unwrap();
         assert!(tree.join(LINK).join("own.png").exists());
+        fs::remove_dir_all(tree.join(".aeon")).unwrap();
+
+        fs::create_dir(tree.join(".aeon")).unwrap();
+        fs::write(tree.join(IGNORE_FILE), "/private\n").unwrap();
+        assert!(attach(&home.0, Owner::Item(3), &tree).is_err());
+        assert!(!tree.join(LINK).exists());
+        symlink(&home.0, tree.join(LINK)).unwrap();
+        detach(&home.0, Owner::Item(3), &tree).unwrap();
+        assert_eq!(fs::read_link(tree.join(LINK)).unwrap(), home.0);
+        assert_eq!(fs::read_to_string(tree.join(IGNORE_FILE)).unwrap(), "/private\n");
         fs::remove_dir_all(tree.join(".aeon")).unwrap();
 
         symlink(&home.0, tree.join(".aeon")).unwrap();
         assert!(attach(&home.0, Owner::Item(3), &tree).is_err());
-        detach(&tree).unwrap();
+        detach(&home.0, Owner::Item(3), &tree).unwrap();
         assert!(home.0.join("assets/3/shot.png").exists());
+    }
+
+    #[test]
+    fn scanning_counts_hidden_entries_against_the_walk_budget() {
+        let home = Home::new("walk-budget");
+        let root = shelf_dir(&home.0, Owner::Item(3));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".hidden-a"), "").unwrap();
+        fs::write(root.join(".hidden-b"), "").unwrap();
+
+        let mut remaining = 1;
+        let mut scan = Scan::default();
+        walk(&root, "", 1, now_ms().unwrap(), &mut scan, &mut remaining);
+        assert_eq!(remaining, 0);
+        assert!(scan.truncated);
+        assert!(scan.files.is_empty());
     }
 
     #[test]

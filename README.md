@@ -381,7 +381,7 @@ that made it. The orchestrator has a shelf too. The directory is a link into Aeo
 - Click a picture to zoom, drag to move, and use the arrow keys or a swipe for the next file.
 - A file named `shot.png.meta.json` beside `shot.png` may set any of `title`, `caption` and
   `order` (a number; ordered files come first): `{"title": "Sign-in", "order": 1}`.
-- A shelf lists its newest 1000 files, six directories deep, and says when there are more.
+- A shelf lists up to 1000 recent files, six directories deep, and says when there are more.
   Names starting with `.` are left out, and links are not followed. A directory that cannot be
   read is listed with the reason. Aeon never deletes a shelf; remove its directory to clear it.
 
@@ -445,8 +445,8 @@ aeon config asset_origin https://aeon.example.ts.net:8443
 tailscale serve --https=8443 17420
 ```
 
-Restart Aeon after changing `asset_origin`. It must differ from every address of the app, and
-Aeon refuses to start when it does not. Without it the panel lists the files but shows none.
+Restart Aeon after changing `asset_origin`. It must differ from every address of the app.
+The panel lists files without previews when no separate proxy origin is configured.
 
 Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
 list in `AEON_ALLOW_ORIGIN` or save it with

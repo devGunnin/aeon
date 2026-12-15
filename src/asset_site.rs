@@ -43,23 +43,22 @@ impl Site {
     pub(crate) fn new(
         port: u16,
         app_port: u16,
-        origins: Vec<AllowedOrigin>,
+        mut origins: Vec<AllowedOrigin>,
         allow_origins: &[AllowedOrigin],
-    ) -> Result<Site> {
+    ) -> Site {
         assert_ne!(port, app_port, "agent files need an origin of their own");
-        for origin in &origins {
-            let own = !is_loopback_host(origin.host_name())
+        origins.retain(|origin| {
+            let separate = !is_loopback_host(origin.host_name())
                 && !allow_origins.iter().any(|app| app.is_same(origin));
-            anyhow::ensure!(
-                own,
-                "asset_origin `{origin}` is an address of the app itself; agent files must come \
-                 from another origin, for example another port"
-            );
-        }
+            if !separate {
+                eprintln!("aeon: ignoring asset_origin `{origin}`; use a separate proxy origin for agent files");
+            }
+            separate
+        });
         let loopback = ["127.0.0.1", "localhost"].map(|name| format!("http://{name}:{app_port}"));
         let app_origins =
             loopback.into_iter().chain(allow_origins.iter().map(ToString::to_string)).collect();
-        Ok(Site { port, origins, app_origins })
+        Site { port, origins, app_origins }
     }
 
     /// Where the app opened at `host` finds agent files; `None` when no proxy serves them.
@@ -375,10 +374,15 @@ mod tests {
             "http://localhost:7420",
             "http://127.0.0.1",
         ] {
-            assert!(Site::new(17420, 7420, origins(same), &app).is_err(), "{same}");
+            let site = Site::new(17420, 7420, origins(same), &app);
+            assert_eq!(site.origin_for("aeon.example.ts.net"), None, "{same}");
+            assert_eq!(
+                site.origin_for("localhost:7420").as_deref(),
+                Some("http://localhost:17420")
+            );
         }
         let files = "https://aeon.example.ts.net:8443, https://files.example";
-        let site = Site::new(17420, 7420, origins(files), &app).unwrap();
+        let site = Site::new(17420, 7420, origins(files), &app);
         for (host, origin) in [
             ("127.0.0.1:7420", "http://127.0.0.1:17420"),
             ("localhost:7420", "http://localhost:17420"),
@@ -391,7 +395,7 @@ mod tests {
         assert!(site.is_origin("http", "localhost:17420"));
         assert!(site.is_origin("https", "files.example"));
         assert!(!site.is_origin("http", "localhost:7420"));
-        let site = Site::new(17420, 7420, Vec::new(), &app).unwrap();
+        let site = Site::new(17420, 7420, Vec::new(), &app);
         assert_eq!(site.origin_for("aeon.example.ts.net"), None, "never the app's own origin");
     }
 }

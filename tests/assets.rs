@@ -45,8 +45,9 @@ async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
     let url = format!("ws://{}/api/ws", daemon.addr);
     let mut socket = tokio_tungstenite::connect_async(url).await.unwrap().0;
     let brief = "RUN: printf first > .aeon/assets/before.txt\n\
+                 RUN: printf notes > .aeon/notes.txt\n\
                  RUN: git status --porcelain --untracked-files=all > \"$AEON_HOME/status\"\n\
-                 RUN: git clean -qfdx\n\
+                 RUN: rm .aeon/notes.txt && git clean -qfdx\n\
                  RUN: sleep 0.3; printf second > .aeon/assets/after.txt\n\
                  SAY: shown";
     let item = world.queue("Show the evidence", brief, |_| {});
@@ -69,7 +70,11 @@ async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
     assert_eq!(frame["shelf"]["title"], "Show the evidence");
 
     let done = world.wait_item(item.id, ItemState::Succeeded).await;
-    assert_eq!(fs::read_to_string(world.home.join("status")).unwrap(), "", "Git sees no files");
+    assert_eq!(
+        fs::read_to_string(world.home.join("status")).unwrap(),
+        "?? .aeon/notes.txt\n",
+        "only the shelf's own files are ignored"
+    );
     let worktree = PathBuf::from(done.worktree.unwrap());
     wait_for("the worktree to be removed", || (!worktree.exists()).then_some(())).await;
     let prompt = fs::read_to_string(format!("{}.prompts.log", worktree.display())).unwrap();
@@ -298,6 +303,10 @@ async fn a_proxied_app_needs_a_second_origin_for_agent_files() {
         allow_origins: None,
         usage_every: None,
     };
-    let refused = Daemon::start(config).await.err().expect("one origin cannot be both");
-    assert!(format!("{refused:#}").contains("address of the app itself"), "{refused:#}");
+    let daemon = Daemon::start(config).await.unwrap();
+    let (status, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["origin"], Value::Null, "{body}");
+    assert_eq!(body["shelves"][0]["assets"][0]["path"], "shot.png");
+    daemon.stop().await.unwrap();
 }

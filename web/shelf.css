@@ -5,9 +5,11 @@
   background: var(--rail); border-left: 1px solid var(--line); container: shelf / inline-size;
 }
 @media (min-width: 1200px) {
-  body[data-shelf]:not([data-shelf="closed"]) {
-    grid-template-columns: clamp(196px,16vw,248px) minmax(0,1fr) clamp(400px,36vw,1200px);
+  :root:has(> body[data-shelf]:not([data-shelf="closed"])) {
+    --shelf-width: clamp(400px, 36vw, 1200px);
+    --view: calc((100vw - var(--rail-width) - var(--shelf-width)) / 100);
   }
+  body[data-shelf]:not([data-shelf="closed"]) {grid-template-columns: var(--rail-width) minmax(0,1fr) var(--shelf-width)}
   /* Expanded, it lies over the docked layout: the view below keeps its width and its place. */
   body[data-shelf="cover"] #shelf {grid-column: 2 / -1; grid-row: 1; z-index: 3; border-left: 0}
   body[data-shelf="cover"] #view {grid-column: 2; grid-row: 1}
