@@ -1,0 +1,9 @@
+deleted attached: ["photo.png"]
+deleted => {"posts":1,"toasts":["Not sent: Failed to fetch"],"tray":["photo.png"],"field":"go","refusal":"","errors":[]}
+deleted retry => {"posts":1,"toasts":["Not sent: Failed to fetch"],"tray":["photo.png"],"field":"go"}
+modified attached: ["photo.png"]
+modified => {"posts":0,"toasts":[],"tray":["photo.png(inert)"],"field":"","refusal":"","errors":[]}
+modified retry => {"posts":1,"toasts":["Not sent: Failed to fetch"],"tray":["photo.png"],"field":"go"}
+unchanged (control) attached: ["photo.png"]
+unchanged (control) => {"posts":1,"toasts":[],"tray":["photo.png(inert)"],"field":"","refusal":"","errors":[]}
+unchanged (control) retry => {"posts":0,"toasts":[],"tray":[],"field":""}
