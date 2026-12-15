@@ -24,7 +24,7 @@ use crate::daemon::Ctx;
 use crate::orchestrator::{self, stream_message};
 use crate::origin::{self, is_loopback_host};
 use crate::profile::MODE;
-use crate::store::SETTINGS;
+use crate::store::{SETTINGS, setting};
 use crate::{assets, chat, diff, engines, quota, web};
 
 const ERROR_BYTES: usize = 4096;
@@ -257,11 +257,23 @@ async fn usage(State(ctx): Shared) -> Reply {
 }
 
 fn settings_body(ctx: &Ctx) -> Result<Value, ApiError> {
-    let mut all = Vec::new();
-    for (key, default, about) in SETTINGS {
-        all.push(json!({ "key": key, "value": ctx.store.setting(key)?, "default": default, "about": about }));
-    }
-    Ok(json!({ "settings": all, "orchestrator": orchestrator::takes_effect(ctx)? }))
+    let (all, engine, max_turns) = ctx.store.read(|conn| {
+        let snapshot = conn.unchecked_transaction()?;
+        let all = SETTINGS
+            .iter()
+            .map(|(key, default, about)| {
+                let value = setting(&snapshot, key)?;
+                Ok(json!({ "key": key, "value": value, "default": default, "about": about }))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let engine = setting(&snapshot, "orchestrator_engine")?;
+        let max_turns = setting(&snapshot, "max_session_turns")?.parse::<u32>()?.max(1);
+        snapshot.commit()?;
+        Ok((all, engine, max_turns))
+    })?;
+    Ok(
+        json!({ "settings": all, "orchestrator": orchestrator::takes_effect(ctx, &engine, max_turns) }),
+    )
 }
 
 async fn settings(State(ctx): Shared) -> Reply {
@@ -273,20 +285,15 @@ async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, S
     if changes.is_empty() {
         return Err(anyhow::anyhow!("name at least one setting to change").into());
     }
-    if changes.contains_key(origin::SETTING) {
-        let key = origin::SETTING;
+    if let Some(key) =
+        [origin::SETTING, origin::ASSET_SETTING].into_iter().find(|key| changes.contains_key(*key))
+    {
         return Err(
             anyhow::anyhow!("`{key}` is read at startup: change it with `aeon config`").into()
         );
     }
     let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let written = ctx.store.set_settings(&pairs)?;
-    for ((key, _), value) in pairs.iter().zip(&written) {
-        let stored = ctx.store.setting(key)?;
-        if stored != *value {
-            return Err(anyhow::anyhow!("setting `{key}` did not stick: it is `{stored}`").into());
-        }
-    }
+    ctx.store.set_settings(&pairs)?;
     settings_body(&ctx).map(Json)
 }
 

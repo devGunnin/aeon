@@ -353,7 +353,7 @@
         refuseSettings = "setting `orchestrator_model` must be nonempty";
         panel.querySelector('[data-value="low"]').click();
         await until(() => panel.querySelector(".orch-problem:not([hidden])"), "the refusal is shown");
-        assert(panel.querySelector(".orch-problem").textContent.includes("Not changed"), "the refusal is plain");
+        assert(panel.querySelector(".orch-problem").textContent.includes("Could not save"), "the refusal is plain");
         assert(trigger.textContent.includes("ultra") && !trigger.textContent.includes("low"), "the control went back to what the daemon holds");
         refuseSettings = null;
 
@@ -377,9 +377,10 @@
         await until(() => panel.querySelector('[data-id="agy"] .orch-reason'), "the engines are checked");
         daemonDown = true;
         panel.querySelector('[data-id="codex"]').click();
+        assert(!trigger.textContent.includes("codex"), "an unconfirmed choice is never painted");
         await until(() => panel.querySelector(".orch-problem:not([hidden])"), "the failure is shown");
         const problem = panel.querySelector(".orch-problem").textContent;
-        assert(problem.includes("Not changed"), `the message says nothing changed, even though the re-read failed too: ${problem}`);
+        assert(problem.includes("Could not save"), `the save failure stays visible when the re-read fails too: ${problem}`);
         assert(trigger.textContent.includes("claude-code") && !trigger.textContent.includes("codex"), "the trigger went back to what the daemon holds");
         assert(panel.querySelector('[data-id="claude-code"]').getAttribute("aria-selected") === "true", "and so did the list");
         daemonDown = false;

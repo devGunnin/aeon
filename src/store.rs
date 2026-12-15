@@ -167,12 +167,12 @@ impl Store {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.set_settings(&[(key, value)]).map(drop)
+        self.set_settings(&[(key, value)])
     }
 
     /// Changes several settings together: every pair is checked first, then all land in
-    /// one transaction or none does. Returns each value as stored (a model is trimmed).
-    pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<Vec<String>> {
+    /// one transaction or none does.
+    pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
         let stored = changes
             .iter()
             .map(|(key, value)| validate_setting(key, value))
@@ -185,8 +185,7 @@ impl Store {
                 append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
             }
             Ok(())
-        })?;
-        Ok(stored)
+        })
     }
 
     pub fn calm(&self) -> Result<bool> {

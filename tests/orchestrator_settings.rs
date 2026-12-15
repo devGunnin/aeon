@@ -51,6 +51,7 @@ async fn only_known_settings_are_written_and_a_batch_lands_whole_or_not_at_all()
         json!({}),
         json!({ "orchestrator_modle": "opus" }),
         json!({ "allow_origin": "https://aeon.example.ts.net" }),
+        json!({ "asset_origin": "https://assets.example.ts.net" }),
         json!({ "orchestrator_engine": "gemini", "orchestrator_model": "x" }),
         json!({ "orchestrator_model": "fine", "orchestrator_effort": "  " }),
         json!({ "orchestrator_model": 7 }),

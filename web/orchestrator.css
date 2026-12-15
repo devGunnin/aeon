@@ -1,14 +1,15 @@
 /* The orchestrator picker in the chat header: a quiet trigger and one panel. */
-.orch {position: relative}
+.orch {position: relative; min-width: 0}
 .orch-trigger {
-  display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px 0 14px;
+  display: flex; align-items: center; gap: 10px; height: 40px; max-width: 100%; padding: 0 10px 0 14px;
   border-radius: 10px; text-align: left;
 }
 .orch-trigger:hover, .orch-trigger[aria-expanded=true] {background: var(--soft)}
-.orch-name {display: grid; line-height: 1.25}
+.orch-name {display: grid; min-width: 0; line-height: 1.25}
 .orch-model {font-size: 13px; font-weight: 560; letter-spacing: -.02em}
 .orch-meta {font-size: 12px; color: var(--muted)}
-.orch-trigger svg {color: var(--muted); transform: rotate(90deg); transition: transform 200ms var(--ease)}
+.orch-model, .orch-meta {overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.orch-trigger svg {flex: none; color: var(--muted); transform: rotate(90deg); transition: transform 200ms var(--ease)}
 .orch-trigger[aria-expanded=true] svg {transform: rotate(-90deg)}
 .orch-pending {width: 6px; height: 6px; border-radius: 50%; background: var(--accent)}
 .orch-trigger[data-state=not_installed] .orch-meta, .orch-trigger[data-state=not_signed_in] .orch-meta {color: var(--accent-ink)}
@@ -30,8 +31,8 @@
 }
 .orch-option:hover {background: var(--soft)}
 .orch-option:focus-visible {background: var(--soft); box-shadow: inset 0 0 0 1px var(--edge)}
-.orch-row {display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; flex: 1}
-.orch-row b {font-weight: 520; font-size: 14px}
+.orch-row {display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; flex: 1; min-width: 0}
+.orch-row b {font-weight: 520; font-size: 14px; overflow-wrap: anywhere}
 .orch-row small, .orch-reason {color: var(--muted)}
 .orch-reason {flex-basis: 100%; margin: 0 0 0 26px; font-size: 12px; line-height: 1.4}
 .orch-list > [data-state=not_installed] b, .orch-list > [data-state=not_signed_in] b {color: var(--muted)}

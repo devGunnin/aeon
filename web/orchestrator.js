@@ -16,7 +16,7 @@ const STALE_MS = 10_000;
 const MIN_ROOM = 200;
 // Below this the model list stops scrolling on its own and the whole panel scrolls instead.
 const TIGHT_ROOM = 430;
-const shared = { settings: null, effect: null, engines: null, checkedAt: 0, checking: false };
+const shared = { settings: null, effect: null, engines: null, checkedAt: 0, checking: false, revision: 0, writes: Promise.resolve() };
 
 /** Per engine, the model and effort last chosen, so going back does not lose a typed model. */
 function remembered() {
@@ -77,10 +77,9 @@ export function mountOrchestrator() {
   let failure = "";
   let checkFailure = "";
   let editingEffort = false;
-  let queue = Promise.resolve();
 
   const dot = h("i.orch-pending", { hidden: true });
-  const model = h("span.orch-model");
+  const model = h("span.orch-model", {}, "Orchestrator");
   const meta = h("span.orch-meta");
   const trigger = h("button.orch-trigger", {
     type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-controls": "orch-panel",
@@ -118,29 +117,27 @@ export function mountOrchestrator() {
   // ---- writing ----
 
   function write(changes) {
-    const before = shared.settings;
-    const next = { ...before, ...changes };
-    shared.settings = next;
-    failure = "";
-    paint();
     const body = Object.fromEntries(Object.entries(changes).map(([name, value]) => [KEYS[name], value]));
-    queue = queue.then(async () => {
+    shared.writes = shared.writes.then(async () => {
+      failure = "";
       try {
         const reply = await put("/api/settings", body);
+        shared.revision++;
         take(reply);
-        for (const [name, value] of Object.entries(changes)) {
-          assert(shared.settings[name] === value, `the daemon kept ${name} as ${value}`);
-        }
+      } catch (err) {
+        failure = `Could not save: ${err.message}`;
+        toast(failure, "error");
+        await refresh({ keepFailure: true });
+        return;
+      }
+      try {
         remember(shared.settings);
       } catch (err) {
-        failure = `Not changed: ${err.message}`;
-        toast(failure, "error");
-        shared.settings = before;
-        await refresh({ keepFailure: true });
+        failure = `Saved, but this browser could not remember the choice for switching later: ${err.message}`;
       }
       paint();
     });
-    return queue;
+    return shared.writes;
   }
 
   function chooseEngine(id) {
@@ -159,7 +156,7 @@ export function mountOrchestrator() {
 
   function chooseModel(value) {
     const text = value.trim();
-    if (!text) return paint();
+    if (!text || !selected()) return paint();
     if (text !== selected().model) write({ model: text });
     modelInput.value = "";
     paint();
@@ -175,10 +172,12 @@ export function mountOrchestrator() {
 
   /** `keepFailure`: a write just failed, so its message outranks a failed re-read. */
   async function refresh({ keepFailure = false } = {}) {
+    const revision = ++shared.revision;
     try {
-      take(await get("/api/settings"));
+      const body = await get("/api/settings");
+      if (revision === shared.revision) take(body);
     } catch (err) {
-      if (!keepFailure) failure = `Could not read the settings: ${err.message}`;
+      if (!keepFailure && revision === shared.revision) failure = `Could not read the settings: ${err.message}`;
     }
     paint();
   }
@@ -203,7 +202,8 @@ export function mountOrchestrator() {
   /** One tab stop per list: the selected option, else the first. */
   function restOn(list) {
     const options = [...list.querySelectorAll('[role="option"]')];
-    const stop = options.find((item) => item.getAttribute("aria-selected") === "true") ?? options[0];
+    const stop = options.find((item) => item === document.activeElement)
+      ?? options.find((item) => item.getAttribute("aria-selected") === "true") ?? options[0];
     for (const item of options) item.tabIndex = item === stop ? 0 : -1;
   }
 
@@ -295,7 +295,11 @@ export function mountOrchestrator() {
 
   function paint() {
     const now = selected();
-    if (!now || !shared.effect) return;
+    if (!now || !shared.effect) {
+      problem.textContent = failure || "Loading settings…";
+      problem.hidden = false;
+      return;
+    }
     paintTrigger(now);
     if (!open) return;
     paintEngines(now);
@@ -368,8 +372,10 @@ export function mountOrchestrator() {
   function moveWithin(list, from, step) {
     const items = [...list.querySelectorAll('[role="option"]')];
     const at = items.indexOf(from);
+    assert(at >= 0, "focus is on an option in this list");
     const next = items[Math.min(items.length - 1, Math.max(0, at + step))];
-    next?.focus({ preventScroll: true });
+    assert(next.parentElement === list, "the next option belongs to this list");
+    next.focus();
   }
 
   panel.addEventListener("click", (event) => {
@@ -398,20 +404,22 @@ export function mountOrchestrator() {
     else if (event.key === back) {
       if (list === modelList && item === list.firstElementChild) modelInput.focus();
       else moveWithin(list, item, -1);
-    } else if (event.key === "Home" || event.key === "End") moveWithin(list, item, event.key === "Home" ? -99 : 99);
+    } else if (event.key === "Home" || event.key === "End") moveWithin(list, item, event.key === "Home" ? -Infinity : Infinity);
     else if (event.key === "Enter" || event.key === " ") activate(item);
     else return;
     event.preventDefault();
   });
 
-  modelInput.addEventListener("input", () => paintModels(selected()));
+  modelInput.addEventListener("input", () => {
+    if (selected()) paintModels(selected());
+  });
   modelInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
       chooseModel(modelInput.value);
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      modelList.querySelector('[role="option"]')?.focus({ preventScroll: true });
+      modelList.querySelector('[role="option"]')?.focus();
     }
   });
 

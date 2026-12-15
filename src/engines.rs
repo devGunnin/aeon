@@ -16,7 +16,6 @@ use tokio::process::Command;
 use crate::shell::without_provider_keys;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
-const REASON_CHARS: usize = 160;
 /// Engine ids as Tau knows them, with the CLI each one runs.
 const ENGINES: [(&str, &str); 3] = [("claude-code", "claude"), ("codex", "codex"), ("agy", "agy")];
 /// Claude Code takes these short names for its newest model of each kind.
@@ -156,12 +155,11 @@ fn signed_out(program: &str) -> Verdict {
     (Availability::NotSignedIn, Some(format!("Run {program} once to sign in.")))
 }
 
-fn unreadable(program: &str, output: &std::process::Output) -> Verdict {
-    let text =
-        String::from_utf8_lossy(&[&output.stdout[..], &output.stderr[..]].concat()).into_owned();
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no output");
-    let line: String = line.chars().take(REASON_CHARS).collect();
-    (Availability::Unknown, Some(format!("the {program} login check was not understood: {line}")))
+fn unreadable(program: &str) -> Verdict {
+    (
+        Availability::Unknown,
+        Some(format!("The {program} login check returned an unexpected result.")),
+    )
 }
 
 /// `claude auth status` prints JSON with `loggedIn`, and exits 1 when it is false.
@@ -170,7 +168,7 @@ fn claude_login(output: &std::process::Output) -> Verdict {
     {
         Some(true) => (Availability::Ready, None),
         Some(false) => signed_out("claude"),
-        None => unreadable("claude", output),
+        None => unreadable("claude"),
     }
 }
 
@@ -181,7 +179,7 @@ fn codex_login(output: &std::process::Output) -> Verdict {
     }
     let text =
         String::from_utf8_lossy(&[&output.stdout[..], &output.stderr[..]].concat()).to_string();
-    if text.contains("Not logged in") { signed_out("codex") } else { unreadable("codex", output) }
+    if text.contains("Not logged in") { signed_out("codex") } else { unreadable("codex") }
 }
 
 #[cfg(test)]
@@ -219,7 +217,7 @@ mod tests {
         assert!(why.unwrap().contains("to sign in"));
         let (state, why) = claude_login(&output(0, "<html>", ""));
         assert_eq!(state, Availability::Unknown);
-        assert!(why.unwrap().contains("<html>"));
+        assert_eq!(why.unwrap(), "The claude login check returned an unexpected result.");
     }
 
     #[test]

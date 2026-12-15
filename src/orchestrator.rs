@@ -21,6 +21,7 @@ use crate::log::output_line;
 use crate::model::{AgentView, ChatMessage, StreamPart};
 use crate::redact::Redactor;
 use crate::store::now;
+use crate::store::{Store, setting};
 use crate::tau::{self, Cancel, Done, Event, RunSpec};
 use crate::usage::{Reading, SessionUsage, Usage};
 use crate::worker::Stop;
@@ -166,28 +167,30 @@ pub fn stream_message(parts: &[StreamPart]) -> String {
 }
 
 /// The choices the settings hold now.
-pub fn selected(store: &crate::store::Store) -> Result<Choice> {
-    Ok(Choice {
-        engine: store.setting("orchestrator_engine")?,
-        model: store.setting("orchestrator_model")?,
-        effort: store.setting("orchestrator_effort")?,
+pub fn selected(store: &Store) -> Result<Choice> {
+    store.read(|conn| {
+        let snapshot = conn.unchecked_transaction()?;
+        let choice = Choice {
+            engine: setting(&snapshot, "orchestrator_engine")?,
+            model: setting(&snapshot, "orchestrator_model")?,
+            effort: setting(&snapshot, "orchestrator_effort")?,
+        };
+        snapshot.commit()?;
+        Ok(choice)
     })
 }
 
-/// What the settings picker needs to say when a change takes effect: whether a turn is
-/// running and with which choices (`running` is null until it has read the settings), and whether the next turn resumes or starts afresh.
-pub fn takes_effect(ctx: &Ctx) -> Result<Value> {
-    let max_turns = (ctx.store.setting_number("max_session_turns")? as u32).max(1);
-    let engine = ctx.store.setting("orchestrator_engine")?;
+/// Describes what the next turn does with the selected engine.
+pub fn takes_effect(ctx: &Ctx, engine: &str, max_turns: u32) -> Value {
     let profile = profile_for_prompt(&ctx.store, None);
     let session = ctx.session.lock().expect("session lock");
-    Ok(json!({
+    json!({
         "busy": session.turn_started_at.is_some(),
         "running": session.running,
         "turns": session.turns,
         "max_turns": max_turns,
-        "fresh_because": session.fresh_because(&engine, &profile, max_turns),
-    }))
+        "fresh_because": session.fresh_because(engine, &profile, max_turns),
+    })
 }
 
 /// Answers everything waiting in the orchestrator's inbox with one turn.
