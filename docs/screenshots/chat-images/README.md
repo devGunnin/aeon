@@ -6,6 +6,9 @@ image and sends the same text; before, the paste does nothing. The message is se
 capture opens the chat afresh, so the transcripts are also what a reload shows. The attached pictures
 are made up.
 
+Both builds predate the review fixes to the asset shelf (`4134be9`). With those fixes (`2381b56`) the 16
+“after” captures of the composer and transcript were taken again: at most 0.11% of the pixels differ.
+
 ## Composer at 390px
 
 | | Before | After |
