@@ -11,19 +11,26 @@ const GITHUB_PR_URLS = /https?:\/\/[^/\s<>()]+\/[^/\s<>()]+\/[^/\s<>()]+\/pull\/
 
 // Each pattern has to fail within a bounded number of steps: agents write lines of any length.
 // A label therefore ends at the next bracket of either kind, and an address has a longest size.
-const INLINE = new RegExp(
-  [
-    "(`[^`\\n]+`)",
-    "(!\\[[^\\[\\]\\n]*\\]\\([^\\s)]{1,2000}\\))",
-    "(\\*\\*[^*\\n]+\\*\\*)",
-    "(\\*[^*\\s][^*\\n]*\\*)",
-    "(\\[[^\\[\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]{1,2000}\\))",
-    "(https?:\\/\\/[^\\s<>()]*[^\\s<>().,;:!?'\"])",
-    "(\\b(?:PR|pull\\s+request)\\s*#\\d+\\b)",
-    "((?<![\\w&])#\\d+\\b)",
-  ].join("|"),
-  "gi",
-);
+const INLINE_PATTERNS = [
+  "(`[^`\\n]+`)",
+  "(!\\[[^\\[\\]\\n]*\\]\\([^\\s)]{1,2000}\\))",
+  "(\\*\\*[^*\\n]+\\*\\*)",
+  "(\\*[^*\\s][^*\\n]*\\*)",
+  "(\\[[^\\[\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]{1,2000}\\))",
+  "(https?:\\/\\/[^\\s<>()]*[^\\s<>().,;:!?'\"])",
+  "(\\b(?:PR|pull\\s+request)\\s*#\\d+\\b)",
+  "((?<![\\w&])#\\d+\\b)",
+];
+const INLINE = new RegExp(INLINE_PATTERNS.join("|"), "gi");
+const SHELF_PATH = "(?:\\./|/[^<>\\n)]{1,2000}/)?\\.aeon/assets/";
+const BARE_SHELF_PATH = "(?:\\./|/[^\\s<>()`\\[\\]]{1,2000}/)?\\.aeon/assets/";
+const FILE_NAME = "[\\w-][\\w.-]{0,255}\\.[a-z][\\w-]{0,15}";
+const INLINE_ASSETS = new RegExp([
+  "!?\\[[^\\[\\]\\n]*\\]\\((?:<" + SHELF_PATH + "[^<>\\n]{1,2000}>|" + BARE_SHELF_PATH + "[^\\s)]{1,2000}|" + FILE_NAME + ")\\)",
+  ...INLINE_PATTERNS,
+  "(?<![\\w./])" + BARE_SHELF_PATH + "[^\\s<>()`\\[\\]]{0,1999}[^\\s<>()`\\[\\].,;:!?'\"*]",
+  "(?<![\\w./@])" + FILE_NAME + "(?![\\w/@-]|\\.[\\w-])",
+].join("|"), "gi");
 
 const FENCE = /^\s*```/;
 const HEADING = /^(#{1,4})\s+(.*)$/;
@@ -97,6 +104,8 @@ function contextOf(text, options) {
 function picture(token, options) {
   const split = token.indexOf("](");
   const [label, path] = [token.slice(2, split), token.slice(split + 2, -1)];
+  const asset = options.asset?.(path.replace(/^<(.*)>$/, "$1"), label, document.createTextNode(token), true);
+  if (asset) return asset;
   const shown = options.image?.(path, label);
   if (shown) return shown;
   if (!/^https?:/i.test(path)) return document.createTextNode(token);
@@ -106,14 +115,21 @@ function picture(token, options) {
 }
 
 function inlineToken(token, options) {
-  if (token.startsWith("`")) return h("code", {}, token.slice(1, -1));
+  if (token.startsWith("`")) {
+    const path = token.slice(1, -1);
+    const code = h("code", {}, path);
+    return options.asset?.(path, "", code, false) ?? code;
+  }
   if (token.startsWith("![")) return picture(token, options);
   if (token.startsWith("**")) return h("strong", {}, inline(token.slice(2, -2), options));
   if (token.startsWith("*")) return h("em", {}, inline(token.slice(1, -1), options));
   if (token.startsWith("[")) {
     // The first `](`: a label holds no `]`, while a URL may hold another `](`.
     const split = token.indexOf("](");
-    return external(token.slice(split + 2, -1), token.slice(1, split));
+    const path = token.slice(split + 2, -1).replace(/^<(.*)>$/, "$1");
+    const label = token.slice(1, split);
+    const link = /^https?:\/\//i.test(path) ? external(path, label) : document.createTextNode(token);
+    return options.asset?.(path, label, link, true) ?? link;
   }
   const pr = token.match(PR_REF);
   if (pr) {
@@ -121,7 +137,8 @@ function inlineToken(token, options) {
     return href ? external(href, token) : document.createTextNode(token);
   }
   if (token.startsWith("#")) return h("a.item-ref.ref", { href: `#/item/${token.slice(1)}` }, token);
-  return external(token, token);
+  const link = external(token, token);
+  return options.asset?.(token, "", link, /^https?:/i.test(token)) ?? link;
 }
 
 /** One line of text with code, emphasis, links and item references. */
@@ -130,7 +147,7 @@ export function inline(text, options = {}) {
   const context = contextOf(text, options);
   const fragment = document.createDocumentFragment();
   let from = 0;
-  for (const match of text.matchAll(INLINE)) {
+  for (const match of text.matchAll(context.asset ? INLINE_ASSETS : INLINE)) {
     fragment.append(text.slice(from, match.index), inlineToken(match[0], context));
     from = match.index + match[0].length;
   }
