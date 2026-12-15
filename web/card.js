@@ -1,12 +1,12 @@
 // One card: the decision, what the change does, the answers, and the talk under it.
 
-import { assetTitle, thumbnail } from "./asset.js";
 import { post } from "./api.js";
 import { cardTalk } from "./card-talk.js";
 import { assert, cost, EASE, h, icon, nowSecs, present, signal, still, tokens } from "./dom.js";
 import { evidencePane } from "./evidence.js";
 import { facetStrip } from "./facets.js";
-import { loadShelf, putCard, showAssets, state, subscribe } from "./state.js";
+import { optionSides, proofView, shownFiles, sidesView } from "./proof.js";
+import { loadShelf, putCard, state, subscribe } from "./state.js";
 import { span } from "./usage.js";
 
 // As in inbox.css: from here on the evidence has a column of its own.
@@ -65,7 +65,7 @@ function heading(card) {
   return present([
     h("p.card-about", {}, h("span", {}, kindOf(card)), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo), lands && h("span", {}, "into ", h("code", {}, lands.into)), pr, h("span.card-age")),
     h("h1", {}, titleOf(card)),
-    card.points.length > 0 && h("ul.card-points", {}, card.points.map((point) => h("li", {}, point))),
+    card.about && h("p.card-what", {}, card.about),
     lands?.earlier > 0 && alsoLands(lands),
     card.blocks.length > 0 && h("div.card-blocks", {}, h("strong", {}, "Waiting for this"), h("ul", {}, card.blocks.map((id) => h("li", {}, itemLink(id, { named: id !== card.item_id }))))),
   ]);
@@ -80,20 +80,11 @@ function notice(card, recheck) {
   return [h("p.card-notice", {}, h("span", {}, said), h("button.button", { type: "button", onclick: recheck }, card.problem ? "Try again" : "Check again"))];
 }
 
-/** The files of the item's shelf that the card points at, opened in the asset panel. */
-function shownFiles(card) {
-  const assets = state.shelves.get(card.item_id)?.assets ?? [];
-  return card.show.map((path) => assets.find((asset) => asset.path === path)).filter(Boolean).map((asset) =>
-    h("button.tile", { type: "button", onclick: () => showAssets(card.item_id, asset.id) },
-      h("span.thumb", {}, h("span.thumb-layer", {}, thumbnail(asset, (_, load) => load()))),
-      h("span.tile-name", {}, assetTitle(asset))));
-}
-
 function optionRow(option, index, suggested) {
   return h("label.option", {},
-    h("input", { type: "radio", name: "answer", value: option.label }),
+    h("input", { type: "radio", name: "answer", value: option.label, "aria-label": option.label }),
     h("span.option-key", { "aria-hidden": "true" }, h("span", {}, index + 1), icon("check", 14)),
-    h("span.option-text", {}, h("strong", {}, option.label), option.detail && h("span", {}, option.detail)),
+    h("span.option-text", {}, h("strong", {}, option.label), option.detail && h("span", {}, option.detail), optionSides(option)),
     suggested && h("span.option-suggested", {}, "Suggested"));
 }
 
@@ -190,16 +181,17 @@ export function cardView(id, { back, next }) {
   const talk = cardTalk(card, { answer: (words) => resolve({ words }) });
   const evidence = evidencePane(id, { onClose: () => pick(null) });
   const parts = [
-    part("header.card-head", ({ kind, item_id, repo, pr_url, lands, title, question, points, blocks }) =>
-      [kind, item_id, repo, pr_url, lands, title, question, points, blocks, [...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading),
+    part("header.card-head", ({ kind, item_id, repo, pr_url, lands, title, question, about, blocks }) =>
+      [kind, item_id, repo, pr_url, lands, title, question, about, blocks, [...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading),
     part("div.card-notices", ({ state: now, work, problem, stale }) => [now, work === "composing", problem, stale], (now) => notice(now, recheck)),
     part("div.card-facets", ({ facets }) => facets, ({ facets }) => (facets.length > 0 ? [facetStrip(facets, (key) => look(facet === key ? null : key))] : [])),
-    part("div.card-files", ({ show, item_id }) => [show, show.length > 0 && state.shelves.get(item_id)?.assets], shownFiles),
+    part("div.card-proof", (now) => [now.title === null, now.state === "open", now.kind, now.proof, now.proof.length === 0 && now.work, shownFiles(now)], (now) => proofView(now, now.state === "open" ? findProof : null)),
+    part("div.card-sides", ({ pros, cons }) => [pros, cons], (now) => present([sidesView(now)])),
   ];
-  const [head, notices, strip, files] = parts;
+  const [head, notices, strip, proof, sides] = parts;
   const answers = h("div.card-answers");
   const spent = h("p.card-spent.muted");
-  const column = h("div.card-column", {}, back, head.el, notices.el, strip.el, evidence.el, files.el, answers, talk.el, spent);
+  const column = h("div.card-column", {}, back, head.el, notices.el, proof.el, sides.el, strip.el, evidence.el, answers, talk.el, spent);
   const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, column);
 
   /** The facets from the weightiest down: the order in which their evidence is worth reading. */
@@ -234,6 +226,8 @@ export function cardView(id, { back, next }) {
       evidence.el.append(h("p.problem", { role: "alert" }, `Not asked: ${err.message}`));
     }
   }
+
+  const findProof = () => talk.ask("Find evidence for this card: pictures of before and after, a recording, measurements or test output. Put it on the card, or say why there is none.");
 
   /** Both the answers and the evidence belong to one revision of one card. */
   let drawn = "";
@@ -272,18 +266,20 @@ export function cardView(id, { back, next }) {
   const stops = [
     subscribe("cards", (changed) => { if (changed === id) update(); }),
     subscribe("items", () => head.update(card)),
-    subscribe("assets", () => files.update(card)),
+    subscribe("assets", () => proof.update(card)),
   ];
   update();
   pick(null);
-  if (card.show.length > 0 && !state.shelves.has(card.item_id)) {
-    loadShelf(card.item_id).catch((err) => files.el.replaceChildren(h("p.problem", {}, `Could not load its files: ${err.message}`)));
+  // The orchestrator's shelf always comes with the page; an old item's has to be asked for.
+  if (shownFiles(card) && card.item_id !== null && !state.shelves.has(card.item_id)) {
+    loadShelf(card.item_id).catch((err) => proof.el.append(h("p.problem", { role: "alert" }, `Could not load its files: ${err.message}`)));
   }
   return {
     el, age,
     shown() {
       talk.shown();
-      if (facet === null && el.clientWidth >= ROOMY) pick(byWeight()[0] ?? null);
+      // Its evidence has that column; without any, the weightiest facet has.
+      if (facet === null && card.proof.length === 0 && el.clientWidth >= ROOMY) pick(byWeight()[0] ?? null);
     },
     ask: () => talk.focus(),
     choose(number) {

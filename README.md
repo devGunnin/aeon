@@ -144,8 +144,19 @@ card, which reads the rest itself, writes the card, and answers what you ask und
 orchestrator runs no turn for any of that. It hears of the card once, when you have answered.
 Workers have no inbox: they tell the orchestrator what blocks them, and it decides whether to ask.
 
-A card has a title, up to three points, two to four answers, and for a change the **facets** of
-what it does:
+What you decide by comes first:
+
+- **What it is**, in a line or two, for somebody who has not heard of it.
+- **Evidence**, up to four pieces: the same screen before and after as one comparison, a
+  recording, a measurement, output of a test or command. The card agent takes the files from the
+  item's [asset shelf](#assets) or fetches them from the pull request. Aeon looks for
+  quoted numbers and output in the worker's report and log and says where they were, or that they
+  are only the card agent's word. A card without evidence shows that gap, with a button to have
+  some looked for; it can be answered all the same.
+- **Pros and cons**, up to three on each side, of the change or of each answer.
+- Two to four **answers**.
+
+For a change, the card also has the **facets** of what it does:
 
 | Facet | Says |
 | --- | --- |
@@ -598,7 +609,7 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/daemon.rs` | The loop: recover, plan, start agents, feed the live stream. |
 | `src/worker.rs`, `src/ship.rs` | An item's run; recording its delivery; merge. |
 | `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Aeon writes. |
-| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its agent (`agent.rs`), what a card may say (`draft.rs`) and its facets (`facets.rs`). |
+| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its agent (`agent.rs`), what a card may say (`draft.rs`), its evidence (`proof.rs`) and its facets (`facets.rs`). |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |
 | `src/api.rs`, `src/caller.rs` | HTTP/WebSocket; keeping agents from speaking as the operator there. |
@@ -606,5 +617,5 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
 | `src/assets.rs`, `src/asset_site.rs`, `src/origin.rs` | Agents' shelves; serving them from their own origin. |
 | `src/chat_images.rs` | Images the operator attaches: checked, stored and named in a turn's prompt. |
-| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel; `inbox.js` lists the cards, `card.js` draws one. |
+| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel; `inbox.js` lists the cards, `card.js` draws one, `proof.js` its evidence. |
 | `scripts/demo.sh`, `scripts/demo-tau`, `scripts/demo-cards/` | The demo: a scripted stand-in for Tau, and its cards. |
