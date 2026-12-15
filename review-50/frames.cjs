@@ -1,0 +1,18 @@
+// Raw CDP on headless_shell with begin-frame control: every compositor frame is asked for and kept.
+const {spawn}=require('child_process'); const fs=require('fs'); const path=require('path'); const glob=fs.readdirSync(process.env.HOME+'/.cache/ms-playwright/chromium_headless_shell-1255')
+const bin=process.env.HOME+'/.cache/ms-playwright/chromium_headless_shell-1255/'+glob.find(x=>x.startsWith('chrome'))+'/chrome-headless-shell';
+exports.open=async (url,{w=1440,h=960,media=[]}={})=>{
+ const port=exports.n=(exports.n||9400+process.pid%400)+1; const dir=__dirname+'/../prof'+port; fs.mkdirSync(dir);
+ const proc=spawn(bin,['--remote-debugging-port='+port,'--user-data-dir='+dir,'--disable-gpu','--enable-begin-frame-control','--run-all-compositor-stages-before-draw','--disable-new-content-rendering-timeout','--disable-threaded-animation','--disable-threaded-scrolling','--disable-checker-imaging','--hide-scrollbars',`--window-size=${w},${h}`,'about:blank'],{stdio:'ignore',env:{...process.env,DBUS_SESSION_BUS_ADDRESS:'unix:path=/dev/null'}});
+ let v; for(let i=0;i<50;i++){ try{ v=await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break;}catch{ await new Promise(r=>setTimeout(r,100)); } }
+ const ws=new WebSocket(v.webSocketDebuggerUrl); await new Promise(r=>ws.onopen=r); let id=0; const wait=new Map(); ws.onmessage=m=>{const d=JSON.parse(m.data); if(d.id){const [a,b]=wait.get(d.id); wait.delete(d.id); d.error?b(new Error(JSON.stringify(d.error))):a(d.result);} };
+ const send=(method,params={},sessionId)=>new Promise((a,b)=>{const i=++id; wait.set(i,[a,b]); ws.send(JSON.stringify({id:i,method,params,sessionId}));});
+ const {targetId}=await send('Target.createTarget',{url:'about:blank',width:w,height:h,enableBeginFrameControl:true}); const {sessionId}=await send('Target.attachToTarget',{targetId,flatten:true}); const s=(m,p)=>send(m,p,sessionId);
+ await s('Page.enable'); await s('Runtime.enable'); if(media.length) await s('Emulation.setEmulatedMedia',{features:media});
+ const mono=()=>Number(process.hrtime.bigint())/1e6; let last=0;
+ const frame=async(shot=true)=>{ let t=mono(); if(t<last+16.6){ await new Promise(r=>setTimeout(r,last+16.6-t)); t=last+16.6; } last=Math.max(t,last+16.6); const r=await s('HeadlessExperimental.beginFrame',{frameTimeTicks:last,interval:16.6,...(shot?{screenshot:{format:'png',optimizeForSpeed:true}}:{})}); return r.screenshotData&&Buffer.from(r.screenshotData,'base64'); };
+ const ev=async e=>{const r=await s('Runtime.evaluate',{expression:e,awaitPromise:false,returnByValue:true}); if(r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text); return r.result.value;};
+ await s('Page.navigate',{url}); const idle=async n=>{for(let i=0;i<n;i++) await frame(false);}; for(let i=0;i<40&&!(await ev('!!document.querySelector(".inbox .card-row")'));i++) await idle(15); await idle(60);
+ const rec=async(name,n)=>{const d=__dirname+'/../fr/'+name; fs.rmSync(d,{recursive:true,force:true}); fs.mkdirSync(d,{recursive:true}); let k=0; for(let i=0;i<n;i++){const b=await frame(); if(b) {fs.writeFileSync(`${d}/${String(i).padStart(3,'0')}.png`,b);k++;}} return k;};
+ const key=async(k,code)=>{await s('Input.dispatchKeyEvent',{type:'keyDown',key:k,code:code||'Key'+k.toUpperCase(),text:k.length===1?k:(k==='Enter'?'\r':undefined),windowsVirtualKeyCode:k==='Enter'?13:k==='End'?35:k.toUpperCase().charCodeAt(0)}); await s('Input.dispatchKeyEvent',{type:'keyUp',key:k});};
+ return {s,ev,frame,idle,rec,key,close:()=>{ws.close();proc.kill('SIGKILL');setTimeout(()=>fs.rmSync(dir,{recursive:true,force:true}),300);}}; };
