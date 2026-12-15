@@ -416,3 +416,19 @@ New. The old app did not show dependencies, so there is no before.
 | --- | --- | --- |
 | Light | ![usage, 2560px light, before](before/usage-2560-light.webp) | ![usage, 2560px light, after](after/usage-2560-light.webp) |
 | Dark | ![usage, 2560px dark, before](before/usage-2560-dark.webp) | ![usage, 2560px dark, after](after/usage-2560-dark.webp) |
+
+### Reading on in a reply that is still being written
+
+Here *Before* is `web/` at `9a9c51c`. The steps: 20 paragraphs of a reply are there, scroll up 300px,
+20 more arrive, scroll down 400px, one more arrives. The pictures show the view after that last one,
+which came without any input from the reader.
+
+| Width | `main` (`c193ddb`) | Before | After |
+| --- | --- | --- | --- |
+| 1440 | stays at paragraph 11 | paragraph 4 → 22, 597px | stays at paragraph 4 |
+| 390 | stays at paragraph 12 | paragraph 12 → 32, 1088px | stays at paragraph 12 |
+
+| | Before | After |
+| --- | --- | --- |
+| 1440 | ![chat-jump, 1440px light, before](review/before/chat-jump-1440-light.webp) | ![chat-jump, 1440px light, after](review/after/chat-jump-1440-light.webp) |
+| 390 | ![chat-jump, 390px light, before](review/before/chat-jump-390-light.webp) | ![chat-jump, 390px light, after](review/after/chat-jump-390-light.webp) |
