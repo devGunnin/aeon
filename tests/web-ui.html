@@ -187,12 +187,18 @@
   const pixel = Object.assign(document.createElement("canvas"), { width: 16, height: 10 }).toDataURL();
   /** An operator message's image. Its path may be a data URL here, which loads. */
   const sentImage = (name, path, more = {}) => ({ name, src: path, preview: path, size: 10, width: 1600, height: 1000, ...more });
-  // Below the ids of later cases: chat is kept in order.
-  let lastChatId = 20;
+  /** The daemon's address for images, or null behind a proxy without one. */
+  async function serveImagesFrom(origin) {
+    replies["/api/assets"] = { origin, shelves: [], more: false };
+    frame({ type: "hello" });
+    await until(() => state.shelfLink.loaded && state.shelfLink.origin === origin, "the address is known");
+  }
+
   function showMessage(images, text = "") {
-    lastChatId += 1;
-    addMessages([{ id: lastChatId, role: "operator", text, at: now, images }], { fresh: true });
-    return view.querySelector(`.turn[data-id="${lastChatId}"]`);
+    // Above the ids of earlier cases: chat is kept in order.
+    const id = Math.max(0, ...state.messages.map((message) => message.id ?? 0)) + 1;
+    addMessages([{ id, role: "operator", text, at: now, images }], { fresh: true });
+    return view.querySelector(`.turn[data-id="${id}"]`);
   }
 
   async function pngFile(name, width = 40, height = 30) {
@@ -991,46 +997,6 @@
         field.value = "";
         field.dispatchEvent(new Event("input"));
       }
-    },
-    async an_operators_images_have_their_place_before_they_load() {
-      await openShelf();
-      closeShelf();
-      unmount = mountChat(view);
-      const name = '<img src=x onerror="window.pwned = true">.png';
-      const turn = showMessage([sentImage(name, pixel), sentImage("gone.png", "chat/gone.png"), sentImage("slip.png", pixel, { width: 9, height: 4000 })]);
-      const [shown, gone, slip] = turn.querySelectorAll(".shot");
-      const { width, height } = shown.getBoundingClientRect();
-      assert(Math.abs(width / height - 1.6) < 0.02, `the box has the picture's shape: ${width}×${height}`);
-      const layout = () => [turn.offsetHeight, ...[shown, gone, slip].flatMap((shot) => [shot.offsetLeft, shot.offsetTop, shot.offsetWidth])].join();
-      const before = layout();
-      assert(slip.getBoundingClientRect().width >= 59, "a sliver of a picture can still be pressed");
-      assert(!turn.querySelector(".said"), "a message of images alone has no empty bubble");
-      assert(turn.scrollWidth <= turn.clientWidth, "the pictures fit the message");
-      await eventually(() => shown.querySelector("img[data-loaded]") && gone.disabled, "one loads, the other is found missing");
-      assert(gone.textContent === "Image unavailable" && gone.title.includes("gone.png"), "a missing file says so in its place");
-      assert(layout() === before, `nothing moved: ${before} became ${layout()}`);
-      assert(shown.querySelector("img").alt === name && turn.querySelectorAll("img").length === 2 && !window.pwned, "a name is only text");
-      shown.focus();
-      shown.click();
-      const viewer = document.querySelector(".viewer");
-      assert(viewer.open && viewer.querySelector(".count").textContent === "1 / 3", "a picture opens large");
-      viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
-      assert(viewer.getAttribute("aria-label") === "gone.png", "the arrow keys go through the message");
-      viewer.close();
-      await eventually(() => !document.querySelector(".viewer"), "closing removes it");
-    },
-    async images_without_an_address_say_why_and_come_back() {
-      await openShelf();
-      closeShelf();
-      unmount = mountChat(view);
-      replies["/api/assets"] = { origin: null, shelves: [], more: false };
-      frame({ type: "hello" });
-      await until(() => state.shelfLink.origin === null, "the proxy serves no assets");
-      const [shot] = showMessage([sentImage("a.png", pixel)]).querySelectorAll(".shot");
-      assert(shot.disabled && shot.title.includes("asset_origin"), `it says what to set: ${shot.title}`);
-      replies["/api/assets"] = { origin: assetOrigin, shelves: [], more: false };
-      frame({ type: "hello" });
-      await eventually(() => shot.querySelector("img[data-loaded]") && !shot.disabled, "the picture comes once there is an address");
     },
     async images_are_pasted_dropped_and_removed() {
       unmount = mountChat(view);
@@ -1856,6 +1822,42 @@
         frame({ type: "assets", shelf: { ...shelf(), item_id: titled.id } });
         closeShelf();
       }
+    },
+    // Last: the shelf's cases start from a page that has loaded no address yet.
+    async an_operators_images_have_their_place_before_they_load() {
+      await serveImagesFrom(assetOrigin);
+      unmount = mountChat(view);
+      const name = '<img src=x onerror="window.pwned = true">.png';
+      const turn = showMessage([sentImage(name, pixel), sentImage("gone.png", "chat/gone.png"), sentImage("slip.png", pixel, { width: 9, height: 4000 })]);
+      const [shown, gone, slip] = turn.querySelectorAll(".shot");
+      const { width, height } = shown.getBoundingClientRect();
+      assert(Math.abs(width / height - 1.6) < 0.02, `the box has the picture's shape: ${width}×${height}`);
+      const layout = () => [turn.offsetHeight, ...[shown, gone, slip].flatMap((shot) => [shot.offsetLeft, shot.offsetTop, shot.offsetWidth])].join();
+      const before = layout();
+      assert(slip.getBoundingClientRect().width >= 59, "a sliver of a picture can still be pressed");
+      assert(!turn.querySelector(".said"), "a message of images alone has no empty bubble");
+      assert(turn.scrollWidth <= turn.clientWidth, "the pictures fit the message");
+      await eventually(() => shown.querySelector("img[data-loaded]") && gone.disabled, "one loads, the other is found missing");
+      assert(gone.textContent === "Image unavailable" && gone.title.includes("gone.png"), "a missing file says so in its place");
+      assert(layout() === before, `nothing moved: ${before} became ${layout()}`);
+      assert(shown.querySelector("img").alt === name && turn.querySelectorAll("img").length === 2 && !window.pwned, "a name is only text");
+      shown.focus();
+      shown.click();
+      const viewer = document.querySelector(".viewer");
+      assert(viewer.open && viewer.querySelector(".count").textContent === "1 / 3", "a picture opens large");
+      viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      assert(viewer.getAttribute("aria-label") === "gone.png", "the arrow keys go through the message");
+      viewer.close();
+      await eventually(() => !document.querySelector(".viewer"), "closing removes it");
+    },
+    async images_without_an_address_say_why_and_come_back() {
+      await serveImagesFrom(assetOrigin);
+      unmount = mountChat(view);
+      await serveImagesFrom(null);
+      const [shot] = showMessage([sentImage("a.png", pixel)]).querySelectorAll(".shot");
+      assert(shot.disabled && shot.title.includes("asset_origin"), `it says what to set: ${shot.title}`);
+      await serveImagesFrom(assetOrigin);
+      await eventually(() => shot.querySelector("img[data-loaded]") && !shot.disabled, "the picture comes once there is an address");
     },
   };
 
