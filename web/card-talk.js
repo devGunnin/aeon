@@ -6,6 +6,8 @@ import { markdown } from "./markdown.js";
 import { subscribe } from "./state.js";
 
 const MAX_FIELD_PX = 180;
+/** What the field at the bottom covers: answers under it are not in view. */
+const DOCK_HEIGHT = 96;
 /** What the operator typed under a card and did not send, by card id. */
 const drafts = new Map();
 
@@ -162,8 +164,15 @@ export function cardTalk(card, { answer, references, answers }) {
   const visible = new IntersectionObserver(([entry]) => {
     decide.toggleAttribute("data-in-view", entry.intersectionRatio >= .5);
     decide.toggleAttribute("data-above", entry.boundingClientRect.top < 0);
-  }, { rootMargin: "0px 0px -96px", threshold: .5 });
+  }, { rootMargin: `0px 0px -${DOCK_HEIGHT}px`, threshold: .5 });
   visible.observe(answers);
+  /** The observer speaks a frame late: until then the button would flash beside its answers. */
+  function placeDecide(pane) {
+    const { top, bottom, height } = answers.getBoundingClientRect();
+    const room = pane.getBoundingClientRect();
+    const seen = Math.min(bottom, room.bottom, window.innerHeight - DOCK_HEIGHT) - Math.max(top, room.top);
+    decide.toggleAttribute("data-in-view", seen >= height / 2);
+  }
   const dock = h("div.card-dock", {}, field.el, decide);
   const el = h("section.card-talk", { "aria-label": "Talk about this card" }, problem, turns, status, dock);
 
@@ -195,8 +204,11 @@ export function cardTalk(card, { answer, references, answers }) {
       if (replying !== status.hasChildNodes()) status.replaceChildren(...(replying ? [signal("thinking"), "Reading…"] : []));
       place();
     },
-    /** A field sizes to its text only once it is on the page. */
-    shown: () => field.paint(),
+    /** For once it is on the page, in `pane`: only there can anything be measured. */
+    shown(pane) {
+      field.paint();
+      placeDecide(pane);
+    },
     leave() {
       live = false;
       visible.disconnect();

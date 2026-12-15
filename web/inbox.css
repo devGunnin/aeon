@@ -100,7 +100,9 @@ kbd {font: 11px/18px var(--mono)}
 .facet-keys i {width: 12px; height: 12px; border-radius: 3px}
 .facet-keys [data-basis="unchecked"] i {border: 1.5px dashed var(--muted)}
 
-.evidence {margin-top: 12px; padding: 16px 18px 18px; border-radius: 14px; background: var(--soft); outline: none; animation: rise 200ms var(--ease)}
+.evidence {margin-top: 12px; padding: 16px 18px 18px; border-radius: 14px; background: var(--soft); outline: none}
+/* Opened by hand it moves; as a part of its card it is just there. */
+.evidence:not([data-always]) {animation: rise 200ms var(--ease)}
 .evidence h2 {font-size: 15px; letter-spacing: -.02em}
 .evidence header.between {align-items: start}
 .evidence header.between p {font-size: 13px}

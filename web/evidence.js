@@ -183,6 +183,7 @@ export function evidencePane(cardId, { onClose }) {
     },
     /** Text of the operator's own, changed: all of it, always. */
     showText(revision) {
+      el.dataset.always = "yes";
       title.textContent = "The change";
       about.textContent = "";
       close.hidden = true;

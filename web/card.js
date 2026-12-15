@@ -396,7 +396,7 @@ export function cardView(id, { back, next }) {
   pick(null);
   return {
     el, age,
-    shown: () => talk.shown(),
+    shown: () => talk.shown(el.parentElement),
     ask: () => talk.focus(),
     choose(number) {
       const input = answers.querySelectorAll(".option input")[number - 1];

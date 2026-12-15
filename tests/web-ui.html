@@ -301,6 +301,10 @@
     return typeof reply === "function" ? reply() : Response.json(reply);
   };
 
+  /** Once the browser has told every older observer what of `el` is in view. */
+  const observed = (el) => new Promise((resolve) => {
+    new IntersectionObserver((_, observer) => { observer.disconnect(); resolve(); }).observe(el);
+  });
   async function until(predicate, message) {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       if (predicate()) return;
@@ -2518,12 +2522,20 @@
     async a_card_is_there_in_its_first_frame() {
       settleAll();
       const settled = { state: "resolved", settled_at: now, resolution: { label: "Yes", words: null, effect: "answer" } };
-      const inbox = openInbox(view, [card(124), card(125), card(126, settled)], 124);
+      replies["/api/cards/127/evidence"] = { diff: "--- a\n+++ b\n@@ -0,0 +1 @@\n+x\n", from: null, to: "b", truncated: false };
+      const long = card(128, { canvas: [{ kind: "text", text: "A line.\n\n".repeat(80) }] });
+      const inbox = openInbox(view, [card(124), card(125), card(126, settled), card(127, { kind: "profile", has_diff: true }), long], 124);
       const moving = () => inbox.querySelector(".card").getAnimations({ subtree: true }).map((each) => each.animationName ?? "transition");
-      for (const id of [125, 126, 124]) {
+      view.style.cssText += "; position: fixed; inset: 0; max-width: 820px";
+      const offered = () => getComputedStyle(inbox.querySelector(".to-decision")).display !== "none";
+      for (const id of [125, 126, 127, 128, 124]) {
         inbox.querySelector(`[data-card="${id}"]`).click();
         assert(moving().length === 0, `nothing on card ${id} starts out unseen: ${moving()}`);
+        const first = offered();
+        await observed(inbox.querySelector(".card-answers"));
+        assert(offered() === first, `the way to the answers of card ${id} does not come or go a frame later`);
       }
+      view.style.cssText = "grid-column: 1 / -1";
       cardEvent(card(124, settled));
       const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       assert(still || moving().includes("appear"), "an answer just given still settles in");
