@@ -112,6 +112,7 @@ def start_bus():
 
 def launch(config, output):
     prompt, arm = config["prompt"], config["arm"]
+    os.environ["TRIAL_LOG"] = str(LOG)
     os.environ["TRIAL_ENGINE"] = config["engine"]
     os.environ["TRIAL_MODEL"] = config["model"]
     os.environ["TRIAL_EFFORT"] = config["effort"]

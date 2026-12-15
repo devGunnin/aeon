@@ -1,12 +1,13 @@
 #!/bin/bash
 set -eo pipefail
 cli=${0##*/}
+logs=${TRIAL_LOG:-/trial/logs}
 if [[ $cli == claude ]]; then
     CLAUDE_CODE_OAUTH_TOKEN=$(< /trial/.claude/bench-token)
     export CLAUDE_CODE_OAUTH_TOKEN
 fi
 if [[ $1 != exec && $1 != -p ]]; then
-    exec "/tools/$cli.bin" "$@"
+    exec "$0.bin" "$@"
 fi
 
 record_settings() {
@@ -21,10 +22,12 @@ record_settings() {
         shift
     done
     if [[ $cli != "${TRIAL_ENGINE%-code}" || $model != "$TRIAL_MODEL" || ${effort//\"/} != "$TRIAL_EFFORT" ]]; then
-        printf '%s launched %s %s %s\n' "${TAU_RUN:-native}" "$cli" "$model" "$effort" >> /trial/logs/mismatch.txt
+        local warning="${TAU_RUN:-native} launched $cli $model $effort"
+        # Even a closed stderr must not turn a diagnostic into a failed launch.
+        printf '%s\n' "$warning" >> "$logs/mismatch.txt" || printf '%s\n' "$warning" >&2 || return 0
     fi
 }
 
 record_settings "$@"
-transcript=$(mktemp "/trial/logs/$cli.XXXXXXXX.jsonl")
-"/tools/$cli.bin" "$@" | tee "$transcript"
+transcript=$(mktemp "$logs/$cli.XXXXXXXX.jsonl")
+"$0.bin" "$@" | tee "$transcript"

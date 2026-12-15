@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import agent
 from bundle import HERE
-from journal import audit_settings
+from journal import audit_settings, bus_status
 
 TAU = shutil.which("tau")
 STUB = """#!/bin/bash
@@ -22,7 +22,8 @@ esac
 cat > "$HOME/prompt-$TAU_DEPTH"
 printf '%s\\n' "${0##*/}" "$@" > "$HOME/args-$TAU_DEPTH"
 if (( TAU_DEPTH < 2 )); then
-    tau run --engine="$OTHER" --model wrong --effort high -- '--model=task' >/dev/null
+    child=$(HOME="$HOME/alternate" tau run --detach --engine="$OTHER" --model wrong --effort high -- '--model=task')
+    tau wait "$child" >/dev/null
 fi
 if [[ $1 == exec ]]; then
     echo '{"type":"thread.started","thread_id":"22222222-2222-4222-8222-222222222222"}'
@@ -35,9 +36,45 @@ fi
 """
 
 
+class WarningTests(unittest.TestCase):
+    def test_unwritable_warning_file_does_not_block_either_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "mismatch.txt").mkdir()
+            env = {
+                "TRIAL_LOG": tmp,
+                "TRIAL_ENGINE": "codex",
+                "TRIAL_MODEL": "sol",
+                "TRIAL_EFFORT": "medium",
+                "TAU_NAME": "helper",
+                "TAU_RUN": "helper",
+            }
+            for cli, script, args, expected in (
+                ("tau", "pin_tau.py", ["run", "--model=wrong", "task"], "--model=sol"),
+                ("codex", "record.sh", ["exec", "-m", "wrong"], "exec -m wrong"),
+            ):
+                with self.subTest(cli=cli):
+                    shutil.copy2(HERE / script, root / cli)
+                    binary = root / f"{cli}.bin"
+                    binary.write_text('#!/bin/sh\necho "$@"\n')
+                    binary.chmod(0o755)
+                    result = subprocess.run(
+                        [root / cli, *args],
+                        env=env,
+                        check=True,
+                        text=True,
+                        capture_output=True,
+                        timeout=5,
+                    )
+                    self.assertIn(expected, result.stdout)
+                    self.assertIn("mismatch.txt", result.stderr)
+                    self.assertIn("helper", result.stderr)
+                    self.assertIn("wrong", result.stderr)
+
+
 @unittest.skipUnless(TAU, "Requires the Tau CLI")
 class LaunchTests(unittest.TestCase):
-    def test_worker_and_nested_helpers_receive_the_arm_pin(self):
+    def test_worker_and_detached_helpers_keep_pin_and_warnings_with_another_home(self):
         for arm in ("Aeon", "Tau"):
             for engine, model, effort in (
                 ("codex", "gpt-6.2-sol", "medium"),
@@ -53,6 +90,7 @@ class LaunchTests(unittest.TestCase):
         for cli in ("codex", "claude"):
             (root / cli).write_text(STUB)
             (root / cli).chmod(0o755)
+        (root / "alternate").mkdir()
         logs = root / "logs"
         logs.mkdir()
         codex = pin["engine"] == "codex"
@@ -78,11 +116,14 @@ class LaunchTests(unittest.TestCase):
                 bus.terminate()
                 bus.wait(timeout=5)
                 bus.stdout.close()
+        self.assertEqual(bus_status(logs / "bus.jsonl"), (False, []))
         audit_settings(pin, logs)
         self.assertIn("wrong high", pin["settings_warning"])
         self.assertEqual(len(pin["agent_runs"]), 3)
         for job in pin["agent_runs"]:
             self.assertEqual(job["engine"], pin["engine"])
+        for child in pin["agent_runs"][1:]:
+            self.assertIn(child["id"], pin["settings_warning"])
         self.check_cli_arguments(root, pin)
 
     def check_cli_arguments(self, root, pin):

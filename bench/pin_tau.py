@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Apply the trial pin before Tau registers a job and selects a provider."""
 
+import logging
 import os
 import sys
 import uuid
@@ -39,8 +40,13 @@ def pinned_run(args):
         # Match a corrected request to the registration even when Tau would assign the ID.
         name = os.environ.setdefault("TAU_NAME", uuid.uuid4().hex)
         settings = " ".join(requested.get(key, "(unset)") for key in pin)
-        with (Path.home() / "logs/mismatch.txt").open("a") as log:
-            print(f"{name} requested {settings}", file=log)
+        warning = f"{name} requested {settings}"
+        path = Path(os.environ.get("TRIAL_LOG", "/trial/logs")) / "mismatch.txt"
+        try:
+            with path.open("a") as log:
+                print(warning, file=log)
+        except OSError as exc:
+            logging.getLogger(__name__).warning("%s (cannot write %s: %s)", warning, path, exc)
     flags = [f"{key}={value}" for key, value in pin.items()]
     return flags + forwarded
 
