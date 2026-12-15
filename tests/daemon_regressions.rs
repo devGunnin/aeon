@@ -32,8 +32,15 @@ async fn changing_engines_starts_a_new_session_with_the_system_prompt() {
     let world = World::new("engine-change", Delivery::Local);
     let store = world.store();
     let daemon = world.start().await;
-    for engine in ["claude-code", "codex", "agy", "claude-code"] {
-        store.set_setting("orchestrator_engine", engine).unwrap();
+    for (engine, model) in [
+        ("claude-code", "opus"),
+        ("codex", "gpt-6.3-astra"),
+        ("agy", "gemini-4-neon"),
+        ("claude-code", "opus"),
+    ] {
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
         store.post_chat("operator", "hello", false).unwrap();
         wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
     }
@@ -50,7 +57,9 @@ async fn changing_engines_starts_a_new_session_with_the_system_prompt() {
 async fn codex_orchestrator_counts_prior_turns_and_helpers_once() {
     let world = World::new("codex-usage", Delivery::Local);
     let store = world.store();
-    store.set_setting("orchestrator_engine", "codex").unwrap();
+    store
+        .set_settings(&[("orchestrator_engine", "codex"), ("orchestrator_model", "gpt-6.3-astra")])
+        .unwrap();
     let daemon = world.start().await;
     for total in ["TOTAL_TOKENS: 120", "TOTAL_TOKENS: 150\nSESSION_TOTAL", "TOTAL_TOKENS: 100"] {
         store.post_chat("operator", &format!("hello\n{total}"), false).unwrap();
@@ -66,7 +75,9 @@ async fn codex_orchestrator_counts_prior_turns_and_helpers_once() {
 async fn agy_orchestrator_resumes_without_the_system_prompt_and_adds_each_turn() {
     let world = World::new("agy-orchestrator", Delivery::Local);
     let store = world.store();
-    store.set_setting("orchestrator_engine", "agy").unwrap();
+    store
+        .set_settings(&[("orchestrator_engine", "agy"), ("orchestrator_model", "gemini-4-neon")])
+        .unwrap();
     let daemon = world.start().await;
     for tokens in ["OWN_TOKENS: 120", "OWN_TOKENS: 30"] {
         store.post_chat("operator", &format!("hello\n{tokens}"), false).unwrap();

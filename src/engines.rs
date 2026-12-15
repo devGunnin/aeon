@@ -4,22 +4,33 @@
 //! suggestions; Aeon never checks a choice against them.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::process::Command;
+use tokio::task::JoinSet;
 
 use crate::shell::without_provider_keys;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const FRESH_FOR: Duration = Duration::from_secs(10);
 /// Engine ids as Tau knows them, with the CLI each one runs.
 const ENGINES: [(&str, &str); 3] = [("claude-code", "claude"), ("codex", "codex"), ("agy", "agy")];
 /// Claude Code takes these short names for its newest model of each kind.
 const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
+
+/// Why `model` cannot be run by `engine`, when Aeon can tell without a catalog: the
+/// Claude aliases belong to Claude Code alone. Any other pairing is left to Tau.
+pub(crate) fn pair_problem(engine: &str, model: &str) -> Option<String> {
+    let alias = CLAUDE_ALIASES.iter().any(|alias| alias.eq_ignore_ascii_case(model));
+    (alias && engine != "claude-code").then(|| {
+        format!("`{model}` is a Claude Code alias, not a model of {engine}: name a {engine} model")
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,13 +58,45 @@ pub struct Detection {
     pub catalog_error: Option<String>,
 }
 
-pub async fn detect(tau: &Path, path: &OsStr) -> Detection {
+/// One on-demand check per daemon. Dropping the daemon aborts any outstanding probes.
+#[derive(Default)]
+pub(crate) struct Checks {
+    task: JoinSet<(Instant, Detection)>,
+    latest: Option<(Instant, Detection)>,
+}
+
+impl Checks {
+    pub fn poll(
+        &mut self,
+        tau: &Path,
+        path: OsString,
+    ) -> Result<Option<&Detection>, tokio::task::JoinError> {
+        if let Some(result) = self.task.try_join_next() {
+            self.latest = Some(result?);
+        }
+        if let Some((at, detection)) = &self.latest
+            && at.elapsed() < FRESH_FOR
+        {
+            return Ok(Some(detection));
+        }
+        if self.task.is_empty() {
+            let tau = tau.to_owned();
+            self.task.spawn(async move {
+                let detection = detect(&tau, &path).await;
+                (Instant::now(), detection)
+            });
+        }
+        Ok(None)
+    }
+}
+
+async fn detect(tau: &Path, path: &OsStr) -> Detection {
     let deadline = PROBE_TIMEOUT;
     let (catalog, claude, codex, agy) = tokio::join!(
         catalog(tau, deadline),
         sign_in("claude", path, &["auth", "status"], deadline, claude_login),
         sign_in("codex", path, &["login", "status"], deadline, codex_login),
-        installed_only("agy", path),
+        sign_in("agy", path, &["login", "--status"], deadline, agy_login),
     );
     let (catalog, catalog_error) = match catalog {
         Ok(catalog) => (catalog, None),
@@ -82,7 +125,11 @@ async fn catalog(tau: &Path, deadline: Duration) -> Result<Catalog, String> {
     if !output.status.success() {
         return Err(format!("`tau models` exited with {}", output.status));
     }
-    Ok(parse_catalog(&String::from_utf8_lossy(&output.stdout)))
+    let catalog = parse_catalog(&String::from_utf8_lossy(&output.stdout));
+    if !ENGINES.iter().any(|(id, _)| catalog.contains_key(*id)) {
+        return Err("`tau models` returned no recognized engines".into());
+    }
+    Ok(catalog)
 }
 
 fn parse_catalog(text: &str) -> Catalog {
@@ -99,40 +146,91 @@ fn parse_catalog(text: &str) -> Catalog {
     catalog
 }
 
+/// Runs a probe in its own process group and kills the whole group when it times out or
+/// when the caller is dropped, so a CLI behind a wrapper script leaves no children.
 async fn run(mut command: Command, deadline: Duration) -> Result<std::process::Output, String> {
     without_provider_keys(&mut command);
-    command.stdin(Stdio::null()).kill_on_drop(true);
-    match tokio::time::timeout(deadline, command.output()).await {
+    // Match Tau's additional overrides for subscription-only runs.
+    command
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env_remove("CLAUDE_CODE_USE_BEDROCK")
+        .env_remove("CLAUDE_CODE_USE_VERTEX")
+        .env_remove("CLAUDE_CODE_USE_FOUNDRY");
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    // SAFETY: only async-signal-safe system calls between fork and exec.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // A daemon that dies without running destructors still takes the probe with it.
+        let parent = std::process::id() as libc::pid_t;
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().map_err(|err| format!("could not run: {err}"))?;
+    let pgid = child.id().expect("a child that was just spawned has a pid") as libc::pid_t;
+    let mut waiting = std::pin::pin!(child.wait_with_output());
+    // Declared after `waiting` so it drops first, while the leader still holds the group id.
+    let mut group = GroupKill(Some(pgid));
+    match tokio::time::timeout(deadline, &mut waiting).await {
         Err(_) => Err(format!("did not answer within {}s", deadline.as_secs_f32().ceil())),
         Ok(Err(err)) => Err(format!("could not run: {err}")),
-        Ok(Ok(output)) => Ok(output),
+        Ok(Ok(output)) => {
+            group.0 = None;
+            Ok(output)
+        }
     }
 }
 
-fn find_on_path(program: &str, path: &OsStr) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path).map(|dir| dir.join(program)).find(|candidate| {
-        candidate
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    })
+/// Kills a process group unless disarmed. The leader is unreaped while it is armed, so its
+/// pid cannot belong to another group yet.
+struct GroupKill(Option<libc::pid_t>);
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        let Some(pgid) = self.0 else { return };
+        // SAFETY: killpg only sends a signal.
+        if unsafe { libc::killpg(pgid, libc::SIGKILL) } == -1 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ESRCH) {
+                eprintln!("aeon: could not stop engine probe group {pgid}: {err}");
+            }
+        }
+    }
 }
 
-fn not_installed(program: &str) -> Verdict {
-    (
+async fn find_on_path(program: &str, path: &OsStr) -> Result<PathBuf, Verdict> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut problem = None;
+    for dir in std::env::split_paths(path) {
+        let candidate = dir.join(program);
+        match tokio::fs::metadata(&candidate).await {
+            Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => {
+                return Ok(candidate);
+            }
+            Ok(meta) if meta.is_file() => problem = Some(format!("{program} is not executable.")),
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => problem = Some(format!("Could not check for {program} on PATH: {err}")),
+        }
+    }
+    if let Some(reason) = problem {
+        return Err((Availability::Unknown, Some(reason)));
+    }
+    Err((
         Availability::NotInstalled,
         Some(format!("No {program} found on PATH. Install it to use this engine.")),
-    )
-}
-
-/// An engine whose CLI has no sign-in check Aeon can run: installed is all it can tell.
-async fn installed_only(program: &str, path: &OsStr) -> Verdict {
-    match find_on_path(program, path) {
-        Some(_) => {
-            (Availability::Unknown, Some("Installed; Aeon cannot check its sign-in.".into()))
-        }
-        None => not_installed(program),
-    }
+    ))
 }
 
 async fn sign_in(
@@ -142,10 +240,17 @@ async fn sign_in(
     deadline: Duration,
     read: fn(&std::process::Output) -> Verdict,
 ) -> Verdict {
-    let Some(binary) = find_on_path(program, path) else { return not_installed(program) };
+    let start = tokio::time::Instant::now();
+    let binary = match tokio::time::timeout(deadline, find_on_path(program, path)).await {
+        Ok(Ok(binary)) => binary,
+        Ok(Err(verdict)) => return verdict,
+        Err(_) => {
+            return (Availability::Unknown, Some(format!("Timed out looking for {program}.")));
+        }
+    };
     let mut command = Command::new(binary);
     command.args(args).env("PATH", path);
-    match run(command, deadline).await {
+    match run(command, deadline.saturating_sub(start.elapsed())).await {
         Ok(output) => read(&output),
         Err(why) => (Availability::Unknown, Some(format!("`{program} {}` {why}", args.join(" ")))),
     }
@@ -155,31 +260,65 @@ fn signed_out(program: &str) -> Verdict {
     (Availability::NotSignedIn, Some(format!("Run {program} once to sign in.")))
 }
 
-fn unreadable(program: &str) -> Verdict {
-    (
-        Availability::Unknown,
-        Some(format!("The {program} login check returned an unexpected result.")),
-    )
+/// Status output can contain account details. Only report the process status.
+fn unreadable(program: &str, output: &std::process::Output) -> Verdict {
+    let reason = format!("Could not confirm {program} sign-in ({}).", output.status);
+    (Availability::Unknown, Some(reason))
 }
 
-/// `claude auth status` prints JSON with `loggedIn`, and exits 1 when it is false.
+fn subscription_required(login: &str) -> Verdict {
+    (Availability::NotSignedIn, Some(format!("Tau requires a {login} subscription login.")))
+}
+
 fn claude_login(output: &std::process::Output) -> Verdict {
-    match serde_json::from_slice::<Value>(&output.stdout).ok().and_then(|v| v["loggedIn"].as_bool())
-    {
-        Some(true) => (Availability::Ready, None),
-        Some(false) => signed_out("claude"),
-        None => unreadable("claude"),
+    let Ok(report) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return unreadable("claude", output);
+    };
+    match (output.status.code(), report["loggedIn"].as_bool()) {
+        (Some(0), Some(true)) => {
+            match (report["authMethod"].as_str(), report["apiProvider"].as_str()) {
+                // Tau 0.1.0 refuses `oauth_token` (CLAUDE_CODE_OAUTH_TOKEN), so it is not ready.
+                (Some("claude.ai"), Some("firstParty")) => (Availability::Ready, None),
+                (Some(_), Some(_)) => subscription_required("Claude"),
+                _ => unreadable("claude", output),
+            }
+        }
+        (Some(1), Some(false)) => signed_out("claude"),
+        _ => unreadable("claude", output),
     }
 }
 
-/// `codex login status` exits 0 when signed in, else prints "Not logged in" and exits 1.
+/// Status may be printed to stderr alongside unrelated warnings.
 fn codex_login(output: &std::process::Output) -> Verdict {
-    if output.status.success() {
-        return (Availability::Ready, None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut lines = stdout.lines().chain(stderr.lines()).map(str::trim);
+    let login = lines.clone().find_map(|line| line.strip_prefix("Logged in using "));
+    let logged_out = lines.any(|line| line == "Not logged in");
+    match (output.status.code(), login, logged_out) {
+        (Some(0), Some("ChatGPT"), false) => (Availability::Ready, None),
+        (Some(0), Some(method), false) if method.starts_with("an API key") => {
+            subscription_required("ChatGPT")
+        }
+        (Some(1), None, true) => signed_out("codex"),
+        _ => unreadable("codex", output),
     }
-    let text =
-        String::from_utf8_lossy(&[&output.stdout[..], &output.stderr[..]].concat()).to_string();
-    if text.contains("Not logged in") { signed_out("codex") } else { unreadable("codex") }
+}
+
+fn agy_login(output: &std::process::Output) -> Verdict {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let login = stdout.lines().find(|line| line.starts_with("Signed in as "));
+    let logged_out = stdout.lines().any(|line| line.trim() == "Not signed in.");
+    match (output.status.code(), login, logged_out) {
+        (Some(0), Some(line), false) if line.trim_end().ends_with(" (Google OAuth).") => {
+            (Availability::Ready, None)
+        }
+        (Some(0), Some(line), false) if line.trim_end().ends_with(" (API key).") => {
+            subscription_required("Google OAuth")
+        }
+        (Some(0 | 1), None, true) => signed_out("agy"),
+        _ => unreadable("agy", output),
+    }
 }
 
 #[cfg(test)]
@@ -210,14 +349,59 @@ mod tests {
 
     #[test]
     fn claude_signed_in_out_or_not_understood() {
-        let (state, why) = claude_login(&output(0, r#"{"loggedIn":true,"email":"a@b"}"#, ""));
+        let (state, why) = claude_login(&output(
+            0,
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"a@b"}"#,
+            "",
+        ));
         assert_eq!((state, why), (Availability::Ready, None));
         let (state, why) = claude_login(&output(1, r#"{"loggedIn":false}"#, ""));
         assert_eq!(state, Availability::NotSignedIn);
         assert!(why.unwrap().contains("to sign in"));
         let (state, why) = claude_login(&output(0, "<html>", ""));
         assert_eq!(state, Availability::Unknown);
-        assert_eq!(why.unwrap(), "The claude login check returned an unexpected result.");
+        assert!(!why.unwrap().contains("<html>"));
+    }
+
+    #[test]
+    fn only_subscription_logins_are_ready() {
+        let key = r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#;
+        let token = r#"{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty"}"#;
+        // Tau 0.1.0 refuses a CLAUDE_CODE_OAUTH_TOKEN login on every run.
+        let (state, why) = claude_login(&output(0, token, ""));
+        assert_eq!(state, Availability::NotSignedIn);
+        assert!(why.unwrap().contains("subscription login"));
+        assert_eq!(
+            agy_login(&output(0, "Signed in as private (Google OAuth).", "")),
+            (Availability::Ready, None)
+        );
+        assert_eq!(agy_login(&output(1, "Not signed in.", "")).0, Availability::NotSignedIn);
+        for (state, why) in [
+            claude_login(&output(0, key, "")),
+            codex_login(&output(0, "", "Logged in using an API key - private")),
+            agy_login(&output(0, "Signed in as private (API key).", "")),
+        ] {
+            assert_eq!(state, Availability::NotSignedIn);
+            assert!(!why.unwrap().contains("private"));
+        }
+    }
+
+    #[test]
+    fn failed_probes_do_not_reveal_output_or_guess_a_login() {
+        let failures = [
+            codex_login(&output(101, "", "private diagnostic")),
+            codex_login(&output(1, "", "error: Not logged in check failed")),
+            codex_login(&output(0, "", "")),
+            claude_login(&output(2, r#"{"loggedIn":true}"#, "")),
+            claude_login(&output(2, r#"{"loggedIn":false}"#, "")),
+        ];
+        assert!(
+            failures.iter().all(|(state, why)| {
+                *state == Availability::Unknown
+                    && why.as_ref().is_some_and(|s| !s.contains("private"))
+            }),
+            "{failures:?}"
+        );
     }
 
     #[test]
@@ -228,6 +412,79 @@ mod tests {
         // A crash is not a sign-out.
         let crashed = codex_login(&output(101, "", "thread panicked"));
         assert_eq!(crashed.0, Availability::Unknown);
+    }
+
+    #[test]
+    fn claude_aliases_belong_to_claude_code_alone() {
+        assert!(pair_problem("claude-code", "opus").is_none());
+        assert!(pair_problem("codex", "gpt-6.3-astra").is_none());
+        assert!(pair_problem("claude-code", "gpt-6.3-astra").is_none());
+        for engine in ["codex", "agy"] {
+            let why = pair_problem(engine, "Opus").expect("an alias is refused");
+            assert!(why.contains(engine), "{why}");
+        }
+    }
+
+    /// A wrapper that starts a long-lived child and waits for it, as a CLI launcher does.
+    fn wrapper_dir(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("aeon-engines-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("wrapper");
+        let pidfile = dir.join("child.pid");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nsleep 60 &\necho $! > {}\nwait\n", pidfile.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        (script, pidfile)
+    }
+
+    async fn child_pid(pidfile: &Path) -> libc::pid_t {
+        for _ in 0..200 {
+            if let Some(pid) =
+                std::fs::read_to_string(pidfile).ok().and_then(|t| t.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the wrapper never started its child");
+    }
+
+    /// A process is gone once it no longer exists or is only a zombie awaiting its reaper.
+    async fn gone(pid: libc::pid_t) -> bool {
+        for _ in 0..200 {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if stat.is_empty() || stat.rsplit(") ").next().is_some_and(|rest| rest.starts_with('Z'))
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_probe_leaves_no_child_behind() {
+        let (script, pidfile) = wrapper_dir("timeout");
+        let result = run(Command::new(&script), Duration::from_millis(500)).await;
+        assert!(result.unwrap_err().contains("did not answer"));
+        let pid = child_pid(&pidfile).await;
+        assert!(gone(pid).await, "the wrapper's child {pid} outlived the timeout");
+        std::fs::remove_dir_all(script.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_probe_leaves_no_child_behind() {
+        let (script, pidfile) = wrapper_dir("dropped");
+        let probe = tokio::spawn(run(Command::new(&script), Duration::from_secs(60)));
+        let pid = child_pid(&pidfile).await;
+        probe.abort();
+        let _ = probe.await;
+        assert!(gone(pid).await, "the wrapper's child {pid} outlived its dropped probe");
+        std::fs::remove_dir_all(script.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]
@@ -242,8 +499,10 @@ mod tests {
         let quick = Duration::from_millis(300);
         let missing = sign_in("nowhere", &path, &["x"], quick, claude_login).await;
         assert_eq!(missing.0, Availability::NotInstalled);
-        let agy = installed_only("slow", &path).await;
-        assert_eq!(agy.0, Availability::Unknown);
+        std::fs::write(dir.join("blocked"), "not executable").unwrap();
+        let blocked = sign_in("blocked", &path, &["x"], quick, agy_login).await;
+        assert_eq!(blocked.0, Availability::Unknown);
+        assert!(blocked.1.unwrap().contains("not executable"));
         let (state, why) = sign_in("slow", &path, &["x"], quick, claude_login).await;
         assert_eq!(state, Availability::Unknown);
         let why = why.unwrap();

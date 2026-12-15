@@ -10,6 +10,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+use crate::engines;
 use crate::model::{ChatImage, ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
 use crate::redact::Redactor;
@@ -124,6 +125,15 @@ pub fn now() -> i64 {
     elapsed.as_secs() as i64
 }
 
+#[derive(Debug)]
+pub(crate) struct SettingsWrite;
+
+impl std::fmt::Display for SettingsWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("could not save settings")
+    }
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     pub(crate) profile_dir: PathBuf,
@@ -171,21 +181,50 @@ impl Store {
     }
 
     /// Changes several settings together: every pair is checked first, then all land in
-    /// one transaction or none does.
+    /// one transaction or none does. An engine and model that cannot go together are
+    /// refused, judged on the values the batch would leave.
     pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
         let stored = changes
             .iter()
             .map(|(key, value)| validate_setting(key, value))
             .collect::<Result<Vec<_>>>()?;
-        self.write(|tx| {
-            let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                       ON CONFLICT(key) DO UPDATE SET value = excluded.value";
-            for ((key, _), value) in changes.iter().zip(&stored) {
-                tx.execute(sql, [key, value.as_str()])?;
-                append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
-            }
-            Ok(())
-        })
+        let asked = |key: &str| {
+            changes
+                .iter()
+                .zip(&stored)
+                .rfind(|((name, _), _)| *name == key)
+                .map(|(_, v)| v.as_str())
+        };
+        let refusal = self
+            .write(|tx| {
+                if asked("orchestrator_engine").is_some() || asked("orchestrator_model").is_some() {
+                    let current = |key| match asked(key) {
+                        Some(value) => Ok(value.to_owned()),
+                        None => setting(tx, key),
+                    };
+                    let (engine, model) =
+                        (current("orchestrator_engine")?, current("orchestrator_model")?);
+                    if let Some(problem) = engines::pair_problem(&engine, &model) {
+                        return Ok(Some(problem));
+                    }
+                }
+                let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                           ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+                for ((key, _), value) in changes.iter().zip(&stored) {
+                    tx.execute(sql, [key, value.as_str()])?;
+                    append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
+                }
+                // Verify before commit so a skipped write cannot leave a partial batch.
+                for (&(key, _), value) in changes.iter().zip(&stored) {
+                    ensure!(setting(tx, key)? == *value, "setting `{key}` did not stick");
+                }
+                Ok(None)
+            })
+            .context(SettingsWrite)?;
+        match refusal {
+            Some(problem) => bail!("{problem}"),
+            None => Ok(()),
+        }
     }
 
     pub fn calm(&self) -> Result<bool> {

@@ -234,6 +234,9 @@
     settings: Object.entries(picked).map(([name, value]) => ({ key: `orchestrator_${name}`, value })),
     orchestrator: effect,
   });
+  // A case sets `engineAnswer` to script the engine check; null answers with a finished one.
+  let engineAnswer = null;
+  let engineRequests = 0;
   const engineReply = {
     catalog_error: null,
     engines: [
@@ -246,7 +249,10 @@
   window.fetch = async (path, options) => {
     if (daemonDown && path.startsWith("/api/")) throw new TypeError("Failed to fetch");
     if (path === "/api/settings" && options.method === "GET") return Response.json(settingsReply());
-    if (path === "/api/engines") return Response.json(engineReply);
+    if (path === "/api/engines") {
+      engineRequests += 1;
+      return engineAnswer ? engineAnswer() : Response.json(engineReply);
+    }
     if (path === "/api/settings") {
       const body = JSON.parse(options.body);
       mutations.push({ method: "PUT", path, data: body });
@@ -399,6 +405,78 @@
         Object.assign(picked, { engine: "claude-code", model: "opus", effort: "high" });
       }
     },
+    async orchestrator_control_waits_for_the_engine_check_and_never_guesses_a_model() {
+      const host = document.createElement("div");
+      view.replaceChildren(host);
+      const trigger = () => host.querySelector(".orch-trigger");
+      const panel = () => host.querySelector(".orch-panel");
+      const row = (id) => panel().querySelector(`[data-id="${id}"]`);
+      const puts = () => mutations.filter((m) => m.path === "/api/settings").length;
+      const pending = () => Response.json({ checking: true, engines: [], catalog_error: null });
+      const failing = () => Response.json({ error: "tau models: could not run" }, { status: 500 });
+      const reopen = () => {
+        panel().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        trigger().click();
+      };
+      // The control keeps its last check at module level: a new copy starts with none.
+      let copies = 0;
+      const fresh = async () => {
+        const { mountOrchestrator: mount } = await import(`../web/orchestrator.js?copy=${copies += 1}`);
+        window.localStorage.removeItem("aeon.orchestrator.last");
+        const picker = mount();
+        host.replaceChildren(picker.el);
+        await until(() => trigger().textContent.includes("opus"), "the trigger shows the current choice");
+        return picker;
+      };
+      let picker = null;
+      try {
+        // The daemon answers "checking" twice: only polling reaches the settled result.
+        const answers = [pending, pending];
+        engineAnswer = () => (answers.shift() ?? (() => Response.json(engineReply)))();
+        engineRequests = 0;
+        picker = await fresh();
+        trigger().click();
+        await until(() => row("codex").textContent.includes("Checking…"), "a pending check reads Checking…");
+        const before = puts();
+        row("codex").click();
+        await until(() => panel().querySelector(".orch-problem:not([hidden])"), "a click while pending is answered");
+        assert(panel().querySelector(".orch-problem").textContent.includes("Wait for the engine check"), "it says to wait");
+        assert(puts() === before && picked.engine === "claude-code", "nothing was saved while the check ran");
+        await eventually(() => row("codex").textContent.includes("Ready"), "polling reaches the settled result");
+        assert(engineRequests >= 3, `the check was asked again until it finished: ${engineRequests} requests`);
+        assert(row("agy").textContent.includes("Not installed"), "the settled result is shown");
+        assert(panel().querySelector(".orch-problem").hidden, "the wait message went with the check");
+        picker.destroy();
+
+        // A failed check reads Unknown and leaves no mismatched pair to be saved.
+        engineAnswer = failing;
+        picker = await fresh();
+        trigger().click();
+        await until(() => row("codex").textContent.includes("Unknown"), "a failed check reads Unknown");
+        assert(panel().querySelector(".orch-problem").textContent.includes("Could not check the engines"), "and says why");
+        const saved = puts();
+        row("codex").click();
+        await until(() => panel().querySelector(".orch-problem").textContent.includes("no model to suggest"), "the switch is refused");
+        assert(puts() === saved && picked.engine === "claude-code" && picked.model === "opus",
+          `no codex + opus pair was sent: ${JSON.stringify(mutations.at(-1)?.data)}`);
+
+        // Suggestions from an earlier check survive a failed re-check, as Unknown.
+        engineAnswer = null;
+        reopen();
+        await until(() => row("codex").textContent.includes("Ready"), "the next check settles");
+        engineAnswer = failing;
+        reopen();
+        await until(() => row("codex").textContent.includes("Unknown"), "a failed re-check reads Unknown");
+        row("codex").click();
+        await until(() => picked.engine === "codex", "the earlier suggestions still let the switch through");
+        assert(picked.model === "gpt-6.3-astra", `the pair is codex's own model: ${picked.model}`);
+      } finally {
+        picker?.destroy();
+        engineAnswer = null;
+        window.localStorage.removeItem("aeon.orchestrator.last");
+        Object.assign(picked, { engine: "claude-code", model: "opus", effort: "high" });
+      }
+    },
     async orchestrator_control_says_plainly_when_a_change_takes_effect() {
       const chosen = { engine: "codex", model: "gpt-6.3-astra", effort: "high" };
       const running = { engine: "claude-code", model: "opus", effort: "high" };
@@ -406,6 +484,7 @@
       assert(text({ busy: true, running }).includes("running on claude-code · opus · high and finishes as it began"),
         "a running turn is said to finish on its own choice");
       assert(text({ busy: true, running }).includes("applies from the next turn"), "and the change is said to wait");
+      assert(text({ busy: true, running }).includes("starts a fresh conversation"), "switching engine while busy starts fresh next turn");
       assert(text({ fresh_because: null }).includes("continues this conversation (3 of 40 turns)"), "a resumed session says how far it is");
       assert(text({ fresh_because: "the engine changed" }).includes("starts a fresh conversation, because the engine changed"),
         "a new engine says it starts afresh");
