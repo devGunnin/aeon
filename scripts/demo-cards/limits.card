@@ -1,8 +1,11 @@
 {"title": "Rate limits: per API key, or per plan?",
  "options": [{"label": "Per key", "detail": "as decided, ships today"},
-  {"label": "Per plan", "detail": "a day more of work"}]}
+  {"label": "Per plan", "detail": "a day more of work"}],
+ "suggest": "Per plan"}
 
-How many requests a customer may send in a minute. You chose per key on 2 December, before there were plans to pay for.
+The worker needs a rule for customers with several keys. Today each key gets the full allowance.
+
+> **I recommend a limit per plan.** A second key should not double what a customer paid for. Warn the nine affected customers before switching.
 
 ```sides Per key
 + No lookup on each request

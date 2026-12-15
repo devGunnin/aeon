@@ -1,15 +1,17 @@
-{"title": "Move the 14 leftover icons to the sprite too?",
+{"title": "Switch the last 14 icons to the sprite?",
  "options": [{"label": "Move them too", "detail": "14 components, about an hour"},
-  {"label": "Keep both for now", "detail": "the admin pages stay as they are"}],
+  {"label": "Keep both for now", "detail": "restore the font for the admin pages"}],
  "suggest": "Move them too"}
 
-The app’s icons are now drawn instead of loaded as a font. The old admin pages still use the font, and the build fails until that is settled.
+The new icons load with the page. The build failed because 14 admin components still need the old font.
 
-```compare Members page: icons of one weight, on one line
+> **I recommend moving them too.** One more hour removes a 90 KB download on every page. Check the admin screens by hand before shipping.
+
+```compare On the Members page, compare the weight and alignment of the row actions.
 before-members.webp -> after-members.webp
 ```
 
-```compare Opening it: no boxes while the font loads
+```compare The first paint no longer shows empty boxes.
 before-loading.webm -> after-loading.webm
 ```
 
@@ -19,7 +21,7 @@ Icons every page loads: 118 -> 28 KB
 ```
 
 ```sides Move them too
-+ Every page looks like the right picture
++ The same icons on every screen
 + The font goes, 90 KB less
 - Old admin pages have no tests
 ```

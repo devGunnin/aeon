@@ -304,7 +304,9 @@ Save the card with this command. It prints what to fix, or `saved` and what you 
   {{\"label\": \"Keep it a month\", \"detail\": \"a way back until the cookies have proved themselves\"}}],
  \"suggest\": \"Keep it a month\"}}
 
-Sign-ins moved to signed cookies in #12. This deletes the old table behind them.
+Sign-ins moved to signed cookies in #12. Deleting the old table would make that change permanent.
+
+> **I recommend keeping it a month.** If the new sign-in fails, we can still switch back. We would keep backing up one more table.
 
 ```compare Login, 390 px wide
 before-login.png -> after-login.png
@@ -328,16 +330,22 @@ CARD
 
 The JSON is what is asked, and the operator's answer is one of its options. title: the decision \
 itself, at most {TITLE_FITS} characters. label: at most {LABEL_FITS}, a real course of action each. \
-detail: at most {DETAIL_FITS}, what happens if chosen. suggest: the label you would pick, when the \
-material supports one; else leave it out.
+detail: at most {DETAIL_FITS}, what happens if chosen. Use suggest on every kind, including \
+questions and profile changes. Give the exact label you recommend, including a fixed answer \
+when appropriate. It never selects an answer.
 
-All below the JSON is the canvas, and it is yours. No part is required and no order is given: \
-make what lets this operator grasp this decision fastest, and leave the rest out. Two cards need \
-not look alike. What usually helps: first a line or two on what this is and what changes for \
-people, for somebody who has not heard of it. Both sides of each way to go. And something they can \
-see for themselves, so go and get it: for a user interface the same screen before and after, for \
-motion a recording, else numbers, test output, or a picture you draw of what the words cannot \
-show: how parts connect, what a layout would look like, where the time or the money goes.
+Below it is your canvas. Compose for this decision alone, in any order. No section is required.
+- Lead with what changes for whom, in a sentence or two. Say what is blocked or failed.
+- Recommend one path in plain words and explain why it wins despite its main cost. A short \
+Markdown quote works well. Give the strongest case for the alternative too. Prefer concrete \
+bullets over paragraphs. If unsure, say what is missing and what you would do meanwhile.
+- Bring proof the operator can inspect here. For anything visual, show the same view before and \
+after at matching sizes. Caption the difference to look for. Include a recording for motion. \
+Otherwise show a measurement with its basis, test output, or draw the choice and its consequences. \
+Seek missing evidence on the shelf, in the work or on the pull request. Say what you could not \
+verify. A mock-up is an illustration, never a screenshot of work done.
+
+Tools you can mix freely:
 - Markdown: text, lists, tables, links. Keep it to a few short sentences. `#12` links to an \
 item; a pull request is `PR #12`.
 - `![caption](name.png)` alone on a line: a picture, a recording, a PDF or a page on the asset \

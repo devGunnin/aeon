@@ -22,13 +22,14 @@ export function assetOf(card, shown) {
 
 /** The files a block shows, with whatever decides how they look: a change draws it anew. */
 export function filesShown(card, { kind, before, after, file }) {
-  const files = { pair: [before, after], file: [file] }[kind];
+  const files = kind === "pair" ? [before, after] : kind === "file" ? [file] : null;
   if (!files) return null;
-  const { origin, loaded, error } = state.shelfLink;
-  return [origin, loaded, error, files.map((shown) => {
+  return files.map((shown) => {
     const asset = assetOf(card, shown);
-    return asset && [asset.src, asset.kind, asset.title, asset.excerpt, asset.writing];
-  })];
+    const url = asset && !asset.writing && assetUrl(asset);
+    if (!url) return { writing: asset?.writing, problem: absence(asset, shown.path) };
+    return { url, kind: asset.kind, title: asset.title, excerpt: asset.excerpt };
+  });
 }
 
 /** The sizes of recordings, known once they were loaded: a card drawn anew does not jump. */
@@ -118,12 +119,17 @@ function playButton(host, parts) {
   if (moving.length === 0) return null;
   let [wanted, inView] = [!still(), false];
   const button = h("button.proof-tool", { type: "button", onclick: () => want(!wanted) });
+  const problem = h("span.problem", { role: "alert", hidden: true });
   const run = () => Promise.all(moving.map((part) => part.play(wanted && inView))).catch((err) => {
-    // Stopped again before it began, or a file that says so in its place.
-    if (err.name === "NotAllowedError") want(false);
+    if (!wanted || !inView || button.hidden) return;
+    want(false);
+    problem.textContent = `Could not play the recording: ${err.message}`;
+    problem.hidden = false;
   });
   const want = (on) => {
     wanted = on;
+    problem.hidden = true;
+    button.setAttribute("aria-pressed", String(on));
     button.replaceChildren(icon(on ? "stop" : "play", 12), on ? "Stop" : "Play");
     run();
   };
@@ -144,7 +150,7 @@ function playButton(host, parts) {
     inView = isIntersecting;
     run();
   }, { threshold: 0.4 }).observe(host);
-  return button;
+  return h("span.playback", {}, problem, button);
 }
 
 export function openFile(card, asset) {
@@ -183,13 +189,13 @@ function slider(host) {
     range.hidden = !on;
     host.dataset.view = on ? "slide" : "beside";
     button.setAttribute("aria-pressed", String(on));
-    button.textContent = on ? "Side by side" : "Overlay";
+    button.replaceChildren(icon("compare", 15), on ? "Side by side" : "Overlay");
     if (on) range.focus({ preventScroll: true });
-  } }, "Overlay");
+  } }, icon("compare", 15), "Overlay");
   return { range, button };
 }
 
-export function pairView(card, proof) {
+export function pairView(card, proof, secondary) {
   const files = [proof.before, proof.after];
   const parts = [frame(card, proof.before, "Before"), frame(card, proof.after, "After")];
   const host = h("div.proof-pair", { dataset: { view: "beside" } }, parts.map((part) => part.el));
@@ -198,7 +204,20 @@ export function pairView(card, proof) {
   const alike = ratios.every((ratio) => ratio >= PAGE_RATIO) && Math.abs(ratios[0] / ratios[1] - 1) < SAME_SHAPE;
   const slide = alike && parts.every((part) => part.nodes[0].tagName === "IMG") ? slider(host) : null;
   if (slide) host.append(slide.range);
-  return h("figure.proof", {}, host, caption(proof.caption, playButton(host, parts), slide?.button));
+  const play = playButton(host, parts);
+  if (secondary && parts.every((part) => part.video)) {
+    const label = h("summary", {}, icon("play", 16), h("strong", {}, "Recording"), h("span", {}, proof.caption), icon("next", 16));
+    const details = h("details.recording", {}, label, host, caption(null, play));
+    for (const { video } of parts) {
+      video.preload = "none";
+      video.addEventListener("error", () => { details.open = true; });
+    }
+    details.addEventListener("toggle", () => {
+      if (details.open) for (const { video } of parts) video.preload = "metadata";
+    });
+    return h("figure.proof", {}, details);
+  }
+  return h("figure.proof", {}, host, caption(proof.caption, play, slide?.button));
 }
 
 export function fileView(card, proof) {

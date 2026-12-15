@@ -1,7 +1,7 @@
 // The talk under a card. The card agent answers it; the orchestrator hears none of it.
 
 import { get, post } from "./api.js";
-import { assert, clock, h, signal } from "./dom.js";
+import { assert, clock, h, icon, signal, still } from "./dom.js";
 import { markdown } from "./markdown.js";
 import { subscribe } from "./state.js";
 
@@ -13,22 +13,24 @@ function turn(message, references) {
   const { role, text, at } = message;
   assert(["operator", "agent", "note"].includes(role), "a message under a card has a known role");
   const said = role === "agent" ? h("div.prose", {}, markdown(text, references)) : h("p.said", {}, text);
-  return h("li.card-turn", { dataset: { message: message.id, from: role }, title: clock(at) }, said);
+  const who = { operator: "You", agent: "Card agent", note: "Aeon" }[role];
+  return h("li.card-turn", { dataset: { message: message.id, from: role } },
+    h("div.turn-by", {}, who, h("time", {}, clock(at))), said);
 }
 
 /** `answer(words)` settles the card with the operator's own words; `ask(text)` only talks.
  *  `changed` is called when the field may have become worth keeping on a closed card, or not. */
-function composer(card, { ask, answer, changed }) {
-  const label = "Ask, or answer in your own words";
-  const field = h("textarea", { rows: 1, name: "message", "aria-label": label, placeholder: `${label}…`, autocomplete: "off" });
-  const send = h("button.button.primary", { type: "submit" }, "Ask");
+function composer(card, { ask, answer, changed, discussion }) {
+  const field = h("textarea", { rows: 1, name: "message", "aria-label": "Discuss with the card agent or write an answer",
+    placeholder: "Ask the card agent…", autocomplete: "off" });
+  const send = h("button.button.primary", { type: "submit" }, "Ask", icon("up", 15));
   const words = { profile: "Reject with this note", merge: "Answer without merging" }[card.kind] ?? "Answer with this";
   const settle = h("button.button", { type: "button", onclick: () => submit(answer) }, words);
   const problem = h("p.problem", { role: "alert", hidden: true });
   const form = h("form.card-composer", { onsubmit: (event) => {
     event.preventDefault();
     submit(ask);
-  } }, field, h("div.inline", {}, settle, send), problem);
+  } }, h("div.composer-line", {}, discussion, field), h("div.inline", {}, settle, send), problem);
   let sending = false;
   let closed = false;
 
@@ -38,12 +40,15 @@ function composer(card, { ask, answer, changed }) {
     else drafts.delete(card.id);
     form.toggleAttribute("data-writing", text !== "" && !closed);
     send.disabled = settle.disabled = closed || sending || text === "";
-    if (closed) {
+    if (closed && !sending) {
       problem.textContent = "This card is closed. Your text was not sent.";
       problem.hidden = text === "";
     }
-    field.style.height = "auto";
-    field.style.height = `${Math.min(field.scrollHeight, MAX_FIELD_PX)}px`;
+    if (!field.value) field.style.height = "";
+    else if (field.offsetWidth) {
+      field.style.height = "auto";
+      field.style.height = `${Math.min(field.scrollHeight, MAX_FIELD_PX)}px`;
+    }
   }
 
   async function submit(deliver) {
@@ -88,34 +93,79 @@ function composer(card, { ask, answer, changed }) {
 
 /** The talk of one card, kept current until `leave()`. `references` is how a reply's text finds
  *  files, items and pull requests. */
-export function cardTalk(card, { answer, references }) {
-  const turns = h("ol.card-turns");
+export function cardTalk(card, { answer, references, answers }) {
+  const turns = h("ol.card-turns", { "aria-label": "Discussion" });
   const status = h("div.card-working", { role: "status" });
   const problem = h("div.problem", { role: "alert", hidden: true });
   const shown = new Set();
   let live = true;
   let open = card.state === "open";
 
+  function readLatest() {
+    turns.lastElementChild?.scrollIntoView({ block: "start", behavior: still() ? "instant" : "smooth" });
+  }
+
+  /** Follow a reply only if the previous turn is still just above the composer. */
+  function atEnd(previous) {
+    if (!previous || dock.hidden) return false;
+    const gap = dock.getBoundingClientRect().top - previous.getBoundingClientRect().bottom;
+    return gap >= 0 && gap <= 80;
+  }
+
   function add(message, fresh) {
     if (message.card_id !== card.id || shown.has(message.id)) return;
     shown.add(message.id);
-    const after = [...turns.children].find((row) => Number(row.dataset.message) > message.id);
+    let after = null;
+    let previous = turns.lastElementChild;
+    while (previous && Number(previous.dataset.message) > message.id) {
+      after = previous;
+      previous = previous.previousElementSibling;
+    }
     const row = turn(message, references);
     if (fresh) row.dataset.fresh = "yes";
-    turns.insertBefore(row, after ?? null);
-    if (fresh) row.scrollIntoView({ block: "nearest" });
+    const follow = fresh && !after && atEnd(previous);
+    turns.insertBefore(row, after);
+    discussion.disabled = false;
+    discussion.title = `Read discussion (${shown.size})`;
+    discussion.setAttribute("aria-label", discussion.title);
+    if (!after) {
+      latest.disconnect();
+      latest.observe(row);
+      if (fresh && message.role !== "operator") discussion.dataset.new = "yes";
+    }
     place();
+    if (follow) row.scrollIntoView({ block: "nearest" });
   }
 
   function place() {
     const writable = open || field.holdsWords();
-    field.el.hidden = !writable;
+    dock.hidden = !writable;
+    decide.hidden = !open;
     el.hidden = !writable && shown.size === 0 && problem.hidden;
   }
 
   const ask = async (text) => add((await post(`/api/cards/${card.id}/messages`, { text })).message, true);
-  const field = composer(card, { ask, answer, changed: place });
-  const el = h("section.card-talk", { "aria-label": "Talk about this card" }, problem, turns, status, field.el);
+  const discussion = h("button.discussion", { type: "button", disabled: true, "aria-label": "No messages yet", onclick: readLatest }, icon("chat", 18));
+  // When the reader is elsewhere, signal the reply without pulling them off the evidence.
+  const latest = new IntersectionObserver(([entry]) => {
+    if (entry.isIntersecting && entry.target === turns.lastElementChild) delete discussion.dataset.new;
+  }, { rootMargin: "0px 0px -96px" });
+  const field = composer(card, { ask: async (text) => {
+    await ask(text);
+    if (live) readLatest();
+  }, answer, changed: place, discussion });
+  const decide = h("button.button.primary.to-decision", { type: "button", onclick: () => {
+    const choice = answers.querySelector("input:checked") ?? answers.querySelector("input");
+    choice?.focus({ preventScroll: true });
+    answers.scrollIntoView({ block: "start", behavior: still() ? "instant" : "smooth" });
+  } }, "Decide", icon("down", 16));
+  const visible = new IntersectionObserver(([entry]) => {
+    decide.toggleAttribute("data-in-view", entry.intersectionRatio >= .5);
+    decide.toggleAttribute("data-above", entry.boundingClientRect.top < 0);
+  }, { rootMargin: "0px 0px -96px", threshold: .5 });
+  visible.observe(answers);
+  const dock = h("div.card-dock", {}, field.el, decide);
+  const el = h("section.card-talk", { "aria-label": "Talk about this card" }, problem, turns, status, dock);
 
   async function load() {
     problem.hidden = true;
@@ -136,7 +186,7 @@ export function cardTalk(card, { answer, references }) {
   return {
     el, ask,
     sending: field.sending,
-    focus: () => field.field.focus(),
+    focus: () => field.field.focus({ preventScroll: true }),
     /** Follows the card: who is at work on it, and whether it can still be talked about. */
     update({ state, work }) {
       open = state === "open";
@@ -149,6 +199,8 @@ export function cardTalk(card, { answer, references }) {
     shown: () => field.paint(),
     leave() {
       live = false;
+      visible.disconnect();
+      latest.disconnect();
       stop();
     },
   };

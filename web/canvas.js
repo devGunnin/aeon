@@ -21,11 +21,9 @@ function textView(card, { text }, references) {
 function pageView(card, { file, caption: said, height, scripted }) {
   const asset = assetOf(card, file);
   const reachable = asset?.kind === "html" && !asset.writing && assetUrl(asset);
-  const page = reachable ? Object.assign(stillPage(asset), { loading: "lazy" }) : null;
+  const page = reachable ? Object.assign(stillPage(asset), { loading: "lazy", inert: true, tabIndex: -1 }) : null;
   const place = h("div.canvas-page", {}, page ?? absent(asset, file.path));
   place.style.setProperty("--tall", `${height}px`);
-  // A click inside takes the keyboard along, and with it the keys of the inbox.
-  place.addEventListener("pointerleave", () => page?.blur());
   const open = reachable && h("button.proof-tool", { type: "button", onclick: openFile(card, asset) },
     icon(scripted ? "play" : "expand", 12), scripted ? "Open to run it" : "Open");
   return h("figure.proof", {}, place, caption(said ?? "Drawn by an agent", open));
@@ -55,7 +53,6 @@ function brokenView(card, { what, why, text }) {
 const VIEWS = {
   text: textView,
   file: (card, block) => (block.height === null ? fileView : pageView)(card, block),
-  pair: pairView,
   measure: measureView,
   quote: quoteView,
   sides: sidesView,
@@ -66,6 +63,19 @@ const VIEWS = {
 /** A kind this version does not know is better named than passed over unseen. */
 const unknownView = (card, { kind }) => h("p.canvas-broken", {}, `Aeon cannot show this: ${kind}`);
 
+/** A new version on the shelf must not restart a recording or reload an open page mid-read. */
+function keepPreview(part, files, refresh) {
+  if (!part.el.querySelector("video, iframe") || !files.every((file) => file.url || file.writing)) return false;
+  const writing = files.some((file) => file.writing);
+  const notice = part.el.querySelector(".proof-update");
+  if (notice && notice.dataset.writing === String(writing)) return true;
+  notice?.remove();
+  const message = writing ? "File is being written." : "File changed.";
+  const button = !writing && h("button.button", { type: "button", onclick: refresh }, "Refresh");
+  part.el.append(h("div.proof-update", { role: "status", dataset: { writing } }, message + " Showing the previous version.", button));
+  return true;
+}
+
 /**
  * The canvas, kept current by `update(card)`. `strip` is the element that stands where the agent
  * put the card's facets; `referencesOf(card)` is how its text finds files, items and pull requests.
@@ -73,16 +83,35 @@ const unknownView = (card, { kind }) => h("p.canvas-broken", {}, `Aeon cannot sh
 export function canvasView(strip, referencesOf) {
   const el = h("div.card-canvas");
   let drawn = [];
+  let current;
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  function quiet() {
+    if (!motion.matches) return;
+    for (const stop of el.querySelectorAll('.playback button[aria-pressed="true"]')) stop.click();
+  }
+  motion.addEventListener("change", quiet);
 
-  function update(card) {
+  function update(card, refresh = null) {
+    current = card;
     const before = [...drawn];
     const references = referencesOf(card);
-    drawn = card.canvas.map((block) => {
+    drawn = card.canvas.map((block, index) => {
       if (block.kind === "facets") return { look: "facets", el: strip };
-      const look = JSON.stringify([block, filesShown(card, block)]);
+      const look = JSON.stringify(block);
+      const files = filesShown(card, block);
+      const version = JSON.stringify(files);
       const known = before.findIndex((part) => part.look === look);
-      if (known >= 0) return before.splice(known, 1)[0];
-      const part = { look, el: (VIEWS[block.kind] ?? unknownView)(card, block, references) };
+      if (known >= 0) {
+        const part = before.splice(known, 1)[0];
+        if (part.files === version) {
+          part.el.querySelector(".proof-update")?.remove();
+          return part;
+        }
+        if (part !== refresh && files && keepPreview(part, files, () => update(current, part))) return part;
+      }
+      const build = Object.hasOwn(VIEWS, block.kind) ? VIEWS[block.kind] : unknownView;
+      const node = block.kind === "pair" ? pairView(card, block, card.canvas[index - 1]?.kind === "pair") : build(card, block, references);
+      const part = { look, files: version, el: node };
       if (before.length > 0) part.el.dataset.fresh = "yes";
       return part;
     });
@@ -90,12 +119,15 @@ export function canvasView(strip, referencesOf) {
     for (const child of [...el.children]) if (!kept.has(child)) child.remove();
     // A frame or a recording that moves starts again: what is in its place is not touched.
     drawn.forEach((part, index) => {
-      if (el.children[index] !== part.el) el.insertBefore(part.el, el.children[index] ?? null);
+      const at = el.children[index] ?? null;
+      if (at === part.el) return;
+      if (el.moveBefore && part.el.parentNode === el) el.moveBefore(part.el, at);
+      else el.insertBefore(part.el, at);
     });
     el.hidden = drawn.length === 0;
   }
 
-  return { el, update };
+  return { el, update, leave: () => motion.removeEventListener("change", quiet) };
 }
 
 /**

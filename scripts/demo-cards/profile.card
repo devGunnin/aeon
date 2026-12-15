@@ -1,6 +1,8 @@
-{"title": "Always test sign-in before a pull request?"}
+{"title": "Always test sign-in before a pull request?", "suggest": "Approve"}
 
-One more rule for every agent that works on web: run the sign-in tests before asking for a review.
+Every agent changing sign-in code would run the auth tests before asking for review.
+
+> **I recommend approval.** Two extra minutes on those changes would catch broken sign-ins before a reviewer has to.
 
 ```sides
 + Two broken sign-ins reached review this month

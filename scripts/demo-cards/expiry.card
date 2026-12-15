@@ -3,9 +3,11 @@
   {"label": "After 30 quiet minutes", "detail": "every click starts the clock again"}],
  "suggest": "After 30 quiet minutes"}
 
-The banner warns two minutes before a session ends, so it has to know when that is. One ordinary working day under both rules:
+The new banner warns people two minutes before sign-out. The choice is whether activity resets the clock.
 
-```html 206 One day, signed in at eight, home at six
+> **I recommend 30 quiet minutes.** It protects an unattended laptop without interrupting someone who is still working. Expect another sign-in after lunch.
+
+```html 236 One day, signed in at eight, home at six
 <style>
   .day {display: grid; gap: 22px; padding: 2px 0 26px; position: relative}
   .rule {display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px}
@@ -23,14 +25,14 @@ The banner warns two minutes before a session ends, so it has to know when that 
 </style>
 <div class="day">
   <div>
-    <div class="rule"><b>8 hours</b><span>alone for 7 h 45, thrown out at four</span></div>
+    <div class="rule"><b>8 hours</b><span>7 h 45 unattended</span></div>
     <div class="lane">
       <i style="--from: 8; --to: 12"></i><i class="alone" style="--from: 12; --to: 13"></i><i style="--from: 13; --to: 14"></i><i class="alone" style="--from: 14; --to: 14.75"></i><i style="--from: 14.75; --to: 16"></i>
-      <i style="--from: 16.1; --to: 18"></i><i class="alone" style="--from: 18; --to: 24.1"></i>
+      <i style="--from: 16.1; --to: 18"></i><i class="alone" style="--from: 18; --to: 24"></i>
     </div>
   </div>
   <div>
-    <div class="rule"><b>30 quiet minutes</b><span>alone for 1 h 30</span></div>
+    <div class="rule"><b>30 min idle</b><span>1 h 30 unattended</span></div>
     <div class="lane">
       <i style="--from: 8; --to: 12"></i><i class="alone" style="--from: 12; --to: 12.5"></i><i style="--from: 13; --to: 14"></i><i class="alone" style="--from: 14; --to: 14.5"></i><i style="--from: 14.75; --to: 18"></i><i class="alone" style="--from: 18; --to: 18.5"></i>
     </div>

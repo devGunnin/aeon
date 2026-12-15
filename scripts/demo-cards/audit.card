@@ -2,7 +2,9 @@
  "options": [{"label": "Drop the index first", "detail": "long exports stay slow until a quiet hour"}],
  "suggest": "Drop the index first"}
 
-Admins get a button that downloads the whole audit log as a file. Until now they read it on screen, one page at a time.
+Admins can download the entire audit log as a CSV instead of reading one page at a time.
+
+> **I recommend dropping the index first.** A slower download is easier to live with than a gap in audit logging. Add the index in a quiet window.
 
 ```facets
 [{"facet": "api", "level": 1, "value": "1 route added", "evidence": [{"file": "src/routes.rs", "quote": ".route(\"/audit/export.csv\""}]},

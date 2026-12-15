@@ -121,7 +121,14 @@ function wireNavigation(nav) {
       inbox.animate([{ transform: "scale(.6)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 260, easing: EASE });
     }
   };
-  subscribe("cards", countCards);
+  // A reconnect publishes the whole inbox in one frame.
+  let counting = 0;
+  subscribe("cards", () => {
+    counting ||= requestAnimationFrame(() => {
+      counting = 0;
+      countCards();
+    });
+  });
   subscribe("agents", countAgents);
   subscribe("bus", countAgents);
   subscribe("items", countWaiting);

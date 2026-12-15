@@ -14,6 +14,8 @@
   --shadow: 0 2px 5px #19191508, 0 8px 28px #1919150a;
   --mono: Plex, monospace;
   --ease: cubic-bezier(.2,.75,.2,1);
+  --selection: color-mix(in oklab, var(--accent) 7%, var(--paper));
+  --reading-width: 784px;
   /* Layout: a view fills its room in lanes; only running text is held to a measure.
      Every view changes shape at the same widths of #view: 600, 860, 1600 and 2200px. */
   --rail-width: clamp(196px, 16vw, 248px);

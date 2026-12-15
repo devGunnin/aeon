@@ -155,7 +155,9 @@ Workers have no inbox: they tell the orchestrator what blocks them, and it decid
 **What stands on a card is up to the card agent.** It composes whatever shows this one decision
 best, in any order. No part is required, and a thin card simply looks thin:
 
-- Text, lists and tables.
+- A quick explanation, bullets and tables. The agent is asked to recommend a choice on every
+  kind of card, explain the tradeoff in its own words and show evidence. A recommendation never
+  selects an option or grants permission.
 - The same screen before and after, as one comparison; pictures and recordings. They come from the
   item's [asset shelf](#assets), or the card agent fetches them from the pull request.
 - Measurements and output of commands. Aeon looks for the quoted words in the worker's report and

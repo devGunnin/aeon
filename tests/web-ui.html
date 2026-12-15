@@ -2362,6 +2362,42 @@
       frame({ type: "cards", cards: [card(102, { title: "Reworded", blocks: [8] })] });
       await until(() => rowIds(inbox)[0] === 102, "a card that now holds up work moves up");
       assert(document.activeElement === row, "the keyboard moves with it");
+      row.click();
+      press("j");
+      assert(inbox.querySelector(".card h1").textContent === "Card 103", "the next key follows the new display order");
+    },
+    async recommendations_are_advice_for_every_kind() {
+      settleAll();
+      const choices = [["direction", "Wait"], ["question", "Use CSV"], ["merge", "Not yet"], ["profile", "Approve"], ["another", "Try it"]];
+      const cards = choices.map(([kind, label], index) => card(190 + index, {
+        kind, options: [option(label), option("Other")], suggest: label,
+        canvas: [{ kind: "text", text: "A short explanation.\n\n> **I recommend this.** A reason." }],
+      }));
+      const inbox = openInbox(view, cards, 190);
+      for (const each of cards) {
+        inbox.querySelector(`[data-card="${each.id}"]`).click();
+        const recommendation = inbox.querySelector(".option-suggested");
+        assert(recommendation.closest(".option").querySelector("input").value === each.suggest, "the recommendation names the offered answer");
+        assert(inbox.querySelector(".canvas-text blockquote").textContent.includes("A reason."), "the explanation stays on the canvas");
+        inbox.querySelector(".to-decision").click();
+        assert(!inbox.querySelector(".option input:checked") && inbox.querySelector(".answer-commit button").disabled,
+          "jumping to the options does not pick one");
+        assert(document.activeElement === inbox.querySelector(".option input"), "the choices are ready for the keyboard");
+      }
+    },
+    async incoming_replies_do_not_pull_the_reader_off_the_evidence() {
+      settleAll();
+      const canvas = [{ kind: "quote", text: "Output\n".repeat(160), source: "log" }];
+      const inbox = openInbox(view, [card(195, { canvas, backed: true })], 195);
+      const pane = inbox.querySelector(".inbox-pane");
+      pane.scrollTop = 240;
+      press("r", document.body);
+      const field = inbox.querySelector("textarea");
+      assert(document.activeElement === field && pane.scrollTop === 240, "ask without leaving the current lines");
+      cardEvent({ id: 6000, card_id: 195, role: "agent", text: "Check the last line.", at: now }, "card_message");
+      assert(pane.scrollTop === 240 && document.activeElement === field, "the reply leaves the reader and keyboard in place");
+      assert(inbox.querySelector(".discussion[data-new]") && inbox.querySelector(".turn-by").textContent.includes("Card agent"),
+        "an offscreen reply is signalled and attributed");
     },
     async inbox_is_read_and_answered_from_the_keyboard() {
       settleAll();
@@ -2372,12 +2408,12 @@
       assert(chosen?.value === "No" && commit.textContent === "No" && !commit.disabled, "a digit picks an answer");
       assert(!mutations.some(({ path }) => path === "/api/cards/111/resolve"), "picking commits nothing");
       replies["/api/cards/111/resolve"] = () => Response.json({ error: "the card was written anew" }, { status: 400 });
-      chosen.form.requestSubmit();
+      press("Enter", chosen);
       await until(() => inbox.querySelector(".answers .problem:not([hidden])"), "a refused answer says so");
       assert(inbox.querySelector(".answers .problem").textContent.includes("written anew") && !commit.disabled, "with the reason, and can be given again");
       const answered = card(111, { state: "resolved", settled_at: now, resolution: { label: "No", words: null, effect: "answer" } });
       replies["/api/cards/111/resolve"] = { card: answered };
-      chosen.form.requestSubmit();
+      press("Enter", chosen);
       await until(() => inbox.querySelector(".outcome"), "the outcome is told");
       const sent = mutations.find(({ path }) => path === "/api/cards/111/resolve");
       assert(JSON.stringify(sent.data) === '{"choice":{"label":"No","revision":1}}', `the answer names what was read: ${JSON.stringify(sent.data)}`);
@@ -2387,6 +2423,21 @@
       cardEvent(card(111));
       await until(() => rowIds(inbox).join() === "112", "the answered card left the list");
       assert(state.cards.get(111).state === "resolved", "a late event does not reopen an answered card");
+    },
+    async the_next_decision_stays_current_while_reading_an_outcome() {
+      settleAll();
+      const closed = { state: "withdrawn", settled_at: now };
+      const inbox = openInbox(view, [card(116, closed)], 116);
+      const outcome = inbox.querySelector(".outcome");
+      assert(outcome.textContent.includes("Nothing else"), "the inbox starts clear");
+      cardEvent(card(117));
+      await until(() => outcome.querySelector("button"), "the new decision can be opened");
+      cardEvent(card(117, closed));
+      await until(() => !outcome.querySelector("button"), "a withdrawn decision is no longer offered");
+      cardEvent(card(118));
+      await until(() => outcome.querySelector("button"), "another decision arrived");
+      outcome.querySelector("button").click();
+      assert(inbox.querySelector(".card h1").textContent === "Card 118", "the next action opens the current decision");
     },
     async a_choice_outlives_updates_but_never_a_rewritten_card() {
       settleAll();
@@ -2633,6 +2684,8 @@
       const frames = () => [...inbox.querySelectorAll("iframe")];
       const [first, second] = frames();
       assert(frames().every((each) => each.getAttribute("sandbox") === ""), "no page gets anything past the sandbox, whatever it has in it");
+      assert(frames().every((each) => each.inert && each.tabIndex < 0 && getComputedStyle(each).pointerEvents === "none"),
+        "the preview cannot take a click or focus from the inbox");
       assert(first.offsetHeight === 240 && second.offsetHeight === 80, `it is as tall as its agent said, and covers nothing below it: ${first.offsetHeight}, ${second.offsetHeight}`);
       assert(still.textContent.includes("Drawn by an agent") && live.textContent === "Try itOpen to run it", "and is never taken for Aeon's own");
       let loads = 0;
@@ -2641,6 +2694,17 @@
       assert(inbox.querySelector(".card-canvas").children.length === 3 && frames()[0] === first && frames()[1] === second, "what is there already stays when the card grows");
       cardEvent(card(176, { ...shows, canvas: [{ kind: "text", text: "First of all" }, ...shows.canvas] }));
       assert(frames()[0] === first && loads < 2, "and a page is not loaded again");
+      const writing = asset("day.html", "html", { src: null, writing: true });
+      frame({ type: "assets", shelf: shelf(writing, asset("live.html", "html")) });
+      assert(frames()[0] === first && still.querySelector(".proof-update") && !still.querySelector(".proof-update button"),
+        "the previous preview stays while a replacement is being written");
+      const rewritten = asset("day.html", "html", { title: "A day", src: "1/day.html?v=2" });
+      frame({ type: "assets", shelf: shelf(rewritten, asset("live.html", "html")) });
+      assert(frames()[0] === first && still.querySelector(".proof-update"), "a new version is offered without reloading the page");
+      cardEvent(card(176, { ...shows, canvas: [...shows.canvas, { kind: "text", text: "Latest version" }] }));
+      still.querySelector(".proof-update button").click();
+      assert(frames()[0] !== first && frames()[0].src.endsWith("?v=2") && frames()[1] === second, "only the requested preview reloads");
+      assert(inbox.querySelector(".canvas-text").textContent === "Latest version", "refresh keeps later edits");
       live.querySelector(".proof-tool").click();
       assert(!panel.hidden && panel.querySelector(".stage-title").textContent === "live.html", "it runs in the asset panel, when asked to");
       closeShelf();

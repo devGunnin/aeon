@@ -10,12 +10,18 @@ import { facetStrip, isOwn } from "./facets.js";
 import { loadShelf, putCard, state, subscribe } from "./state.js";
 import { span } from "./usage.js";
 
-const KINDS = { direction: "Direction", question: "Question", merge: "Merge", profile: "Profile" };
+const KINDS = {
+  direction: ["Direction", "direction"], question: ["Question", "chat"],
+  merge: ["Merge", "merge"], profile: ["Profile", "profile"],
+};
 /** Opens the whole change, where no facet stands for it. No facet has this key. */
 const CHANGE = ":change";
 
 /** What a card is: a kind this version does not know is still a decision to make. */
-export const kindOf = (card) => KINDS[card.kind] ?? "Decision";
+export function kindOf({ kind }) {
+  const [name, glyph] = Object.hasOwn(KINDS, kind) ? KINDS[kind] : ["Decision", "inbox"];
+  return h("span.card-kind", {}, icon(glyph, 16), name);
+}
 export const titleOf = (card) => card.title ?? card.question;
 
 export function waited(card) {
@@ -36,17 +42,16 @@ function consequence(card) {
   if (card.state === "withdrawn") return why ? `The orchestrator took it back: ${why}` : "The orchestrator took it back.";
   if (card.state === "overtaken") return `No answer is needed any more: ${why}`;
   const commit = card.commit_sha?.slice(0, 7);
-  const further = card.told.length > 0 ? ", and this work too:" : ".";
   return {
     merge: card.taken_back_by
       ? [`You had authorized merging ${commit}. `, h("a.inline", { href: `#/inbox/${card.taken_back_by}` }, "A later answer"), " took that back."]
       : `You authorized merging ${commit}. The orchestrator merges it.`,
     approve: "The profile is changed.",
     reject: "The profile stays as it is.",
-    defer: `The orchestrator decides${card.told.length > 0 ? ". This work knows:" : "."}`,
+    defer: "The orchestrator will decide.",
     answer: card.kind === "merge"
-      ? `Nothing is merged, and an earlier permission no longer counts. The orchestrator has your answer${further}`
-      : `The orchestrator has your answer${further}`,
+      ? "Nothing is merged. This answer also revokes earlier approval."
+      : "The orchestrator has your answer.",
   }[card.resolution.effect];
 }
 
@@ -73,13 +78,20 @@ function alsoLands({ earlier, with: items }) {
 
 function heading(card) {
   const { lands } = card;
+  const item = state.items.get(card.item_id);
+  const stopped = item && ["failed", "cancelled"].includes(item.state);
   const pr = card.pr_url && /^https:\/\//.test(card.pr_url)
     && h("a.inline", { href: card.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Pull request", icon("link", 13));
   return present([
-    h("p.card-about", {}, h("span", {}, kindOf(card)), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo), lands && h("span", {}, "into ", h("code", {}, lands.into)), pr, h("span.card-age")),
+    h("p.card-about", {}, kindOf(card), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo),
+      stopped && h("span.item-stopped", {}, icon(item.state, 14), item.state),
+      card.commit_sha && card.kind === "merge" && h("code", { title: card.commit_sha }, card.commit_sha.slice(0, 7)),
+      lands && h("span", {}, "into ", h("code", {}, lands.into)), pr, h("span.card-age")),
     h("h1", {}, titleOf(card)),
     lands?.earlier > 0 && alsoLands(lands),
-    card.blocks.length > 0 && h("div.card-blocks", {}, h("strong", {}, "Waiting for this"), h("ul", {}, card.blocks.map((id) => h("li", {}, itemLink(id, { named: id !== card.item_id }))))),
+    card.state === "open" && card.blocks.length > 0 && h("div.card-blocks", {}, h("strong", {}, "Waiting for your answer"),
+      h("ul", {}, card.blocks.map((id) => h("li", {}, itemLink(id, { named: id !== card.item_id }))))),
+    card.state !== "open" && h("p.card-blocks", {}, icon(card.resolution ? "check" : "cancelled", 14), outcomeOf(card)),
   ]);
 }
 
@@ -94,10 +106,10 @@ function notice(card, recheck) {
 
 function optionRow(option, index, suggested) {
   return h("label.option", {},
-    h("input", { type: "radio", name: "answer", value: option.label, "aria-label": option.label }),
+    h("input", { type: "radio", name: "answer", value: option.label }),
     h("span.option-key", { "aria-hidden": "true" }, h("span", {}, index + 1), icon("check", 14)),
-    h("span.option-text", {}, h("strong", {}, option.label), option.detail && h("span", {}, option.detail)),
-    suggested && h("span.option-suggested", {}, "Suggested"));
+    h("span.option-text", {}, h("span.option-title", {}, h("strong", {}, option.label),
+      suggested && h("span.option-suggested", {}, "Recommended")), option.detail && h("span", {}, option.detail)));
 }
 
 /** The answers as one group of choices: picking one commits nothing, the button under it does. */
@@ -107,22 +119,28 @@ function answerForm(card, resolve) {
   const options = h("div.options", { role: "radiogroup", "aria-label": "Answers" },
     card.options.map((option, index) => optionRow(option, index, option.label === card.suggest)));
   const picked = () => options.querySelector("input:checked")?.value ?? null;
-  const form = h("form.answers", {}, options, h("div.answer-commit", {}, submit), problem);
+  const form = h("form.answers", {}, h("h2", {}, "Your decision"), options, h("div.answer-commit", {}, submit), problem);
+  let sending = false;
   form.addEventListener("change", () => {
-    submit.disabled = false;
     submit.textContent = picked();
+    submit.disabled = false;
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (picked() === null || submit.disabled) return;
+    if (picked() === null || submit.disabled || sending) return;
+    sending = true;
+    options.inert = true;
     submit.disabled = true;
     problem.hidden = true;
     try {
       await resolve({ choice: { label: picked(), revision: card.revision } });
     } catch (err) {
+      sending = false;
+      options.inert = false;
       problem.textContent = `Not answered: ${err.message}`;
       problem.hidden = false;
       submit.disabled = false;
+      if (document.activeElement === document.body) options.querySelector("input:checked")?.focus();
     }
   });
   return form;
@@ -131,21 +149,15 @@ function answerForm(card, resolve) {
 function outcome(card, arrivals, next) {
   const words = card.resolution?.words;
   const given = h("p.outcome-answer", {}, icon(card.state === "resolved" ? "check" : "cancelled", 18), h("strong", {}, outcomeOf(card)));
-  return h("div.outcome", {}, given, words && h("blockquote", {}, words), h("p.muted", {}, consequence(card)), arrivals, next);
+  return h("div.outcome", { role: "status" }, given, words && h("blockquote", {}, words), h("p.muted", {}, consequence(card)), arrivals, next);
 }
 
-/** The chosen answer moves to where the outcome is told; the others are simply gone. */
+/** Close the space between the answer and the discussion. */
 function settleInto(host, ended) {
-  const chosen = host.querySelector(".option:has(:checked) strong")?.getBoundingClientRect();
   const height = host.offsetHeight;
   host.replaceChildren(ended);
   if (still()) return;
-  const move = { duration: 280, easing: EASE };
-  host.animate([{ height: `${height}px` }, { height: `${host.offsetHeight}px` }], move);
-  if (!chosen) return;
-  const given = ended.querySelector(".outcome-answer strong");
-  const to = given.getBoundingClientRect();
-  given.animate([{ transform: `translate(${chosen.x - to.x}px, ${chosen.y - to.y}px)` }, { transform: "none" }], move);
+  host.animate([{ height: `${height}px` }, { height: `${host.offsetHeight}px` }], { duration: 240, easing: EASE });
 }
 
 /** A written card that has nothing to see for oneself. A profile card shows its change itself. */
@@ -209,12 +221,14 @@ export function cardView(id, { back, next }) {
 
   const assets = chatAssets();
   const referencesOf = ({ repo, item_id }) => ({ repo, ...assets.options(item_id) });
-  const talk = cardTalk(card, { answer: (words) => resolve({ words }), references: referencesOf(card) });
+  const answers = h("div.card-answers");
+  const talk = cardTalk(card, { answer: (words) => resolve({ words }), references: referencesOf(card), answers });
   const evidence = evidencePane(id, { onClose: () => pick(null) });
   const toggle = (key) => look(opened === key ? null : key);
 
-  const head = part("header.card-head", ({ kind, item_id, repo, pr_url, lands, title, question, blocks }) =>
-    [kind, item_id, repo, pr_url, lands, title, question, blocks, [...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading);
+  const head = part("header.card-head", ({ kind, item_id, repo, pr_url, commit_sha, lands, title, question, blocks, state: status }) =>
+    [kind, item_id, repo, pr_url, commit_sha, lands, title, question, blocks, status,
+      state.items.get(item_id)?.state, [item_id, ...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading);
   const notices = part("div.card-notices", ({ state: now, work, problem, stale, title }) => [now, work === "composing", problem, stale, title === null], (now) => notice(now, recheck));
   const strip = part("div", ({ facets }) => facets, ({ facets }) => [facetStrip(facets, toggle)]);
   const facets = h("div.card-facets", {}, strip.el);
@@ -226,7 +240,6 @@ export function cardView(id, { back, next }) {
   const arrivals = part("ul.told", ({ told }) => told.map((each) => [each, arrival(each), state.items.get(each.item)?.title]),
     ({ told }) => told.map((each) => h("li", {}, itemLink(each.item), h("span.muted", {}, arrival(each)))));
   const parts = [head, notices, strip, canvas, gap, changeOpener, arrivals];
-  const answers = h("div.card-answers");
   const spent = h("p.card-spent.muted");
   const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, h("div.card-column", {}, back,
     h("div.card-read", {}, head.el, notices.el, canvas.el, shelfProblem, gap.el, change),
@@ -287,22 +300,31 @@ export function cardView(id, { back, next }) {
   /** Both the answers and the evidence belong to one revision of one card. */
   let drawn = "";
   function drawAnswers() {
-    const now = JSON.stringify([card.state, card.revision, card.options, card.resolution, card.taken_back_by, card.told.length > 0]);
+    const now = JSON.stringify([card.state, card.revision, card.options, card.suggest, card.resolution, card.taken_back_by, card.told.length > 0]);
     if (now === drawn) return;
-    const answering = answers.contains(document.activeElement) || talk.sending();
+    const answering = answers.contains(document.activeElement) || !!answers.querySelector(".options[inert]") || talk.sending();
     const first = drawn === "";
     drawn = now;
     if (card.state === "open") return answers.replaceChildren(answerForm(card, resolve));
     const ended = outcome(card, arrivals.el, next());
     if (first) return answers.replaceChildren(ended);
     settleInto(answers, ended);
-    if (answering) (ended.querySelector("button") ?? el).focus({ preventScroll: true });
+    if (answering) {
+      (ended.querySelector("button") ?? el).focus({ preventScroll: true });
+      answers.scrollIntoView({ block: "nearest" });
+    }
   }
 
   function update() {
-    const revised = state.cards.get(id).revision !== card.revision;
+    const latest = state.cards.get(id);
+    const revised = latest.revision !== card.revision;
     const facetsBefore = JSON.stringify(card.facets);
-    card = state.cards.get(id);
+    // Closing a long form at the bottom would otherwise pull the entire canvas down.
+    const pane = el.parentElement;
+    if (card.state === "open" && latest.state !== "open" && pane?.scrollTop > 0) {
+      el.style.minHeight = `max(100%, ${pane.scrollTop + pane.clientHeight}px)`;
+    }
+    card = latest;
     el.dataset.kind = card.kind;
     el.dataset.state = card.state;
     for (const each of parts) each.update(card);
@@ -332,10 +354,10 @@ export function cardView(id, { back, next }) {
     ask: () => talk.focus(),
     choose(number) {
       const input = answers.querySelectorAll(".option input")[number - 1];
-      if (!input) return false;
+      if (!input || input.closest("[inert]")) return false;
       input.click();
       input.focus({ preventScroll: true });
-      input.closest(".option").scrollIntoView({ block: "nearest" });
+      input.closest(".option").scrollIntoView({ block: "center" });
       return true;
     },
     /** Opens the weightiest facet, then steps through the rest. */
@@ -351,6 +373,7 @@ export function cardView(id, { back, next }) {
       return true;
     },
     leave() {
+      canvas.leave();
       talk.leave();
       assets.destroy();
       stops.forEach((stop) => stop());
