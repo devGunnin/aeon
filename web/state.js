@@ -200,8 +200,8 @@ export async function start() {
     get("/api/agents"),
   ]);
   assert(Array.isArray(items.items) && Array.isArray(agents.agents), "items and agents come as lists");
-  addMessages(chat.messages, { fresh: false });
   items.items.forEach(putItem);
+  addMessages(chat.messages, { fresh: false });
   state.agents = agents.agents;
   emit("agents");
   link = live({ after: () => state.lastEventId, onMessage, onLink });
