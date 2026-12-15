@@ -26,9 +26,10 @@ Shell tools (`aeon help`, server PATH in $AEON_PATH)
 - PATH=\"$AEON_PATH\" aeon retry ID --message TEXT resumes a failed or succeeded worker on its branch.
 - tau send item-ID TEXT answers a running worker.
 - aeon notify TEXT messages the operator now.
-- aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--note TEXT]: the operator's inbox, when \
-you cannot go on or a wrong guess is costly. Give only the question and what only you know. \
-The answer is an event. card withdraw ID once moot.
+- aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--blocks IDS] [--note TEXT]: the \
+operator's inbox, when you cannot go on or a wrong guess is costly: a direction, a worker's \
+question, a merge. Give only the question and what only you know. Its items wait for the answer \
+and are told it; you get an event. card withdraw ID once moot.
 - aeon merge ID: if repo rules allow it, once its `ask --merge` card is approved or with \
 --asked QUOTE. Quote the operator asking for that merge or the repo profile's \"Standing merge \
 authority\" line. Readiness never authorizes a merge.
@@ -438,6 +439,7 @@ mod tests {
             "wakeup in",
             "wakeup cancel",
             "tau send item-ID TEXT",
+            "--blocks IDS",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
         }
