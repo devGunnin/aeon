@@ -401,16 +401,19 @@ that made it. The orchestrator has a shelf too. The directory is a link into Aeo
 - Images, video, Markdown, JSON, diffs, plain text and self-contained HTML open in the
   panel. Other files are available to download. This includes PDFs because the browser's
   PDF viewer can send form input to other sites. Never type private information into a
-  PDF from an agent, even after downloading it.
+  PDF from an agent, even after downloading it. Firefox may automatically open a downloaded
+  PDF in a tab. If an old PDF link still opens inline after an upgrade, clear the browser's
+  cache for the asset site and download the file from the shelf instead.
 - HTML opens without scripts. **Run page** covers the view while the page runs. **Stop**
   ends it. Put libraries on the shelf with the page. External resources are restricted.
-- **Run page** requires a browser that identifies itself as Chromium 152 or newer and an
-  asset server that returns `Connection-Allowlist: (response-origin)`. Keep that header
+- **Run page** requires HTTPS or localhost and a browser that identifies itself as Chromium
+  152 or newer. The preview checks for `Connection-Allowlist: (response-origin)` on the asset
+  server. If that takes longer than five seconds, choose **Retry**. Keep that header
   intact on both HEAD and GET responses through a proxy. Aeon checks the browser version
   and the HEAD response, but cannot verify enforcement. Without enforcement a running page
   can send data outside the shelf. Do not enter secrets. A running page can also add
   entries to browser history. Use **Stop** to leave it.
-- **Assets** in the sidebar shows every shelf; an item's page opens its own. The panel sits
+- **Assets** loads up to 50 shelves initially. Open an older item to see its assets. The panel sits
   beside the view from 1200 px, covers it below that, and can be expanded over it.
 - Click a picture to zoom, drag to move, and use the arrow keys or a swipe for the next file.
 - A file named `shot.png.meta.json` beside `shot.png` may set any of `title`, `caption` and

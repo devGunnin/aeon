@@ -8,6 +8,7 @@ import { jsonTree } from "./json.js";
 import { addMarkdown, markdown } from "./markdown.js";
 import { state } from "./state.js";
 
+const POLICY_TIMEOUT_MS = 5000;
 const TEXT_BYTES = 512 * 1024;
 /** Plain text that is added in one go. */
 const PART_CHARS = 16 * 1024;
@@ -183,30 +184,47 @@ function message(text, ...more) {
 }
 
 function stillNote(url, signal, onRun) {
+  if (!window.isSecureContext) return h("div.still-note", {}, "Preview only. Run page requires HTTPS or localhost.");
   // There is no JS feature test for Connection-Allowlist. Only offer Run on known supporting engines.
   const supported = navigator.userAgentData?.brands.some(({ brand, version }) => brand === "Chromium" && Number(version) >= 152);
   if (!supported) return h("div.still-note", {}, "Preview only. Run page requires Chromium 152 or later.");
 
-  const note = h("p", {}, "Shown without its scripts.");
-  const run = h("button.button.asset-run", { type: "button" }, icon("play", 13), "Run page");
-  run.addEventListener("click", async () => {
-    run.disabled = true;
+  const note = h("p", { role: "status" });
+  const button = h("button.button.asset-run", { type: "button" }, icon("play", 13), "Run page");
+  // A late response must never start the page. Only a fresh click on a checked preview can do so.
+  async function check() {
+    button.onclick = null;
+    button.setAttribute("aria-disabled", "true");
+    note.textContent = "Checking network restrictions…";
+    const timeout = AbortSignal.timeout(POLICY_TIMEOUT_MS);
+    let problem;
     try {
-      // A proxy can strip the policy. Check the same file before enabling scripts.
-      const response = await fetch(url, { method: "HEAD", credentials: "omit", cache: "no-store", signal });
-      if (!response.ok || response.headers.get("Connection-Allowlist") !== "(response-origin)") {
-        note.textContent = "Preview only. The asset server did not confirm its network restrictions.";
-        return;
+      const response = await fetch(url, {
+        method: "HEAD", credentials: "omit", cache: "no-store", signal: AbortSignal.any([signal, timeout]),
+      });
+      if (!response.ok) problem = `Network check failed (HTTP ${response.status}).`;
+      else if (response.headers.get("Connection-Allowlist") !== "(response-origin)") {
+        problem = "Preview only. Network restrictions were not confirmed.";
       }
     } catch (err) {
       if (signal.aborted) return;
-      note.textContent = `Could not check network restrictions. ${err.message}`;
-      run.disabled = false;
-      return;
+      problem = timeout.aborted ? "Network check timed out." : `Network check failed. ${err.message}`;
     }
-    if (!signal.aborted) onRun();
-  });
-  return h("div.still-note", {}, note, run);
+    if (signal.aborted) return;
+    note.textContent = problem ?? "Shown without its scripts.";
+    button.removeAttribute("aria-disabled");
+    if (problem) button.textContent = "Retry";
+    else button.replaceChildren(icon("play", 13), "Run page");
+    button.onclick = () => {
+      // The old preview can stay on screen while its replacement loads.
+      if (signal.aborted) return;
+      if (problem) check();
+      else onRun();
+    };
+  }
+
+  check();
+  return h("div.still-note", {}, note, button);
 }
 
 function runnable(asset, url, running, onRun, refused, signal) {

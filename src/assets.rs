@@ -535,7 +535,9 @@ fn describe_file(home: &Path, owner: Owner, file: &Found, redactor: &Redactor) -
     }
     if asset.problem.is_none() {
         let version = version_text(modified_ms, size);
-        asset.src = Some(format!("{}?v={version}", encode_path(&asset.id)));
+        // Old inline PDF responses can remain immutable in the browser cache after an upgrade.
+        let download = if asset.kind == Kind::Pdf { "&download=1" } else { "" };
+        asset.src = Some(format!("{}?v={version}{download}", encode_path(&asset.id)));
     }
     Ok(asset)
 }

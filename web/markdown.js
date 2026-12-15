@@ -298,10 +298,10 @@ export function* addMarkdown(host, text, options = {}) {
     }
     const last = blocks.lastElementChild;
     nextNumber = last?.matches("ol") && !/\n[^\S\n]*$/.test(part) ? last.start + last.childElementCount : null;
-    for (const list of blocks.querySelectorAll("ol")) {
+    for (const list of blocks.querySelectorAll("ol, ul")) {
       // Reserve the height and marker width of lists whose layout is deferred.
       list.style.setProperty("--items", list.childElementCount);
-      list.style.setProperty("--digits", String(list.start + list.childElementCount - 1).length);
+      if (list.matches("ol")) list.style.setProperty("--digits", String(list.start + list.childElementCount - 1).length);
     }
     host.append(blocks);
     yield;

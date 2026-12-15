@@ -7,6 +7,20 @@ const SWIPE_PX = 56;
 /** How long the next version of a file may take to load before it is shown all the same. */
 const TAKE_OVER_MS = 2000;
 
+/** A skipped list starts at one line per item. Carry over measured heights before restoring
+ * scroll, or a wrapped list above the reader can shrink to a fraction of its size. */
+function keepListHeights(last, next) {
+  const before = last.querySelectorAll(".asset-text .prose :is(ol, ul)");
+  if (!before.length) return;
+  const after = next.querySelectorAll(".asset-text .prose :is(ol, ul)");
+  const heights = Array.from(before, (list) => list.getBoundingClientRect().height);
+  after.forEach((list, i) => {
+    if (heights[i] && list.tagName === before[i].tagName && list.childElementCount >= before[i].childElementCount) {
+      list.style.containIntrinsicBlockSize = `auto ${heights[i]}px`;
+    }
+  });
+}
+
 /**
  * `onStep(±1)` is called when the operator asks for a neighbour and `onRun` when they ask to run
  * the file on show; the caller then `show`s that.
@@ -119,7 +133,9 @@ export function stage({ onStep, onRun }) {
     open.href = url;
     open.title = asset.kind === "html" ? "Open in a new tab, without its scripts" : "Open in a new tab";
     open.setAttribute("aria-label", open.title);
-    download.href = `${url}&download=1`;
+    const file = new URL(url);
+    file.searchParams.set("download", "1");
+    download.href = file.href;
   }
 
   /** Whether the view on the stage still shows `asset`: every shelf update brings new objects. */
@@ -172,6 +188,7 @@ export function stage({ onStep, onRun }) {
     const limit = new Promise((resolve) => window.setTimeout(resolve, TAKE_OVER_MS));
     Promise.race([next.ready, limit]).then(() => {
       if (current !== next) return;
+      if (next.asset.kind === "markdown") keepListHeights(last, next.el);
       const places = scrollers(last).map((each) => [each.scrollLeft, each.scrollTop]);
       scrollers(next.el).forEach((each, at) => each.scrollTo(...(places[at] ?? [0, 0])));
       next.el.dataset.next = "shown";

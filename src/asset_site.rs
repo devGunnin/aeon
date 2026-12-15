@@ -213,7 +213,13 @@ impl Opened {
         let current = self.permanent || wanted.v.as_deref() == Some(self.version.as_str());
         let length = part.end - part.start;
         let body = file_body(tokio::fs::File::from_std(self.file).take(length));
-        let cache = if current { "private, max-age=31536000, immutable" } else { "no-cache" };
+        let cache = if self.mime == PDF {
+            "no-store"
+        } else if current {
+            "private, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
         let headers = [
             (header::CONTENT_TYPE, self.mime.to_owned()),
             (header::CONTENT_LENGTH, length.to_string()),

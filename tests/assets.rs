@@ -138,6 +138,21 @@ async fn the_shelf_of_a_finished_item_stays_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pdf_download_avoids_the_pre_upgrade_inline_cache() {
+    let world = World::new("pdf-download", Delivery::Local);
+    publish(&world, "paper.pdf", b"%PDF-1.4");
+    let daemon = world.start().await;
+    let listing = shelves(&daemon, "").await;
+    let src = listing["shelves"][0]["assets"][0]["src"].as_str().unwrap();
+    assert!(src.ends_with("&download=1"), "must differ from the old immutable URL: {src}");
+    let (status, headers, body) = get(daemon.asset_addr, &format!("/{src}"), "").await;
+    assert_eq!((status, body.as_str()), (200, "%PDF-1.4"));
+    assert!(headers.contains("content-disposition: attachment"), "{headers}");
+    assert!(headers.contains("cache-control: no-store"), "{headers}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_rendered_asset_has_no_authority() {
     let world = World::new("assets-boundary", Delivery::Local);
     let names = ["page.html", "drawing.svg", "notes.md", "data.json", "paper.pdf", "odd.bin"];
