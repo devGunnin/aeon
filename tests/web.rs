@@ -145,6 +145,7 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
         .args(flags)
         .env("AEON_ALLOW_ORIGIN", env)
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -154,6 +155,17 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     assert!(startup.starts_with("aeon: serving http://"), "{startup:?}");
     let addr: SocketAddr = startup.split_whitespace().nth(2).unwrap()[7..].parse().unwrap();
     assert!(addr.ip().is_loopback(), "{addr}");
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    startup.clear();
+    timeout(EDGE_WAIT, stderr.read_line(&mut startup)).await.unwrap().unwrap();
+    let asset_addr: SocketAddr = startup
+        .trim_end()
+        .strip_prefix("aeon: serving assets at http://")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(asset_addr.ip().is_loopback(), "{asset_addr}");
+    assert_ne!(asset_addr.port(), addr.port());
     (child, addr)
 }
 
