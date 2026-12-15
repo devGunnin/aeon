@@ -1,6 +1,8 @@
 //! Runs `git` and `gh`. Aeon passes no credentials: both use their own login.
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -61,15 +63,21 @@ impl Shell {
 
     fn command(&self, program: &str, dir: &Path, args: &[&str]) -> Result<Command> {
         ensure!(dir.is_dir(), "{} is not a directory", dir.display());
+        let mut command = self.prepare(program, args);
+        command.current_dir(dir);
+        Ok(command)
+    }
+
+    fn prepare(&self, program: &str, args: &[&str]) -> Command {
         let mut command = Command::new(program);
-        command.args(args).current_dir(dir).stdin(Stdio::null());
+        command.args(args).stdin(Stdio::null());
         // Never wait for a password prompt: a missing login must fail, not hang.
         command.env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1");
         without_provider_keys(&mut command);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
-        Ok(command)
+        command
     }
 
     async fn output(
@@ -106,8 +114,18 @@ impl Shell {
 
     /// Runs `git`, keeping at most `max_bytes` of what it prints: past that it is stopped,
     /// so a huge answer never sits in the daemon's memory. The caller judges the exit code.
-    pub async fn git_capped(&self, dir: &Path, args: &[&str], max_bytes: usize) -> Result<Capped> {
-        let mut command = self.command("git", dir, args)?;
+    pub async fn git_capped(&self, dir: &File, args: &[&str], max_bytes: usize) -> Result<Capped> {
+        let mut command = self.prepare("git", args);
+        let fd = dir.as_raw_fd();
+        // SAFETY: fchdir is async-signal-safe. The borrowed directory stays open through spawn.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fchdir(fd) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = command.spawn().context("could not run `git`")?;
         let mut stdout = child.stdout.take().expect("stdout is piped");
@@ -236,9 +254,13 @@ mod tests {
     #[tokio::test]
     async fn a_long_answer_is_cut_and_a_short_one_is_whole() {
         let shell = Shell::default();
-        let whole = shell.git_capped(Path::new("."), &["version"], 4096).await.unwrap();
+        let whole =
+            shell.git_capped(&std::fs::File::open(".").unwrap(), &["version"], 4096).await.unwrap();
         assert!(!whole.cut && whole.code == Some(0) && whole.stdout.starts_with(b"git version"));
-        let cut = shell.git_capped(Path::new("."), &["help", "-a"], 64).await.unwrap();
+        let cut = shell
+            .git_capped(&std::fs::File::open(".").unwrap(), &["help", "-a"], 64)
+            .await
+            .unwrap();
         assert!(cut.cut && cut.stdout.len() == 64);
     }
 
@@ -263,7 +285,10 @@ mod tests {
     async fn many_errors_neither_stop_git_nor_pass_the_limit() {
         let noisy = "alias.noisy=!yes warning | head -c 100000 >&2 && echo done";
         let args = ["-c", noisy, "noisy"];
-        let read = Shell::default().git_capped(Path::new("."), &args, 4096).await.unwrap();
+        let read = Shell::default()
+            .git_capped(&std::fs::File::open(".").unwrap(), &args, 4096)
+            .await
+            .unwrap();
         assert_eq!((read.code, read.stdout.as_slice(), read.cut), (Some(0), &b"done\n"[..], false));
         assert!(read.stderr.starts_with("warning\n") && read.stderr.len() <= STDERR_BYTES);
     }

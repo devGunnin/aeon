@@ -405,8 +405,6 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .arg("serve")
         .arg("--state")
         .arg(ctx.home.join(JOURNAL))
-        // The server owns the actual engine processes, including detached helpers.
-        .args(["--cleanup", "tree"])
         .env("AEON_HOME", &ctx.home)
         .env(AGENT_ENV, "bus")
         .env("PATH", agent_path(ctx)?)
@@ -415,8 +413,10 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .process_group(0)
         .kill_on_drop(true);
     // SAFETY: only async-signal-safe system calls between fork and exec.
-    let parent = std::process::id() as i32;
+    #[cfg(target_os = "linux")]
     unsafe {
+        command.args(["--cleanup", "tree"]);
+        let parent = std::process::id() as i32;
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -429,9 +429,15 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     }
     let mut child = command.spawn().context("could not start tau serve")?;
     let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
-    let url = lines.next_line().await?.context(
-        "tau serve exited without a URL; Aeon requires Tau 2cdefcd or later for `serve --state FILE --cleanup tree`",
-    )?;
+    let requirement = if cfg!(target_os = "linux") {
+        "Aeon requires Tau 2cdefcd or later for `serve --state FILE --cleanup tree`"
+    } else {
+        "check that Tau v0.1.0 or later is on PATH"
+    };
+    let url = lines
+        .next_line()
+        .await?
+        .with_context(|| format!("tau serve exited without a URL; {requirement}"))?;
     ensure!(
         url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
         "invalid Tau URL"
