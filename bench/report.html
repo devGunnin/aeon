@@ -582,10 +582,11 @@ function trialView(trial) {
     if (trial.id && (trial.id.includes("-retry-") || trial.status === "infra")) {
       body.append(node("p", "note", trial.id));
     }
+    if (trial.settings_warning) body.append(node("p", "trial-error", trial.settings_warning));
     if (trial.error) body.append(node("p", "trial-error", trial.error));
     if (trial.traceback) body.append(node("pre", "diagnostic", trial.traceback));
     const wallTime = measuredValue(trial.wall_seconds, "trial wall time");
-    const metadata = [trial.engine, trial.model, wallTime === null ? "" : duration(wallTime) + " total wall time"];
+    const metadata = [trial.engine, trial.model, trial.effort, wallTime === null ? "" : duration(wallTime) + " total wall time"];
     if (metadata.some(Boolean)) body.append(node("p", "note", metadata.filter(Boolean).join(" · ")));
     if (trial.observed_tokens != null) body.append(node("p", "note", count.format(trial.observed_tokens) + " tokens observed. Total unknown."));
     const verifier = verifierCounts(trial);

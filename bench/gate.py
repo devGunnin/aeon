@@ -196,6 +196,16 @@ def summarize(run) -> tuple[str, int]:
             f" | additional cost {cost} | tokens {tokens}"
         )
 
+    for label, rows in (
+        ("run", trials),
+        ("baseline", baseline),
+        ("prior", run.get("prior_attempts", [])),
+    ):
+        for row in rows:
+            if row.get("settings_warning"):
+                lines.append(
+                    f"Warning: {label} {row['id']} agent settings: {row['settings_warning']}"
+                )
     if issues:
         lines.append("Incomplete: " + " | ".join(issues))
         lines.append("Regressions: comparison unavailable")

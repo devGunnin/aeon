@@ -11,6 +11,8 @@ import traceback
 import uuid
 from pathlib import Path, PurePosixPath
 
+from journal import audit_settings
+
 LOGINS = {"codex": ".codex/auth.json", "claude-code": ".claude/bench-token"}
 
 
@@ -159,6 +161,7 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
                 check=False,
             )
         logs(name, "/trial/logs", directory)
+        audit_settings(row, directory)
         if result.returncode:
             raise RuntimeError(f"Adapter exited {result.returncode}. See process.log")
         data = json.loads((directory / "agent.json").read_text())

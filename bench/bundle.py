@@ -73,10 +73,13 @@ def stage(directory, aeon, tau):
                     if (path.parent / binary).is_file():
                         shutil.copy2(path.parent / binary, directory)
             shutil.copy2(HERE / "record.sh", directory / name)
+        elif name == "tau":
+            portable_copy(path, directory, "tau.bin")
+            shutil.copy2(HERE / "pin_tau.py", directory / "tau")
         else:
             portable_copy(path, directory, name)
     shutil.copy2(ssl.get_default_verify_paths().cafile, directory / "ca.pem")
-    for script in ("egress.py", "agent.py", "usage.py", "start.sh"):
+    for script in ("egress.py", "agent.py", "journal.py", "usage.py", "start.sh"):
         shutil.copy2(HERE / script, directory)
     assert set(programs) <= versions.keys()
     assert not (directory / ".git").exists()
