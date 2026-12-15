@@ -66,21 +66,21 @@ The two tasks where v0.1.0 retried running items, one repetition each on
 resumes that session with the recorded worker message while item 1 runs.
 Fake [`aeon` and `tau`](fake/) report item 1 as running and reject
 `retry --message` the way Aeon does. "Before" is the `main` prompt (`f72d212`)
-and the old event line. "After" is this branch. Four samples for each arm and
-trial ran under `bwrap` with a read-only filesystem.
+and the old event line. "After" is this branch rebased on #55 and #56
+(`af184b6`). Four samples for each arm and trial ran under `bwrap` with a
+read-only filesystem.
 
 | Arm | Briefs mentioning push/PR | `retry --message` on the running item |
 | --- | ---: | ---: |
 | Before | 5/6 | 4/6 |
-| After | 0/5 | 0/5 |
+| After | 0/8 | 0/8 |
 
-Both columns count runs whose turn 1 queued item 1. One more "after" run
-reached turn 2 without queueing and also answered with `tau send`.
-Turn 1 skipped queueing in two "before" runs and one "after" run, and two
-"after" layout runs hit the 900-second limit in turn 1. That is the
-`sound-change-cascade-aeon-1` symptom. The operator text in these tasks says
-"implement the solution and verify it", and the rate is similar in both arms,
-so this change does not address it. Per-run results are in [table.md](table.md).
+Both columns count runs whose turn 1 queued item 1. All eight "after" runs
+answered the worker with `tau send item-1`. Turn 1 skipped queueing in two
+"before" runs. That is the `sound-change-cascade-aeon-1` symptom. The operator
+text in these tasks says "implement the solution and verify it", and an earlier
+"after" replay (before #56) skipped once too, so this change does not address
+it. Per-run results are in [table.md](table.md).
 
 ```sh
 python3 bench/evidence/delivery-retry/replay.py f72d212 WORKTREE 4
