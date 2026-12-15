@@ -1139,9 +1139,9 @@
       const form = view.querySelector(".composer");
       const { message: field } = form.elements;
       const tiles = () => [...form.querySelectorAll(".attachments li:not([inert])")];
-      const paste = (data) => {
+      const paste = (data, target = field) => {
         const event = new ClipboardEvent("paste", { clipboardData: data, cancelable: true, bubbles: true });
-        field.dispatchEvent(event);
+        target.dispatchEvent(event);
         return event.defaultPrevented;
       };
       const files = [await pngFile("one.png"), await pngFile("two.png")];
@@ -1168,6 +1168,57 @@
       refusals.querySelector("button").click();
       await eventually(() => form.querySelector(".attachments").hidden, "the tray closes");
       assert(form.querySelector(".send").disabled && refusals.hidden, "the composer is empty again");
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      assert(!paste(carrying([files[0]]), elsewhere), "another field keeps its pastes");
+      elsewhere.remove();
+      view.inert = true;
+      assert(!paste(carrying([files[0]]), document.body), "a covered chat takes none");
+      view.inert = false;
+      assert(paste(carrying([files[0]]), document.body), "a picture pasted without the focus in the field is attached");
+      await eventually(() => tiles().length === 1 && tiles()[0].querySelector("canvas"), "once");
+      tiles()[0].querySelector("button").click();
+      await eventually(() => form.querySelector(".attachments").hidden, "the tray closes again");
+      unmount();
+      unmount = undefined;
+      assert(!paste(carrying([files[0]]), document.body), "nothing is attached once the chat has gone");
+    },
+    async a_refused_image_holds_the_message_and_its_reason_stays() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const { message: field } = form.elements;
+      const send = form.querySelector(".send");
+      const refusals = form.querySelector(".refusals");
+      const tiles = () => [...form.querySelectorAll(".attachments li:not([inert])")].map((tile) => tile.title).join();
+      const paste = (...files) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying(files), cancelable: true, bubbles: true }));
+      const type = (text) => {
+        field.value = text;
+        field.dispatchEvent(new Event("input"));
+      };
+      const wide = await pngFile("wide.png", 3000, 1500);
+      const second = await pngFile("second.png");
+      const fetch = window.fetch;
+      let sent = 0;
+      window.fetch = async () => {
+        sent += 1;
+        return Response.json({ messages: [] });
+      };
+      try {
+        const refused = new Promise((resolve) => { new MutationObserver(resolve).observe(refusals, { childList: true, subtree: true }); });
+        paste(new File([await wide.slice(0, 60).arrayBuffer()], "cut.png", { type: "image/png" }), wide);
+        type("Both");
+        form.requestSubmit();
+        await refused;
+        assert(send.disabled && !refusals.hidden, "one is damaged while the other is still prepared");
+        paste(second);
+        await eventually(() => !send.disabled && tiles() === "wide.png,second.png", "the rest is back");
+        assert(sent === 0 && field.value === "Both", "the message is not sent without it");
+        assert(refusals.textContent.includes("cut.png"), "attaching more does not hide the reason");
+        form.querySelectorAll(".attachments li:not([inert]) button").forEach((button) => button.click());
+        await eventually(() => form.querySelector(".attachments").hidden, "the tray closes");
+      } finally {
+        window.fetch = fetch;
+        type("");
+      }
     },
     async a_failed_send_keeps_the_images() {
       unmount = mountChat(view);
@@ -1187,7 +1238,7 @@
         return reply;
       };
       try {
-        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([await pngFile("wide.png", 3000, 1500)]), cancelable: true }));
+        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([await pngFile("wide.png", 3000, 1500)]), cancelable: true, bubbles: true }));
         submit("Look");
         await eventually(() => sent.length === 1 && !send.disabled, "a message sent at once waits for its image");
         assert(field.value === "Look" && form.querySelectorAll(".attachments li:not([inert])").length === 1, "text and image are back");
@@ -1204,7 +1255,7 @@
         const copy = await createImageBitmap(body.get("preview"));
         assert(copy.width === 1280 && copy.height === 640, `the copy is small: ${copy.width}×${copy.height}`);
         const refusals = form.querySelector(".refusals");
-        const pdf = () => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([new File(["%PDF-1.7"], "notes.pdf")]), cancelable: true }));
+        const pdf = () => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([new File(["%PDF-1.7"], "notes.pdf")]), cancelable: true, bubbles: true }));
         pdf();
         submit("Wait");
         await eventually(() => !refusals.hidden && !send.disabled, "a file refused after pressing send holds the message");
@@ -1234,7 +1285,7 @@
       const sent = [];
       const first = await pngFile("first.png");
       const second = await pngFile("second.png");
-      const paste = (file) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([file]), cancelable: true }));
+      const paste = (file) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([file]), cancelable: true, bubbles: true }));
       window.Worker = class {
         postMessage(file) { workers.push({ worker: this, file }); }
         terminate() {}

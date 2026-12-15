@@ -248,6 +248,7 @@ export function mountChat(root) {
   const chat = h("section.chat", {}, heading, scroll, composer.form);
   const conversation = h("div.conversation", {}, chat, live);
   composer.acceptDrops(conversation);
+  document.addEventListener("paste", composer.onPaste);
   root.replaceChildren(conversation);
   const stopLive = mountLive(live);
   composer.refresh();
@@ -285,6 +286,7 @@ export function mountChat(root) {
     stopLive,
     picker.destroy,
     dialogue.leave,
+    () => document.removeEventListener("paste", composer.onPaste),
   ];
   assert(stops.every((stop) => typeof stop === "function"), "each chat subscription can be removed");
   assert(chat.parentElement === live.parentElement, "chat and live work share the conversation layout");

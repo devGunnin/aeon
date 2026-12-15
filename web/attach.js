@@ -73,6 +73,8 @@ export function createAttachments(field, onChange) {
   let items = [];
   let adding = Promise.resolve();
   let sorting = 0;
+  /** A message waits for its images: a refusal now decides about it and has to stay. */
+  let taking = false;
   let preparing = Promise.resolve();
 
   function changed() {
@@ -109,17 +111,20 @@ export function createAttachments(field, onChange) {
     onChange();
   }
 
+  /** False when the image was refused. One removed meanwhile is nobody's concern. */
   async function prepare(item) {
-    if (!items.includes(item)) return;
+    if (!items.includes(item)) return true;
     try {
       const { preview, canvas } = await shrink(item.file);
-      if (!items.includes(item)) return;
+      if (!items.includes(item)) return true;
       item.preview = preview;
       item.el.prepend(canvas);
+      return true;
     } catch (err) {
-      if (!items.includes(item)) return;
+      if (!items.includes(item)) return true;
       refuse(`“${item.file.name}” ${err.message}`);
       remove(item);
+      return false;
     }
   }
 
@@ -156,7 +161,7 @@ export function createAttachments(field, onChange) {
 
   function add(files) {
     if (files.length === 0) return;
-    excuse();
+    if (!taking) excuse();
     focusField();
     sorting += 1;
     adding = adding.then(() => sort(files)).finally(() => {
@@ -165,32 +170,50 @@ export function createAttachments(field, onChange) {
     });
   }
 
-  return {
-    tray, refusals, add, excuse,
-    isEmpty: () => items.length === 0 && sorting === 0,
-    /** The images once all are ready to go, or null when one was refused since `excuse`. */
-    async ready() {
+  /** Shows `going` as on their way, or as waiting in the tray again. */
+  function mark(going, on) {
+    for (const { el } of going) {
+      el.inert = on;
+      el.toggleAttribute("data-sending", on);
+    }
+  }
+
+  /**
+   * The images attached by now, once they are ready to send; those added later wait for the next
+   * message. Null when one of these is refused: whether to send the rest is the operator's choice.
+   */
+  async function take() {
+    // What was refused so far has been read.
+    excuse();
+    taking = true;
+    try {
       await adding;
-      const selected = [...items];
-      await Promise.all(selected.map((item) => item.ready));
-      const active = selected.filter((item) => items.includes(item));
-      assert(active.length <= MAX_IMAGES, "a send respects the attachment limit");
-      assert(active.every((item) => item.preview), "every selected image has a preview");
-      return refusals.hidden ? active : null;
-    },
-    /** Shows `sent` as on their way; images added meanwhile wait for the next message. */
-    sending(sent, on) {
-      for (const { el } of sent) {
-        el.inert = on;
-        el.toggleAttribute("data-sending", on);
-      }
-    },
+      const accepted = refusals.hidden;
+      const going = [...items];
+      mark(going, true);
+      const prepared = await Promise.all(going.map((item) => item.ready));
+      if (accepted && prepared.every(Boolean)) return going;
+      mark(going.filter((item) => items.includes(item)), false);
+      return null;
+    } finally {
+      taking = false;
+    }
+  }
+
+  return {
+    tray, refusals, add, take,
+    isEmpty: () => items.length === 0 && sorting === 0,
+    /** Back from a failed send. */
+    putBack: (images) => mark(images, false),
     clear(sent) {
       items = items.filter((item) => !sent.includes(item));
       for (const { el } of sent) el.remove();
       changed();
     },
+    /** For pastes anywhere on the page. Another field's are its own, and a covered chat takes none. */
     onPaste(event) {
+      const other = event.target.closest?.("input, textarea, select, [contenteditable]") ?? field;
+      if (other !== field || field.closest("[inert]")) return;
       const files = pastedFiles(event.clipboardData);
       if (files.length === 0) return;
       event.preventDefault();

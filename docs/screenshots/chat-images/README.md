@@ -95,9 +95,10 @@ A stored file deleted from `chat/` in Aeon’s home:
 
 A running daemon with the real Tau and engines, not the demo. `a.png` was drawn from random words, a
 random code and a random number of shapes, and its content was told to nobody: 6 blue circles,
-“orchid magnet pelican”, ADDFED.
+“orchid magnet pelican”, ADDFED. The photo has 3.2 MB, so it reached the model as a path to open,
+not as an image in the prompt (see [Images in chat](../../../README.md#images-in-chat)).
 
-| | Claude Code (opus, low) | Codex (gpt-6.1-terra, low) |
-| --- | --- | --- |
-| One random image | ![Claude Code reads the random image](engines/claude-code-unguessable.webp) | ![Codex reads the random image](engines/codex-unguessable.webp) |
-| Three images, a 48 MP photo among them | ![Claude Code compares three images](engines/claude-code-three-images.webp) | ![Codex compares three images](engines/codex-three-images.webp) |
+| | Claude Code (opus, low) |
+| --- | --- |
+| One random image | ![Claude Code reads the random image](engines/claude-code-unguessable.webp) |
+| Three images, a 48 MP photo among them | ![Claude Code compares three images](engines/claude-code-three-images.webp) |
