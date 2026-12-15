@@ -154,11 +154,7 @@ impl Store {
     fn announce_suggestion(&self, tx: &Transaction, draft: &Draft) -> Result<()> {
         let id = draft.id;
         let repo = draft.repo.as_deref();
-        let diff = files::diff(repo, &draft.base, &draft.text);
-        let note = format!(
-            "Profile suggestion #{id} for {}\n\n{diff}\nReply yes if this is the only pending suggestion, or answer its card in the Inbox.",
-            name(repo)
-        );
+        let note = format!("Profile suggestion #{id} for {} is in the Inbox.", name(repo));
         let announcement = self.insert_chat(tx, "system", &note, true)?;
         let updated = tx.execute(
             "UPDATE profile_suggestions SET announcement = ?2 WHERE id = ?1 AND announcement IS NULL",
@@ -218,24 +214,6 @@ impl Store {
         self.settle_profile_card(tx, id, Some(approve))?;
         profile_event(tx, repo)?;
         self.insert_chat(tx, "system", &note, true)
-    }
-
-    /// Treat yes as approval just after the announcement of a sole pending suggestion.
-    pub(crate) fn profile_chat(&self, text: &str) -> Result<Option<Vec<ChatMessage>>> {
-        if !text.trim_end_matches(['.', '!']).eq_ignore_ascii_case("yes") {
-            return Ok(None);
-        }
-        self.write(|tx| {
-            let sql = "SELECT id FROM profile_suggestions
-                         WHERE announcement = (SELECT MAX(id) FROM chat)
-                         AND (SELECT COUNT(*) FROM profile_suggestions WHERE announcement IS NOT NULL) = 1";
-            let id = tx.query_row(sql, [], |row| row.get(0)).optional()?;
-            let Some(id) = id else { return Ok(None) };
-            let said = self.insert_profile_reply(tx, text)?;
-            let reply = self.decide_profile(tx, id, true)?;
-            assert!(said.id < reply.id, "the reply follows the operator's approval");
-            Ok(Some(vec![said, reply]))
-        })
     }
 
     fn save_profile(&self, tx: &Transaction, repo: Option<&str>, text: &str) -> Result<()> {

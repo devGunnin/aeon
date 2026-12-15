@@ -113,9 +113,8 @@ condense profiles above roughly 1500 tokens globally or 1000 per repo. Use direc
 instructions you expect to clear soon.
 
 When the orchestrator learns a durable preference, `aeon profile suggest [--repo R] TEXT`
-posts a diff in chat and a card in the [inbox](#the-inbox) at the end of the turn. Approve or
-reject it on the card, or reply `yes` immediately after the diff in chat when there is only one
-pending suggestion. An answer in your own words rejects it and goes to the orchestrator.
+puts a card with the diff in the [inbox](#the-inbox) at the end of the turn. Approve or reject it
+there or in Profile. An answer in your own words rejects it and goes to the orchestrator.
 Each profile has at most one pending suggestion: a new one replaces it, and
 `aeon profile withdraw [--repo R]` drops it.
 `aeon config profile_updates auto` applies future suggestions immediately and posts a

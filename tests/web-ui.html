@@ -1397,7 +1397,7 @@
     },
     profile_suggestion_is_literal_in_chat() {
       unmount = mountChat(view);
-      const text = `Profile suggestion #31\n\n${literalDiff}\n\nReply yes to approve.`;
+      const text = `Profile suggestion #31\n\n${literalDiff}`;
       frame({ type: "event", event: { id: 33, kind: "chat", data: { id: 31, role: "system", at: now, text } } });
       const said = view.querySelector(".dialogue article:last-child .said");
       assert(said?.textContent === text && !said.querySelector("img"), "system chat shows the entire diff literally");

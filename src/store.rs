@@ -278,7 +278,7 @@ impl Store {
     /// all it says.
     pub(crate) fn post_images(&self, text: &str, images: &[ChatImage]) -> Result<ChatMessage> {
         ensure!(!images.is_empty(), "a message with images needs one");
-        self.write(|tx| self.insert_chat_record(tx, "operator", text, images, false, false))
+        self.write(|tx| self.insert_chat_record(tx, "operator", text, images, false))
     }
 
     /// Text nobody can guess, fit for a file name.
@@ -294,11 +294,7 @@ impl Store {
         text: &str,
         delivered: bool,
     ) -> Result<ChatMessage> {
-        self.insert_chat_record(tx, role, text, &[], delivered, false)
-    }
-
-    pub(crate) fn insert_profile_reply(&self, tx: &Transaction, text: &str) -> Result<ChatMessage> {
-        self.insert_chat_record(tx, "operator", text, &[], true, true)
+        self.insert_chat_record(tx, role, text, &[], delivered)
     }
 
     fn insert_chat_record(
@@ -308,9 +304,7 @@ impl Store {
         text: &str,
         images: &[ChatImage],
         delivered: bool,
-        profile_reply: bool,
     ) -> Result<ChatMessage> {
-        assert!(!profile_reply || (delivered && role == "operator"));
         let text = self.redactor.redact(text);
         let at = now();
         let sql = "INSERT INTO chat (role, text, at, delivered) VALUES (?1, ?2, ?3, ?4)";
@@ -325,11 +319,7 @@ impl Store {
             tx.execute(sql, params![id, serde_json::to_string(&images)?])?;
         }
         let message = ChatMessage { id, role: role.into(), text, at, images };
-        let mut data = serde_json::to_value(&message)?;
-        if profile_reply {
-            data["command"] = json!(true);
-        }
-        append_event(tx, "chat", None, data)?;
+        append_event(tx, "chat", None, serde_json::to_value(&message)?)?;
         Ok(message)
     }
 
@@ -505,6 +495,7 @@ impl Store {
     pub(crate) fn operator_words_about(&self, item: i64, after: i64) -> Result<Vec<String>> {
         assert!(item > 0, "item ids start at 1");
         // The events table orders chat, queueing and merges exactly; timestamps do not.
+        // `command` marks a "yes" from when Aeon still took one in chat for a profile.
         let sql = "WITH born(id) AS (SELECT COALESCE(MAX(id), 0) FROM events
                                      WHERE kind = 'item' AND item_id = ?1
                                        AND json_extract(data, '$.what') IN ('queued', 'follow_up')),

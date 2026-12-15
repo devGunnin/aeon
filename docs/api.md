@@ -268,7 +268,6 @@ never sees them.
   orchestrator reports only outcomes, blockers and decisions, one line each.
 - `/status`: the queue at a glance.
 - `/usage`: subscription usage for Claude, Codex and agy, as `GET /api/usage` checks it.
-- `yes`: approves a sole pending profile suggestion when it follows the announcement directly.
 
 ## WebSocket
 
