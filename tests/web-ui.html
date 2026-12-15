@@ -880,6 +880,33 @@
         frame({ type: "agents", agents: [] });
       }
     },
+
+    // A reconnect sends agents and stream before replaying the chat missed while offline.
+    chat_moves_the_running_turn_below_messages_missed_offline() {
+      const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null };
+      const said = (id, role, text, at) => ({ id, role, text, at });
+      const reconnect = (startedAt, text, missed) => {
+        frame({ type: "agents", agents: [{ ...orchestrator, started_at: startedAt }] });
+        frame({ type: "stream", parts: [{ kind: "text", text }] });
+        addMessages(missed, { fresh: true });
+      };
+      unmount = mountChat(view);
+      const order = () => [...view.querySelectorAll(".dialogue > article")]
+        .filter((node) => node.dataset.id >= 6001 || node.classList.contains("draft"))
+        .map((node) => node.classList.contains("draft") ? "draft" : node.dataset.id).join(" ");
+      try {
+        addMessages([said(6001, "operator", "First ask", now - 50)], { fresh: false });
+        reconnect(now - 45, "Turn one.", [said(6002, "operator", "Missed ask", now - 46)]);
+        assert(order() === "6001 6002 draft", `a turn started offline follows its request: ${order()}`);
+        reconnect(now - 10, "Turn two.", [said(6003, "orchestrator", "Reply one", now - 30),
+          said(6004, "operator", "Second ask", now - 20)]);
+        assert(order() === "6001 6002 6003 6004 draft", `the next turn moves below its request: ${order()}`);
+        assert(view.querySelector(".dialogue > .draft").textContent.includes("Turn two."), "the moved turn shows its own output");
+      } finally {
+        frame({ type: "stream", parts: [] });
+        frame({ type: "agents", agents: [] });
+      }
+    },
   };
 
   await start();

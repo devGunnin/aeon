@@ -385,8 +385,7 @@
     line-height: 1.5;
   }
 
-  .dialogue .turn + .turn,
-  .dialogue:not(:empty) + .draft {
+  .dialogue .turn + .turn {
     margin-top: 16px;
   }
 

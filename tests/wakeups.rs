@@ -62,9 +62,18 @@ async fn a_wakeup_survives_a_restart() {
     let daemon = world.start().await;
     let (ok, out) = world.aeon(&["wakeup", "in", "2s", "resume the report"]);
     assert!(ok && out.starts_with("scheduled w1 in "), "{out}");
+    // A span past the end of time saturates instead of overflowing.
+    for kind in ["in", "every"] {
+        let (ok, out) = world.aeon(&["wakeup", kind, "9223372036854775807s", "never"]);
+        assert!(ok && out.contains(": never"), "{out}");
+    }
     daemon.stop().await.unwrap();
     let (ok, out) = world.aeon(&["wakeup", "list"]);
-    assert!(ok && out.starts_with("w1 ") && out.ends_with(": resume the report"), "{out}");
+    assert!(ok && out.starts_with("w1 ") && out.contains(": resume the report\n"), "{out}");
+    let (ok, out) = world.aeon(&["wakeup", "cancel", "w2"]);
+    assert!(ok, "{out}");
+    let (ok, out) = world.aeon(&["wakeup", "cancel", "w3"]);
+    assert!(ok, "{out}");
 
     let daemon = world.start().await;
     let event = "[event] Wakeup w1: resume the report";

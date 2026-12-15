@@ -124,17 +124,19 @@ function laterSibling(log, id) {
   return later;
 }
 
-/** Shows the running turn after what came before it, so later messages follow it. */
+/** Keeps the running turn after what came before it, so later messages follow it. */
 function placeDraft(log, draft, startedAt) {
-  assert(!draft.hidden && !draft.isConnected, "only a visible, detached draft takes a place");
+  const started = Number.isFinite(startedAt);
+  if (!started && draft.parentElement === log) return;
   let later = null;
-  if (Number.isFinite(startedAt)) {
-    for (let node = log.lastElementChild; Number(node?.dataset.at) > startedAt; node = node.previousElementSibling) {
-      later = node;
-    }
+  for (let node = log.lastElementChild; started && node; node = node.previousElementSibling) {
+    if (node === draft) continue;
+    if (!(Number(node.dataset.at) > startedAt)) break;
+    later = node;
   }
-  log.insertBefore(draft, later);
+  if (draft.parentElement !== log || draft.nextElementSibling !== later) log.insertBefore(draft, later);
   assert(draft.parentElement === log, "the draft is in the dialogue");
+  assert(later === null || Number(later.dataset.at) > startedAt, "only later messages follow the turn");
 }
 
 function wireDialogue(log, scroll, jump) {
@@ -205,12 +207,13 @@ export function mountChat(root) {
     const hidden = (!orchestrator || orchestrator.phase === "idle") && stream.length === 0;
     const label = orchestrator ? choices(reportedChoices(orchestrator)) : "";
     if (model.textContent !== label) model.textContent = label;
+    // A reconnect sends the new turn before the messages missed while offline: place it every time.
+    if (hidden) draft.remove();
+    else placeDraft(log, draft, orchestrator?.started_at);
     if (stream === rendered && draft.hidden === hidden) return;
     const follow = dialogue.nearBottom();
     const changed = syncDraft(draft, parts, rendered, stream, hidden);
     rendered = stream;
-    if (hidden) draft.remove();
-    else if (!draft.isConnected) placeDraft(log, draft, orchestrator?.started_at);
     if (changed) {
       if (follow) dialogue.toBottom();
       else if (!draft.hidden) jump.hidden = false;
@@ -221,7 +224,10 @@ export function mountChat(root) {
   if (!window.matchMedia("(pointer: coarse)").matches) composer.field.focus({ preventScroll: true });
   dialogue.toBottom();
   const stops = [
-    subscribe("chat", ({ added, fresh }) => dialogue.append(added, fresh)),
+    subscribe("chat", ({ added, fresh }) => {
+      dialogue.append(added, fresh);
+      updateLiveTurn();
+    }),
     subscribe("stream", updateLiveTurn),
     subscribe("agents", updateLiveTurn),
     subscribe("bus", updateLiveTurn),

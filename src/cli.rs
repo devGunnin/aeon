@@ -575,11 +575,11 @@ fn directive(store: &Store, action: DirectiveAction) -> Result<()> {
 fn wakeup(store: &Store, action: WakeupAction) -> Result<()> {
     let now = crate::store::now();
     let (note, due_at, every) = match action {
-        WakeupAction::In { span, note } => (note, now + parse_span(&span)?, None),
+        WakeupAction::In { span, note } => (note, now.saturating_add(parse_span(&span)?), None),
         WakeupAction::At { time, note } => (note, next_local_time(&time, now)?, None),
         WakeupAction::Every { span, note } => {
             let every = parse_span(&span)?;
-            (note, now + every, Some(every))
+            (note, now.saturating_add(every), Some(every))
         }
         WakeupAction::List => {
             let wakeups = store.wakeups()?;
