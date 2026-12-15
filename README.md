@@ -327,8 +327,8 @@ Only these, and nothing else is policed:
 - **Agent files have no authority.** What an agent publishes is served from an origin of
   its own, which the API refuses. A page among those files runs no script until you run it,
   and then only in a view that covers the rest, so it cannot catch what you type in chat. It
-  runs in a sandbox without network access: it cannot queue, cancel, merge or read anything
-  in Aeon, nor send anything out.
+  runs in a sandbox with external requests restricted, and the asset origin cannot queue,
+  cancel, merge or read anything in Aeon.
 
 Agents run as your user with their permission prompts off (that is how Tau runs the
 CLIs), so these rules guard against mistakes, not against an agent set on breaking them.

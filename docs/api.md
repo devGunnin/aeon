@@ -173,10 +173,10 @@ Agents write these files, so a page among them must never act for the operator:
   any time, and with it what is typed elsewhere, so use `sandbox="allow-scripts"` only when the
   operator asks to run it, while nothing else on screen takes text. Never add `allow-same-origin`.
 - The listener sends a policy with every file. A page may run scripts and load files from this
-  origin, but has no network access: `connect-src` and `form-action` are `'none'`, WebRTC is
-  blocked, and `Connection-Allowlist` stops `preconnect` in browsers that know it. The app's
-  `frame-src` keeps the frame on this origin. Opened in a tab of its own, a page runs no script.
-  An SVG or any other file never does.
+  origin. The policy disables `connect-src`, `form-action` and WebRTC. In supporting browsers,
+  `Connection-Allowlist` also restricts connection hints such as `preconnect`. The app's
+  `frame-src` keeps the frame on the asset origin. An HTML or SVG file opened in its own tab
+  runs no scripts.
 - A PDF can carry scripts and has no `sandbox`, because Chrome's viewer refuses to run in one:
   treat it like a running page. The API's `Origin` and `Sec-Fetch-Site` checks do not depend on it.
 - Only the app's own origins may read the bytes across origins or frame a file.
