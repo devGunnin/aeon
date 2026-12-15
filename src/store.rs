@@ -146,6 +146,10 @@ pub fn now() -> i64 {
     elapsed.as_secs() as i64
 }
 
+/// Settings that name an engine and its model, which must fit together.
+const ENGINE_AND_MODEL: [(&str, &str); 2] =
+    [("orchestrator_engine", "orchestrator_model"), ("card_engine", "card_model")];
+
 #[derive(Debug)]
 pub(crate) struct SettingsWrite;
 
@@ -218,15 +222,17 @@ impl Store {
         };
         let refusal = self
             .write(|tx| {
-                if asked("orchestrator_engine").is_some() || asked("orchestrator_model").is_some() {
-                    let current = |key| match asked(key) {
-                        Some(value) => Ok(value.to_owned()),
-                        None => setting(tx, key),
-                    };
-                    let (engine, model) =
-                        (current("orchestrator_engine")?, current("orchestrator_model")?);
-                    if let Some(problem) = engines::pair_problem(&engine, &model) {
-                        return Ok(Some(problem));
+                let current = |key| match asked(key) {
+                    Some(value) => Ok(value.to_owned()),
+                    None => setting(tx, key),
+                };
+                for (engine, model) in ENGINE_AND_MODEL {
+                    if asked(engine).is_none() && asked(model).is_none() {
+                        continue;
+                    }
+                    let problem = engines::pair_problem(&current(engine)?, &current(model)?);
+                    if problem.is_some() {
+                        return Ok(problem);
                     }
                 }
                 let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)

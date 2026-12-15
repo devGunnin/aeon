@@ -183,6 +183,7 @@ Nothing limits how many cards the orchestrator raises. Up to three card agents r
 beside the queue: they do not count against `max_agents` or `max_session_turns`. Each works in
 `$AEON_HOME/cards/ID/`, where Aeon keeps the diff the card was read from. Choose their model with
 `aeon config card_engine`, `card_model` and `card_effort` (default Claude Code, `haiku`, `low`).
+For another engine, set `card_model` first: an engine is refused while the model is a Claude alias.
 
 In the web app, `J` and `K` move through the cards, `1` to `9` choose, `Enter` answers, `R` asks,
 `E` opens the evidence and `Esc` goes back.

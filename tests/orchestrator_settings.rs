@@ -290,6 +290,8 @@ async fn an_engine_and_a_model_that_cannot_go_together_are_refused_where_they_ar
         json!({ "orchestrator_engine": "codex" }),
         json!({ "orchestrator_engine": "agy", "orchestrator_model": "sonnet" }),
         json!({ "orchestrator_engine": "codex", "orchestrator_model": "opus", "orchestrator_effort": "high" }),
+        json!({ "card_engine": "codex" }),
+        json!({ "card_engine": "agy", "card_model": "sonnet" }),
     ] {
         let (status, error) = put(addr, bad.clone()).await;
         assert_eq!(status, 400, "{bad} -> {error}");
@@ -307,6 +309,9 @@ async fn an_engine_and_a_model_that_cannot_go_together_are_refused_where_they_ar
         put(addr, json!({ "orchestrator_engine": "codex", "orchestrator_model": "gpt-6.3-astra" }))
             .await;
     assert_eq!(status, 200, "{now}");
+    // The card agent has a pair of its own.
+    let cards = json!({ "card_engine": "codex", "card_model": "gpt-6.3-astra" });
+    assert_eq!(put(addr, cards).await.0, 200);
     // Staying on an engine that holds a legacy pair can still change its effort.
     let (status, _) = put(addr, json!({ "orchestrator_effort": "low" })).await;
     assert_eq!(status, 200);
