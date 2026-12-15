@@ -78,3 +78,23 @@ pub(super) fn sweep(home: &Path, owner: Owner, dir: &str, shown: &[&str]) -> Res
     assets::unpublish(home, owner, dir, old)
         .with_context(|| format!("could not clear old pages from {dir} on the asset shelf"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HEAD;
+
+    #[test]
+    fn pages_have_the_colours_of_the_app() {
+        let css = include_str!("../../web/base.css");
+        let (light, dark) = css.split_once(":root[data-theme=\"dark\"]").unwrap();
+        let of = |theme: &str, name: &str| {
+            let (_, rest) = theme.split_once(&format!("{name}: ")).unwrap();
+            rest.split(';').next().unwrap().to_string()
+        };
+        for name in ["paper", "soft", "line", "edge", "ink", "muted", "accent", "tint"] {
+            let name = format!("--{name}");
+            let both = format!("{name}: light-dark({}, {});", of(light, &name), of(dark, &name));
+            assert!(HEAD.contains(&both), "{both}");
+        }
+    }
+}
