@@ -197,11 +197,12 @@ export function mountShelf(panel, toggle, view) {
     count();
   }
 
-  function openPanel(scope = now.scope, asset = null) {
-    const changes = !now.open || scope !== now.scope || now.asset !== asset;
+  /** Shows the files of `scope`, or the one whose id is `file` on the stage. */
+  function openPanel(scope = now.scope, file = null) {
+    const changes = !now.open || scope !== now.scope || (now.asset?.id ?? null) !== file;
     if (!changes) return;
     transition(now.open ? "scope" : "panel", () => {
-      Object.assign(now, { open: true, scope, asset });
+      Object.assign(now, { open: true, scope, asset: file && { id: file, running: false } });
       render();
       list.scrollTop = 0;
       if (now.asset !== null) show.el.focus({ preventScroll: true });

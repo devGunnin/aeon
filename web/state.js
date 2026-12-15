@@ -172,9 +172,9 @@ export async function loadShelf(itemId) {
   emit("assets", itemId);
 }
 
-/** Opens the asset panel on what one item published, or on one file of it. */
+/** Opens the asset panel on one shelf, the orchestrator's for null, or on one file of it. */
 export function showAssets(itemId, assetId = null) {
-  assert(Number.isInteger(itemId), "assets are shown for an item");
+  assert(itemId === null || Number.isInteger(itemId), "a shelf belongs to an item or to the orchestrator");
   emit("show-assets", { itemId, assetId });
 }
 
