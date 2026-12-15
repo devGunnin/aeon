@@ -88,12 +88,15 @@ impl Ctx {
         url: String,
     ) -> Result<Vec<(String, std::ffi::OsString)>> {
         let role = if name == "orchestrator" { "orchestrator" } else { "worker" };
+        let path = orchestrator::agent_path(self)?;
         Ok(vec![
             ("TAU_BUS".into(), url.into()),
             ("TAU_NAME".into(), name.into()),
             (orchestrator::AGENT_ENV.into(), role.into()),
             ("AEON_HOME".into(), self.home.clone().into_os_string()),
-            ("PATH".into(), orchestrator::agent_path(self)?),
+            // Login shells can reset PATH before an agent gets to run its command.
+            ("AEON_PATH".into(), path.clone()),
+            ("PATH".into(), path),
         ])
     }
 

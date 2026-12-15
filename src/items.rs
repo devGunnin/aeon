@@ -377,7 +377,7 @@ impl Store {
         state: ItemState,
         outcome: &Outcome,
         cleanup_repo_path: Option<&str>,
-        delivery: Option<&str>,
+        delivery: Option<(&str, &str)>,
     ) -> Result<Item> {
         ensure!(!state.is_open(), "finish needs a settled state, got {}", state.as_str());
         assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
@@ -425,13 +425,13 @@ impl Store {
         tx: &Transaction,
         id: i64,
         state: ItemState,
-        delivery: Option<&str>,
+        delivery: Option<(&str, &str)>,
     ) -> Result<Item> {
         assert!(!state.is_open());
-        assert!(delivery.is_none_or(|line| line.lines().count() == 1));
+        assert!(delivery.is_none_or(|(summary, _)| summary.lines().count() == 1));
         let item = settlement_event(tx, id, state)?;
         let mut line = outcome_line(&item);
-        if let Some(summary) = delivery {
+        if let Some((summary, _)) = delivery {
             line.push(' ');
             line.push_str(summary);
         }
@@ -441,6 +441,16 @@ impl Store {
         let warnings = query.query_map([id], |row| row.get::<_, String>(0))?;
         for warning in warnings {
             line.push_str(&format!(" Warning: {}", clip(&warning?, 300)));
+        }
+        if let Some((_, report)) = delivery
+            && !report.trim().is_empty()
+        {
+            let preview = clip(report, 1500);
+            line.push_str("\nWorker report:\n> ");
+            line.push_str(&preview.replace('\n', "\n> "));
+            if preview != report {
+                line.push_str(&format!("\nMore: aeon show {id}"));
+            }
         }
         self.insert_chat(tx, "event", &line, false)?;
         Ok(item)
@@ -770,13 +780,13 @@ pub fn outcome_line(item: &Item) -> String {
     if item.state == ItemState::Failed
         && item.worktree.is_some()
         && item.session.as_deref().is_some_and(|id| !id.trim().is_empty())
+        && !line.ends_with(RETRY_NOTE)
     {
-        if !line.ends_with(RETRY_NOTE) {
-            line.push_str(&format!("; {RETRY_NOTE}"));
-        }
-        line.push_str(&format!(". Resume with aeon retry {} --message TEXT", item.id));
+        line.push_str(&format!("; {RETRY_NOTE}"));
     }
-    line.push_str(&format!(" (aeon show {})", item.id));
+    if item.state != ItemState::Succeeded || item.error.is_some() {
+        line.push_str(&format!(" (aeon show {})", item.id));
+    }
     line
 }
 

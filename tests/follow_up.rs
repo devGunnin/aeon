@@ -158,7 +158,7 @@ async fn a_pr_closed_under_a_follow_up_is_a_note_the_orchestrator_resolves() {
     let event = world.store().chat(None, 20).unwrap().into_iter().rev().find(|m| m.role == "event");
     let event = event.unwrap().text;
     assert!(event.contains(&format!("No open pull request for `{branch}`.")), "{event}");
-    assert!(event.contains("aeon retry 1 --message TEXT"), "{event}");
+    assert!(event.contains("The work is kept."), "{event}");
 
     let fix = "RUN: gh pr create --head \"$(git branch --show-current)\" --base main --title again --body again";
     let (ok, text) = world.aeon(&["retry", "1", "--message", fix]);

@@ -501,7 +501,7 @@ async fn restart_recovery_keeps_the_delivery_notes_and_reports_the_spend() {
     let chat = world.store().chat(None, 20).unwrap();
     let outcome = chat.iter().find(|m| m.role == "event").expect("outcome chat event");
     assert!(outcome.text.contains("not on the item's branch"), "{}", outcome.text);
-    assert!(outcome.text.contains("aeon retry 1 --message"), "{}", outcome.text);
+    assert!(outcome.text.contains("The work is kept."), "{}", outcome.text);
     assert!(outcome.text.contains("spend limit $0.20 reached at $0.25"), "{}", outcome.text);
 }
 

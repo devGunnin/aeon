@@ -137,7 +137,7 @@ async fn a_rejected_push_is_a_note_and_a_message_retries_it() {
     let summary = noted.result.as_deref().unwrap().lines().next().unwrap().to_owned();
     let missing = format!("Not pushed: origin's `feature` is at {original}, not {head}.");
     assert!(summary.contains(&missing), "{summary}");
-    assert!(summary.contains("aeon retry 1 --message TEXT"), "{summary}");
+    assert!(summary.contains("The work is kept."), "{summary}");
 
     fs::remove_file(hook).unwrap();
     let (ok, message) = world.aeon(&["retry", "1", "--message", "RUN: git push -q origin HEAD"]);

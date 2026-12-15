@@ -48,7 +48,7 @@ if [ "$AEON_AGENT" = orchestrator ]; then
     word=${candidate##*/when-}
     if printf '%s\n' "$told" | grep -q '^\[operator\] .*'"$word"; then play=$candidate; break; fi
   done
-  news=$(printf '%s\n' "$told" | sed -n 's/^\[event\] \(.*\) (aeon show [0-9]*)$/- \1/p')
+  news=$(printf '%s\n' "$told" | sed -n '/^\[event\] /{s/ (aeon show [0-9]*)$//;s/^\[event\] /- /p;}')
   said=$(json "Noted.~~$news" | tr '\n' '~')
 else
   name=$(printf '%s\n' "$prompt" | sed -n 's/^PLAY: //p' | head -n 1)

@@ -524,6 +524,7 @@
         [item, "blocked: dependency #3 failed", "warn"],
         [titled, 'failed: tool printed "build" succeeded: unexpectedly', "bad"],
         [item, "succeeded: branch/failed-tests", "good"],
+        [item, "succeeded: branch. Warning: cleanup pending.\nWorker report:\n> tested", "good"],
         [long, "cancelled", "warn", "🌍".repeat(139) + "…"],
         [multiline, "succeeded", "good", 'Fix "build" failed today'],
         [multiline, "failed", "bad"],
@@ -532,7 +533,12 @@
         const text = `#${target.id} "${title}" ${outcome} (aeon show ${target.id})`;
         frame({ type: "event", event: { id: index + 1, kind: "chat",
           data: { id: index + 10, role: "event", at: now, text } } });
-        const actual = view.querySelector(".dialogue").lastElementChild.dataset.tone;
+        const notice = view.querySelector(".dialogue").lastElementChild;
+        const actual = notice.dataset.tone;
+        if (outcome.includes("Worker report")) {
+          assert(notice.textContent.includes("cleanup pending"), "delivery warnings stay visible");
+          assert(!notice.textContent.includes("tested"), "worker details stay in the item");
+        }
         assert(actual === tone, `${outcome} rendered as ${actual}, expected ${tone}`);
       }
     },

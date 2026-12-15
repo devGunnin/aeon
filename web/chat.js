@@ -61,8 +61,9 @@ function turn(message, fresh) {
       return h("article.turn.system", { dataset, "aria-label": "Aeon" }, usageReply(text) ?? h("div.said", {}, text));
     case "event": {
       const [symbol, tone] = noticeOutcome(text) ?? ["queue", "plain"];
+      const notice = symbol === "succeeded" ? text.split("\nWorker report:\n> ", 1)[0] : text;
       return h("article.turn.event", { dataset: { ...dataset, tone } },
-        icon(symbol, 16), h("span.said", {}, inline(text.replace(/ \(aeon show \d+\)$/, ""))), time);
+        icon(symbol, 16), h("span.said", {}, inline(notice.replace(/ \(aeon show \d+\)$/, ""))), time);
     }
   }
 }
