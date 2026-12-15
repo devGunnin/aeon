@@ -9,6 +9,10 @@ are made up.
 Both builds predate the review fixes to the asset shelf (`4134be9`). With those fixes (`2381b56`) the 16
 “after” captures of the composer and transcript were taken again: at most 0.11% of the pixels differ.
 
+The captures of the composer, the transcript, the three ways in, refused and missing files, and the
+viewer predate #86, which moved the Assets link to the top of the sidebar, and were not taken again. The
+held, kept, gone and long-name captures were.
+
 ## Composer at 390px
 
 | | Before | After |
@@ -83,15 +87,17 @@ Five files dropped at once: one good, a PDF, an SVG, a 23.3 MB PNG and a damaged
 ![refused files, 1440px light](after/refused-1440-light.webp)
 
 A damaged image sent between two photos, and a fourth image attached while the message waits for its
-previews. Here “before” is main at `e45d54f`: it sends the two photos and says nothing about the third.
-After, the message is held and the reason stays.
+previews. Here “before” is main at `3680c12`: it sends the two photos and says nothing about the third.
+After, the message is held and the reason stays. These four were taken again on the branch merged with
+main (headless Chromium, `scripts/demo.sh`, 4000×3000 photos, the second attach 150 ms after Send).
 
 | | Before | After |
 | --- | --- | --- |
 | 1440px, light | ![sent without the refused image, 1440px light, before](before/held-1440-light.webp) | ![held with the reason, 1440px light, after](after/held-1440-light.webp) |
 | 390px, dark | ![sent without the refused image, 390px dark, before](before/held-390-dark.webp) | ![held with the reason, 390px dark, after](after/held-390-dark.webp) |
 
-In the next three, “before” is `8042459`, an earlier state of the same change.
+In the next three, “before” is `8042459` merged with main `3680c12`, an earlier state of the same
+change. All of them were taken again on the merged tree.
 
 | | Before | After |
 | --- | --- | --- |
