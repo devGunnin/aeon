@@ -702,7 +702,7 @@ async fn exercise_bus() {
     wait_for("the answer", || {
         let prompts = world.orchestrator_prompts();
         (world.home.join("bus.consumed").exists()
-            && prompts.first()?.contains("[event] item-4: please queue tests")
+            && prompts.first()?.contains("[event] item-4 says (reply with `tau send item-4 TEXT` while it runs): please queue tests")
             && prompts.first()?.contains("[operator] Include mobile"))
         .then_some(())
     })

@@ -441,11 +441,12 @@ exec sleep 10
     let daemon = world.start().await;
     wait_for("first turn", || world.home.join("started").exists().then_some(())).await;
     let first = fs::read_to_string(world.home.join("first-prompt")).unwrap();
-    assert!(first.contains("[operator] first\n[event] item-1: need help"));
+    let event = "[event] item-1 says (reply with `tau send item-1 TEXT` while it runs): need help";
+    assert!(first.contains(&format!("[operator] first\n{event}")), "{first}");
     store.post_chat("operator", "during", false).unwrap();
     daemon.stop().await.unwrap();
     let pending: Vec<_> = store.undelivered_chat().unwrap().into_iter().map(|m| m.text).collect();
-    assert_eq!(pending, ["first", "item-1: need help", "during"]);
+    assert_eq!(pending, ["first", event.strip_prefix("[event] ").unwrap(), "during"]);
 
     world.tau = real;
     let daemon = world.start().await;
@@ -453,8 +454,8 @@ exec sleep 10
     daemon.stop().await.unwrap();
     let prompts = world.orchestrator_prompts();
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains("[operator] first\n[event] item-1: need help\n[operator] during"));
-    assert_eq!(prompts[0].matches("item-1: need help").count(), 1);
+    assert!(prompts[0].contains(&format!("[operator] first\n{event}\n[operator] during")));
+    assert_eq!(prompts[0].matches("need help").count(), 1);
 }
 
 #[tokio::test]

@@ -1,0 +1,8 @@
+#!/bin/bash
+echo "tau $*" >> "$REPLAY_LOG"
+case "$1" in
+  send) exit 0;;
+  wait) echo "tau: bus wait: 400 Bad Request unknown run $2" >&2; exit 1;;
+  inbox) exit 0;;
+  *) exit 0;;
+esac

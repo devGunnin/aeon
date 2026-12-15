@@ -164,10 +164,14 @@ decides for each waiting item whether it starts, and otherwise records why not:
 A worker starts with its item brief as the user message in Tau, followed by one
 delivery line for the repo: commit to the item's branch, push it (`push`, `pr`) and
 open or update its pull request with `gh` (`pr`, and any item on a pull request).
+The line says plainly what to skip: a `local` worker only commits, a `push` worker
+opens no pull request. Orchestrator briefs leave delivery to this line.
 Merging stays with the orchestrator.
 A worker that cannot fix a failed step tells the orchestrator with
 `tau send orchestrator TEXT` and waits for the answer with `tau inbox --wait`;
-the message starts an orchestrator turn at once.
+the message starts an orchestrator turn at once, as
+``[event] item-ID says (reply with `tau send item-ID TEXT` while it runs): TEXT``.
+`aeon retry --message` is for items that have already failed or succeeded.
 The orchestrator's `tau send item-ID TEXT` reaches a running worker when its current
 tool call returns. Codex workers need Tau with
 [devGunnin/tau#11](https://github.com/devGunnin/tau/pull/11) for this. Without it,

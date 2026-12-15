@@ -99,6 +99,7 @@ impl Bus {
 
     fn apply(&mut self, change: Change, ctx: &Ctx, new_offset: Option<i64>) -> Result<()> {
         let mut message = None;
+        let mut sent_directly = false;
         let run = match change {
             Change::Register { mut job } => {
                 if let Some(offset) = new_offset {
@@ -124,6 +125,7 @@ impl Bus {
                 Some(run)
             }
             Change::Send { message: sent } => {
+                sent_directly = true;
                 message = Some(sent);
                 None
             }
@@ -139,7 +141,16 @@ impl Bus {
             m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
                 if let Some(offset) = new_offset {
-                    let text = format!("{}: {}", m.from, m.text);
+                    let from = &m.from;
+                    // Only a running worker's own message can still get a reply.
+                    let text = if sent_directly && from.starts_with("item-") {
+                        format!(
+                            "{from} says (reply with `tau send {from} TEXT` while it runs): {}",
+                            m.text
+                        )
+                    } else {
+                        format!("{from}: {}", m.text)
+                    };
                     record_once(ctx, offset, |tx| {
                         ctx.store.insert_chat(tx, "event", &text, false)?;
                         Ok(())
