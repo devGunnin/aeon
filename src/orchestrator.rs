@@ -234,7 +234,6 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     if acted_through > 0 {
         flag_prior_actions(&mut inbox, acted_through);
     }
-    ctx.session.lock().expect("session lock").turn_started_at = Some(now());
     let turn = match attempt_turn(ctx, &inbox, cancel, has_events.then_some(last)).await {
         Ok(turn) => turn,
         Err(err) => Turn { done: tau::failed(format!("{err:#}")), resumed: false, acted: false },
@@ -297,14 +296,21 @@ async fn attempt_turn(
     cancel: &Cancel<Stop>,
     event_batch: Option<i64>,
 ) -> Result<Turn> {
+    // A lost session may require a second run, but it is still the same turn.
+    let choice = selected(&ctx.store)?;
+    {
+        let mut session = ctx.session.lock().expect("session lock");
+        session.running = Some(choice.clone());
+        session.turn_started_at = Some(now());
+    }
     tokio::time::timeout(Duration::from_secs(6), crate::bus::consume_before_turn(ctx))
         .await
         .context("timed out draining the orchestrator inbox")??;
-    let turn = run_turn(ctx, inbox, cancel, event_batch).await?;
+    let turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     if turn.done.status == "failed" && turn.resumed && !turn.acted && cancel.reason().is_none() {
         // The session may be gone. Only retry before any tool could have acted.
         ctx.session.lock().expect("session lock").id = None;
-        return run_turn(ctx, inbox, cancel, event_batch).await;
+        return run_turn(ctx, inbox, cancel, event_batch, choice).await;
     }
     Ok(turn)
 }
@@ -314,9 +320,9 @@ async fn run_turn(
     inbox: &[ChatMessage],
     cancel: &Cancel<Stop>,
     event_batch: Option<i64>,
+    choice: Choice,
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
-    let choice = selected(&ctx.store)?;
     let global_profile = profile_for_prompt(&ctx.store, None);
     let (resume, before, mut prior) = {
         let mut session = ctx.session.lock().expect("session lock");
@@ -325,8 +331,7 @@ async fn run_turn(
         (session.id.clone(), before, session.own_usage)
     };
     let resumed = resume.is_some();
-    let spec = turn_spec(ctx, inbox, resume, choice.clone(), &global_profile)?;
-    ctx.session.lock().expect("session lock").running = Some(choice);
+    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {

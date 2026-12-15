@@ -135,7 +135,7 @@ export function mountShelf(panel, toggle, view) {
     about.replaceChildren(...present([
       error && said("The assets could not be loaded.", `${error}. They are read again when the connection comes back.`),
       loaded && !origin && said("Agent files cannot be shown at this address.",
-        "They are only served from an address of their own. Set asset_origin to one that your proxy forwards; the README has the steps."),
+        "Set asset_origin to a separate address that your proxy forwards to the asset listener printed by aeon serve. See the README for setup."),
       !error && !loaded && said("Loading…", ""),
       loaded && !error && empty && said(item ? "Nothing here yet." : "No assets yet.",
         "Whatever an agent writes to .aeon/assets/ in its worktree appears here as it works."),

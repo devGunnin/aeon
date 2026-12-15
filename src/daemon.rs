@@ -72,6 +72,7 @@ pub struct Ctx {
     pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub(crate) site: Site,
     pub session: Mutex<Session>,
+    pub(crate) engine_checks: Mutex<crate::engines::Checks>,
     pub(crate) bus: Mutex<Bus>,
     /// Held while a worktree is added to or removed from a repository: git's own locks
     /// make two such commands at once fail.
@@ -242,6 +243,7 @@ impl Daemon {
             allow_origins,
             site,
             session: Mutex::new(Session::default()),
+            engine_checks: Mutex::default(),
             bus: Mutex::default(),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,

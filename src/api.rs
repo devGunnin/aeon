@@ -25,15 +25,15 @@ use crate::daemon::Ctx;
 use crate::orchestrator::{self, stream_message};
 use crate::origin::{self, is_loopback_host};
 use crate::profile::MODE;
-use crate::store::{SETTINGS, setting};
-use crate::{assets, cards, chat, diff, engines, quota, web};
+use crate::store::{SETTINGS, SettingsWrite, setting};
+use crate::{assets, cards, chat, diff, quota, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
 
 type Shared = State<Arc<Ctx>>;
 
-/// A request that could not be served: 404 for an unknown thing, else 400.
+/// A request that could not be served.
 struct ApiError(anyhow::Error);
 
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
@@ -51,7 +51,13 @@ impl IntoResponse for ApiError {
             || message.starts_with("no directive")
             || message.starts_with("no pending profile suggestion")
             || message.starts_with("no web file");
-        let status = if missing { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
+        let status = if self.0.is::<SettingsWrite>() {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else if missing {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
         (status, Json(json!({ "error": message }))).into_response()
     }
 }
@@ -334,8 +340,14 @@ async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, S
 }
 
 async fn engines(State(ctx): Shared) -> Reply {
-    let detection = engines::detect(&ctx.tau, &orchestrator::agent_path(&ctx)?).await;
-    Ok(Json(serde_json::to_value(detection)?))
+    let path = orchestrator::agent_path(&ctx)?;
+    let mut checks = ctx.engine_checks.lock().expect("engine checks lock");
+    let Some(result) = checks.poll(&ctx.tau, path)? else {
+        return Ok(Json(json!({ "checking": true, "engines": [], "catalog_error": null })));
+    };
+    Ok(Json(json!({
+        "checking": false, "engines": result.engines, "catalog_error": result.catalog_error,
+    })))
 }
 
 #[derive(Deserialize)]

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use aeon::daemon::{Config, Daemon};
+use aeon::daemon::Daemon;
 use aeon::model::{Delivery, ItemState};
 use common::*;
 use futures_util::StreamExt;
@@ -264,50 +264,48 @@ async fn only_files_of_a_shelf_are_served_and_ranges_are_exact() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxied_app_needs_a_second_origin_for_agent_files() {
     let world = World::new("assets-proxy", Delivery::Local);
-    publish(&world, "shot.png", b"x");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#;
+    publish(&world, "upgrade.svg", svg.as_bytes());
     let store = world.store();
-    store.set_setting("allow_origin", "https://aeon.example.ts.net").unwrap();
+    let app = "https://aeon.example.ts.net:8443";
+    store.set_setting("allow_origin", app).unwrap();
     assert!(store.set_setting("asset_origin", "aeon.example.ts.net:8443").is_err());
-    let proxied = "Host: aeon.example.ts.net\r\n";
+    let proxied = "Host: aeon.example.ts.net:8443\r\n";
 
     let daemon = world.start().await;
-    let (_, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    let (status, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    assert_eq!(status, 200, "{body}");
     assert_eq!(body["origin"], Value::Null, "never the app's own origin: {body}");
-    assert_eq!(body["shelves"][0]["assets"][0]["path"], "shot.png");
+    assert_eq!(body["shelves"][0]["assets"][0]["path"], "upgrade.svg");
     daemon.stop().await.unwrap();
 
-    let files = "https://aeon.example.ts.net:8443";
+    let files = "https://aeon.example.ts.net:10000";
     store.set_setting("asset_origin", files).unwrap();
     let daemon = world.start().await;
-    let (_, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    let (status, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
+    assert_eq!(status, 200, "{body}");
     assert_eq!(body["origin"], files);
-    let headers = "Host: aeon.example.ts.net:8443\r\nOrigin: https://aeon.example.ts.net\r\n";
-    let path = "/orchestrator/shot.png";
-    let (status, head, _) = exchange(daemon.asset_addr, "GET", path, headers, None).await;
+    let asset = &body["shelves"][0]["assets"][0];
+    let path = format!("/{}", asset["src"].as_str().unwrap());
+    let headers = format!("Host: aeon.example.ts.net:10000\r\nOrigin: {app}\r\n");
+    let (status, head, bytes) = exchange(daemon.asset_addr, "GET", &path, &headers, None).await;
+    assert_eq!((status, bytes.as_str()), (200, svg));
+    assert!(head.contains("content-type: image/svg+xml\r\n"), "{head}");
+    assert!(head.contains("content-security-policy: sandbox;"), "{head}");
+    assert!(head.contains(&format!("access-control-allow-origin: {app}\r\n")), "{head}");
+    assert_eq!(exchange(daemon.asset_addr, "GET", "/api/status", &headers, None).await.0, 404);
+    let (status, head, _) = exchange(daemon.addr, "GET", "/", proxied, None).await;
     assert_eq!(status, 200);
-    let allowed = "access-control-allow-origin: https://aeon.example.ts.net\r\n";
-    assert!(head.contains(allowed), "{head}");
+    assert!(head.contains(&format!("img-src 'self' data: {files};")), "{head}");
     let posing = format!("{proxied}Origin: {files}\r\n");
     assert_eq!(http_with(daemon.addr, "GET", "/api/status", &posing, None).await.0, 403);
     daemon.stop().await.unwrap();
 
-    store.set_setting("asset_origin", "https://aeon.example.ts.net:443").unwrap();
-    let config = Config {
-        home: world.home.clone(),
-        port: 0,
-        tau: world.tau.clone(),
-        tick: Duration::from_millis(30),
-        path_prefix: Vec::new(),
-        aeon_dir: world.bin.clone(),
-        web_dir: None,
-        allow_origins: None,
-        usage_every: None,
-        pulls_every: Duration::from_secs(60),
-    };
-    let daemon = Daemon::start(config).await.unwrap();
+    store.set_setting("asset_origin", "https://AEON.example.ts.net:8443").unwrap();
+    let daemon = world.start().await;
     let (status, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["origin"], Value::Null, "{body}");
-    assert_eq!(body["shelves"][0]["assets"][0]["path"], "shot.png");
+    assert_eq!(body["shelves"][0]["assets"][0]["path"], "upgrade.svg");
     daemon.stop().await.unwrap();
 }

@@ -271,6 +271,8 @@ fn an_existing_queue_key_skips_a_now_closed_pr_lookup() {
 fn invalid_settings_leave_the_last_valid_values_and_events_intact() {
     let world = World::new("numeric-settings", Delivery::Local);
     let store = world.store();
+    // A Claude alias cannot go with the engine the loop switches to.
+    store.set_setting("orchestrator_model", "gpt-6.3-astra").unwrap();
     for (key, valid, bad) in [
         ("calm", "on", ["yes", "1", "", "maybe"]),
         ("merge_method", "rebase", ["fast", "sqush", "", "--merge"]),

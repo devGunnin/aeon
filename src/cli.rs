@@ -481,6 +481,7 @@ async fn serve(
     };
     let daemon = Daemon::start(config).await?;
     println!("aeon: serving http://{} (home {})", daemon.addr, home.display());
+    eprintln!("aeon: serving assets at http://{}", daemon.asset_addr);
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result.context("could not wait for Ctrl-C")?,
