@@ -97,6 +97,7 @@ export function mountShelf(panel, toggle, view) {
    * as `{ id, running }`.
    */
   const now = { open: false, wide: false, scope: "all", asset: null };
+  let opener = null;
 
   const picker = ownerPicker((scope) => scopeTo(scope));
   const title = h("span.stage-title");
@@ -218,11 +219,13 @@ export function mountShelf(panel, toggle, view) {
 
   function closePanel() {
     const returning = panel.contains(document.activeElement);
+    const target = opener?.isConnected ? opener : toggle;
+    opener = null;
     transition("panel", () => {
       Object.assign(now, { open: false, wide: false, asset: null });
       render();
       grid.settle(marks.isNew);
-      if (returning) toggle.focus({ preventScroll: true });
+      if (returning) target.focus({ preventScroll: true });
     });
     window.localStorage.setItem(OPEN_KEY, "closed");
   }
@@ -241,18 +244,25 @@ export function mountShelf(panel, toggle, view) {
     if (tile) tile.querySelector(".thumb").dataset.morph = "yes";
   }
 
-  async function openAsset(id) {
+  function openAsset(id, scope = now.scope, trigger = null) {
+    const siblings = state.shelves.get(ownerOf({ id }))?.assets;
+    if (!siblings?.some((asset) => asset.id === id)) return;
+    assert(now.open || trigger, "opening a file from outside the shelf needs an opener");
+    assert(scope === "all" || scope === ownerOf({ id }), "the scope contains the opened file");
     const tile = grid.tile(id);
     mark(tile);
-    transition("stage", async () => {
-      now.asset = { id, running: false };
+    transition(now.open ? "stage" : "panel", async () => {
+      if (trigger) opener = trigger;
+      Object.assign(now, { open: true, scope, asset: { id, running: false } });
       render();
+      if (trigger) list.scrollTop = 0;
       mark(null);
       if (tile) delete tile.dataset.fresh;
       show.el.focus({ preventScroll: true });
       const patience = new Promise((resolve) => window.setTimeout(resolve, PATIENCE_MS));
       await Promise.race([show.ready(), patience]);
     });
+    if (trigger) window.localStorage.setItem(OPEN_KEY, "open");
   }
 
   function closeAsset() {
@@ -298,7 +308,8 @@ export function mountShelf(panel, toggle, view) {
     event.preventDefault();
   }
 
-  async function showItem(id) {
+  async function showItem({ itemId: id, assetId, trigger }) {
+    if (assetId !== null) return openAsset(assetId, id, trigger);
     if (!state.shelves.has(id) && state.shelfLink.more) {
       try {
         await loadShelf(id);

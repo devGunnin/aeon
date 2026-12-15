@@ -22,7 +22,7 @@
   #shelf {position: fixed; inset: 56px 0 calc(61px + env(safe-area-inset-bottom)); z-index: 3; border-left: 0}
 }
 
-#shelf-toggle {font-size: 13px; justify-content: start}
+#shelf-toggle {flex: none; margin-top: 20px; font-size: 13px; justify-content: start}
 #shelf-toggle[aria-expanded="true"] {background: var(--hover); color: var(--ink)}
 #shelf-toggle small {margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--paper); font: 11px/20px var(--mono); text-align: center}
 #shelf-toggle small:empty {display: none}
@@ -37,8 +37,7 @@
   #shelf-toggle small {top: 8px; left: calc(50% + 10px)}
 }
 @media (max-width: 760px) {
-  #shelf-toggle {width: 34px; height: 34px; padding: 0; justify-content: center}
-  #shelf-toggle .unread {display: none}
+  #shelf-toggle {margin: 0; padding: 0 4px; gap: 5px; font-size: 12px}
   #shelf-toggle small {top: 5px; right: 4px}
 }
 

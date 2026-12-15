@@ -41,6 +41,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("commands.js"),
     embed!("composer.js"),
     embed!("chat.js"),
+    embed!("chat-assets.js"),
     embed!("chat-images.js"),
     embed!("attach.js"),
     embed!("shrink.js"),
