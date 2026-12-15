@@ -23,6 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
+use crate::cards;
 use crate::daemon::Ctx;
 use crate::model::Item;
 use crate::orchestrator::{AGENT_ENV, agent_path};
@@ -33,6 +34,7 @@ use crate::usage::SessionUsage;
 
 // R7 can take up to three seconds to kill engine groups and two more to drain output.
 const STOP_GRACE: Duration = Duration::from_secs(6);
+const SEND_LIMIT: Duration = Duration::from_secs(10);
 const JOURNAL: &str = "bus.jsonl";
 
 #[derive(Default)]
@@ -92,6 +94,12 @@ impl Bus {
         self.url.as_deref().context("Tau bus is restarting")
     }
 
+    /// Whether a run goes on: `running` once its agent does, `pending` before.
+    pub fn status(&self, id: &str) -> Option<&str> {
+        let status = self.runs.get(id)?.status.as_str();
+        matches!(status, "running" | "pending").then_some(status)
+    }
+
     pub fn snapshot(&self) -> String {
         let runs: Vec<_> = self.runs.values().collect();
         json!({"type":"bus","reset":true,"runs":runs,"messages":self.messages}).to_string()
@@ -125,6 +133,10 @@ impl Bus {
                 Some(run)
             }
             Change::Send { message: sent } => {
+                let answered = worker_id(&sent.to).filter(|_| sent.from == cards::SENDER);
+                if let (Some(offset), Some(item)) = (new_offset, answered) {
+                    record_once(ctx, offset, |tx| ctx.store.answers_sent(tx, item))?;
+                }
                 sent_directly = true;
                 message = Some(sent);
                 None
@@ -133,7 +145,14 @@ impl Bus {
                 self.orchestrator_unread = false;
                 return Ok(());
             }
-            Change::Consume { .. } | Change::Cancel | Change::Other => return Ok(()),
+            Change::Consume { id } => {
+                // Recorded even when nothing was sent: read again later, it must not count.
+                if let (Some(offset), Some(item)) = (new_offset, worker_id(&id)) {
+                    record_once(ctx, offset, |tx| ctx.store.inbox_read(tx, item))?;
+                }
+                return Ok(());
+            }
+            Change::Cancel | Change::Other => return Ok(()),
         };
         if let Some(m) = &mut message {
             m.from = ctx.store.redactor.redact(&m.from);
@@ -141,7 +160,7 @@ impl Bus {
             m.text = ctx.store.redactor.redact(&m.text);
             if m.to == "orchestrator" {
                 // A card comes back when the operator answered it, never as a message of its agent.
-                let from_card = m.from.starts_with(crate::cards::NAME_PREFIX);
+                let from_card = m.from.starts_with(cards::NAME_PREFIX);
                 if let Some(offset) = new_offset.filter(|_| !from_card) {
                     let from = &m.from;
                     // Only a running worker's own message can still get a reply.
@@ -170,14 +189,13 @@ impl Bus {
     }
 }
 
+/// The item whose worker goes by this name.
+fn worker_id(name: &str) -> Option<i64> {
+    name.strip_prefix("item-")?.parse().ok().filter(|id| *id > 0)
+}
+
 fn record_registration(ctx: &Ctx, offset: i64, job: &Run) -> Result<()> {
-    let item = job
-        .parent
-        .as_deref()
-        .and_then(|name| name.strip_prefix("item-"))
-        .and_then(|id| id.parse::<i64>().ok())
-        .filter(|id| *id > 0);
-    let Some(id) = item else { return Ok(()) };
+    let Some(id) = job.parent.as_deref().and_then(worker_id) else { return Ok(()) };
     let text =
         format!("registered helper {} ({}, {}, {})", job.id, job.engine, job.model, job.effort);
     record_once(ctx, offset, |tx| ctx.store.insert_log(tx, id, "note", &text))
@@ -214,6 +232,15 @@ pub(crate) async fn consume_before_turn(ctx: &Ctx) -> Result<()> {
         .collect()
         .await?;
     Ok(())
+}
+
+/// Puts a message in an agent's inbox, where it stays until read.
+pub(crate) async fn send(url: &str, from: &str, to: &str, text: &str) -> Result<()> {
+    let message = json!({ "from": from, "to": to, "text": text });
+    let sent = async { Ok(request(url, "/send", Some(message)).await?.collect().await?) };
+    let sent: Result<_> =
+        tokio::time::timeout(SEND_LIMIT, sent).await.context("the bus is stuck")?;
+    sent.map(|_| ())
 }
 
 async fn request(url: &str, route: &str, body: Option<Value>) -> Result<hyper::body::Incoming> {

@@ -120,6 +120,12 @@ CREATE TABLE IF NOT EXISTS card_messages (
   at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, answered INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS card_talk ON card_messages (card_id, id);
 CREATE INDEX IF NOT EXISTS card_questions ON card_messages (card_id) WHERE answered = 0;
+CREATE TABLE IF NOT EXISTS card_answers (
+  card_id INTEGER NOT NULL REFERENCES cards(id), item_id INTEGER NOT NULL REFERENCES items(id),
+  step TEXT NOT NULL, PRIMARY KEY (card_id, item_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS answers_by_item ON card_answers (item_id);
+CREATE INDEX IF NOT EXISTS unread_answers ON card_answers (item_id)
+  WHERE step IN ('waiting', 'sending', 'sent');
 ";
 
 /// Settings with their defaults; `aeon config` lists and changes them.

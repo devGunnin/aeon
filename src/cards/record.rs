@@ -7,9 +7,10 @@ use rusqlite::{Connection, Row};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::canvas::Block;
 use super::draft::{Body, Offer};
-use super::facets::{FACETS, Facet, REACH, Reading};
-use super::{Card, Choice, Effect, FacetView, Kind, Lands, Resolution, Spent, State};
+use super::facets::{FACETS, REACH, Reading};
+use super::{Card, Choice, Effect, FacetView, Kind, Lands, Resolution, Spent, State, Told};
 use crate::items;
 use crate::model::{Item, ItemState};
 
@@ -111,11 +112,10 @@ impl Record {
     fn read(row: &Row) -> Result<Record> {
         let id = row.get("id")?;
         let (kind, state): (String, String) = (row.get("kind")?, row.get("state")?);
-        let kind = Kind::ALL.into_iter().find(|known| known.as_str() == kind);
         let state = State::ALL.into_iter().find(|known| known.as_str() == state);
         Ok(Record {
             id,
-            kind: kind.with_context(|| format!("card c{id} has an unknown kind"))?,
+            kind: Kind::parse(&kind).with_context(|| format!("card c{id} has an unknown kind"))?,
             state: state.with_context(|| format!("card c{id} has an unknown state"))?,
             question: row.get("question")?,
             note: row.get("note")?,
@@ -160,62 +160,53 @@ impl Record {
     }
 
     pub fn choices(&self) -> Vec<Choice> {
-        let fixed = self.kind.fixed().iter().map(|&(label, detail, effect)| Choice {
-            label: label.into(),
-            detail: detail.into(),
-            pros: Vec::new(),
-            cons: Vec::new(),
-            effect,
+        let fixed = self.kind.fixed().iter().map(|fixed| Choice {
+            label: fixed.label.into(),
+            detail: fixed.detail.into(),
+            effect: fixed.effect,
         });
-        let offered = self.body.iter().flat_map(|body| &body.options);
-        let offered = offered.cloned().map(|Offer { label, detail, pros, cons }| Choice {
-            label,
-            detail,
-            pros,
-            cons,
-            effect: Effect::Answer,
-        });
-        match self.kind {
-            // What the card agent found comes before handing the decision back.
-            Kind::Decision | Kind::Question => offered.chain(fixed).collect(),
-            Kind::Merge | Kind::Profile => fixed.chain(offered).collect(),
+        let own = self.body.iter().flat_map(|body| body.options.iter().cloned());
+        let own =
+            own.map(|Offer { label, detail }| Choice { label, detail, effect: Effect::Answer });
+        match self.kind.own_first() {
+            true => own.chain(fixed).collect(),
+            false => fixed.chain(own).collect(),
         }
     }
 
-    /// Every facet, in the one order all cards share. A merge card always shows them: what was
-    /// not looked at must say so.
+    /// The facets the card agent drew, the known ones in the one order all cards share. Of
+    /// those all show, so that what was not looked at says so.
     fn facets(&self) -> Vec<FacetView> {
-        if self.reach.is_none() && self.kind != Kind::Merge {
+        let Some(drawn) = self.body.as_ref().and_then(|body| body.facets.as_ref()) else {
             return Vec::new();
-        }
-        let view = |facet: &Facet| {
+        };
+        let known = FACETS.iter().filter(|_| drawn.of_change).map(|facet| {
             let reading = match facet.key {
                 REACH => self.reach.as_ref(),
-                key => self.body.as_ref().and_then(|body| body.facets.get(key)),
+                key => drawn.known.get(key),
             };
-            FacetView {
-                key: facet.key,
-                label: facet.label,
-                level: reading.map(|reading| reading.level),
-                value: reading.map_or("not checked".into(), |reading| reading.value.clone()),
-                basis: reading.map(|reading| reading.basis),
-                evidence: reading.map(|reading| reading.evidence.clone()).unwrap_or_default(),
-                missed: reading.map(|reading| reading.missed.clone()).unwrap_or_default(),
-            }
-        };
-        FACETS.iter().map(view).collect()
+            FacetView::of(facet.key, facet.label, reading)
+        });
+        let own = drawn.own.iter().map(|own| {
+            FacetView::of(&format!("own:{}", own.label), &own.label, Some(&own.reading))
+        });
+        known.chain(own).collect()
     }
 
-    pub fn view(self, work: Option<&'static str>, blocks: Vec<i64>, stale: Option<String>) -> Card {
+    pub fn view(
+        self,
+        work: Option<&'static str>,
+        blocks: Vec<i64>,
+        told: Vec<Told>,
+        stale: Option<String>,
+    ) -> Card {
         let (options, facets) = (self.choices(), self.facets());
-        let title = self.body.as_ref().map(|body| body.title.clone());
+        let of_change = facets.iter().any(|facet| facet.key == REACH);
         let body = self.body.unwrap_or_default();
         Card {
-            title,
-            about: body.about,
-            pros: body.pros,
-            cons: body.cons,
-            proof: body.proof,
+            backed: of_change || body.canvas.iter().any(Block::is_evidence),
+            title: body.title,
+            canvas: body.canvas,
             suggest: body.suggest,
             options,
             facets,
@@ -228,11 +219,13 @@ impl Record {
             pr_url: self.pr_url,
             commit_sha: self.commit_sha,
             has_diff: self.evidence.is_some() || self.suggestion_id.is_some(),
+            change: self.reach.map(|reach| reach.value),
             lands: self.evidence.and_then(|shown| shown.lands),
             revision: self.revision,
             work,
             problem: self.problem,
             blocks,
+            told,
             stale,
             resolution: self.resolution,
             settled_why: self.settled_why,

@@ -14,6 +14,8 @@ pub struct PlanItem {
     pub heavy: bool,
     /// Items with the same lock never run together: they write the same branch.
     pub lock: Option<String>,
+    /// The open card whose answer it needs before it starts.
+    pub held_by: Option<i64>,
 }
 
 impl PlanItem {
@@ -26,6 +28,7 @@ impl PlanItem {
             depends_on: item.depends_on.clone(),
             heavy: item.heavy,
             lock: Some(branch_lock(item.id, &item.repo, &item.title, branch)),
+            held_by: None,
         }
     }
 }
@@ -149,6 +152,9 @@ fn queued(
     if !unfinished.is_empty() {
         return wait(format!("waiting for {}", unfinished.join(", ")));
     }
+    if let Some(card) = item.held_by {
+        return wait(format!("waiting for the operator: card c{card}"));
+    }
     if capacity.active >= input.max_agents {
         return wait(format!("agent cap reached ({} of {})", capacity.active, input.max_agents));
     }
@@ -184,7 +190,8 @@ mod tests {
     use ItemState::*;
 
     fn item(id: i64, state: ItemState) -> PlanItem {
-        PlanItem { id, state, priority: 0, depends_on: vec![], heavy: false, lock: None }
+        let (heavy, lock, held_by) = (false, None, None);
+        PlanItem { id, state, priority: 0, depends_on: vec![], heavy, lock, held_by }
     }
 
     fn input(items: Vec<PlanItem>) -> PlanInput {
@@ -242,6 +249,18 @@ mod tests {
         let decisions = plan(&input(vec![item(1, Running), second, item(3, Succeeded)]));
         assert_eq!(wait_reason(&decisions, 2), "waiting for #1");
         assert!(starts(&decisions).is_empty());
+    }
+
+    #[test]
+    fn an_open_card_holds_its_item_and_nothing_else() {
+        let mut held = item(1, Queued);
+        held.held_by = Some(4);
+        let decisions = plan(&input(vec![held.clone(), item(2, Queued), item(3, Queued)]));
+        assert_eq!(wait_reason(&decisions, 1), "waiting for the operator: card c4");
+        assert_eq!(starts(&decisions), [2, 3], "it takes no slot from the others");
+        held.depends_on = vec![2];
+        let decisions = plan(&input(vec![held, item(2, Running)]));
+        assert_eq!(wait_reason(&decisions, 1), "waiting for #2");
     }
 
     #[test]

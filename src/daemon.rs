@@ -305,6 +305,8 @@ struct Queue {
     cards: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
     /// The last event when open cards were compared with what they are about.
     cards_checked: i64,
+    /// Sends answers to running workers, one batch at a time.
+    telling: Option<JoinHandle<()>>,
     /// What the live stream last heard each open card blocks, and whether it is stale.
     cards_sent: HashMap<i64, (Vec<i64>, Option<String>)>,
     event_cursor: i64,
@@ -328,6 +330,7 @@ impl Queue {
             orchestrator: None,
             cards: HashMap::new(),
             cards_checked: 0,
+            telling: None,
             cards_sent: HashMap::new(),
             event_cursor: 0,
             log_cursor: 0,
@@ -357,6 +360,9 @@ impl Queue {
             if let Err(err) = self.tend_cards() {
                 eprintln!("aeon: the inbox was not looked after: {err:#}");
             }
+            if let Err(err) = self.hand_answers() {
+                eprintln!("aeon: the operator's answers were not handed on: {err:#}");
+            }
             self.watch_shelves();
         }
         self.shut_down().await;
@@ -364,6 +370,7 @@ impl Queue {
 
     /// Recover unfinished cleanup and work after a daemon restart.
     async fn recover(&mut self, bus_url: &str) -> Result<()> {
+        self.ctx.store.resend_answers()?;
         self.event_cursor = self.ctx.store.last_event_id()?;
         self.log_cursor = self.ctx.store.last_log_id()?;
         let orchestrator_dir = self.ctx.home.join("orchestrator");
@@ -459,6 +466,38 @@ impl Queue {
                 let task = tokio::spawn(cards::run(self.ctx.clone(), id, cancel.clone()));
                 (cancel, task)
             });
+        }
+        Ok(())
+    }
+
+    /// Brings answers to workers that run already; every other run starts with its own.
+    fn hand_answers(&mut self) -> Result<()> {
+        if self.telling.as_ref().is_some_and(|task| !task.is_finished()) {
+            return Ok(());
+        }
+        let unread = self.ctx.store.unread_answers()?;
+        if unread.is_empty() {
+            return Ok(());
+        }
+        let (mut tell, mut missed) = (Vec::new(), Vec::new());
+        let url = {
+            let bus = self.ctx.bus.lock().unwrap();
+            let Ok(url) = bus.url() else { return Ok(()) };
+            for answer in &unread {
+                // The bus decides, not the item: it knows what was read before the run ended.
+                match bus.status(&format!("item-{}", answer.item)) {
+                    Some("running") if answer.waits => tell.push(answer.item),
+                    None if answer.ended => missed.push(answer.item),
+                    _ => {}
+                }
+            }
+            url.to_owned()
+        };
+        for item in missed {
+            self.ctx.store.answers_missed(item)?;
+        }
+        if !tell.is_empty() {
+            self.telling = Some(tokio::spawn(cards::tell(self.ctx.clone(), url, tell)));
         }
         Ok(())
     }

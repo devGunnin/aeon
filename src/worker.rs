@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
 use crate::assets::{self, Owner};
+use crate::cards::Handed;
 use crate::context::{CLAUDE_WORKER_PROMPT, SHELF_NOTE, delivery_note, worker_resume_prompt};
 use crate::daemon::Ctx;
 use crate::items::{FollowUp, Live, Outcome, RETRY_NOTE, clip};
@@ -87,6 +88,13 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let Some(url) = wait_for_bus(ctx, id, cancel).await? else {
         return Ok(());
     };
+    // Last, so that an answer given meanwhile still goes along.
+    let answers = ctx.store.take_answers(id, resume.is_none())?;
+    let (prompt, answers) = match answers {
+        Some(Handed { cards, text }) => (format!("{prompt}\n\n{text}"), cards),
+        None => (prompt, Vec::new()),
+    };
+    let news = News { message: message.is_some(), answers };
     let spec = RunSpec {
         engine: item.engine.clone(),
         model: item.model.clone(),
@@ -98,7 +106,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         prompt,
         env: ctx.agent_env(format!("item-{id}"), url)?,
     };
-    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, message.is_some()).await;
+    let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, news).await;
     detach_shelf(ctx, id, &spec.cwd);
     let done = done?;
     if resuming_delivery
@@ -220,12 +228,12 @@ async fn run_agent(
     spec: &RunSpec,
     cancel: &Cancel<Stop>,
     resuming_delivery: bool,
-    pending_message: bool,
+    news: News,
 ) -> Result<Done> {
     let mut run = WorkerRun {
         live: Live { activity: Some("starting the agent".into()), ..Live::default() },
-        expected: spec.resume.as_deref().filter(|_| resuming_delivery || pending_message),
-        pending_message,
+        expected: spec.resume.as_deref().filter(|_| resuming_delivery || news.message),
+        news,
         ..WorkerRun::default()
     };
     if let Some(session) = &spec.resume {
@@ -267,11 +275,21 @@ async fn run_agent(
     Ok(done)
 }
 
+/// What a prompt says that the worker has not heard before.
+#[derive(Default)]
+struct News {
+    /// The text of `aeon retry`.
+    message: bool,
+    /// Cards whose answers are in it.
+    answers: Vec<i64>,
+}
+
 #[derive(Default)]
 struct WorkerRun<'a> {
     live: Live,
     expected: Option<&'a str>,
-    pending_message: bool,
+    /// Until the worker's first words show that it has read its prompt.
+    news: News,
     session_changed: bool,
     received_result: bool,
     prior: SessionUsage,
@@ -312,9 +330,12 @@ impl WorkerRun<'_> {
             }
             Event::Unknown => return Ok(()),
             Event::Text { .. } | Event::Tool { .. } => {
-                if self.pending_message && self.live.session.is_some() && !self.session_changed {
+                if self.news.message && self.live.session.is_some() && !self.session_changed {
                     ctx.store.worker_message_received(item.id)?;
-                    self.pending_message = false;
+                    self.news.message = false;
+                }
+                if !self.news.answers.is_empty() {
+                    ctx.store.answers_read(item.id, &std::mem::take(&mut self.news.answers))?;
                 }
             }
         }

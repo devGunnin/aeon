@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 
-use super::facets::{self, Reading};
+use super::draft::Body;
+use super::facets::{self, Drawn, Reading};
 use super::patch::Patch;
 use super::record::{Pinned, Record};
 use super::{Kind, Lands, card_dir};
@@ -162,8 +163,9 @@ impl Store {
             let reach = reach.map(serde_json::to_string).transpose()?;
             let sql = "UPDATE cards SET evidence = ?2, reach = ?3 WHERE id = ?1";
             tx.execute(sql, params![id, pinned, reach])?;
-            if let Some(mut body) = record.body.filter(|body| !body.facets.is_empty()) {
-                body.facets.clear();
+            let read = |body: &Body| body.facets.as_ref().is_some_and(Drawn::reads_lines);
+            if let Some(mut body) = record.body.filter(read) {
+                body.facets.iter_mut().for_each(Drawn::forget_lines);
                 let sql = "UPDATE cards SET body = ?2, revision = revision + 1 WHERE id = ?1";
                 tx.execute(sql, params![id, serde_json::to_string(&body)?])?;
             }

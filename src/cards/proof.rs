@@ -1,73 +1,21 @@
-//! The evidence on a card: pictures and recordings from the asset shelf, measurements, and
-//! copied output. Aeon looks for what it can in the worker's own words and says where it was.
+//! The evidence on a card: files of the asset shelf, measurements and copied output. Aeon looks
+//! for what it can in the worker's own words and says where it was.
 
 use std::fs::File;
-use std::io::{self, BufReader, Seek};
+use std::io::{self, BufReader, Read, Seek};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::draft::{is_hidden, line};
+use super::canvas::Block;
+use super::draft::one_line;
+use super::page::{PAGE_BYTES, has_script};
 use crate::assets::{self, Asset};
 
-pub(crate) const MAX_PROOF: usize = 4;
-pub(crate) const CAPTION_CHARS: usize = 80;
-pub(crate) const MEASURE_CHARS: usize = 40;
-pub(crate) const QUOTE_LINES: usize = 8;
-const QUOTE_LINE_CHARS: usize = 160;
+const LABEL_CHARS: usize = 80;
 const UNIT_CHARS: usize = 12;
 /// Past this a number is not one that somebody measured, and its digits would not be exact.
 const MAX_NUMBER: f64 = 1e15;
-
-/// One piece as the card agent writes it: which keys it has says what it is.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct Piece {
-    before: Option<Side>,
-    after: Option<Side>,
-    file: Option<String>,
-    measure: Option<String>,
-    unit: Option<String>,
-    quote: Option<String>,
-    caption: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Side {
-    Number(f64),
-    Path(String),
-}
-
-/// One piece of evidence as a card shows it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Proof {
-    /// The same thing without and with the change.
-    Pair {
-        before: Shown,
-        after: Shown,
-        caption: Option<String>,
-    },
-    File {
-        file: Shown,
-        caption: Option<String>,
-    },
-    Measure {
-        label: String,
-        before: Option<f64>,
-        after: f64,
-        unit: String,
-        /// The words the numbers were read in.
-        quote: Option<String>,
-        source: Option<Source>,
-    },
-    Quote {
-        text: String,
-        caption: Option<String>,
-        source: Option<Source>,
-    },
-}
 
 /// A file of the shelf.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +26,13 @@ pub struct Shown {
     pub height: Option<usize>,
     /// A picture that plays by itself.
     pub moves: bool,
+}
+
+impl Shown {
+    /// A file that says nothing of its size.
+    pub fn plain(path: &str) -> Shown {
+        Shown { path: path.into(), width: None, height: None, moves: false }
+    }
 }
 
 /// Where Aeon itself found the words. Without one there is only the card agent's say.
@@ -95,121 +50,73 @@ pub(crate) struct Sources<'a> {
     pub said: &'a dyn Fn(&str) -> Result<Option<Source>>,
 }
 
-pub(super) fn check(pieces: Vec<Piece>, from: &Sources, errors: &mut Vec<String>) -> Vec<Proof> {
-    if pieces.len() > MAX_PROOF {
-        errors.push(format!("proof: at most {MAX_PROOF} pieces, the strongest ones"));
-    }
-    let mut proof = Vec::new();
-    for (index, piece) in pieces.into_iter().enumerate() {
-        match piece.check(from) {
-            Ok(piece) => proof.push(piece),
-            Err(why) => errors.push(format!("proof[{index}]{why}")),
-        }
-    }
-    proof
+pub(super) fn source(quote: &str, from: &Sources) -> Result<Option<Source>, String> {
+    (from.said)(quote).map_err(|err| format!("the worker's words could not be read: {err:#}"))
 }
 
-impl Piece {
-    fn check(self, from: &Sources) -> Result<Proof, String> {
-        let caption = text(self.caption, ".caption", CAPTION_CHARS)?;
-        match (self.before, self.after, self.file, self.measure, self.unit, self.quote) {
-            (Some(Side::Path(before)), Some(Side::Path(after)), None, None, None, None) => {
-                pair(&before, &after, caption, from)
-            }
-            (None, None, Some(file), None, None, None) => {
-                Ok(Proof::File { file: shown(&file, from)?, caption })
-            }
-            (before, Some(Side::Number(after)), None, Some(label), unit, quote) => {
-                let before = match before {
-                    None => None,
-                    Some(Side::Number(before)) => Some(before),
-                    Some(Side::Path(_)) => return Err(".before: is a number, as `after` is".into()),
-                };
-                let label = line(&label, MEASURE_CHARS).map_err(|why| format!(".measure {why}"))?;
-                let unit = text(unit, ".unit", UNIT_CHARS)?.unwrap_or_default();
-                measured(label, before, after, unit, quote, from)
-            }
-            (None, None, None, None, None, Some(quote)) => {
-                let text = copied(&quote)?;
-                let source = (from.said)(&text).map_err(|err| format!(".quote: {err:#}"))?;
-                Ok(Proof::Quote { text, caption, source })
-            }
-            _ => Err(": give `before` and `after` files, or one `file`, or a `measure` with the \
-                      number `after`, or a `quote`"
-                .into()),
-        }
-    }
-}
-
-fn text(text: Option<String>, name: &str, max: usize) -> Result<Option<String>, String> {
-    match text.as_deref().map(str::trim) {
-        None | Some("") => Ok(None),
-        Some(text) => line(text, max).map(Some).map_err(|why| format!("{name} {why}")),
-    }
-}
-
-fn pair(
+pub(super) fn pair(
     before: &str,
     after: &str,
     caption: Option<String>,
     from: &Sources,
-) -> Result<Proof, String> {
+) -> Result<Block, String> {
     if before == after {
-        return Err(": `before` and `after` are the same file".into());
+        return Err("before and after are the same file".into());
     }
     let kinds = (assets::Kind::of_name(before), assets::Kind::of_name(after));
     if !matches!(kinds, (Some(a), Some(b)) if a == b && a.is_visual()) {
-        return Err(": `before` and `after` are two pictures or two recordings".into());
+        return Err("before and after are two pictures or two recordings".into());
     }
-    Ok(Proof::Pair { before: shown(before, from)?, after: shown(after, from)?, caption })
+    Ok(Block::Pair { before: shown(before, from)?, after: shown(after, from)?, caption })
 }
 
-fn measured(
-    label: String,
-    before: Option<f64>,
-    after: f64,
-    unit: String,
-    quote: Option<String>,
+/// Reads `Sign-in check: 12 -> 4 ms`. Words quoted for it count only if they hold its numbers;
+/// the second value says so when they do not.
+pub(super) fn measure(
+    line: &str,
+    quote: Option<&str>,
     from: &Sources,
-) -> Result<Proof, String> {
-    let numbers: Vec<f64> = before.into_iter().chain([after]).collect();
-    if numbers.iter().any(|number| !number.is_finite() || number.abs() > MAX_NUMBER) {
-        return Err(": no measurement is that large".into());
-    }
-    let quote = quote.as_deref().map(copied).transpose()?;
-    let mut source = None;
-    if let Some(quote) = &quote {
-        let said = numbers_in(quote);
-        if let Some(number) = numbers.iter().find(|number| !said.contains(number)) {
-            return Err(format!(".quote: does not say {number}; copy the words that do"));
+) -> Result<(Block, Option<String>), String> {
+    let shape = || "write it as `Sign-in check: 12 -> 4 ms`".to_string();
+    let (label, numbers) = line.rsplit_once(':').ok_or_else(shape)?;
+    let label = one_line(label.trim_start_matches(['-', '*', ' ']), LABEL_CHARS);
+    let label = label.ok_or_else(shape)?;
+    let arrow = ["->", "→", "=>"].into_iter().find_map(|arrow| numbers.split_once(arrow));
+    let amount = |text: &str| amount(text).ok_or_else(shape);
+    let (before, after) = match arrow {
+        Some((before, after)) => (Some(amount(before)?), amount(after)?),
+        None => (None, amount(numbers)?),
+    };
+    let (before, unit) = match before {
+        Some((_, unit)) if !unit.is_empty() && unit != after.1 => {
+            return Err(format!("one number is in `{unit}` and the other in `{}`", after.1));
         }
-        source = (from.said)(quote).map_err(|err| format!(".quote: {err:#}"))?;
-    }
-    Ok(Proof::Measure { label, before, after, unit, quote, source })
+        before => (before.map(|(number, _)| number), after.1),
+    };
+    let after = after.0;
+    let quote = quote.map(str::trim).filter(|quote| !quote.is_empty());
+    let said = quote.map(numbers_in).unwrap_or_default();
+    let unsaid = before.into_iter().chain([after]).find(|number| !said.contains(number));
+    let (quote, note) = match (quote, unsaid) {
+        (Some(_), Some(number)) => {
+            let note = format!("measure `{label}`: the quote does not say {number}, so it is out");
+            (None, Some(note))
+        }
+        (quote, _) => (quote.map(String::from), None),
+    };
+    let source = quote.as_deref().map(|quote| source(quote, from)).transpose()?.flatten();
+    Ok((Block::Measure { label, before, after, unit, quote, source }, note))
 }
 
-/// Copied output: a few lines as they were, without what would change how they read.
-fn copied(text: &str) -> Result<String, String> {
-    let lines: Vec<String> =
-        text.trim_matches('\n').lines().map(|line| line.trim_end().replace('\t', "    ")).collect();
-    if lines.iter().all(|line| line.is_empty()) {
-        return Err(".quote is empty".into());
-    }
-    if lines.len() > QUOTE_LINES {
-        return Err(format!(".quote has {} lines, at most {QUOTE_LINES}", lines.len()));
-    }
-    for line in &lines {
-        if line.chars().any(|c| c.is_control() || is_hidden(c)) {
-            return Err(".quote must be plain text".into());
-        }
-        let length = line.chars().count();
-        if length > QUOTE_LINE_CHARS {
-            return Err(format!(
-                ".quote has a line of {length} characters, at most {QUOTE_LINE_CHARS}"
-            ));
-        }
-    }
-    Ok(lines.join("\n"))
+/// The number and the unit of `1,240 ms`, `-3 %` or `~90ms`.
+fn amount(text: &str) -> Option<(f64, String)> {
+    let text = text.trim().trim_start_matches(['~', '≈']).trim();
+    let more = |c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '−' | '+'));
+    let (number, unit) = text.split_at(text.find(more).unwrap_or(text.len()));
+    let number: f64 = number.replace(',', "").replace('−', "-").parse().ok()?;
+    let fits = number.is_finite() && number.abs() <= MAX_NUMBER;
+    let unit = one_line(unit, UNIT_CHARS + 1).unwrap_or_default();
+    (fits && unit.chars().count() <= UNIT_CHARS).then_some((number, unit))
 }
 
 /// The numbers in a text. `1,240` is one, and so is the 90 of `90ms`.
@@ -246,11 +153,15 @@ pub(super) fn holds(text: &str, quote: &str) -> bool {
     !quote.is_empty() && plain(text).contains(&quote)
 }
 
-fn shown(path: &str, from: &Sources) -> Result<Shown, String> {
-    let read = |err: io::Error| format!(": `{path}` cannot be read: {err}");
-    let file = (from.shelf)(path).map_err(read)?;
-    let mut file = file.ok_or_else(|| format!(": `{path}` is not on the asset shelf"))?;
-    let mut shown = Shown { path: path.into(), width: None, height: None, moves: false };
+fn open(path: &str, from: &Sources) -> Result<File, String> {
+    let file = (from.shelf)(path).map_err(|err| format!("`{path}` cannot be read: {err}"))?;
+    file.ok_or_else(|| format!("`{path}` is not on the asset shelf"))
+}
+
+pub(super) fn shown(path: &str, from: &Sources) -> Result<Shown, String> {
+    let read = |err: io::Error| format!("`{path}` cannot be read: {err}");
+    let mut file = open(path, from)?;
+    let mut shown = Shown::plain(path);
     // The other pictures, SVG and AVIF, say their size too late to be worth reading.
     if !["png", "apng", "jpg", "jpeg", "webp", "gif"].contains(&assets::extension(path).as_str()) {
         return Ok(shown);
@@ -259,10 +170,18 @@ fn shown(path: &str, from: &Sources) -> Result<Shown, String> {
     file.rewind().map_err(read)?;
     // A failed download is often an error page under the picture's name.
     let size = imagesize::reader_size(BufReader::new(file))
-        .map_err(|_| format!(": `{path}` is no picture; look at what is in it"))?;
+        .map_err(|_| format!("`{path}` is no picture; look at what is in it"))?;
     (shown.width, shown.height) = (Some(size.width), Some(size.height));
     shown.moves = moves(&head);
     Ok(shown)
+}
+
+/// Whether a page of the shelf has scripts.
+pub(super) fn read_page(path: &str, from: &Sources) -> Result<bool, String> {
+    let mut start = Vec::new();
+    let read = open(path, from)?.take(PAGE_BYTES as u64).read_to_end(&mut start);
+    read.map_err(|err| format!("`{path}` cannot be read: {err}"))?;
+    Ok(has_script(&String::from_utf8_lossy(&start)))
 }
 
 /// Whether a picture is an animation: an animated WebP, a looping GIF or an APNG.
@@ -306,6 +225,17 @@ mod tests {
         assert_eq!(numbers_in("from 1,240 to 90ms (-92.7%), v1.2.3"), [1240.0, 90.0, -92.7]);
         assert_eq!(numbers_in("10-20 and a−3"), [10.0, 20.0, 3.0], "a dash between is no minus");
         assert_eq!(numbers_in("ended at 12. Then"), [12.0]);
+    }
+
+    #[test]
+    fn an_amount_is_a_number_and_its_unit() {
+        assert_eq!(amount(" 1,240 ms "), Some((1240.0, "ms".into())));
+        assert_eq!(amount("~-3.5%"), Some((-3.5, "%".into())));
+        assert_eq!(amount("12"), Some((12.0, String::new())));
+        for text in ["", "ms", "1.2.3", "fast", "1e99999", "9,000,000,000,000,000,000"] {
+            assert_eq!(amount(text), None, "{text}");
+        }
+        assert_eq!(amount("4 sign-ins a second"), None, "a sentence is no unit");
     }
 
     #[test]

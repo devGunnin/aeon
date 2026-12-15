@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::draft::{VALUE_CHARS, line};
+use super::draft::{line, one_line};
 use super::patch::{Patch, PatchFile};
 use crate::items::clip;
 
@@ -180,6 +180,10 @@ pub(crate) const FACETS: &[Facet] = &[
 /// Prose names hosts and secrets without using them.
 const PROSE: [&str; 5] = [".md", ".txt", ".svg", ".json", ".lock"];
 const MAX_LEVEL: u8 = 3;
+pub(super) const VALUE_CHARS: usize = 28;
+const LABEL_CHARS: usize = 24;
+/// More are no longer read at a glance.
+const MAX_OWN: usize = 8;
 const MAX_CITES: usize = 3;
 const MIN_QUOTE_CHARS: usize = 4;
 const QUOTE_CHARS: usize = 200;
@@ -226,10 +230,39 @@ pub(crate) struct Reading {
 
 pub(crate) type Readings = BTreeMap<String, Reading>;
 
-/// What the card agent says about one facet.
+/// A facet the card agent made up for one card, such as what an option costs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Own {
+    pub label: String,
+    pub reading: Reading,
+}
+
+/// The facets of a card, where its agent chose to draw them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Drawn {
+    /// Whether they are about the diff. Then every known facet shows, read or not.
+    pub of_change: bool,
+    pub known: Readings,
+    pub own: Vec<Own>,
+}
+
+impl Drawn {
+    /// Whether anything here cites the diff, and so is about that one only.
+    pub fn reads_lines(&self) -> bool {
+        !self.known.is_empty() || self.own.iter().any(|own| !own.reading.evidence.is_empty())
+    }
+
+    pub fn forget_lines(&mut self) {
+        self.known.clear();
+        self.own.retain(|own| own.reading.evidence.is_empty());
+    }
+}
+
+/// What the card agent says about one facet: a known one by its key or label, or its own.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Claim {
+    facet: String,
     level: u8,
     #[serde(default)]
     value: String,
@@ -262,8 +295,9 @@ impl Sign<'_> {
 }
 
 impl Facet {
-    fn find(key: &str) -> Option<&'static Facet> {
-        FACETS.iter().find(|facet| facet.key == key && facet.key != REACH)
+    fn find(name: &str) -> Option<&'static Facet> {
+        let named = |known: &str| known.eq_ignore_ascii_case(name.trim());
+        FACETS.iter().find(|facet| named(facet.key) || named(facet.label))
     }
 
     /// The most telling line of a file, if the file has anything to do with the facet.
@@ -331,34 +365,62 @@ pub(crate) fn guide(patch: &Patch) -> String {
     out
 }
 
-/// Turns claims into readings the operator can rely on. What cannot be shown stays out, and
-/// reads as not checked. `errors` get what the card agent must put right.
-pub(crate) fn check(
-    claims: &BTreeMap<String, Claim>,
-    patch: Option<&Patch>,
-    errors: &mut Vec<String>,
-) -> Readings {
-    let Some(patch) = patch else {
-        if !claims.is_empty() {
-            errors.push("facets: this card has no diff to read them from, leave them out".into());
-        }
-        return Readings::new();
-    };
-    let mut readings = Readings::new();
-    for (key, claim) in claims {
-        let Some(facet) = Facet::find(key) else {
-            let known: Vec<_> =
-                FACETS.iter().map(|facet| facet.key).filter(|k| *k != REACH).collect();
-            errors.push(format!("facets.{key}: not a facet, use {}", known.join(", ")));
-            continue;
+/// Turns claims into readings the operator can rely on. What cannot be shown reads as not
+/// checked, and `notes` tell the card agent why.
+pub(crate) fn draw(claims: &[Claim], patch: Option<&Patch>, notes: &mut Vec<String>) -> Drawn {
+    let mut drawn = Drawn { of_change: patch.is_some() && claims.is_empty(), ..Drawn::default() };
+    for claim in claims {
+        let taken = match (Facet::find(&claim.facet), patch) {
+            (Some(facet), Some(_)) if facet.key == REACH => {
+                drawn.of_change = true;
+                Err("Aeon counts it itself".into())
+            }
+            (Some(facet), Some(patch)) => {
+                drawn.of_change = true;
+                facet.reading(claim, patch).map(|reading| {
+                    drawn.known.extend(reading.map(|reading| (facet.key.to_string(), reading)));
+                })
+            }
+            (known, _) => claim.own(known, patch).and_then(|own| {
+                let seen = drawn.own.iter().any(|other| other.label == own.label);
+                match () {
+                    () if seen => Err("is there already".into()),
+                    () if drawn.own.len() == MAX_OWN => {
+                        Err(format!("at most {MAX_OWN} of your own"))
+                    }
+                    () => Ok(drawn.own.push(own)),
+                }
+            }),
         };
-        match facet.reading(claim, patch) {
-            Ok(Some(reading)) => _ = readings.insert(key.clone(), reading),
-            Ok(None) => {}
-            Err(error) => errors.push(format!("facets.{key}: {error}")),
+        if let Err(why) = taken {
+            notes.push(format!("facet {}: {why}", clip(&claim.facet, LABEL_CHARS)));
         }
     }
-    readings
+    drawn
+}
+
+impl Claim {
+    /// A facet that only this card has. Nothing says what it should cite, so without a line of
+    /// the diff it is the agent's judgement.
+    fn own(&self, known: Option<&Facet>, patch: Option<&Patch>) -> Result<Own, String> {
+        if self.level > MAX_LEVEL {
+            return Err(format!("level is 0 to {MAX_LEVEL}"));
+        }
+        let name = known.map_or(self.facet.as_str(), |facet| facet.label);
+        let label = line(name, LABEL_CHARS).map_err(|why| format!("its name {why}"))?;
+        let level = ["none", "little", "some", "a lot"][usize::from(self.level)];
+        let value = one_line(&self.value, VALUE_CHARS).unwrap_or_else(|| level.into());
+        let cites = match patch {
+            Some(patch) => self.evidence.iter().map(|cite| cite.find(patch)).collect(),
+            None if self.evidence.is_empty() => Ok(Vec::new()),
+            None => Err("there is no diff to cite".into()),
+        };
+        let evidence: Vec<Evidence> = cites?;
+        let cited = !evidence.is_empty() && !self.inferred;
+        let basis = if cited { Basis::Cited } else { Basis::Inferred };
+        let missed = Missed::default();
+        Ok(Own { label, reading: Reading { level: self.level, value, basis, evidence, missed } })
+    }
 }
 
 impl Facet {

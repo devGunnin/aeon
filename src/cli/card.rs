@@ -31,7 +31,7 @@ pub(super) struct AskArgs {
     /// What only you know. The card agent reads the item, its diff, report and log itself
     #[arg(long)]
     note: Option<String>,
-    /// Further items that wait for the answer. Dependents are found without it
+    /// Items that wait for the answer: they stay in the queue until then, and are told it
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
     blocks: Vec<i64>,
 }
@@ -46,7 +46,7 @@ pub(super) enum CardAction {
         /// Why, for the operator
         why: Option<String>,
     },
-    /// Save the card from JSON on stdin. Only the agent Aeon started for a card can
+    /// Save the card from stdin: the ask as JSON, then its canvas. Only the agent Aeon started for a card can
     Write,
 }
 
@@ -95,8 +95,8 @@ pub(super) fn run(store: &Store, home: &Path, action: CardAction) -> Result<()> 
         }
         CardAction::Write => {
             let id = own_card().context("only the agent Aeon started for a card writes it")?;
-            let card = store.write_card(id, home, &argument_text("-", "card")?)?;
-            println!("saved{}", lacking(&store.card_gaps(&card, home)?));
+            let (_, notes) = store.write_card(id, home, &argument_text("-", "card")?)?;
+            println!("saved{}", to_look_at(&notes));
         }
     }
     Ok(())
@@ -108,22 +108,21 @@ fn own_card() -> Option<i64> {
     names.filter_map(|name| name.strip_prefix(cards::NAME_PREFIX)?.parse().ok()).next()
 }
 
-/// Names what was left out, so that a part the agent merely forgot gets a look.
-fn lacking(gaps: &[String]) -> String {
-    if gaps.is_empty() {
+/// What its agent may not have meant, so that it gets one more look.
+fn to_look_at(notes: &[String]) -> String {
+    if notes.is_empty() {
         return String::new();
     }
     format!(
-        ". Not on it yet:\n- {}\nLook for these and save again. Leave out what the material does \
-         not have: never make it up",
-        gaps.join("\n- ")
+        ". Worth a look:\n- {}\nSave again if you can do better. Leave it when the material has no \
+         more: never make anything up",
+        notes.join("\n- ")
     )
 }
 
 /// One card on one line.
 fn line(card: &Card) -> String {
-    let kind = serde_json::to_value(card.kind).expect("a kind is a plain name");
-    let mut text = format!("c{} {} {}", card.id, card.state.as_str(), kind.as_str().unwrap());
+    let mut text = format!("c{} {} {}", card.id, card.state.as_str(), card.kind.as_str());
     if let Some(item) = card.item_id {
         text.push_str(&format!(" #{item}"));
     }
@@ -142,23 +141,14 @@ fn line(card: &Card) -> String {
 fn show(store: &Store, id: i64) -> Result<()> {
     let card = store.card(id)?;
     println!("{}\nasked: {}", line(&card), card.question);
-    if let Some(about) = &card.about {
-        println!("{about}");
-    }
-    print_sides("", &card.pros, &card.cons);
     for choice in &card.options {
         println!("[{}] {}", choice.label, choice.detail);
-        print_sides("  ", &choice.pros, &choice.cons);
     }
+    card.canvas.iter().for_each(|block| println!("{block}"));
     for message in store.card_messages(id)? {
         println!("{}: {}", message.role, message.text);
     }
     Ok(())
-}
-
-fn print_sides(indent: &str, pros: &[String], cons: &[String]) {
-    pros.iter().for_each(|reason| println!("{indent}+ {reason}"));
-    cons.iter().for_each(|reason| println!("{indent}- {reason}"));
 }
 
 /// Aeon's own state is all a card agent may read, and its card all it may write.

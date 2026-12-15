@@ -1,80 +1,61 @@
-//! What the card agent writes. A refusal names everything wrong at once, so that a short card
-//! takes one try and a long one cannot be saved. What is merely missing is never refused.
-
-use std::collections::BTreeMap;
+//! What the card agent writes: the ask as a JSON object, then the canvas, which is its own. The
+//! ask is what the operator's answer is read from, so a wrong one is refused. Nothing that is
+//! merely missing is, and nothing on the canvas.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
-use super::facets::{self, Claim, Readings};
-use super::patch::Patch;
-use super::proof::{self, Piece, Proof, Sources};
+use super::canvas::Block;
+use super::facets::Drawn;
+use super::kind::Kind;
+use crate::items::clip;
+use crate::redact::Redactor;
 
-pub(crate) const TITLE_CHARS: usize = 72;
-pub(crate) const ABOUT_CHARS: usize = 160;
-pub(crate) const REASON_CHARS: usize = 80;
-pub(crate) const LABEL_CHARS: usize = 28;
-pub(crate) const DETAIL_CHARS: usize = 80;
-/// On each side.
-pub(crate) const MAX_REASONS: usize = 3;
-pub(crate) const MAX_OPTIONS: usize = 4;
-pub(crate) const VALUE_CHARS: usize = 28;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Draft {
-    title: String,
-    #[serde(default)]
-    about: String,
-    #[serde(default)]
-    pros: Vec<String>,
-    #[serde(default)]
-    cons: Vec<String>,
-    #[serde(default)]
-    options: Vec<Offer>,
-    #[serde(default)]
-    suggest: Option<String>,
-    #[serde(default)]
-    facets: BTreeMap<String, Claim>,
-    #[serde(default)]
-    proof: Vec<Piece>,
-}
+/// What a row of the inbox shows of a title on a wide screen.
+pub(super) const TITLE_FITS: usize = 72;
+const TITLE_CHARS: usize = 200;
+pub(super) const LABEL_FITS: usize = 28;
+const LABEL_CHARS: usize = 60;
+pub(super) const DETAIL_FITS: usize = 80;
+const DETAIL_CHARS: usize = 200;
 
 /// One answer the card agent offers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Offer {
     pub label: String,
     #[serde(default)]
     pub detail: String,
-    #[serde(default)]
-    pub pros: Vec<String>,
-    #[serde(default)]
-    pub cons: Vec<String>,
 }
 
-/// A card as the card agent wrote it and Aeon checked it.
+/// What is asked. All of it may be left out: the card's question and its fixed answers stay.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Ask {
+    title: Option<String>,
+    options: Vec<Offered>,
+    suggest: Option<String>,
+    #[serde(flatten)]
+    more: Map<String, Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Offered {
+    label: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(flatten)]
+    more: Map<String, Value>,
+}
+
+/// A card as its agent wrote it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Body {
-    pub title: String,
-    /// What this is, for somebody who has not heard of it.
-    pub about: Option<String>,
-    /// For and against going ahead with what the title asks.
-    pub pros: Vec<String>,
-    pub cons: Vec<String>,
+    pub title: Option<String>,
     pub options: Vec<Offer>,
     pub suggest: Option<String>,
-    pub facets: Readings,
-    pub proof: Vec<Proof>,
-}
-
-/// What a card of this kind allows.
-pub(crate) struct Rules<'a> {
-    /// Answers the card always has; the agent adds its own beside them.
-    pub fixed: &'a [&'a str],
-    pub min_options: usize,
-    pub max_options: usize,
-    pub patch: Option<&'a Patch<'a>>,
-    pub sources: Sources<'a>,
+    pub canvas: Vec<Block>,
+    /// The facets the canvas shows, if it shows any.
+    pub facets: Option<Drawn>,
 }
 
 /// Characters that show nothing, or turn around the text that follows them.
@@ -84,7 +65,7 @@ pub(super) fn is_hidden(c: char) -> bool {
 }
 
 /// One trimmed line of at most `max` characters, without its full stop.
-pub(crate) fn line(text: &str, max: usize) -> Result<String, String> {
+pub(super) fn line(text: &str, max: usize) -> Result<String, String> {
     let text = text.trim();
     let text = text.strip_suffix('.').filter(|rest| !rest.ends_with('.')).unwrap_or(text);
     let length = text.chars().count();
@@ -100,85 +81,93 @@ pub(crate) fn line(text: &str, max: usize) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-/// A line that is read as prose ends as prose does.
-fn sentence(line: String) -> String {
-    if line.ends_with(['.', '!', '?', '…']) { line } else { line + "." }
+/// `text` as one line, cut at `max` characters. `None` when nothing is left to read.
+pub(super) fn one_line(text: &str, max: usize) -> Option<String> {
+    let plain: String = text.chars().filter(|c| !is_hidden(*c)).collect();
+    let words = plain.split(|c: char| c.is_whitespace() || c.is_control());
+    let joined = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let joined = joined.strip_suffix('.').filter(|rest| !rest.ends_with('.')).unwrap_or(&joined);
+    (!joined.is_empty()).then(|| clip(joined, max))
 }
 
-/// Checks the card's lines, keeping what is wrong with any of them.
-struct Lines {
-    errors: Vec<String>,
+/// Takes the JSON object off the start of `text`. What follows it is the canvas.
+pub(super) fn split(text: &str) -> Result<(Ask, &str), String> {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if !text.starts_with('{') {
+        return Ok((Ask::default(), text));
+    }
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<Ask>();
+    let ask = values.next().expect("an opening brace starts a value");
+    let ask = ask.map_err(|err| format!("the JSON object at the start: {err}"))?;
+    Ok((ask, &text[values.byte_offset()..]))
 }
 
-impl Lines {
-    fn take(&mut self, what: &str, text: &str, max: usize) -> String {
-        line(text, max).unwrap_or_else(|why| {
-            self.errors.push(format!("{what} {why}"));
-            String::new()
-        })
-    }
-
-    /// As `take`, for a text that may be left out.
-    fn take_any(&mut self, what: &str, text: &str, max: usize) -> Option<String> {
-        (!text.trim().is_empty()).then(|| self.take(what, text, max))
-    }
-
-    fn reasons(&mut self, what: &str, reasons: &[String]) -> Vec<String> {
-        if reasons.len() > MAX_REASONS {
-            self.errors.push(format!("{what}: at most {MAX_REASONS}, the ones that weigh most"));
+impl Ask {
+    /// Returns the checked title, options and suggestion, or everything that is wrong. `notes`
+    /// get what was saved differently from how it was written.
+    pub fn check(
+        self,
+        kind: Kind,
+        redactor: &Redactor,
+        notes: &mut Vec<String>,
+    ) -> Result<Body, Vec<String>> {
+        let mut errors = Vec::new();
+        let title = self.title.and_then(|title| one_line(&redactor.redact(&title), TITLE_CHARS));
+        match &title {
+            None => notes.push("title: none, so the card shows the bare question".into()),
+            Some(title) if title.chars().count() > TITLE_FITS => notes.push(format!(
+                "title: {} characters, the list shows {TITLE_FITS}",
+                title.chars().count()
+            )),
+            Some(_) => {}
         }
-        let taken = reasons.iter().enumerate();
-        taken.map(|(at, text)| self.take(&format!("{what}[{at}]"), text, REASON_CHARS)).collect()
-    }
-}
-
-impl Draft {
-    pub fn check(self, rules: &Rules) -> Result<Body, Vec<String>> {
-        let mut lines = Lines { errors: Vec::new() };
-        let title = lines.take("title", &self.title, TITLE_CHARS);
-        let about = lines.take_any("about", &self.about, ABOUT_CHARS).map(sentence);
-        let pros = lines.reasons("pros", &self.pros);
-        let cons = lines.reasons("cons", &self.cons);
+        let inner = self.options.iter().flat_map(|offer| offer.more.keys());
+        let unknown: Vec<&str> = self.more.keys().chain(inner).map(String::as_str).collect();
+        if !unknown.is_empty() {
+            notes.push(format!(
+                "{}: not shown; whatever you want to say goes on the canvas below the JSON",
+                unknown.join(", ")
+            ));
+        }
         let mut options = Vec::new();
-        for (index, offer) in self.options.iter().enumerate() {
-            let name = |part: &str| format!("options[{index}].{part}");
-            let detail = lines.take_any(&name("detail"), &offer.detail, DETAIL_CHARS);
-            options.push(Offer {
-                label: lines.take(&name("label"), &offer.label, LABEL_CHARS),
-                detail: detail.unwrap_or_default(),
-                pros: lines.reasons(&name("pros"), &offer.pros),
-                cons: lines.reasons(&name("cons"), &offer.cons),
-            });
+        for (at, offer) in self.options.into_iter().enumerate() {
+            match line(&redactor.redact(&offer.label), LABEL_CHARS) {
+                Ok(label) => {
+                    let detail = offer.detail.map(|detail| redactor.redact(&detail));
+                    let detail = detail.and_then(|detail| one_line(&detail, DETAIL_CHARS));
+                    options.push(Offer { label, detail: detail.unwrap_or_default() });
+                }
+                Err(why) => errors.push(format!("options[{at}].label {why}")),
+            }
         }
-        let mut errors = lines.errors;
-        check_options(&options, rules, &mut errors);
-        let suggest = self.suggest.map(|label| label.trim().to_string());
-        if let Some(label) = &suggest
-            && !options.iter().map(|offer| offer.label.as_str()).any(|known| known == label)
-            && !rules.fixed.contains(&label.as_str())
-        {
-            errors.push(format!("suggest: `{label}` is not the label of an option"));
+        check_options(&options, kind, &mut errors);
+        let suggest = self.suggest.and_then(|label| one_line(&label, LABEL_CHARS));
+        if let Some(label) = &suggest {
+            let fixed = kind.fixed().iter().map(|fixed| fixed.label);
+            let mut known = options.iter().map(|offer| offer.label.as_str()).chain(fixed);
+            if !known.any(|known| known == label) {
+                errors.push(format!("suggest: `{label}` is not the label of an option"));
+            }
         }
-        let proof = proof::check(self.proof, &rules.sources, &mut errors);
-        let facets = facets::check(&self.facets, rules.patch, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
-        Ok(Body { title, about, pros, cons, options, suggest, facets, proof })
+        Ok(Body { title, options, suggest, canvas: Vec::new(), facets: None })
     }
 }
 
-fn check_options(options: &[Offer], rules: &Rules, errors: &mut Vec<String>) {
-    let (min, max) = (rules.min_options, rules.max_options);
-    if !(min..=max).contains(&options.len()) {
-        errors.push(match (min, max) {
-            (_, 0) => format!("options: this card has only {}", rules.fixed.join(" and ")),
-            (0, _) => format!("options: at most {max}"),
-            _ => format!("options: {min} to {max} answers to choose between"),
-        });
+/// An answer comes back by its label, so every label names one option.
+fn check_options(options: &[Offer], kind: Kind, errors: &mut Vec<String>) {
+    let fixed: Vec<&str> = kind.fixed().iter().map(|fixed| fixed.label).collect();
+    match kind.own_options() {
+        0 if !options.is_empty() => {
+            errors.push(format!("options: this card has only {}", fixed.join(" and ")));
+        }
+        most if options.len() > most => errors.push(format!("options: at most {most}")),
+        _ => {}
     }
-    let mut seen: Vec<String> = rules.fixed.iter().map(|label| label.to_lowercase()).collect();
-    for label in options.iter().map(|offer| &offer.label).filter(|label| !label.is_empty()) {
+    let mut seen: Vec<String> = fixed.iter().map(|label| label.to_lowercase()).collect();
+    for label in options.iter().map(|offer| &offer.label) {
         if seen.contains(&label.to_lowercase()) {
             errors.push(format!("options: `{label}` is there already"));
         }

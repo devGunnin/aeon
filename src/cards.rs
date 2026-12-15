@@ -1,10 +1,14 @@
-//! The decision inbox. Whatever needs the operator is one card: a referent the orchestrator
-//! hands over, a body the card agent writes, the talk under it, and one answer.
+//! The decision inbox. A card is a referent the orchestrator hands over, a canvas the card agent
+//! fills as it sees fit, the talk under it, and one answer. The card's kind says where that goes.
 
 mod agent;
+mod answers;
+mod canvas;
 mod draft;
 mod evidence;
 mod facets;
+mod kind;
+mod page;
 mod patch;
 mod proof;
 mod pulls;
@@ -25,10 +29,13 @@ use crate::ship;
 use crate::store::{Store, append_event, now};
 
 pub(crate) use agent::{NAME_PREFIX, run};
-use draft::{Draft, Rules};
+pub use answers::Told;
+pub(crate) use answers::{Handed, SENDER, holds, tell};
+pub use canvas::Block;
 pub(crate) use evidence::evidence;
+pub use kind::{Effect, Kind};
 use patch::Patch;
-use proof::{Proof, Source, Sources};
+use proof::{Source, Sources};
 pub(crate) use pulls::watch as watch_pulls;
 use record::{Record, Seen, Waiting};
 
@@ -40,58 +47,6 @@ const MESSAGE_CHARS: usize = 4000;
 const LOG_SEARCHED: i64 = 1000;
 /// Settled cards a list still shows.
 const SETTLED_SHOWN: i64 = 100;
-
-/// What an answer does. The kinds differ in this and in nothing else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Decision,
-    /// About an item whose worker is running, and so waiting.
-    Question,
-    /// Approving it authorizes `aeon merge` for the commit it was raised at.
-    Merge,
-    /// Approving it applies a suggested profile.
-    Profile,
-}
-
-impl Kind {
-    const ALL: [Kind; 4] = [Kind::Decision, Kind::Question, Kind::Merge, Kind::Profile];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Kind::Decision => "decision",
-            Kind::Question => "question",
-            Kind::Merge => "merge",
-            Kind::Profile => "profile",
-        }
-    }
-
-    /// The answers every card of this kind has.
-    fn fixed(self) -> &'static [(&'static str, &'static str, Effect)] {
-        match self {
-            Kind::Decision | Kind::Question => {
-                &[("You decide", "leave it to the orchestrator", Effect::Defer)]
-            }
-            Kind::Merge => &[
-                ("Merge", "authorizes this commit, no other", Effect::Merge),
-                ("Not yet", "nothing is merged", Effect::Answer),
-            ],
-            Kind::Profile => &[
-                ("Approve", "agents follow it from now on", Effect::Approve),
-                ("Reject", "the profile stays as it is", Effect::Reject),
-            ],
-        }
-    }
-
-    /// How many answers the card agent adds.
-    fn offers(self) -> (usize, usize) {
-        match self {
-            Kind::Decision | Kind::Question => (2, draft::MAX_OPTIONS),
-            Kind::Merge => (0, draft::MAX_OPTIONS - 2),
-            Kind::Profile => (0, 0),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,24 +73,10 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Effect {
-    /// Only tells the orchestrator.
-    Answer,
-    /// Tells it to use its own judgement.
-    Defer,
-    Merge,
-    Approve,
-    Reject,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Choice {
     pub label: String,
     pub detail: String,
-    pub pros: Vec<String>,
-    pub cons: Vec<String>,
     pub effect: Effect,
 }
 
@@ -151,13 +92,27 @@ pub struct Resolution {
 /// One facet as a card shows it. Without a level it reads "not checked".
 #[derive(Debug, Clone, Serialize)]
 pub struct FacetView {
-    pub key: &'static str,
-    pub label: &'static str,
+    pub key: String,
+    pub label: String,
     pub level: Option<u8>,
     pub value: String,
     basis: Option<facets::Basis>,
     evidence: Vec<facets::Evidence>,
     missed: facets::Missed,
+}
+
+impl FacetView {
+    fn of(key: &str, label: &str, reading: Option<&facets::Reading>) -> FacetView {
+        FacetView {
+            key: key.into(),
+            label: label.into(),
+            level: reading.map(|reading| reading.level),
+            value: reading.map_or("not checked".into(), |reading| reading.value.clone()),
+            basis: reading.map(|reading| reading.basis),
+            evidence: reading.map(|reading| reading.evidence.clone()).unwrap_or_default(),
+            missed: reading.map(|reading| reading.missed.clone()).unwrap_or_default(),
+        }
+    }
 }
 
 /// What a merge puts into its base branch. For work built on other work that is more than what
@@ -200,20 +155,19 @@ pub struct Card {
     pub commit_sha: Option<String>,
     /// Whether there is a diff to look at.
     pub has_diff: bool,
+    /// How large that change is, counted by Aeon.
+    pub change: Option<String>,
     /// Set for a merge card once Aeon has read what the merge brings.
     pub lands: Option<Lands>,
     pub title: Option<String>,
-    /// What this is, in a line or two.
-    pub about: Option<String>,
-    /// For and against what the title asks; an option can have its own.
-    pub pros: Vec<String>,
-    pub cons: Vec<String>,
     pub options: Vec<Choice>,
     pub suggest: Option<String>,
-    /// Empty when the card is about no change.
+    /// What the card agent made to show the decision, from top to bottom.
+    pub canvas: Vec<Block>,
+    /// Set when a block of the canvas is for them.
     pub facets: Vec<FacetView>,
-    /// The evidence. A written card without any says so.
-    pub proof: Vec<Proof>,
+    /// Whether the canvas shows anything the operator can check for themselves.
+    pub backed: bool,
     /// Counts the times the card was written. An answer names the one the operator read.
     pub revision: i64,
     /// `composing` or `replying` while the card agent has work to do.
@@ -222,6 +176,8 @@ pub struct Card {
     pub problem: Option<String>,
     /// Open items that cannot go on before the answer.
     pub blocks: Vec<i64>,
+    /// The items the answer was for, once there is one.
+    pub told: Vec<Told>,
     /// What moved under an open card since it was written.
     pub stale: Option<String>,
     pub resolution: Option<Resolution>,
@@ -300,6 +256,11 @@ fn shelf_of(item: Option<i64>) -> Owner {
     item.map_or(Owner::Orchestrator, Owner::Item)
 }
 
+/// Where on that shelf the card's own files go.
+fn shelf_dir_of(id: i64) -> String {
+    format!("{NAME_PREFIX}{id}")
+}
+
 impl Store {
     /// Puts a question in the inbox. The same open question twice is one card (`false`).
     pub fn raise_card(&self, asked: &Referent) -> Result<(Card, bool)> {
@@ -326,7 +287,7 @@ impl Store {
             let kind = match &item {
                 _ if asked.merge => Kind::Merge,
                 Some(item) if item.state == ItemState::Running => Kind::Question,
-                _ => Kind::Decision,
+                _ => Kind::Direction,
             };
             // It may have changed since the look above.
             if let (Kind::Merge, Some(item)) = (kind, &item) {
@@ -421,17 +382,29 @@ impl Store {
             }
             let resolution = self.resolution(&record, answer)?;
             settle(tx, id, State::Resolved, Some(&resolution), None)?;
-            if let Some(suggestion) = record.suggestion_id {
-                self.decide_profile(tx, suggestion, resolution.effect == Effect::Approve)?;
-            }
-            if record.kind == Kind::Merge && resolution.effect != Effect::Merge {
-                self.take_back(tx, &record)?;
-            }
-            if let Some(line) = handed_back(tx, &record, &resolution)? {
+            let told = self.carry_out(tx, &record, &resolution)?;
+            if let Some(line) = handed_back(tx, &record, &resolution, &told)? {
                 self.insert_chat(tx, "event", &line, false)?;
             }
             self.card_changed(tx, id)
         })
+    }
+
+    /// Brings an answer to what acts on it. Returns the items it was handed to.
+    fn carry_out(&self, tx: &Transaction, card: &Record, answer: &Resolution) -> Result<Vec<Item>> {
+        match card.kind {
+            Kind::Direction | Kind::Question => {}
+            // A yes lies where `aeon merge` looks for one: see `merge_verdict`.
+            Kind::Merge if answer.effect == Effect::Merge => {}
+            Kind::Merge => self.take_back(tx, card)?,
+            Kind::Profile => {
+                let suggestion = card.suggestion_id.context("a profile card has a suggestion")?;
+                self.decide_profile(tx, suggestion, answer.effect == Effect::Approve)?;
+            }
+        }
+        let items = answers::recipients(tx, card)?;
+        answers::hand_out(tx, card.id, &items)?;
+        Ok(items)
     }
 
     /// Marks the permissions that the refusal on card `no` ends. One that a merge has used is past.
@@ -460,13 +433,8 @@ impl Store {
                     words.chars().count() <= WORDS_CHARS,
                     "an answer holds at most {WORDS_CHARS} characters"
                 );
-                // Words never merge or approve: only the option that says so does.
-                let effect = match record.kind {
-                    Kind::Profile => Effect::Reject,
-                    _ => Effect::Answer,
-                };
                 let words = Some(self.redactor.redact(words));
-                Ok(Resolution { label: None, words, effect })
+                Ok(Resolution { label: None, words, effect: record.kind.words() })
             }
             Answer::Choice { label, revision } => {
                 ensure!(
@@ -577,8 +545,8 @@ impl Store {
         };
         let decided = |approve| {
             let effect = if approve { Effect::Approve } else { Effect::Reject };
-            let label = Kind::Profile.fixed().iter().find(|(.., does)| *does == effect);
-            let label = label.map(|(label, ..)| (*label).to_string());
+            let label = Kind::Profile.fixed().iter().find(|fixed| fixed.effect == effect);
+            let label = label.map(|fixed| fixed.label.to_string());
             Resolution { label, words: None, effect }
         };
         match approved.map(decided) {
@@ -588,32 +556,50 @@ impl Store {
         self.card_changed(tx, id).map(|_| ())
     }
 
-    /// Saves the card agent's text as the card, or returns everything wrong with it.
-    pub(crate) fn write_card(&self, id: i64, home: &Path, text: &str) -> Result<Card> {
-        let draft: Draft = serde_json::from_str(&self.redactor.redact(text))
-            .context("the card is not the JSON object described in your instructions")?;
+    /// Saves the card agent's text as the card. Returns what its agent should know about it, or
+    /// everything that is wrong with what it asks.
+    pub(crate) fn write_card(
+        &self,
+        id: i64,
+        home: &Path,
+        text: &str,
+    ) -> Result<(Card, Vec<String>)> {
         let record = self.read(|conn| Record::open(conn, id))?;
-        let diff = evidence::pinned(home, &record)?.filter(|_| record.reach.is_some());
-        let patch = diff.as_ref().map(|diff| Patch::parse(&diff.diff, !diff.truncated));
-        let fixed: Vec<&str> = record.kind.fixed().iter().map(|(label, ..)| *label).collect();
-        let (min_options, max_options) = record.kind.offers();
+        let refused =
+            |errors: Vec<String>| anyhow::anyhow!("not saved:\n- {}", errors.join("\n- "));
+        let text = self.redactor.redact(text);
+        let (ask, canvas) = draft::split(&text).map_err(|why| refused(vec![why]))?;
+        let mut notes = Vec::new();
+        let mut body = ask.check(record.kind, &self.redactor, &mut notes).map_err(refused)?;
+
         let item = record.item_id.map(|id| self.item(id)).transpose()?;
-        let shelf = |path: &str| assets::open(home, shelf_of(record.item_id), path);
+        let (owner, dir) = (shelf_of(record.item_id), shelf_dir_of(id));
+        let shelf = |path: &str| assets::open(home, owner, path);
         let said = |quote: &str| match &item {
             Some(item) => self.worker_said(item, quote),
             None => Ok(None),
         };
-        let rules = Rules {
-            fixed: &fixed,
-            min_options,
-            max_options,
-            patch: patch.as_ref(),
-            sources: Sources { shelf: &shelf, said: &said },
-        };
-        let body = draft
-            .check(&rules)
-            .map_err(|errors| anyhow::anyhow!("not saved:\n- {}", errors.join("\n- ")))?;
-        self.write(|tx| {
+        let sources = Sources { shelf: &shelf, said: &said };
+        let canvas = canvas::read(&canvas::plain(canvas), &dir, &sources);
+        let written = canvas.written();
+        if written > canvas::TEXT_BYTES {
+            let (has, most) = (written.div_ceil(1024), canvas::TEXT_BYTES / 1024);
+            let why = format!("the canvas has {has} KB of text, at most {most} besides its pages");
+            return Err(refused(vec![why]));
+        }
+        notes.extend(canvas.notes);
+        if let Some(claims) = &canvas.claims {
+            let diff = evidence::pinned(home, &record)?.filter(|_| record.reach.is_some());
+            let patch = diff.as_ref().map(|diff| Patch::parse(&diff.diff, !diff.truncated));
+            body.facets = Some(facets::draw(claims, patch.as_ref(), &mut notes));
+        }
+        body.canvas = canvas.blocks;
+
+        // The pages are there before the card shows them, and the old ones until it does not.
+        for page in &canvas.pages {
+            page.publish(home, owner)?;
+        }
+        let card = self.write(|tx| {
             let now = Record::open(tx, id)?;
             ensure!(now.evidence == record.evidence, "the diff changed meanwhile; read it again");
             let item = now.item_id.map(|item| items::load(tx, item)).transpose()?.flatten();
@@ -622,7 +608,11 @@ impl Store {
                          problem = NULL WHERE id = ?1";
             tx.execute(sql, params![id, serde_json::to_string(&body)?, seen])?;
             self.card_changed(tx, id)
-        })
+        })?;
+        let shown: Vec<&str> = card.canvas.iter().filter_map(Block::page).collect();
+        page::sweep(home, owner, &dir, &shown)?;
+        notes.extend(self.card_gaps(&card, home)?);
+        Ok((card, notes))
     }
 
     /// Finds `quote` in what the item's worker said, its report first.
@@ -634,34 +624,47 @@ impl Store {
         Ok(log.iter().any(|entry| proof::holds(&entry.text, quote)).then_some(Source::Log))
     }
 
-    /// What a saved card still lacks, for its agent: a thin card is accepted, not passed over.
-    pub(crate) fn card_gaps(&self, card: &Card, home: &Path) -> Result<Vec<String>> {
+    /// What a saved card could still show, for its agent to judge: a thin card is no mistake.
+    fn card_gaps(&self, card: &Card, home: &Path) -> Result<Vec<String>> {
         let mut gaps = Vec::new();
-        if card.about.is_none() {
-            gaps.push("about: what this is, for an operator who has not heard of it".into());
-        }
-        let sides = card.options.iter().flat_map(|option| [&option.pros, &option.cons]);
-        if sides.chain([&card.pros, &card.cons]).all(|side| side.is_empty()) {
-            gaps.push("pros and cons: what speaks for it and what against".into());
-        }
-        // A profile card shows the change itself.
-        if card.proof.is_empty() && card.kind != Kind::Profile {
-            let shelf = assets::shelf(home, self, shelf_of(card.item_id))?;
-            let visual = shelf.assets.iter().filter(|asset| asset.kind.is_visual()).count();
-            gaps.push(match (proof::pairs(&shelf.assets).first(), visual) {
-                (Some((before, after)), _) => {
-                    format!("proof: the shelf has `{before}` and `{after}`")
-                }
-                (None, 0) => "proof: a picture from the pull request, a measurement or test \
-                              output; the operator sees an empty place for it"
-                    .into(),
-                (None, _) => format!("proof: {visual} pictures or recordings are on the shelf"),
-            });
-        }
-        let unread = card.facets.iter().filter(|facet| facet.level.is_none());
-        let unread: Vec<_> = unread.map(|facet| facet.key).collect();
+        let unread: Vec<&str> = card
+            .facets
+            .iter()
+            .filter(|facet| facet.level.is_none())
+            .map(|facet| facet.key.as_str())
+            .collect();
         if !unread.is_empty() {
             gaps.push(format!("facets not checked: {}", unread.join(", ")));
+        }
+        // A profile card shows the change itself.
+        if card.kind == Kind::Profile {
+            return Ok(gaps);
+        }
+        if card.canvas.is_empty() {
+            gaps.push("the canvas is empty: the operator has only the question".into());
+        }
+        let visual = |block: &Block| match block {
+            Block::Pair { .. } => true,
+            Block::File { file, .. } => {
+                assets::Kind::of_name(&file.path).is_some_and(assets::Kind::is_visual)
+            }
+            _ => false,
+        };
+        if !card.canvas.iter().any(visual) {
+            let shelf = assets::shelf(home, self, shelf_of(card.item_id))?;
+            let count = shelf.assets.iter().filter(|asset| asset.kind.is_visual()).count();
+            match proof::pairs(&shelf.assets).first() {
+                Some((before, after)) => {
+                    gaps.push(format!("not used: `{before}` and `{after}` on the shelf"));
+                }
+                None if count > 0 => {
+                    gaps.push(format!("not used: {count} pictures or recordings on the shelf"));
+                }
+                None => {}
+            }
+        }
+        if !card.backed {
+            gaps.push("nothing on it can be checked: the operator is told so".into());
         }
         Ok(gaps)
     }
@@ -711,7 +714,8 @@ impl Store {
         let waiting = Waiting::load(conn)?;
         let view = |record: Record| {
             if record.state != State::Open {
-                return Ok(record.view(None, Vec::new(), None));
+                let told = answers::told(conn, record.id)?;
+                return Ok(record.view(None, Vec::new(), told, None));
             }
             let stale = match record.suggestion_id {
                 Some(id) => self
@@ -720,7 +724,7 @@ impl Store {
                 None => record.item_moved(conn)?.or_else(|| record.pull_ended()),
             };
             let (work, blocks) = (work(conn, &record)?, waiting.on(&record));
-            Ok(record.view(work, blocks, stale))
+            Ok(record.view(work, blocks, Vec::new(), stale))
         };
         records.into_iter().map(view).collect()
     }
@@ -740,7 +744,12 @@ pub(crate) fn open_line(conn: &Connection) -> Result<Option<String>> {
 }
 
 /// What the orchestrator is told about an answer, if it was the one asking.
-fn handed_back(conn: &Connection, record: &Record, answer: &Resolution) -> Result<Option<String>> {
+fn handed_back(
+    conn: &Connection,
+    record: &Record,
+    answer: &Resolution,
+    told: &[Item],
+) -> Result<Option<String>> {
     let id = record.id;
     let mut line = match (&answer.label, &answer.words) {
         (_, Some(words)) => {
@@ -762,6 +771,7 @@ fn handed_back(conn: &Connection, record: &Record, answer: &Resolution) -> Resul
         _ => String::new(),
     };
     line.push_str(&next);
+    line.push_str(&handed_to(told));
     line.push_str(&format!(" It asked: {}", record.question));
     let talked: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM card_messages WHERE card_id = ?1 AND role = 'operator')",
@@ -772,6 +782,24 @@ fn handed_back(conn: &Connection, record: &Record, answer: &Resolution) -> Resul
         line.push_str(&format!(" (talked over: aeon card show {id})"));
     }
     Ok(Some(line))
+}
+
+/// Who has the answer already, so that the orchestrator neither repeats it nor forgets those
+/// that nobody runs any more.
+fn handed_to(items: &[Item]) -> String {
+    let named = |open: bool| -> Vec<String> {
+        let items = items.iter().filter(|item| item.state.is_open() == open);
+        items.map(|item| format!("#{}", item.id)).collect()
+    };
+    let (open, ended) = (named(true), named(false));
+    let mut text = String::new();
+    if !open.is_empty() {
+        text.push_str(&format!(" Aeon hands it to {}.", open.join(", ")));
+    }
+    if !ended.is_empty() {
+        text.push_str(&format!(" {} gets it once you retry it.", ended.join(", ")));
+    }
+    text
 }
 
 fn existing(conn: &Connection, id: i64) -> Result<Item> {
