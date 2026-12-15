@@ -79,6 +79,9 @@ async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
     wait_for("the worktree to be removed", || (!worktree.exists()).then_some(())).await;
     let prompt = fs::read_to_string(format!("{}.prompts.log", worktree.display())).unwrap();
     assert!(prompt.contains("Files you write to `.aeon/assets/`"), "{prompt}");
+    assert!(!prompt.contains("The operator judges"), "{prompt}");
+    let (_, ui) = prompt.split_once("For UI changes,").expect("scope screenshots to UI work");
+    assert!(ui.contains("before-NAME") && ui.contains("after-NAME"), "{ui}");
 
     let body = shelves(&daemon, &format!("?item={}", item.id)).await;
     assert_eq!(body["shelves"][0]["assets"], frame["shelf"]["assets"]);
