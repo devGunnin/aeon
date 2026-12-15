@@ -1,0 +1,18 @@
+--- head: file deleted between attach and Send ---
+     8 ms  reason box HIDDEN
+    82 ms  file deleted on disk; Send #1
+    84 ms  reason box HIDDEN
+    85 ms  reason box shown: “mockup-deleted.png” was changed or removed after it was attached. Attach it again to send
+   390 ms  after Send #1: posts 0 toasts [] reason "“mockup-deleted.png” was changed or removed after it was attached. Attach it again to send it." tiles ["kept-deleted.png"] field "look at these"
+   391 ms  reason box HIDDEN
+   401 ms  POST 1 images
+  1306 ms  after Send #2: posts [["kept-deleted.png"]] toasts [] tiles []
+--- head: file appended between attach and Send ---
+    25 ms  reason box HIDDEN
+    73 ms  file appended on disk; Send #1
+    76 ms  reason box HIDDEN
+    78 ms  reason box shown: “mockup-appended.png” was changed or removed after it was attached. Attach it again to sen
+   388 ms  after Send #1: posts 0 toasts [] reason "“mockup-appended.png” was changed or removed after it was attached. Attach it again to send it." tiles ["kept-appended.png"] field "look at these"
+   391 ms  reason box HIDDEN
+   394 ms  POST 1 images
+  1296 ms  after Send #2: posts [["kept-appended.png"]] toasts [] tiles []

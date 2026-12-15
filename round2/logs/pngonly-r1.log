@@ -1,0 +1,6 @@
+--- r1: PNG-only browser (shrink.js patched 1x), 8192×480 noise, source 13.5 MB ---
+before Send: {"tiles":["noise-8192x480.png"],"reason":""} 
+preview bytes in the POST: [[13528599]] | toasts: ["Not sent: the preview of “noise-8192x480.png” is too large: it can have up to 6 MB"] | reason: "" 
+--- r1: PNG-only browser (shrink.js patched 2x), 1280×1280 noise, source 5.6 MB ---
+before Send: {"tiles":["noise-1280x1280.png"],"reason":""} 
+preview bytes in the POST: [[5637927]] | toasts: [] | reason: "" 

@@ -1,0 +1,12 @@
+r1 pid=3776622 TAU vars in env: 0; cmdline: $HOME/pr83/target-r1/debug/aeon --home $HOME/pr83/demo-r1/home serve --port 18601 --usage-ever
+post images 40000000 -> 200 {"messages":[{"at":1797348111,"id":1,"images":[{"height":200,"name":"small.png","preview":
+r1 (8042459) 40,000,000-byte text beside an image, load 1 field present after 8514 ms; long tasks [start,duration] ms: [[1187,6517],[7705,803],[8742,132]] total 7452 ms
+r1 (8042459) 40,000,000-byte text beside an image, load 2 field present after 7840 ms; long tasks [start,duration] ms: [[1168,5867],[7035,800],[8021,126]] total 6793 ms
+r1 (8042459) 40,000,000-byte text beside an image, load 3 field present after 8719 ms; long tasks [start,duration] ms: [[1478,6444],[7922,792],[8881,87]] total 7323 ms
+head pid=3782424 TAU vars in env: 0; cmdline: $HOME/pr83/target-head/debug/aeon --home $HOME/pr83/demo-head/home serve --port 18602 --usage-
+post images 40000000 -> 400 {"error":"the text is too long: beside images it can have up to 2 MB"}
+post images 2000001 -> 400 {"error":"the text is too long: beside images it can have up to 2 MB"}
+post images 2000000 -> 200 {"messages":[{"at":1797348216,"id":1,"images":[{"height":200,"name":"small.png","preview":
+head (c94033d) 2,000,000-byte text (the most it takes) beside an image, load 1 field present after 314 ms; long tasks [start,duration] ms: [[131,159]] total 159 ms
+head (c94033d) 2,000,000-byte text (the most it takes) beside an image, load 2 field present after 306 ms; long tasks [start,duration] ms: [[119,161]] total 161 ms
+head (c94033d) 2,000,000-byte text (the most it takes) beside an image, load 3 field present after 399 ms; long tasks [start,duration] ms: [[187,180]] total 180 ms

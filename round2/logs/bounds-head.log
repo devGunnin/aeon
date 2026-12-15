@@ -1,0 +1,11 @@
+head /api/chat/images text bytes:
+   1999999 200 456 ms stored 1999999
+   2000001 400 52 ms the text is too long: beside images it can have up to 2 MB
+   5000000 400 55 ms the text is too long: beside images it can have up to 2 MB
+   40000000 400 238 ms the text is too long: beside images it can have up to 2 MB
+   150000000 400 1297 ms the text is too long: beside images it can have up to 2 MB
+head /api/chat text bytes (JSON):
+   2000000 200 {"messages":[{"at":1797345428,"id":7,"role":"operator","text":"TTTTTTTTTTTTTTTTT
+   2097000 200 {"messages":[{"at":1797345429,"id":8,"role":"operator","text":"TTTTTTTTTTTTTTTTT
+   2100000 413 {"error":"Failed to buffer the request body: length limit exceeded"}
+   5000000 413 {"error":"Failed to buffer the request body: length limit exceeded"}

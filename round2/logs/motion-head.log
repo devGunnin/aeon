@@ -1,0 +1,2 @@
+head prefers-reduced-motion=no-preference: {"maxConcurrent":15,"animated":{"FORM.composer:border-bottom-color":9,"FORM.composer:border-left-color":9,"FORM.composer:border-right-color":9,"FORM.composer:border-top-color":9,"FORM.composer:box-shadow":9,"DIV.conversation:rise":14,"IMG.:opacity":63,"BUTTON.send:background-color":14,"BUTTON.send:color":14,"LI.:attach":56,"DIV.refusals:appear":14,"CANVAS
+head prefers-reduced-motion=reduce: {"maxConcurrent":0,"animated":{}}

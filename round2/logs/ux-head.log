@@ -1,0 +1,3 @@
+head text of 2,100,000 chars beside an image: {"toasts":["Not sent: the text is too long: beside images it can have up to 2 MB"],"tiles":["one.png"],"fieldLen":2100000,"disabled":false,"errors":[]}
+head 1440-light held after later attach: {"reason":"“damaged.png” cannot be opened: it is damaged, or too large for this browser.","tiles":["a.jpg","b.jpg","late.png"]}
+head 390-dark held after later attach: {"reason":"“damaged.png” cannot be opened: it is damaged, or too large for this browser.","tiles":["a.jpg","b.jpg","late.png"]}

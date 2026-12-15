@@ -1,0 +1,44 @@
+--- r1: attach 20 ms after the hold ended ---
+   122 ms  reason box HIDDEN
+     0 ms  Send pressed
+     5 ms  reason box HIDDEN
+   111 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   114 ms  reason visible
+   222 ms  hold ended: text back, button enabled
+   242 ms  attach another image (gap 20 ms after the hold ended, 242 ms after Send)
+   255 ms  reason box HIDDEN
+   855 ms  600 ms later: reason GONE; tiles a.jpg,b.jpg,late.png
+reason kept: false | posts: 0 | toasts: 0 | errors: 0
+--- r1: attach 150 ms after the hold ended ---
+   108 ms  reason box HIDDEN
+     0 ms  Send pressed
+     1 ms  reason box HIDDEN
+   117 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   121 ms  reason visible
+   214 ms  hold ended: text back, button enabled
+   364 ms  attach another image (gap 150 ms after the hold ended, 364 ms after Send)
+   377 ms  reason box HIDDEN
+   977 ms  600 ms later: reason GONE; tiles a.jpg,b.jpg,late.png
+reason kept: false | posts: 0 | toasts: 0 | errors: 0
+--- r1: attach 600 ms after the hold ended ---
+   114 ms  reason box HIDDEN
+     0 ms  Send pressed
+     3 ms  reason box HIDDEN
+   114 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   115 ms  reason visible
+   229 ms  hold ended: text back, button enabled
+   829 ms  attach another image (gap 600 ms after the hold ended, 829 ms after Send)
+   830 ms  reason box HIDDEN
+  1431 ms  600 ms later: reason GONE; tiles a.jpg,b.jpg,late.png
+reason kept: false | posts: 0 | toasts: 0 | errors: 0
+--- r1: attach 1500 ms after the hold ended ---
+   158 ms  reason box HIDDEN
+     0 ms  Send pressed
+     2 ms  reason box HIDDEN
+   142 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   151 ms  reason visible
+   270 ms  hold ended: text back, button enabled
+  1771 ms  attach another image (gap 1500 ms after the hold ended, 1771 ms after Send)
+  1773 ms  reason box HIDDEN
+  2373 ms  600 ms later: reason GONE; tiles a.jpg,b.jpg,late.png
+reason kept: false | posts: 0 | toasts: 0 | errors: 0

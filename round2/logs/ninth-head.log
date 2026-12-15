@@ -1,0 +1,26 @@
+--- head: ninth attached while eight are on their way; the eight then success ---
+   131 ms  reason box HIDDEN
+   299 ms  reason box HIDDEN
+   304 ms  POST 8 images
+   304 ms  8 on their way; attach a ninth
+   313 ms  reason box HIDDEN
+   814 ms  500 ms later: tray 9 tiles, waiting ["ninth.png"], reason: ""
+  3139 ms  send ended: tray 1 ninth.png; toasts []
+  3142 ms  reason box HIDDEN
+  3147 ms  POST 1 images
+  3653 ms  ninth sent as its own message: posts img1.png+img2.png+img3.png+img4.png+img5.png+img6.png+img7.png+img8.png,ninth.png
+--- head: ninth attached while eight are on their way; the eight then network-failure ---
+    15 ms  reason box HIDDEN
+   143 ms  reason box HIDDEN
+   146 ms  POST 8 images
+   158 ms  8 on their way; attach a ninth
+   171 ms  reason box HIDDEN
+   671 ms  500 ms later: tray 9 tiles, waiting ["ninth.png"], reason: ""
+  2648 ms  TOAST Not sent: Failed to fetch
+  2955 ms  send ended: tray 9 (nine); toasts ["Not sent: Failed to fetch"]
+  2957 ms  reason box HIDDEN
+  2957 ms  reason box shown: A message takes up to 8 images. Remove 1 to send this one.
+  3857 ms  Send again with nine: posts 1, reason: "A message takes up to 8 images. Remove 1 to send this one."
+  4261 ms  reason box HIDDEN
+  4271 ms  POST 8 images
+  4776 ms  after removing one and sending: posts 8,8 reason ""

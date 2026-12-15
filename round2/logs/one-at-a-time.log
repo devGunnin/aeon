@@ -1,0 +1,24 @@
+8042459 1440,960 FAIL images_are_pasted_dropped_and_removed: Aeon: they are cut: 1200091
+8042459 390,844 FAIL images_are_pasted_dropped_and_removed: Aeon: they are cut: 1200091
+8042459 1440,960 FAIL a_refused_image_holds_the_message_and_its_reason_stays: Aeon: the held message keeps its reason
+8042459 390,844 FAIL a_refused_image_holds_the_message_and_its_reason_stays: Aeon: the held message keeps its reason
+8042459 1440,960 FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: the next message takes one more
+8042459 390,844 FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: the next message takes one more
+8042459 1440,960 FAIL rejected promise: TypeError: Cannot read properties of undefined (reading 'find') | FAIL a_file_gone_before_the_send_is_named: Aeon: the message is back
+8042459 390,844 FAIL rejected promise: TypeError: Cannot read properties of undefined (reading 'find') | FAIL a_file_gone_before_the_send_is_named: Aeon: the message is back
+8042459 1440,960 FAIL a_preview_fits_its_limit_in_a_browser_without_webp: Aeon: it fits: 8257753 became 8257753
+8042459 390,844 FAIL a_preview_fits_its_limit_in_a_browser_without_webp: Aeon: it fits: 8257788 became 8257788
+8042459 1440,960 FAIL an_operators_images_have_their_place_before_they_load: Aeon: nothing is attached behind the viewer
+8042459 390,844 FAIL an_operators_images_have_their_place_before_they_load: Aeon: nothing is attached behind the viewer
+origin/aeon/5-chat-image-fixes 1440,960 PASS images_are_pasted_dropped_and_removed
+origin/aeon/5-chat-image-fixes 390,844 PASS images_are_pasted_dropped_and_removed
+origin/aeon/5-chat-image-fixes 1440,960 PASS a_refused_image_holds_the_message_and_its_reason_stays
+origin/aeon/5-chat-image-fixes 390,844 PASS a_refused_image_holds_the_message_and_its_reason_stays
+origin/aeon/5-chat-image-fixes 1440,960 PASS images_on_their_way_take_no_room_in_the_next_message
+origin/aeon/5-chat-image-fixes 390,844 PASS images_on_their_way_take_no_room_in_the_next_message
+origin/aeon/5-chat-image-fixes 1440,960 FAIL rejected promise: TypeError: Cannot read properties of undefined (reading 'find') | FAIL a_file_gone_before_the_send_is_named: Aeon: it waits with the rest: 1 kept.p
+origin/aeon/5-chat-image-fixes 390,844 FAIL rejected promise: TypeError: Cannot read properties of undefined (reading 'find') | FAIL a_file_gone_before_the_send_is_named: Aeon: it waits with the rest: 1 kept.p
+origin/aeon/5-chat-image-fixes 1440,960 PASS a_preview_fits_its_limit_in_a_browser_without_webp
+origin/aeon/5-chat-image-fixes 390,844 PASS a_preview_fits_its_limit_in_a_browser_without_webp
+origin/aeon/5-chat-image-fixes 1440,960 PASS an_operators_images_have_their_place_before_they_load
+origin/aeon/5-chat-image-fixes 390,844 PASS an_operators_images_have_their_place_before_they_load

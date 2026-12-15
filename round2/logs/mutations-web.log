@@ -1,0 +1,66 @@
+=== [M1-paste-viewer] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      2 # FAIL an_operators_images_have_their_place_before_they_load: Aeon: nothing is attached behind the viewer
+=== [M2a-add-erases-held-reasons] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      2 # FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: eight are being sent
+      2 # FAIL a_refused_image_holds_the_message_and_its_reason_stays: Aeon: the held message keeps its reason
+      2 # FAIL an_image_added_during_preparation_waits_for_the_next_message: Aeon: the first preview is preparing
+      2 # FAIL a_file_gone_before_the_send_is_named: Aeon: both are ready
+      2 # FAIL a_failed_send_keeps_the_images: Aeon: text and image are back
+=== [M2b-held-not-recorded] web/attach.js
+ 1 file changed, 1 deletion(-)
+      2 # FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: eight are being sent
+      2 # FAIL a_refused_image_holds_the_message_and_its_reason_stays: Aeon: the held message keeps its reason
+      2 # FAIL an_image_added_during_preparation_waits_for_the_next_message: Aeon: the first preview is preparing
+      2 # FAIL a_file_gone_before_the_send_is_named: Aeon: both are ready
+      2 # FAIL a_failed_send_keeps_the_images: Aeon: text and image are back
+=== [M2d-held-never-cleared] web/attach.js
+ 1 file changed, 1 deletion(-)
+      2 # FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: eight are being sent
+      2 # FAIL a_refused_image_holds_the_message_and_its_reason_stays: Aeon: sending it again has answered the reason
+      2 # FAIL an_image_added_during_preparation_waits_for_the_next_message: Aeon: the first preview is preparing
+      2 # FAIL a_file_gone_before_the_send_is_named: Aeon: both are ready
+      2 # FAIL a_failed_send_keeps_the_images: Aeon: text and image are back
+=== [M3-ninth-counts-going] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      2 # FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: the next message takes one more
+      2 # FAIL command_selection_survives_a_previous_send_finishing: Cannot read properties of null (reading 'textContent')
+      2 # FAIL an_operators_images_have_their_place_before_they_load: Aeon: and removed
+      2 # FAIL an_image_added_during_preparation_waits_for_the_next_message: Aeon: the first preview is preparing
+      2 # FAIL a_file_gone_before_the_send_is_named: Aeon: both are ready
+      2 # FAIL a_failed_send_keeps_the_images: Aeon: a message sent at once waits for its image
+=== [M3b-no-remove-n-reason] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      2 # FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: nine are too many for one message
+      2 # FAIL command_selection_survives_a_previous_send_finishing: Cannot read properties of null (reading 'textContent')
+      2 # FAIL an_operators_images_have_their_place_before_they_load: Aeon: and removed
+      2 # FAIL an_image_added_during_preparation_waits_for_the_next_message: Aeon: the second image is queued
+      2 # FAIL a_file_gone_before_the_send_is_named: Aeon: both are ready
+      2 # FAIL a_failed_send_keeps_the_images: Aeon: a message sent at once waits for its image
+=== [M4-isStillThere-always-true] web/attach.js
+ 1 file changed, 1 deletion(-)
+      2 # FAIL a_file_gone_before_the_send_is_named: Aeon: the message is back
+=== [M5-preview-not-fitted] web/shrink.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      1 # FAIL a_preview_fits_its_limit_in_a_browser_without_webp: Aeon: it fits: 8258284 became 8258284
+      1 # FAIL a_preview_fits_its_limit_in_a_browser_without_webp: Aeon: it fits: 8258193 became 8258193
+=== [M5b-preview-shrunk-too-far] web/shrink.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      2 # FAIL a_preview_fits_its_limit_in_a_browser_without_webp: Aeon: and no smaller than it has to be: 123
+=== [M6-name-uncut] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+      1 # FAIL images_on_their_way_take_no_room_in_the_next_message: Aeon: eight are being sent
+      1 # FAIL images_are_pasted_dropped_and_removed: Aeon: they are cut: 1200091
+      1 # FAIL a_refused_image_holds_the_message_and_its_reason_stays: Aeon: one is damaged while the other is still prepared
+      1 # FAIL an_image_added_during_preparation_waits_for_the_next_message: Aeon: the first preview is preparing
+      1 # FAIL a_file_gone_before_the_send_is_named: Aeon: both are ready
+      1 # FAIL a_failed_send_keeps_the_images: Aeon: text and image are back
+=== [M6b-damaged-name-uncut] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+=== [M6c-vanished-name-uncut] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+=== [M6d-oversize-name-uncut] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+=== [M6e-toomany-name-uncut] web/attach.js
+ 1 file changed, 1 insertion(+), 1 deletion(-)

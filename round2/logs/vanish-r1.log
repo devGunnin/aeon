@@ -1,0 +1,18 @@
+--- r1: file deleted between attach and Send ---
+    33 ms  reason box HIDDEN
+    99 ms  file deleted on disk; Send #1
+   103 ms  reason box HIDDEN
+   103 ms  POST 2 images
+   113 ms  TOAST Not sent: Failed to fetch
+   416 ms  after Send #1: posts 1 toasts ["Not sent: Failed to fetch"] reason "" tiles ["mockup-deleted.png","kept-deleted.png"] field "look at these"
+   420 ms  reason box HIDDEN
+   420 ms  POST 2 images
+   432 ms  TOAST Not sent: Failed to fetch
+  1320 ms  after Send #2: posts [["mockup-deleted.png","kept-deleted.png"],["mockup-deleted.png","kept-deleted.png"]] toasts ["Not sent: Failed to fetch","Not sent: Failed to fetch"] tiles ["mockup-deleted.png","kept-deleted.png"]
+--- r1: file appended between attach and Send ---
+    30 ms  reason box HIDDEN
+    91 ms  file appended on disk; Send #1
+    98 ms  reason box HIDDEN
+    98 ms  POST 2 images
+ 15401 ms  after Send #1: posts 1 toasts [] reason "" tiles [] field ""
+ 16301 ms  after Send #2: posts [["mockup-appended.png","kept-appended.png"]] toasts [] tiles []

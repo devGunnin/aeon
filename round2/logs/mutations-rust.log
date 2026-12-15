@@ -1,0 +1,15 @@
+=== [M3a-no-text-check] src/chat.rs
+test an_upload_that_cannot_be_kept_is_refused_whole ... FAILED
+  left: 200
+ right: 400
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+=== [M3b-limit-too-high] src/chat_images.rs
+test an_upload_that_cannot_be_kept_is_refused_whole ... FAILED
+  left: 200
+ right: 400
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+=== [M3c-limit-off-by-one] src/chat.rs
+test an_upload_that_cannot_be_kept_is_refused_whole ... FAILED
+  left: 400
+ right: 200
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s

@@ -1,0 +1,11 @@
+import fs from "node:fs";
+import { open } from "./cdp.mjs";
+import { execSync } from "node:child_process";
+const [port, label] = process.argv.slice(2);
+const pid = fs.readFileSync(`${process.env.HOME}/pr83/out/${label}.pid`, "utf8").trim();
+const lib = fs.readFileSync(process.env.HOME + "/pr83/scripts/page-lib.js", "utf8");
+const p = await open(`http://127.0.0.1:${port}/#/chat`); await p.eval(lib);
+await p.eval(`(async () => { H.reset(); H.drop([await H.png("kept.png")]); H.type("daemon is about to stop"); await H.until(() => H.tiles().length === 1 && !H.tiles()[0].includes("preparing")); })()`);
+execSync(`kill -9 ${pid}`); await new Promise((r) => setTimeout(r, 500));
+console.log(label, "daemon stopped (pid", pid + "):", JSON.stringify(await p.eval(`(async () => { H.send(); await H.until(() => H.toasts.length > 0, 10000); await H.sleep(300); return { toasts: [...H.toasts], reason: H.reasons(), tiles: H.tiles(), field: H.field().value }; })()`)));
+await p.close();

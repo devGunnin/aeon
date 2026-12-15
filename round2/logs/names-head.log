@@ -1,0 +1,24 @@
+head | 1 refused PDF, 400,000-char name: {"reasonHeightPx":51,"textChars":140,"fieldInViewport":true,"docHeight":960,"longTasksMs":[],"text":"Only PNG, JPEG, WebP and GIF images can be attached, not “nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…nnnnnnnnnnnnnnn.pdf”. ... nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…nnnnnnnnnnnnnnn.pdf”."}
+head | 3 refused PDFs, 400,000-char names: {"reasonHeightPx":90,"textChars":308,"fieldInViewport":true,"docHeight":960,"longTasksMs":[],"text":"Only PNG, JPEG, WebP and GIF images can be attached, not “nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…nnnnnnnnnnnnnnn.pdf”, ... nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…nnnnnnnnnnnnnnn.pdf”."}
+head | damaged image, 400,000-char name: {"reasonHeightPx":51,"textChars":146,"fieldInViewport":true,"docHeight":960,"longTasksMs":[]}
+head | hostile names: {
+ "text": "Only PNG, JPEG, WebP and GIF images can be attached, not “<img src=x onerror=\"window.__xss=1\">.pdf”, “\"><svg onload=\"window.__xss=2\">.pdf”, “<script>window.__xss=3</script>.txt” and 2 more.",
+ "extraElements": [],
+ "imgs": 0,
+ "xss": null,
+ "tile": {
+  "title": "<img src=x onerror=\"window.__xss=5\">.png",
+  "aria": "Remove <img src=x onerror=\"window.__xss=5\">.png",
+  "html": "<canvas></canvas><button class=\"icon-button\" type=\"button\" title=\"Remove &lt;img src=x onerror=&quot;window.__xss=5&quot;&gt;.png\" aria"
+ },
+ "sent": {
+  "imgsWithOnerror": 0,
+  "alt": [
+   ""
+  ],
+  "shotAria": [
+   "Open <img src=x onerror=%22window.__xss=5%22>.png"
+  ],
+  "xss": null
+ }
+}

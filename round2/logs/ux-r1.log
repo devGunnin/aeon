@@ -1,0 +1,3 @@
+r1 text of 2,100,000 chars beside an image: {"toasts":[],"tiles":[],"fieldLen":0,"disabled":true,"errors":[]}
+r1 1440-light held after later attach: {"reason":"","tiles":["a.jpg","b.jpg","late.png"]}
+r1 390-dark held after later attach: {"reason":"","tiles":["a.jpg","b.jpg","late.png"]}

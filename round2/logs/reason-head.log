@@ -1,0 +1,40 @@
+--- head: attach 20 ms after the hold ended ---
+   151 ms  reason box HIDDEN
+     0 ms  Send pressed
+     4 ms  reason box HIDDEN
+   134 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   137 ms  reason visible
+   262 ms  hold ended: text back, button enabled
+   283 ms  attach another image (gap 20 ms after the hold ended, 283 ms after Send)
+   898 ms  600 ms later: reason STILL THERE; tiles a.jpg,b.jpg,late.png
+reason kept: true | posts: 0 | toasts: 0 | errors: 0
+--- head: attach 150 ms after the hold ended ---
+   122 ms  reason box HIDDEN
+     0 ms  Send pressed
+     3 ms  reason box HIDDEN
+    95 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+    99 ms  reason visible
+   197 ms  hold ended: text back, button enabled
+   348 ms  attach another image (gap 150 ms after the hold ended, 348 ms after Send)
+   965 ms  600 ms later: reason STILL THERE; tiles a.jpg,b.jpg,late.png
+reason kept: true | posts: 0 | toasts: 0 | errors: 0
+--- head: attach 600 ms after the hold ended ---
+   176 ms  reason box HIDDEN
+     0 ms  Send pressed
+     2 ms  reason box HIDDEN
+   143 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   149 ms  reason visible
+   276 ms  hold ended: text back, button enabled
+   876 ms  attach another image (gap 600 ms after the hold ended, 876 ms after Send)
+  1480 ms  600 ms later: reason STILL THERE; tiles a.jpg,b.jpg,late.png
+reason kept: true | posts: 0 | toasts: 0 | errors: 0
+--- head: attach 1500 ms after the hold ended ---
+   168 ms  reason box HIDDEN
+     0 ms  Send pressed
+     1 ms  reason box HIDDEN
+   130 ms  reason box shown: “damaged.png” cannot be opened: it is damaged, or too large for this browser.
+   135 ms  reason visible
+   273 ms  hold ended: text back, button enabled
+  1774 ms  attach another image (gap 1500 ms after the hold ended, 1774 ms after Send)
+  2377 ms  600 ms later: reason STILL THERE; tiles a.jpg,b.jpg,late.png
+reason kept: true | posts: 0 | toasts: 0 | errors: 0

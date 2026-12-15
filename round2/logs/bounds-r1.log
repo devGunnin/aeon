@@ -1,0 +1,11 @@
+r1 /api/chat/images text bytes:
+   1999999 200 522 ms stored 1999999
+   2000001 200 439 ms stored 2000001
+   5000000 200 869 ms stored 5000000
+   40000000 200 7842 ms stored 40000000
+   150000000 200 22568 ms stored 150000000
+r1 /api/chat text bytes (JSON):
+   2000000 200 {"messages":[{"at":1797345465,"id":14,"role":"operator","text":"TTTTTTTTTTTTTTTT
+   2097000 200 {"messages":[{"at":1797345465,"id":15,"role":"operator","text":"TTTTTTTTTTTTTTTT
+   2100000 413 {"error":"Failed to buffer the request body: length limit exceeded"}
+   5000000 413 {"error":"Failed to buffer the request body: length limit exceeded"}
