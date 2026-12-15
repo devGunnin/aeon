@@ -37,39 +37,63 @@ fi
 
 
 class WarningTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.env = {
+            "TRIAL_LOG": directory.name,
+            "TRIAL_ENGINE": "codex",
+            "TRIAL_MODEL": "sol",
+            "TRIAL_EFFORT": "medium",
+            "TAU_NAME": "helper",
+            "TAU_RUN": "helper",
+        }
+        for cli, script in (("tau", "pin_tau.py"), ("codex", "record.sh")):
+            shutil.copy2(HERE / script, self.root / cli)
+            binary = self.root / f"{cli}.bin"
+            binary.write_text('#!/bin/sh\necho "$@"\n')
+            binary.chmod(0o755)
+
+    def launch(self, cli, *args, stderr=subprocess.PIPE):
+        return subprocess.run(
+            [self.root / cli, *args],
+            env=self.env,
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            timeout=5,
+        )
+
     def test_unwritable_warning_file_does_not_block_either_wrapper(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "mismatch.txt").mkdir()
-            env = {
-                "TRIAL_LOG": tmp,
-                "TRIAL_ENGINE": "codex",
-                "TRIAL_MODEL": "sol",
-                "TRIAL_EFFORT": "medium",
-                "TAU_NAME": "helper",
-                "TAU_RUN": "helper",
-            }
-            for cli, script, args, expected in (
-                ("tau", "pin_tau.py", ["run", "--model=wrong", "task"], "--model=sol"),
-                ("codex", "record.sh", ["exec", "-m", "wrong"], "exec -m wrong"),
-            ):
-                with self.subTest(cli=cli):
-                    shutil.copy2(HERE / script, root / cli)
-                    binary = root / f"{cli}.bin"
-                    binary.write_text('#!/bin/sh\necho "$@"\n')
-                    binary.chmod(0o755)
-                    result = subprocess.run(
-                        [root / cli, *args],
-                        env=env,
-                        check=True,
-                        text=True,
-                        capture_output=True,
-                        timeout=5,
-                    )
-                    self.assertIn(expected, result.stdout)
-                    self.assertIn("mismatch.txt", result.stderr)
-                    self.assertIn("helper", result.stderr)
-                    self.assertIn("wrong", result.stderr)
+        (self.root / "mismatch.txt").mkdir()
+        for cli, args, expected in (
+            ("tau", ["run", "--model=wrong", "task"], "--model=sol"),
+            ("codex", ["exec", "-m", "wrong"], "exec -m wrong"),
+        ):
+            with self.subTest(cli=cli):
+                result = self.launch(cli, *args)
+                self.assertIn(expected, result.stdout)
+                self.assertIn("mismatch.txt", result.stderr)
+                self.assertIn("helper", result.stderr)
+                self.assertIn("wrong", result.stderr)
+
+    def test_broken_stderr_pipe_preserves_provider_and_transcript(self):
+        (self.root / "mismatch.txt").mkdir()
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as broken_pipe:
+            result = self.launch("codex", "exec", "-m", "wrong", stderr=broken_pipe)
+        self.assertEqual(result.stdout, "exec -m wrong\n")
+        (transcript,) = self.root.glob("codex.*.jsonl")
+        self.assertEqual(transcript.read_text(), result.stdout)
+
+    def test_non_utf8_request_is_escaped_before_pinned_launch(self):
+        result = self.launch("tau", "run", b"--model=wrong\xff", "task")
+        self.assertEqual(result.stdout, "run --engine=codex --model=sol --effort=medium task\n")
+        warning = (self.root / "mismatch.txt").read_text(encoding="utf-8")
+        self.assertIn(r"wrong\udcff", warning)
 
 
 @unittest.skipUnless(TAU, "Requires the Tau CLI")

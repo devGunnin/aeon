@@ -23,8 +23,10 @@ record_settings() {
     done
     if [[ $cli != "${TRIAL_ENGINE%-code}" || $model != "$TRIAL_MODEL" || ${effort//\"/} != "$TRIAL_EFFORT" ]]; then
         local warning="${TAU_RUN:-native} launched $cli $model $effort"
-        # Even a closed stderr must not turn a diagnostic into a failed launch.
-        printf '%s\n' "$warning" >> "$logs/mismatch.txt" || printf '%s\n' "$warning" >&2 || return 0
+        # Keep SIGPIPE from a broken stderr fallback inside the subshell.
+        (
+            printf '%s\n' "$warning" >> "$logs/mismatch.txt" || printf '%s\n' "$warning" >&2
+        ) || return 0
     fi
 }
 

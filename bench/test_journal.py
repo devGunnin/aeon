@@ -64,9 +64,9 @@ class SettingsTests(unittest.TestCase):
     def test_mismatch_without_a_bus_entry_and_truncated_tail_are_visible(self):
         self.row["arm"] = "Tau"
         self.register("root")
-        (self.root / "mismatch.txt").write_text("helper launched codex other high\n")
+        (self.root / "mismatch.txt").write_bytes(b"helper launched codex other\xff high\n")
         with (self.root / "bus.jsonl").open("a") as stream:
             stream.write('{"type":')
         audit_settings(self.row, self.root)
-        self.assertIn("helper launched", self.row["settings_warning"])
+        self.assertIn(r"helper launched codex other\xff high", self.row["settings_warning"])
         self.assertIn("Incomplete bus journal", self.row["settings_warning"])

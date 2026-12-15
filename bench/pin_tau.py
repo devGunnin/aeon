@@ -43,7 +43,7 @@ def pinned_run(args):
         warning = f"{name} requested {settings}"
         path = Path(os.environ.get("TRIAL_LOG", "/trial/logs")) / "mismatch.txt"
         try:
-            with path.open("a") as log:
+            with path.open("a", encoding="utf-8", errors="backslashreplace") as log:
                 print(warning, file=log)
         except OSError as exc:
             logging.getLogger(__name__).warning("%s (cannot write %s: %s)", warning, path, exc)

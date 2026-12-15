@@ -45,7 +45,9 @@ def audit_settings(row, directory):
     assert all(expected)
     assert directory.is_dir()
     mismatches = directory / "mismatch.txt"
-    issues = mismatches.read_text().splitlines() if mismatches.exists() else []
+    issues = []
+    if mismatches.exists():
+        issues = mismatches.read_text(encoding="utf-8", errors="backslashreplace").splitlines()
     journal = directory / "bus.jsonl"
     if row["arm"] in ("Aeon", "Tau"):
         runs = []
