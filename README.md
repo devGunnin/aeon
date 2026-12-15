@@ -21,3 +21,4 @@ restarted the demo daemon without `AEON_DEMO_PLAYS`; they are unrelated.
 | `logs/fuzz-40-seeds.log` | 40 seeded random sequences of attach, send, remove, dismiss, refuse; 0 violations. |
 | `logs/cargo-test-pr-4-runs.log` | `cargo test` on the PR head, 4 runs, filtered to result lines. |
 | `scripts/` | The harness (`cdp.mjs`, `lib.js`) and each scenario. |
+| `logs/preview-sizes-noise.log` | Worst-case preview sizes (random noise) as WebP and PNG: confirms 3.0 MB WebP and 13.5 MB PNG for an 8192×480 strip; 1280×1280 PNG is 5.6 MB. |
