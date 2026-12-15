@@ -145,6 +145,7 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
         .args(flags)
         .env("AEON_ALLOW_ORIGIN", env)
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -154,6 +155,22 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     assert!(startup.starts_with("aeon: serving http://"), "{startup:?}");
     let addr: SocketAddr = startup.split_whitespace().nth(2).unwrap()[7..].parse().unwrap();
     assert!(addr.ip().is_loopback(), "{addr}");
+    let mut stderr = BufReader::new(child.stderr.as_mut().unwrap()).lines();
+    let asset_addr: SocketAddr = timeout(EDGE_WAIT, async {
+        while let Some(line) = stderr.next_line().await.unwrap() {
+            if let Some(address) = line.strip_prefix("aeon: serving assets at http://") {
+                return address.parse().unwrap();
+            }
+            eprintln!("{line}");
+        }
+        panic!("aeon exited before printing its asset listener address");
+    })
+    .await
+    .expect("aeon did not print its asset listener address");
+    assert!(asset_addr.ip().is_loopback(), "{asset_addr}");
+    assert_ne!(asset_addr.port(), addr.port());
+    let result = timeout(EDGE_WAIT, get(asset_addr, "/")).await.unwrap();
+    assert_eq!(result.0, 404, "the reported asset listener must serve HTTP");
     (child, addr)
 }
 
@@ -164,6 +181,8 @@ async fn serve_flags_and_environment_override_saved_origins() {
     assert!(ok, "{output}");
     let first = "https://first.example.ts.net";
     let second = "https://second.example.ts.net:8443";
+    let (ok, output) = world.aeon(&["config", "asset_origin", second]);
+    assert!(ok, "{output}");
     let env = format!("{first}, {second}");
     let (mut daemon, addr) = serve_cli(&world, &[], &env).await;
     assert_edge_status(addr, "first.example.ts.net", first, 200).await;

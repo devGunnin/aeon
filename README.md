@@ -446,11 +446,11 @@ be new or empty (default a new temporary one). Ctrl-C stops it. More pictures ar
 ### Open it from another device (tailnet)
 
 On the Aeon machine, replace `aeon.example.ts.net` with its full Tailscale DNS
-name. Run Aeon in one terminal and Tailscale Serve in another. [Tailscale Serve docs](https://tailscale.com/docs/reference/tailscale-cli/serve)
+name. Run Aeon in one terminal and configure Tailscale Serve in another. [Tailscale Serve docs](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
 ```sh
 aeon serve --allow-origin https://aeon.example.ts.net
-tailscale serve 7420
+tailscale serve --bg 7420
 ```
 
 Open that HTTPS address from your phone while it is on the tailnet. Aeon still
@@ -458,17 +458,30 @@ listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Aeon to t
 public internet, and Aeon has no login. Restrict Serve access to trusted devices.
 [Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
 
-To see [assets](#assets) and images in chat there too, forward their port to an address of its
-own and name it:
+To see [assets](#assets) and images in chat there too, run `tailscale serve status` and
+pick an unused HTTPS port for the asset origin. Use `8443` if it is free, or `10000` if
+your app is already on `8443`. Save the asset origin in the same Aeon home you use to
+run the app:
 
 ```sh
 aeon config asset_origin https://aeon.example.ts.net:8443
-tailscale serve --https=8443 17420
 ```
 
-Restart Aeon after changing `asset_origin`. It must differ from every address of the app.
-Without a separate proxy origin, the Assets panel lists files without previews and the chat
-shows placeholders for attachments. The orchestrator can still open the attached images.
+Restart Aeon with the same app options, including any `--allow-origin` flag. Copy the
+local address from the new `aeon: serving assets at` line and forward the chosen HTTPS
+port to it. The local asset address is usually `http://127.0.0.1:17420` for app port
+`7420`, or `http://127.0.0.1:17430` for app port `7430`:
+
+```sh
+tailscale serve --bg --https=8443 http://127.0.0.1:17420
+```
+
+Use the same HTTPS port in both commands. If Aeon reports that its usual local asset
+port is occupied, the fallback can change on restart. Free the usual port for a stable
+route, or update the route to match the new address after each restart. A separate
+origin keeps agent-written pages isolated from the app. Until that origin is configured
+and forwarded, the shelf lists files without previews or downloads and chat shows
+placeholders for attachments. The orchestrator can still open the attached images.
 
 Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
 list in `AEON_ALLOW_ORIGIN` or save it with
