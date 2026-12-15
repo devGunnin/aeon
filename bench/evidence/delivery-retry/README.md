@@ -30,8 +30,9 @@ Item outcomes use the same `[event]` tag, and their gap notes say "send fixes wi
   delivery out. Answer a running worker with `tau send item-ID TEXT`.
   `retry --message` needs a failed or succeeded item. "Fix failures" became
   "Fix failed items".
-- Worker messages arrive as
+- A worker's own message arrives as
   ``[event] item-1 says (reply with `tau send item-1 TEXT` while it runs): TEXT``.
+  Finished helper reports keep `[event] helper: helper finished (ok): TEXT`.
 
 A prompt-only version still retried the running HOF item in its first replay
 sample. Adding the hint to the event line removed retries in the replay below.
@@ -71,11 +72,10 @@ trial ran under `bwrap` with a read-only filesystem.
 | Arm | Briefs mentioning push/PR | `retry --message` on the running item |
 | --- | ---: | ---: |
 | Before | 5/6 | 4/6 |
-| After | 0/5 | 0/6 |
+| After | 0/5 | 0/5 |
 
-Briefs count runs whose turn 1 queued the item. Retries count runs that
-reached turn 2 with item 1 queued. One more "after" run, which had not
-queued, also answered with `tau send` and is included.
+Both columns count runs whose turn 1 queued item 1. One more "after" run
+reached turn 2 without queueing and also answered with `tau send`.
 Turn 1 skipped queueing in two "before" runs and one "after" run, and two
 "after" layout runs hit the 900-second limit in turn 1. That is the
 `sound-change-cascade-aeon-1` symptom. The operator text in these tasks says
