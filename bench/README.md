@@ -7,6 +7,10 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
+[v0.1.1 Aeon Sol results](evidence/v0.1.1-sol/README.md) flag a drop from
+282 to 279 of 288 checks against #180. Full passes rose from 18 to 19 of 24.
+Music harmony lost five checks and the solver recovered two.
+
 [Aeon Sol rerun after PRs #68 and #72](evidence/v0.1.0-sol-rerun/README.md)
 scored 282/288 checks and 18/24 passes. It matched #161 native Codex on
 checks and trailed both comparison arms by one full pass.

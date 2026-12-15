@@ -1,6 +1,7 @@
 import { post } from "./api.js";
 import { imageForm } from "./attach.js";
 import { mountLive } from "./agents.js";
+import { chatAssets } from "./chat-assets.js";
 import { messageImages } from "./chat-images.js";
 import { refuseImages, runLocal } from "./commands.js";
 import { createComposer } from "./composer.js";
@@ -51,7 +52,21 @@ function replyHeader(time = null) {
   );
 }
 
-function turn(message, fresh) {
+function eventTurn(text, assets, dataset, time) {
+  assert(dataset.role === "event", "only an event uses the notice layout");
+  assert(time.tagName === "TIME", "the notice ends with its time");
+  const [symbol, tone] = noticeOutcome(text) ?? ["queue", "plain"];
+  const [notice, report] = symbol === "succeeded" ? text.split("\nWorker report:\n> ", 2) : [text];
+  const sender = /^(?:item-(\d+)(?: says |: )|#(\d+) ")/.exec(text);
+  const owner = sender ? Number(sender[1] ?? sender[2]) : undefined;
+  const said = inline(notice.replace(/ \(aeon show \d+\)$/, ""), assets.options(owner));
+  const cards = report && h("span.chat-report-assets");
+  if (cards) markdown(report.replace(/\n> /g, "\n"), assets.options(owner, cards));
+  return h("article.turn.event", { dataset: { ...dataset, tone } },
+    icon(symbol, 16), h("span.said", {}, said, cards), time);
+}
+
+function turn(message, fresh, assets) {
   assert(ROLES.includes(message.role), `unknown chat role ${message.role}`);
   assert(typeof message.text === "string" && Number.isFinite(message.at), "a message has text and a timestamp");
   const { id, role, text, at, images = [] } = message;
@@ -62,15 +77,11 @@ function turn(message, fresh) {
       return h("article.turn.you", { dataset, "aria-label": "You" },
         images.length > 0 && messageImages(images), text && h("p.said", {}, text), time);
     case "orchestrator":
-      return h("article.turn.reply", { dataset }, replyHeader(time), h("div.said.prose", {}, markdown(text)));
+      return h("article.turn.reply", { dataset }, replyHeader(time), h("div.said.prose", {}, markdown(text, assets.options(null))));
     case "system":
       return h("article.turn.system", { dataset, "aria-label": "Aeon" }, usageReply(text) ?? h("div.said", {}, text));
-    case "event": {
-      const [symbol, tone] = noticeOutcome(text) ?? ["queue", "plain"];
-      const notice = symbol === "succeeded" ? text.split("\nWorker report:\n> ", 1)[0] : text;
-      return h("article.turn.event", { dataset: { ...dataset, tone } },
-        icon(symbol, 16), h("span.said", {}, inline(notice.replace(/ \(aeon show \d+\)$/, ""))), time);
-    }
+    case "event":
+      return eventTurn(text, assets, dataset, time);
   }
 }
 
@@ -94,15 +105,15 @@ function runningReply() {
   return reply;
 }
 
-function draftPart(part, number) {
+function draftPart(part, number, assets) {
   assert(part.kind === "text" || part.kind === "tool", `unknown stream part ${part.kind}`);
   assert(typeof part.text === "string", "a stream part has text");
   const dataset = { id: `part-${number}` };
   if (part.kind === "tool") return h("p.tool-call", { dataset }, icon("terminal", 16), part.text);
-  return h("div.draft-text.prose", { dataset }, markdown(part.text));
+  return h("div.draft-text.prose", { dataset }, markdown(part.text, assets.options(null)));
 }
 
-function syncDraft(draft, host, before, after, hidden) {
+function syncDraft(draft, host, before, after, hidden, assets) {
   assert(host.childElementCount === before.parts.length, "the draft contains the previously rendered parts");
   const gone = Math.min(after.first - before.first, before.parts.length);
   const previous = before.parts.slice(gone);
@@ -111,7 +122,7 @@ function syncDraft(draft, host, before, after, hidden) {
   while (same < previous.length && same < stream.length && samePart(previous[same], stream[same])) same += 1;
   const changed = draft.hidden !== hidden || gone > 0 || same !== stream.length || same !== previous.length;
   if (!changed) return false;
-  const suffix = stream.slice(same).map((part, index) => draftPart(part, after.first + same + index));
+  const suffix = stream.slice(same).map((part, index) => draftPart(part, after.first + same + index, assets));
   if (draft.hidden !== hidden) draft.hidden = hidden;
   for (const part of [...host.children].slice(0, gone)) part.remove();
   while (host.children.length > same) host.lastElementChild.remove();
@@ -170,7 +181,7 @@ function placeDraft(log, draft, startedAt) {
 }
 
 /** Follows the newest message until the operator scrolls up, then keeps their place. */
-function wireDialogue(log, scroll, jump) {
+function wireDialogue(log, scroll, jump, assets) {
   assert(log.parentElement === scroll, "the dialogue is in its scrolling region");
   assert(jump.hidden, "the jump button starts hidden");
   let following = true;
@@ -194,7 +205,7 @@ function wireDialogue(log, scroll, jump) {
     if (messages.length === 0) return;
     const follow = following || messages.some((message) => message.role === "operator");
     log.querySelector(".chat-empty")?.remove();
-    for (const message of messages) log.insertBefore(turn(message, fresh), laterSibling(log, message.id));
+    for (const message of messages) log.insertBefore(turn(message, fresh, assets), laterSibling(log, message.id));
     if (follow) toBottom();
     else jump.hidden = false;
   }
@@ -253,7 +264,8 @@ export function mountChat(root) {
   const stopLive = mountLive(live);
   composer.refresh();
 
-  const dialogue = wireDialogue(log, scroll, jump);
+  const assets = chatAssets();
+  const dialogue = wireDialogue(log, scroll, jump, assets);
   let rendered = { parts: [], first: 0 };
   function updateLiveTurn() {
     const orchestrator = state.agents.find((agent) => agent.kind === "orchestrator");
@@ -264,7 +276,7 @@ export function mountChat(root) {
     else placeDraft(log, draft, orchestrator?.started_at);
     if (latest === rendered && draft.hidden === hidden) return;
     const follow = dialogue.following();
-    const changed = syncDraft(draft, parts, rendered, latest, hidden);
+    const changed = syncDraft(draft, parts, rendered, latest, hidden, assets);
     rendered = latest;
     if (changed) {
       if (follow) dialogue.toBottom();
@@ -287,6 +299,7 @@ export function mountChat(root) {
     picker.destroy,
     dialogue.leave,
     () => document.removeEventListener("paste", composer.onPaste),
+    assets.destroy,
   ];
   assert(stops.every((stop) => typeof stop === "function"), "each chat subscription can be removed");
   assert(chat.parentElement === live.parentElement, "chat and live work share the conversation layout");

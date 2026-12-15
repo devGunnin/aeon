@@ -1,3 +1,7 @@
 #!/bin/sh
-# Fake agy: installed, and with no sign-in check Aeon can run.
-exit 2
+# Installed, but the status check fails and its output must stay private.
+if [ "$1 $2" = "login --status" ]; then
+  echo "private diagnostic" >&2
+  exit 2
+fi
+exit 3
