@@ -78,7 +78,7 @@ shell:
 | `aeon cancel ID`, `retry ID [--fresh]` | Stop an item (until its delivery has begun); run it again, continuing its work or (`--fresh`) from the start, without what it did before. |
 | `aeon retry ID --message TEXT` | Send a correction to a failed worker or follow up on a success in the same session and branch. |
 | `aeon notify TEXT` | Message the operator now. |
-| `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. Open items that depend on the item are found without `--blocks`. The same open question twice is one card. |
+| `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. `--blocks` names other items that need the answer: those still in the queue wait for it. Open items that depend on the item are found without it. The same open question twice is one card. |
 | `aeon cards [--all]`, `card show ID`, `card withdraw ID [WHY]` | List the open cards, read one, or take back one that stopped mattering. |
 | `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit; a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
@@ -127,9 +127,17 @@ what to ask of a worker.
 
 ## The inbox
 
-Everything that needs you is a card in **Inbox**: a decision, a merge, a change to a profile,
-what a blocked worker needs to know. They share one schema and are read and answered the same
-way.
+Everything the orchestrator cannot decide alone is a card in **Inbox**. Its kind says what your
+answer does, and nothing about what the card shows:
+
+| Card | Your answer |
+| --- | --- |
+| Direction: which way to go | Reaches the items that wait for it. They stay in the queue until then. |
+| Question from a running worker | Goes back to that worker. |
+| Merge | Merge authorizes the commit the card shows, and no other. |
+| Change to a profile | Approve applies it, Reject drops it. |
+
+The orchestrator hears every answer too. To add a kind, see `src/cards/kind.rs`.
 
 ```
 orchestrator ── aeon ask (a referent) ──▶ card ◀── writes, replies ── card agent (small model)
@@ -144,19 +152,24 @@ card, which reads the rest itself, writes the card, and answers what you ask und
 orchestrator runs no turn for any of that. It hears of the card once, when you have answered.
 Workers have no inbox: they tell the orchestrator what blocks them, and it decides whether to ask.
 
-What you decide by comes first:
+**What stands on a card is up to the card agent.** It composes whatever shows this one decision
+best, in any order. No part is required, and a thin card simply looks thin:
 
-- **What it is**, in a line or two, for somebody who has not heard of it.
-- **Evidence**, up to four pieces: the same screen before and after as one comparison, a
-  recording, a measurement, output of a test or command. The card agent takes the files from the
-  item's [asset shelf](#assets) or fetches them from the pull request. Aeon looks for
-  quoted numbers and output in the worker's report and log and says where they were, or that they
-  are only the card agent's word. A card without evidence shows that gap, with a button to have
-  some looked for; it can be answered all the same.
-- **Pros and cons**, up to three on each side, of the change or of each answer.
-- Two to four **answers**.
+- Text, lists and tables.
+- The same screen before and after, as one comparison; pictures and recordings. They come from the
+  item's [asset shelf](#assets), or the card agent fetches them from the pull request.
+- Measurements and output of commands. Aeon looks for the quoted words in the worker's report and
+  log and says where they were, or that they are only the card agent's word.
+- Reasons for and against, of the change or of each way to go; lines of the change.
+- A page it builds itself, for what none of these can show: a chart, a timeline, a mock-up. The
+  page is a file on the asset shelf and stands on the card in the [same sandbox](#assets), without
+  its scripts. **Open** runs it in the asset panel.
+- Facets, below.
 
-For a change, the card also has the **facets** of what it does:
+What the agent meant to show and could not says so on the card. So does a card without anything
+to see for yourself, with a button to have some looked for; it can be answered all the same.
+
+**Facets** are the shape of a change at a glance:
 
 | Facet | Says |
 | --- | --- |
@@ -171,14 +184,19 @@ For a change, the card also has the **facets** of what it does:
 Each has a level from 0 (nothing found) to 3 (breaks others or cannot be undone). Click one for
 the lines of the diff it was read from. Aeon checks that these lines are in the diff, not that
 the agent's words fit them. It also searches the diff itself for signs of each facet, by the
-usual names: the card counts the files with a sign that the agent did not cite, and "none seen"
-is refused until the agent has accounted for each of them. Even then it is a judgement, not proof.
-A line that drops a table or deletes rows must be cited, at level 3 unless marked as a
-judgement. Those read **≈**, and a facet nobody looked at reads **not checked**. To add a
-facet, add a row to `FACETS` in `src/cards/facets.rs`.
+usual names: the card counts the files with a sign that the agent did not cite, and a facet reads
+"none seen" only once the agent has accounted for each of them. Even then it is a judgement, not
+proof. A line that drops a table or deletes rows must be cited, at level 3 unless marked as a
+judgement. Those read **≈**. A facet nobody looked at, or whose claim does not hold, reads **not
+checked**. To add a facet, add a row to `FACETS` in `src/cards/facets.rs`.
+
+Beside these the card agent can draw facets of its own, such as cost or lock-in when ways to go are
+weighed. Without a line of the diff they are marked as its judgement.
 
 - **Answer** with an option, or in your own words. An answer is final. Agents cannot answer for
   you: on Linux Aeon refuses what they send to its [API](docs/api.md).
+- **Where the answer went** is on the card: the items it was told to, and whether each has read it.
+  A running worker gets it at its next step, any other with its next run.
 - **Merge** on a merge card is your authorization, for the commit the card shows and no other.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
   counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
@@ -191,10 +209,11 @@ facet, add a row to `FACETS` in `src/cards/facets.rs`.
 - If the card agent fails, the card shows the bare question and the reason, and can be answered.
 
 Nothing limits how many cards the orchestrator raises. Up to three card agents run at once, and
-one more when you asked something, beside the queue: they do not count against `max_agents` or `max_session_turns`. Each works in
-`$AEON_HOME/cards/ID/`, where Aeon keeps the diff the card was read from. Choose their model with
-`aeon config card_engine`, `card_model` and `card_effort` (default Claude Code, `haiku`, `low`).
-For another engine, set `card_model` first: an engine is refused while the model is a Claude alias.
+one more when you asked something, beside the queue: they do not count against `max_agents` or
+`max_session_turns`. Each works in `$AEON_HOME/cards/ID/`, where Aeon keeps the diff the card was
+read from. Choose their model with `aeon config card_engine`, `card_model` and `card_effort`
+(default Claude Code, `haiku`, `low`). For another engine, set `card_model` first: an engine is
+refused while the model is a Claude alias.
 
 In the web app, `J` and `K` move through the cards, `1` to `9` choose, `Enter` answers, `R` asks,
 `E` opens the evidence and `Esc` goes back.
@@ -616,7 +635,7 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/daemon.rs` | The loop: recover, plan, start agents, feed the live stream. |
 | `src/worker.rs`, `src/ship.rs` | An item's run; recording its delivery; merge. |
 | `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Aeon writes. |
-| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its agent (`agent.rs`), what a card may say (`draft.rs`), its evidence (`proof.rs`) and its facets (`facets.rs`). |
+| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its kinds (`kind.rs`), its agent (`agent.rs`), what that writes (`draft.rs`, `canvas.rs`, `page.rs`), its evidence (`proof.rs`) and facets (`facets.rs`), and how an answer reaches the items that wait (`answers.rs`). |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |
 | `src/api.rs`, `src/caller.rs` | HTTP/WebSocket; keeping agents from speaking as the operator there. |
@@ -624,5 +643,5 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/web.rs`, `src/log.rs`, `src/diff.rs` | Serving the web app; an item's log and diff. |
 | `src/assets.rs`, `src/asset_site.rs`, `src/origin.rs` | Agents' shelves; serving them from their own origin. |
 | `src/chat_images.rs` | Images the operator attaches: checked, stored and named in a turn's prompt. |
-| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel; `inbox.js` lists the cards, `card.js` draws one, `proof.js` its evidence. |
+| `web/` | The web app: `app.js` routes, `state.js` follows the live stream, one module per view; `shelf.js` is the asset panel; `inbox.js` lists the cards, `card.js` draws one, `canvas.js` and `proof.js` what its agent put on it. |
 | `scripts/demo.sh`, `scripts/demo-tau`, `scripts/demo-cards/` | The demo: a scripted stand-in for Tau, and its cards. |

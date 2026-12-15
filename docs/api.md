@@ -72,31 +72,31 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 - `quiet_secs`: seconds since the agent last wrote or called a tool in this run, counted
   from the run's start until it does; `0` for an idle orchestrator.
 
-**Card**: one thing that needs the operator. Every kind has the same fields.
+**Card**: one thing that needs the operator. `kind` says what the answer does; `canvas` is whatever
+the card agent composed to show this decision.
 
 ```json
 {"id": 5, "kind": "merge", "state": "open", "question": "Merge the audit log export?",
  "repo": "api", "item_id": 1, "pr_url": null, "commit_sha": "4f2a9c1...", "has_diff": true,
  "lands": {"into": "main", "commits": 3, "earlier": 2, "with": [4]},
- "title": "Merge the audit log export?",
- "about": "Admins can download who did what as a CSV file, up to a year back.",
- "pros": ["Support stops running it by hand"], "cons": ["Index build locks audit_log, about 40 s"],
- "proof": [{"kind": "pair", "caption": "Audit page, with the new button",
-            "before": {"path": "before.png", "width": 960, "height": 480, "moves": false},
-            "after": {"path": "after.png", "width": 960, "height": 480, "moves": false}},
-           {"kind": "measure", "label": "A year of rows", "before": 41.2, "after": 3.8, "unit": "s",
-            "quote": "export of one year: 41.2 s before, 3.8 s after", "source": "report"}],
- "options": [{"label": "Merge", "detail": "authorizes this commit, no other", "effect": "merge",
-              "pros": [], "cons": []},
-             {"label": "Not yet", "detail": "nothing is merged", "effect": "answer",
-              "pros": [], "cons": []}],
+ "change": "6 files, 81 lines", "title": "Merge the audit log export?",
+ "canvas": [{"kind": "text", "text": "Admins get a button that downloads the whole audit log."},
+            {"kind": "facets"},
+            {"kind": "pair", "caption": "Audit page, with the new button",
+             "before": {"path": "before.png", "width": 960, "height": 480, "moves": false},
+             "after": {"path": "after.png", "width": 960, "height": 480, "moves": false}},
+            {"kind": "measure", "label": "A year of rows", "before": 41.2, "after": 3.8, "unit": "s",
+             "quote": "export of one year: 41.2 s before, 3.8 s after", "source": "report"}],
+ "backed": true,
+ "options": [{"label": "Merge", "detail": "authorizes this commit, no other", "effect": "merge"},
+             {"label": "Not yet", "detail": "nothing is merged", "effect": "answer"}],
  "suggest": "Merge",
  "facets": [{"key": "data", "label": "Data", "level": 2, "value": "1 index added",
              "basis": "cited", "evidence": [{"file": "db/0007_audit.sql", "at": 41}],
              "missed": {"files": 1, "places": [{"file": "db/seed.sql", "at": 97}]}},
             {"key": "network", "label": "Network", "level": null, "value": "not checked",
              "basis": null, "evidence": [], "missed": {"files": 0, "places": []}}],
- "revision": 1, "work": null, "problem": null, "blocks": [3],
+ "revision": 1, "work": null, "problem": null, "blocks": [3], "told": [],
  "stale": null, "resolution": null, "settled_why": null, "taken_back_by": null,
  "agent": {"model": "haiku", "runs": 1, "tokens": 178787, "cost_usd": 0.0065},
  "created_at": 1797112030, "settled_at": null}
@@ -104,25 +104,46 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `decision`, `question` (its item's worker is running, and waiting), `merge` or `profile`. A kind differs from the others only in the answers it always offers. |
+| `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. The kind says nothing about `canvas`. Show a kind you do not know like any other card: its options work the same. |
 | `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, has newer work than a merge card, or the pull request of a merge card ended on GitHub). Only an open card changes. |
 | `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
 | `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit. |
 | `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
-| `about` | What this is, in a line or two. `null` while `title` is, or when the card agent left it out. |
-| `pros`, `cons` | Reasons for and against the change itself, up to three of each. Either can be empty. |
-| `proof` | What shows that it is so, up to four pieces; empty when nothing does, which a view has to say. `kind` is `pair` (one thing without and with the change), `file`, `measure` (`before` is `null` for a single number) or `quote` (`text`, up to 8 lines of output). `path` is a file on the item's shelf, or on the orchestrator's if `item_id` is `null`; `width` and `height` are `null` for a recording, and `moves` marks a picture that plays by itself. `source` says where Aeon found the quoted words, the worker's `report` or its `log`; `null`: nowhere, so they are the card agent's word. Aeon does not judge whether a piece proves the point. |
-| `options` | What can be chosen, each with its own `pros` and `cons`, up to three of each. `effect` is `answer` (only tells the orchestrator), `defer` (tells it to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
+| `change` | The size of the change behind the card, in words, or `null`. |
+| `canvas` | What the card agent composed, top to bottom: a list of blocks, described below. Can be empty. |
+| `backed` | Whether the canvas has something the operator can see for themselves: a file, a comparison, a measurement, a quote, a diff or facets read from one. A view has to say when it does not. |
+| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
-| `facets` | What the change does, always all of them in the same order; empty when the card is about no change. `level` is 0 (nothing found, which is no proof) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `cited` (the card agent's reading of lines it cites; Aeon checked only that the diff has them) or `inferred` (its judgement; always so for level 0). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. `missed` counts the files where Aeon's search found signs that the card agent did not cite, with a place in each of the first 12. |
+| `facets` | What the change does, the known ones always all of them in the same order; empty when the card agent drew none. A `key` that starts with `own:` is a facet of the card agent's own. They stand where `canvas` has its `facets` block. `level` is 0 (nothing found, which is no proof) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `cited` (the card agent's reading of lines it cites; Aeon checked only that the diff has them) or `inferred` (its judgement; always so for level 0). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. `missed` counts the files where Aeon's search found signs that the card agent did not cite, with a place in each of the first 12. |
 | `revision` | Counts how often the card was written. An answer names it. |
 | `work` | `composing` or `replying` while the card agent has work to do, else `null`. |
-| `blocks` | Open items that cannot go on before the answer. |
+| `blocks` | Open items that cannot go on before the answer. Those in the queue are not started. |
+| `told` | Once answered, the items the answer is for: `{"item", "read"}`, `read` once a worker has read it. A running worker gets it over the bus, any other in the prompt of its next run. |
 | `stale` | What moved since the card was written, such as `#4 was running, now failed` or a pull request that ended on GitHub, or `null`. |
 | `resolution` | `{"label", "words", "effect"}`: the option chosen, or the operator's own words. |
 | `settled_why` | Why the card was withdrawn or overtaken, if known. |
 | `taken_back_by` | On a card answered Merge, the later merge card whose answer ended that permission before it was used. |
 | `agent` | What the card agent has used on this card, replies included. |
+
+**Canvas block**: an object with a `kind`. All text in it is written by an agent: insert it as text.
+
+| `kind` | Fields |
+| --- | --- |
+| `text` | `text`: Markdown. |
+| `file` | `file`, `caption`. With `height` it is a page the card agent built, to be shown that many pixels tall in a frame with an empty `sandbox`; `scripted` says that it does more once it may run scripts. Without `height`, a file like any other on the shelf. |
+| `pair` | `before`, `after`, `caption`: the same thing without and with the change. |
+| `measure` | `label`, `before` (`null` for a single number), `after`, `unit`, `quote`, `source`. |
+| `quote` | `text`, `caption`, `source`: copied output. |
+| `sides` | `title`, `pros`, `cons`: reasons for and against. |
+| `diff` | `text`, `caption`: lines of a patch as the card agent copied them. Aeon did not check them. |
+| `facets` | None: the card's `facets` stand here. |
+| `broken` | `what`, `why`, `text`: what the card agent meant to show, and why it cannot be. |
+
+A file is `{"path", "width", "height", "moves"}`: a file on the item's shelf, or on the
+orchestrator's if `item_id` is `null`. `width` and `height` are `null` for a recording or a page, and
+`moves` marks a picture that plays by itself. `source` says where Aeon found the quoted words, the
+worker's `report` or its `log`; `null`: nowhere, so they are the card agent's word. New kinds can
+come: name what you cannot show.
 
 **Card message**: `{"id": 9, "card_id": 5, "role": "agent", "text": "...", "at": 1797112030}`.
 `role` is `operator`, `agent`, or `note` (Aeon says why there is no reply or no diff).
@@ -174,7 +195,7 @@ characters, only the last 50.
 **Event**: `{"id": 88, "at": 1797112030, "kind": "item", "item_id": 4, "data": {...}}`.
 Ids only grow, so a client can resume from the last one it saw.
 
-| `kind` | `data` |
+| `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. The kind says nothing about `canvas`. Show a kind you do not know like any other card: its options work the same. |
 | --- | --- |
 | `chat` | A Message. |
 | `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried`, `follow_up` (a CLI request requeued a succeeded item), `follow_up_failed`, `follow_up_cancelled` or `waiting` (the reason a queued item waits changed). |
