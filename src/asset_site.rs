@@ -26,6 +26,10 @@ use crate::origin::{self, AllowedOrigin, is_loopback_host};
 /// A fixed distance from the API's port, so that a proxy or a tunnel can be pointed at it.
 const PORT_OFFSET: u16 = 10_000;
 const CHUNK_BYTES: usize = 64 * 1024;
+const SEC_FETCH_DEST: header::HeaderName = header::HeaderName::from_static("sec-fetch-dest");
+/// Closes what a policy cannot: `preconnect` and the lookups that go before a refused request.
+const CONNECTION_ALLOWLIST: header::HeaderName =
+    header::HeaderName::from_static("connection-allowlist");
 
 /// The origins of agent files: a loopback port and, for a proxied app, configured ones.
 pub(crate) struct Site {
@@ -157,7 +161,7 @@ async fn asset(
         Ok(Err(err)) => unreadable(&err.into()),
         Err(err) => unreadable(&err),
     };
-    protect(&mut response, &site, &ctx.site.app_origins, only(&headers, header::ORIGIN));
+    protect(&mut response, &site, &ctx.site.app_origins, &headers);
     response
 }
 
@@ -291,18 +295,23 @@ fn known_mime(path: &str) -> Option<&'static str> {
 }
 
 /// What the bytes may do in a browser. This is what keeps a rendered asset powerless.
-fn protect(response: &mut Response, site: &str, app_origins: &[String], asking: Option<&str>) {
+fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &HeaderMap) {
     let mime = response.headers().get(header::CONTENT_TYPE).and_then(|mime| mime.to_str().ok());
     let framed_by = format!("frame-ancestors {}", app_origins.join(" "));
     let policy = match mime {
-        // `sandbox` without allow-same-origin: scripts run in an origin that is nobody's.
-        // No `http:` source, so nothing on this machine can be called, Aeon's API included.
-        Some(HTML) => format!(
-            "sandbox allow-scripts allow-forms; default-src {site} https: wss: data: blob: \
-             'unsafe-inline' 'unsafe-eval'; form-action 'none'; {framed_by}"
-        ),
+        // `sandbox` without allow-same-origin: scripts run in an origin that is nobody's. Only
+        // files beside the page load, and nothing carries out what the operator types into it.
+        Some(HTML) => {
+            // `frame-src` of the app keeps a framed page here. Alone in a tab it could leave.
+            let alone = only(asked, SEC_FETCH_DEST) == Some("document");
+            let scripts = if alone { "" } else { " allow-scripts" };
+            format!(
+                "sandbox{scripts}; default-src {site} data: blob: 'unsafe-inline' 'unsafe-eval'; \
+                 connect-src 'none'; form-action 'none'; webrtc 'block'; {framed_by}"
+            )
+        }
         // Chrome's PDF viewer refuses to run sandboxed. A PDF has no access to this origin.
-        Some(PDF) => framed_by,
+        Some(PDF) => format!("connect-src 'none'; form-action 'none'; {framed_by}"),
         // SVG can carry script; here it, and everything else, runs none.
         _ => format!(
             "sandbox; default-src 'none'; img-src {site} data:; media-src {site}; \
@@ -312,10 +321,12 @@ fn protect(response: &mut Response, site: &str, app_origins: &[String], asking: 
     let headers = response.headers_mut();
     let policy = HeaderValue::from_str(&policy).expect("origins are validated");
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    headers.insert(CONNECTION_ALLOWLIST, HeaderValue::from_static("(response-origin)"));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    headers.insert(header::VARY, HeaderValue::from_static("Origin, Sec-Fetch-Dest"));
     // Only the app may read the bytes. A sandboxed page asks as `null` and gets nothing.
+    let asking = only(asked, header::ORIGIN);
     if let Some(app) = asking.and_then(|asking| app_origins.iter().find(|app| *app == asking)) {
         let app = HeaderValue::from_str(app).expect("origins are validated");
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, app);

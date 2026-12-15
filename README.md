@@ -325,8 +325,10 @@ Only these, and nothing else is policed:
 - **Loopback by default.** The API listens on 127.0.0.1. A reverse proxy's origin
   must be explicitly allowed.
 - **Agent files have no authority.** What an agent publishes is served from an origin of
-  its own, which the API refuses, and a page among those files runs in a sandbox. It can
-  run any script it likes, but it cannot queue, cancel, merge or read anything in Aeon.
+  its own, which the API refuses. A page among those files runs no script until you run it,
+  and then only in a view that covers the rest, so it cannot catch what you type in chat. It
+  runs in a sandbox without network access: it cannot queue, cancel, merge or read anything
+  in Aeon, nor send anything out.
 
 Agents run as your user with their permission prompts off (that is how Tau runs the
 CLIs), so these rules guard against mistakes, not against an agent set on breaking them.
@@ -371,6 +373,9 @@ that made it. The orchestrator has a shelf too. The directory is a link into Aeo
 
 - Images, video, PDF, Markdown, JSON, diffs, plain text and self-contained HTML open in the
   panel. Any other file is listed and can be downloaded.
+- A page is first shown as it looks without its scripts. **Run page** runs it over the view and
+  **Stop** ends it. A PDF can carry scripts too, so it opens the same way. A running page loads
+  files beside it and nothing from the network, so a library it needs goes on the shelf with it.
 - **Assets** in the sidebar shows every shelf; an item's page opens its own. The panel sits
   beside the view from 1200 px, covers it below that, and can be expanded over it.
 - Click a picture to zoom, drag to move, and use the arrow keys or a swipe for the next file.

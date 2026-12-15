@@ -1416,17 +1416,52 @@
       }
       assert(panel.hidden && !view.inert, "closing the panel gives the view back");
     },
-    async agent_pages_never_get_aeons_authority() {
-      const panel = await openShelf(asset("page.html", "html"), asset("drawing.svg", "image"));
+    async agent_code_never_runs_beside_the_composer() {
+      const panel = await openShelf(asset("page.html", "html"), asset("next.html", "html"), asset("drawing.svg", "image"));
+      const frames = () => [...panel.querySelectorAll("iframe")];
+      // Read in the same turn as each step: the page's own process would not wait for a later one.
+      const settled = (when) => {
+        for (const each of frames()) {
+          assert(each.hasAttribute("sandbox") && !each.sandbox.contains("allow-same-origin"), `${when}: a page has no origin`);
+          assert(each.sandbox.value === "" || view.inert, `${when}: a page runs only while the view is out of reach`);
+        }
+        return frames().some((each) => each.sandbox.value !== "");
+      };
+      const run = () => {
+        panel.querySelector(".asset-view:not([data-leaving]) .asset-run").click();
+        assert(settled("running") && document.body.dataset.shelf === "cover", "Run opens the page in a view of its own");
+        const page = panel.querySelector(".asset-view:not([data-leaving]) iframe");
+        assert(page.sandbox.value === "allow-scripts", `it may run scripts and nothing else: ${page.sandbox}`);
+      };
+      const press = (key) => panel.querySelector(".stage").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const docked = document.body.dataset.shelf;
       try {
-        const frameIn = showFile(panel, "page.html").querySelector("iframe");
-        const allowed = [...frameIn.sandbox];
-        assert(frameIn.hasAttribute("sandbox") && !allowed.includes("allow-same-origin"), "an agent's page has no origin");
-        for (const token of allowed) assert(["allow-scripts", "allow-forms"].includes(token), `the sandbox does not allow ${token}`);
-        assert(frameIn.src.startsWith(assetOrigin), "it comes from the asset origin");
-        panel.querySelector(".stage-back").click();
+        const page = showFile(panel, "page.html").querySelector("iframe");
+        assert(page.src.startsWith(assetOrigin), "it comes from the asset origin");
+        assert(!settled("opened"), "opening a page does not run it");
+        const leave = {
+          stop: () => panel.querySelector(".stop").click(),
+          escape: () => press("Escape"),
+          next: () => press("ArrowRight"),
+          previous: () => press("ArrowLeft"),
+        };
+        for (const [name, go] of Object.entries(leave)) {
+          run();
+          frame({ type: "assets", shelf: { ...state.shelves.get(item.id), truncated: true } });
+          assert(settled(`an update before ${name}`), "other news does not stop it");
+          go();
+          assert(!settled(name) && frames().length > 0, `${name} stops the page and shows a still`);
+          assert(document.body.dataset.shelf === docked, `${name} gives the view back`);
+        }
+        run();
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+        assert(frames().length === 0 && panel.hidden, "following a link stops it");
+        document.querySelector("#shelf-toggle").click();
         const drawing = showFile(panel, "drawing.svg");
         assert(drawing.querySelector("img") && !drawing.querySelector("svg, iframe, object"), "a drawing is an image, where script never runs");
+        panel.querySelector(".stage-back").click();
+        showFile(panel, "page.html");
+        run();
       } finally {
         closeShelf();
       }

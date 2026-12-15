@@ -209,7 +209,7 @@ const paths = {
   download: "M12 3v13m-5-5 5 5 5-5M4 20h16",
   zoom: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6M7 10h6M10 7v6",
   fit: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6M7 10h6",
-  play: "M8 5v14l11-7Z",
+  play: "M8 5v14l11-7Z", stop: "M6 6h12v12H6Z",
   page: "M3 4h18v16H3zM3 9h18M6 6.5h.5M9 6.5h.5",
   file: "M6 3h8l5 5v13H6zM14 3v5h5",
   pdf: "M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5",

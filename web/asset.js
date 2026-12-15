@@ -1,6 +1,6 @@
 // One published file: what it is called, its thumbnail, and the view that shows it in full.
-// Agent files are untrusted. They are loaded from an origin of their own, and a page among
-// them runs in a sandboxed frame; never add `allow-same-origin` there.
+// Agent files are untrusted. They are loaded from an origin of their own, and what can run
+// code does so only when asked to, in a sandboxed frame; never add `allow-same-origin` there.
 
 import { diffFiles } from "./diff.js";
 import { assert, h, icon } from "./dom.js";
@@ -29,6 +29,11 @@ export function kindName(asset) {
   const extension = asset.path.split("/").pop().match(/[^.]\.([^.]{1,5})$/)?.[1].toLowerCase();
   if (!extension) return asset.kind === "text" ? "Text" : "File";
   return NAMES[extension] ?? extension.toUpperCase();
+}
+
+/** Whether opening the file runs an agent's code: a page's scripts, or those in a PDF. */
+export function canRun(asset) {
+  return Boolean(assetUrl(asset)) && (asset.kind === "html" || (asset.kind === "pdf" && navigator.pdfViewerEnabled));
 }
 
 /** Marks a picture or a frame once it has something to show; its fade-in is in the style sheet. */
@@ -130,18 +135,29 @@ function message(text, ...more) {
   return h("div.asset-message", {}, h("p", {}, text), ...more);
 }
 
-function frame(asset, url) {
+function frame(asset, url, running) {
   // A PDF opens in the browser's own viewer, which refuses to run in a sandbox.
-  const sandbox = asset.kind === "pdf" ? null : "allow-scripts allow-forms";
+  const sandbox = asset.kind === "pdf" ? null : running ? "allow-scripts" : "";
   return h("iframe", { src: url, title: assetTitle(asset), sandbox, referrerpolicy: "no-referrer", allow: "" });
 }
 
+/** What stands in for a file until the operator runs it: a page without its scripts, or words. */
+function stillOf(asset, url, onRun, refused) {
+  const run = (label, props) => h("button.button.asset-run", { type: "button", onclick: onRun, ...props }, icon("play", 13), label);
+  if (asset.kind === "pdf") {
+    return [h("div.asset-message", {}, glyph(asset), h("p", {}, "A PDF can run code, so it opens in a view of its own."), run("Open"))];
+  }
+  return [h("div.asset-surface", {}, revealed(frame(asset, url, false), "load", refused)),
+    h("div.still-note", {}, h("p", {}, "Shown without its scripts."), run("Run page"))];
+}
+
 /**
- * Shows an asset in full. `ready` settles when there is something to see.
+ * Shows an asset in full. `ready` settles when there is something to see. An agent's code runs
+ * only with `running`: it can take the focus, and with it what the operator types elsewhere.
  * `.asset-surface` is exactly as large as what it holds: a place on it, as a fraction of its
  * size, is the same place on the file at any zoom.
  */
-export function assetView(asset, { signal, onFacts }) {
+export function assetView(asset, { signal, onFacts, running, onRun }) {
   assert(signal instanceof AbortSignal, "an asset view can be stopped");
   const url = assetUrl(asset);
   const el = h("div.asset-view", { dataset: { kind: asset.kind, asset: asset.id } });
@@ -173,8 +189,9 @@ export function assetView(asset, { signal, onFacts }) {
     video.addEventListener("loadedmetadata", () => onFacts(`${video.videoWidth} × ${video.videoHeight}`), { once: true });
     return Object.assign(done(h("div.asset-surface", {}, video)), { ready });
   }
-  if (asset.kind === "html" || (asset.kind === "pdf" && navigator.pdfViewerEnabled)) {
-    return done(h("div.asset-surface", {}, revealed(frame(asset, url), "load", refused)));
+  if (canRun(asset)) {
+    if (!running) return done(...stillOf(asset, url, onRun, refused));
+    return done(h("div.asset-surface", {}, revealed(frame(asset, url, true), "load", refused)));
   }
   if (asset.kind === "pdf" || asset.kind === "file") {
     return done(h("div.asset-message", {}, glyph(asset),

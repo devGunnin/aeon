@@ -5,8 +5,11 @@ import { clock, EASE, fileSize, h, icon, iconButton, present, still } from "./do
 
 const SWIPE_PX = 56;
 
-/** `onStep(±1)` is called when the operator asks for a neighbour; the caller then `show`s it. */
-export function stage({ onStep }) {
+/**
+ * `onStep(±1)` is called when the operator asks for a neighbour and `onRun` when they ask to run
+ * the file on show; the caller then `show`s that.
+ */
+export function stage({ onStep, onRun }) {
   const frame = h("div.stage-frame");
   const caption = h("p.stage-caption");
   const facts = h("p.stage-facts");
@@ -14,7 +17,7 @@ export function stage({ onStep }) {
   const next = iconButton("next", "Next asset", { onclick: () => onStep(1) });
   const place = h("span.count");
   const zoom = iconButton("zoom", "Zoom", { onclick: () => setZoom(!zoomed()) });
-  const open = h("a.icon-button", { target: "_blank", rel: "noopener noreferrer", title: "Open in a new tab", "aria-label": "Open in a new tab" }, icon("link"));
+  const open = h("a.icon-button", { target: "_blank", rel: "noopener noreferrer" }, icon("link"));
   const download = h("a.icon-button", { rel: "noreferrer", title: "Download", "aria-label": "Download" }, icon("download"));
   const tools = h("div.stage-tools", {}, previous, place, next, h("i"), zoom, open, download);
   const el = h("section.stage", { tabindex: "-1" }, frame, h("footer.stage-foot", {}, h("div", {}, caption, facts), tools));
@@ -109,20 +112,24 @@ export function stage({ onStep }) {
     for (const link of [open, download]) link.hidden = !url;
     if (!url) return;
     open.href = url;
+    open.title = asset.kind === "html" ? "Open in a new tab, without its scripts" : "Open in a new tab";
+    open.setAttribute("aria-label", open.title);
     download.href = `${url}&download=1`;
   }
 
   /** Puts `asset` on the stage; `step` is the direction the operator moved in, or 0. */
-  function show(asset, siblings, step) {
-    if (current?.asset === asset) return describe(asset, siblings);
+  function show(asset, siblings, { step, running }) {
+    const same = current?.asset.id === asset.id && current.running === running;
     // While a file is rewritten its last version stays up.
-    if (current?.asset.id === asset.id && asset.writing && current.asset.src) return describe(asset, siblings);
+    if (same && (current.asset === asset || (asset.writing && current.asset.src))) return describe(asset, siblings);
     const old = current;
     const controller = new AbortController();
-    current = { asset, controller, size: null };
+    current = { asset, running, controller, size: null };
     const shown = current;
     const { el: view, ready } = assetView(asset, {
       signal: controller.signal,
+      running,
+      onRun,
       onFacts(text) {
         shown.size = text;
         if (current === shown) facts.querySelector(".stage-size").textContent = text;
@@ -146,7 +153,8 @@ export function stage({ onStep }) {
     if (!old) return;
     old.controller.abort();
     old.el.querySelector("video")?.pause();
-    if (still()) return old.el.remove();
+    // What runs ends now: the chat may already be back on screen.
+    if (still() || old.running) return old.el.remove();
     old.el.dataset.leaving = "yes";
     old.el.inert = true;
     const fade = old.el.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${step * -28}px)` }],

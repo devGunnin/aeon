@@ -329,7 +329,8 @@ longer need before finishing; a repeated monitor duplicates its notifications.";
 pub const SHELF_NOTE: &str = "\
 Files you write to `.aeon/assets/` appear in the operator's Aeon as they land, and Git ignores \
 them: use it for evidence such as screenshots, recordings, diffs, test output, Markdown, PDF or \
-self-contained HTML. An optional `NAME.meta.json` beside a file sets its `title`, `caption` and \
+self-contained HTML. A page is shown without its scripts until the operator runs it, and never \
+has network access. An optional `NAME.meta.json` beside a file sets its `title`, `caption` and \
 `order`.";
 
 /// How a worker delivers, after its brief. The worker does its own Git and pull request work.

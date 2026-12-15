@@ -105,17 +105,27 @@ async fn a_rendered_asset_has_no_authority() {
         assert!(policy.contains(&format!("frame-ancestors {app} ")), "{name}: {policy}");
         assert!(!policy.contains("allow-same-origin"), "{name}: {policy}");
         assert!(head.contains("x-content-type-options: nosniff"), "{name}: {head}");
+        assert!(head.contains("connection-allowlist: (response-origin)"), "{name}: {head}");
         assert!(!head.contains("access-control-allow-origin"), "{name}: {head}");
         assert_eq!(head.contains("content-disposition: attachment"), name == "odd.bin", "{name}");
         match name {
             "page.html" => {
-                assert!(policy.contains("sandbox allow-scripts"), "{policy}");
-                assert!(!policy.contains("http: "), "no source reaches loopback: {policy}");
+                assert!(policy.contains(" sandbox allow-scripts; "), "{policy}");
+                let loads = format!("default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval';");
+                assert!(policy.contains(&loads), "only files beside it load: {policy}");
+                for closed in ["connect-src 'none'", "form-action 'none'", "webrtc 'block'"] {
+                    assert!(policy.contains(closed), "{closed}: {policy}");
+                }
             }
-            "paper.pdf" => {}
+            "paper.pdf" => assert!(policy.contains("form-action 'none'"), "{policy}"),
             _ => assert!(policy.contains(" sandbox; default-src 'none'"), "{name}: {policy}"),
         }
     }
+
+    // A page in a tab of its own could leave with what is typed into it, so there it runs nothing.
+    let (_, head, _) = get(site, "/orchestrator/page.html", "Sec-Fetch-Dest: document\r\n").await;
+    assert!(head.contains("content-security-policy: sandbox; "), "{head}");
+    assert!(head.contains("vary: origin, sec-fetch-dest"), "a cache keeps both apart: {head}");
 
     // Only the app may read the bytes, and never a page that has no origin of its own.
     for (origin, allowed) in

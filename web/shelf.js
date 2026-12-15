@@ -1,7 +1,7 @@
 // The asset panel: what every agent published, beside whatever else is open. It docks where
 // there is room for two surfaces and covers the view where there is not.
 
-import { assetTitle, ownerOf } from "./asset.js";
+import { assetTitle, canRun, ownerOf } from "./asset.js";
 import { assert, h, icon, iconButton, present, still, toast } from "./dom.js";
 import { ownerName, shelfGrid, shelvesOf } from "./shelf-grid.js";
 import { stage } from "./stage.js";
@@ -81,19 +81,23 @@ export function mountShelf(panel, toggle, view) {
   assert(panel && toggle && view, "the panel has its hosts");
   const narrow = window.matchMedia("(max-width: 1199px)");
   const marks = seenMarks();
-  /** The whole state of the panel: `render` draws nothing else. */
+  /**
+   * The whole state of the panel: `render` draws nothing else. `asset` is the file on the stage,
+   * as `{ id, running }`.
+   */
   const now = { open: false, wide: false, scope: "all", asset: null };
 
   const picker = ownerPicker((scope) => scopeTo(scope));
   const title = h("span.stage-title");
   const back = h("button.stage-back", { type: "button", "aria-label": "Back to all assets", onclick: () => closeAsset() }, icon("back", 16), title);
   const widen = iconButton("expand", "Expand", { onclick: () => transition("panel", () => { now.wide = !now.wide; render(); }) });
+  const stop = h("button.button.stop", { type: "button", onclick: () => run(false) }, icon("stop", 13), "Stop");
   const close = iconButton("close", "Close assets", { onclick: () => closePanel() });
-  const bar = h("header.shelf-bar", {}, picker.el, back, h("div.inline", {}, widen, close));
+  const bar = h("header.shelf-bar", {}, picker.el, back, h("div.inline", {}, stop, widen, close));
   const about = h("div.shelf-about");
   const groups = h("div.shelf-groups");
   const list = h("div.shelf-list", {}, about, groups);
-  const show = stage({ onStep: (step) => stepTo(step) });
+  const show = stage({ onStep: (step) => stepTo(step), onRun: () => run(true) });
   const badge = h("small");
   const unread = h("span.unread", {}, "Assets");
   const grid = shelfGrid(groups, { onOpen: (id) => openAsset(id), onScope: (owner) => scopeTo(owner) });
@@ -101,12 +105,14 @@ export function mountShelf(panel, toggle, view) {
   toggle.replaceChildren(icon("assets", 19), unread, badge);
   toggle.disabled = false;
 
-  const covering = () => now.wide || narrow.matches;
+  const running = () => now.asset?.running ?? false;
+  // A running file can take the focus, so it never shares the screen with the chat's composer.
+  const covering = () => now.wide || narrow.matches || running();
   const siblings = () => {
-    const shelf = now.asset === null ? null : state.shelves.get(ownerOf({ id: now.asset }));
+    const shelf = now.asset === null ? null : state.shelves.get(ownerOf(now.asset));
     return shelf?.assets ?? [];
   };
-  const find = (id) => siblings().find((asset) => asset.id === id);
+  const shown = () => siblings().find((asset) => asset.id === now.asset?.id) ?? null;
 
   function explain() {
     const { loaded, origin, error } = state.shelfLink;
@@ -132,7 +138,8 @@ export function mountShelf(panel, toggle, view) {
     panel.hidden = !now.open;
     view.inert = cover;
     toggle.setAttribute("aria-expanded", String(now.open));
-    widen.hidden = narrow.matches;
+    stop.hidden = !running();
+    widen.hidden = narrow.matches || running();
     widen.title = now.wide ? "Dock beside the view" : "Expand";
     widen.setAttribute("aria-label", widen.title);
     widen.replaceChildren(icon(now.wide ? "shrink" : "expand"));
@@ -150,9 +157,10 @@ export function mountShelf(panel, toggle, view) {
 
   function render({ step = 0, arriving = false } = {}) {
     // A published file can be withdrawn while it is on the stage.
-    if (now.asset !== null && !find(now.asset)) now.asset = null;
+    const asset = shown();
+    if (asset === null) now.asset = null;
+    else if (!asset.writing && !canRun(asset)) now.asset.running = false;
     layout();
-    const asset = now.asset === null ? null : find(now.asset);
     show.el.hidden = asset === null;
     list.inert = asset !== null;
     picker.el.hidden = asset !== null;
@@ -160,7 +168,7 @@ export function mountShelf(panel, toggle, view) {
     if (asset) {
       title.textContent = assetTitle(asset);
       title.title = asset.path;
-      show.show(asset, siblings(), step);
+      show.show(asset, siblings(), { step, running: running() });
     } else {
       show.clear();
     }
@@ -215,7 +223,7 @@ export function mountShelf(panel, toggle, view) {
     const tile = grid.tile(id);
     mark(tile);
     transition("stage", async () => {
-      now.asset = id;
+      now.asset = { id, running: false };
       render();
       mark(null);
       if (tile) delete tile.dataset.fresh;
@@ -226,7 +234,7 @@ export function mountShelf(panel, toggle, view) {
   }
 
   function closeAsset() {
-    const tile = grid.tile(now.asset);
+    const tile = grid.tile(now.asset.id);
     transition("stage", () => {
       now.asset = null;
       render();
@@ -238,17 +246,29 @@ export function mountShelf(panel, toggle, view) {
 
   function stepTo(step) {
     const all = siblings();
-    const to = all[all.findIndex((asset) => asset.id === now.asset) + step];
+    const to = all[all.findIndex((asset) => asset.id === now.asset.id) + step];
     if (!to) return;
-    now.asset = to.id;
+    now.asset = { id: to.id, running: false };
     render({ step });
+  }
+
+  /** Runs the file on the stage, over the view, or puts the still back in its place. */
+  function run(on) {
+    const id = now.asset.id;
+    transition("panel", () => {
+      if (now.asset?.id !== id) return;
+      now.asset.running = on;
+      render();
+      (on ? stop : show.el).focus({ preventScroll: true });
+    });
   }
 
   function onKey(event) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     const typing = event.target.closest("select, video, input");
     if (event.key === "Escape") {
-      if (now.asset !== null) closeAsset();
+      if (running()) run(false);
+      else if (now.asset !== null) closeAsset();
       else closePanel();
     } else if (now.asset !== null && !typing && !show.zoomed() && event.key === "ArrowLeft") stepTo(-1);
     else if (now.asset !== null && !typing && !show.zoomed() && event.key === "ArrowRight") stepTo(1);
