@@ -749,9 +749,13 @@ fn settle(
 }
 
 fn messages(conn: &Connection, id: i64) -> Result<Vec<CardMessage>> {
-    let sql =
-        "SELECT id, card_id, role, text, at FROM card_messages WHERE card_id = ?1 ORDER BY id";
-    let mut query = conn.prepare_cached(sql)?;
+    select_messages(conn, "card_id = ?1", id)
+}
+
+/// `filter` is SQL of ours, with the card as its one argument.
+fn select_messages(conn: &Connection, filter: &str, id: i64) -> Result<Vec<CardMessage>> {
+    let sql = "SELECT id, card_id, role, text, at FROM card_messages WHERE";
+    let mut query = conn.prepare_cached(&format!("{sql} {filter} ORDER BY id"))?;
     let rows = query.query_map([id], |row| {
         Ok(CardMessage {
             id: row.get(0)?,

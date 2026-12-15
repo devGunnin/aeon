@@ -250,7 +250,8 @@ async fn a_reply_survives_a_session_that_is_gone() {
     let talk = settled_card(addr, 1).await;
     assert_eq!(talk["messages"][1]["text"], "Shorter.", "{talk:#}");
     let prompts = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
-    assert!(prompts.contains("# The talk under the card so far\n[operator] Why?"), "{prompts}");
+    let fresh = prompts.rsplit("=== ").next().unwrap();
+    assert!(fresh.contains("# Card c1") && fresh.contains("under the card:\nWhy?"), "{fresh}");
     daemon.stop().await.unwrap();
 }
 
@@ -508,5 +509,32 @@ async fn a_refusal_outweighs_every_permission_given_before_it() {
     says(now);
     let (ok, said) = merge(&["--asked", now]);
     assert!(ok, "{said}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_question_sent_during_a_reply_gets_its_own() {
+    let world = World::new("inbox-second-question", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let card = json!({ "title": "Left or right?", "options": [{ "label": "Left" }, { "label": "Right" }] });
+    let note = writes(&world, &card);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    settled_card(addr, 1).await;
+    let asks = async |text: &str| {
+        let sent = json!({ "text": text });
+        assert_eq!(http(addr, "POST", "/api/cards/1/messages", Some(sent)).await.0, 200);
+    };
+    asks("How long?\nCARD SLEEP: 1\nCARD SAY: An hour.").await;
+    wait_for("the first reply's run", || (runs(&world).len() >= 2).then_some(())).await;
+    asks("And what does it cost?\nCARD SAY: Nothing.").await;
+
+    let talk = settled_card(addr, 1).await["messages"].clone();
+    let texts: Vec<_> = talk.as_array().unwrap().iter().map(|said| &said["text"]).collect();
+    assert_eq!(texts[2..], ["An hour.", "Nothing."], "{talk:#}");
+    let prompts = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
+    let last = prompts.rsplit("=== ").next().unwrap();
+    assert!(last.contains("under the card:\nAnd what does it cost?"), "{last}");
+    assert!(!last.contains("How long?"), "that has its answer: {last}");
     daemon.stop().await.unwrap();
 }

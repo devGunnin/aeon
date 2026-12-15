@@ -13,7 +13,7 @@ use super::draft::{
 use super::evidence::{self, pin};
 use super::patch::Patch;
 use super::record::{AgentSession, Record};
-use super::{CardMessage, Kind, Lands, State, card_dir, facets, messages, work};
+use super::{CardMessage, Kind, Lands, State, card_dir, facets, messages, select_messages, work};
 use crate::assets::{self, Owner};
 use crate::daemon::Ctx;
 use crate::diff::Diff;
@@ -42,8 +42,8 @@ const FILES_LISTED: usize = 60;
 struct Job {
     record: Record,
     talk: Vec<CardMessage>,
-    /// The last message of the operator's that this run answers.
-    asked: Option<i64>,
+    /// What the operator said that has no reply yet, for this run to answer.
+    asked: Vec<CardMessage>,
 }
 
 /// How a run ended, for [`Store::finish_card_run`].
@@ -79,8 +79,8 @@ async fn attend(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let engine = ctx.store.setting("card_engine")?;
     // Another engine cannot resume this one's session.
     let session = job.record.session.clone().filter(|session| session.engine == engine);
-    let prompt = match (job.asked, &session) {
-        (Some(asked), Some(_)) => question(&job.talk, asked),
+    let prompt = match &session {
+        Some(_) if !job.asked.is_empty() => question(&job.asked),
         _ => material(ctx, &job).await?,
     };
     // A new diff counts as a revision too; from here on only the agent's own writing does.
@@ -105,7 +105,7 @@ async fn attend(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     };
     let (done, usage, session) = converse(ctx, &spec, session, cancel).await;
     let end = match done.status.as_str() {
-        "ok" if job.asked.is_some() => End::Replied(done.final_text),
+        "ok" if !job.asked.is_empty() => End::Replied(done.final_text),
         "ok" => End::Composed,
         _ if cancel.reason().is_some() => End::Stopped,
         status => End::Failed(done.error.unwrap_or_else(|| status.replace('_', " "))),
@@ -176,7 +176,7 @@ impl Store {
             if record.state != State::Open || work(conn, &record)?.is_none() {
                 return Ok(None);
             }
-            Ok(Some(Job { record, talk: messages(conn, id)?, asked: last_unanswered(conn, id)? }))
+            Ok(Some(Job { record, talk: messages(conn, id)?, asked: unanswered(conn, id)? }))
         })
     }
 
@@ -213,7 +213,7 @@ impl Store {
         resumed: bool,
     ) -> Result<()> {
         let id = now.id;
-        match (end, job.asked) {
+        match (end, job.asked.last().map(|message| message.id)) {
             (End::Stopped, _) => Ok(()),
             // The question goes to a fresh session once; that session is gone already.
             (End::Failed(_), Some(_)) if resumed => Ok(()),
@@ -243,8 +243,8 @@ impl Store {
             if record.state != State::Open {
                 return Ok(());
             }
-            match last_unanswered(tx, id)? {
-                Some(asked) => self.give_up_reply(tx, id, asked, why)?,
+            match unanswered(tx, id)?.last() {
+                Some(asked) => self.give_up_reply(tx, id, asked.id, why)?,
                 None => self.compose_failed(tx, &record, why)?,
             }
             self.card_changed(tx, id).map(|_| ())
@@ -266,9 +266,9 @@ impl Store {
     }
 }
 
-fn last_unanswered(conn: &Connection, id: i64) -> Result<Option<i64>> {
-    let sql = "SELECT MAX(id) FROM card_messages WHERE card_id = ?1 AND answered = 0";
-    Ok(conn.query_row(sql, [id], |row| row.get(0))?)
+/// The place in the talk does not tell: a question sent during a reply stands before it.
+fn unanswered(conn: &Connection, id: i64) -> Result<Vec<CardMessage>> {
+    select_messages(conn, "card_id = ?1 AND answered = 0", id)
 }
 
 fn answered(tx: &Transaction, id: i64, through: i64) -> Result<()> {
@@ -322,11 +322,9 @@ only if the reply changes it. You never decide for them."
     )
 }
 
-fn question(talk: &[CardMessage], through: i64) -> String {
-    let last_reply = talk.iter().rposition(|message| message.role == "agent");
-    let asked = talk[last_reply.map_or(0, |at| at + 1)..].iter();
-    let asked = asked.filter(|message| message.role == "operator" && message.id <= through);
-    let asked: Vec<&str> = asked.map(|message| message.text.as_str()).collect();
+fn question(asked: &[CardMessage]) -> String {
+    assert!(!asked.is_empty(), "a reply needs a question");
+    let asked: Vec<&str> = asked.iter().map(|message| message.text.as_str()).collect();
     format!("The operator asks under the card:\n{}", asked.join("\n\n"))
 }
 
@@ -363,16 +361,17 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
             ctx.store.note_on_card(record.id, &note)?;
         }
     }
-    match job.asked {
-        Some(_) => {
-            out.push_str("\n# The talk under the card so far\n");
-            for message in job.talk.iter().filter(|message| message.role != "note") {
-                out.push_str(&format!("[{}] {}\n", message.role, message.text));
-            }
-            out.push_str("\nAnswer the operator's last words.");
-        }
-        None => out.push_str("\nWrite the card now."),
+    if job.asked.is_empty() {
+        out.push_str("\nWrite the card now.");
+        return Ok(out);
     }
+    let waits = |message: &CardMessage| job.asked.iter().any(|asked| asked.id == message.id);
+    let before = job.talk.iter().filter(|message| message.role != "note" && !waits(message));
+    let before: String = before.map(|said| format!("[{}] {}\n", said.role, said.text)).collect();
+    if !before.is_empty() {
+        out.push_str(&format!("\n# The talk under the card so far\n{before}"));
+    }
+    out.push_str(&format!("\n{}", question(&job.asked)));
     Ok(out)
 }
 
