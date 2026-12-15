@@ -155,8 +155,11 @@ Claude can restart its counters or resume from an older checkpoint under
 the same session ID. The meter keeps each result separately and adds
 only the increment when it recognizes the starting checkpoint. Otherwise
 it advances the running total by the reported increment and keeps any
-higher cumulative count. A checkpoint can cover earlier interrupted
-streams only with growth beyond the current invocation's own usage.
+higher cumulative count. If increments are missing, the meter uses the
+invocation's own turn and streamed usage to infer its contribution.
+Only the remaining checkpoint growth can cover earlier interruptions.
+Event order establishes precedence within a file. Across files the
+meter requires a strictly earlier modification time.
 Empty results leave earlier measurements intact and coverage partial.
 Codex rollout and CLI totals for the same thread count once, with cached
 input split out. Distinct helpers count separately. Interrupted totals

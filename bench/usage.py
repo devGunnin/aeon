@@ -102,7 +102,9 @@ class ClaudeRun:
         self.finished = True
 
     def read_increments(self, models):
-        if models is None:
+        if models is None or models == {}:
+            # The result can reclassify streamed tokens between cache and input.
+            self.added_tokens = tuple(map(min, self.lifetime, streamed(self)))
             return
         if not isinstance(models, dict):
             raise TypeError("Invalid Claude per-model increments")
@@ -131,7 +133,7 @@ def streamed(run):
     total = ZERO
     for row in (*run.messages.values(), *run.helpers.values()):
         total = tuple(a + b for a, b in zip(total, row, strict=True))
-    return tuple(map(max, total, run.turn, run.added_tokens))
+    return tuple(map(max, total, run.turn))
 
 
 def reconcile(runs):
@@ -139,33 +141,34 @@ def reconcile(runs):
     # Export can reorder logs. When another result supplies the base counter,
     # only the delta belongs to this result, even if the base appears later.
     checkpoints = {run.lifetime for _, run in runs if any(run.added_tokens)}
+    paths = {path for path, _ in runs}
+    written = {path: path.stat().st_mtime_ns for path in paths}
     total = ZERO
     cost = 0.0
     pending = []
-    for written, run in runs:
+    # Stable sorting preserves event order within each log.
+    for path, run in sorted(runs, key=lambda entry: written[entry[0]]):
         if not run.lifetime:
-            pending.append((written, run))
+            pending.append((path, run))
             cost = max(cost, run.cost or 0)
             continue
 
-        previous = total
-        total = tuple(map(add, total, run.added_tokens))
         base = tuple(map(sub, run.lifetime, run.added_tokens))
+        room = tuple(map(sub, base, total))
+        total = tuple(map(add, total, run.added_tokens))
         cost += (run.cost or 0) if base == ZERO else run.added_cost
         if base in checkpoints:
             continue
 
         total = tuple(map(max, total, run.lifetime))
         cost = max(cost, run.cost or 0)
-        growth = tuple(map(sub, total, previous))
-        room = tuple(map(sub, growth, streamed(run)))
         unsaved = []
-        for timestamp, stopped in pending:
+        for source, stopped in pending:
             remaining = tuple(map(sub, room, streamed(stopped)))
-            if timestamp < written and min(remaining) >= 0:
+            if (source == path or written[source] < written[path]) and min(remaining) >= 0:
                 room = remaining
             else:
-                unsaved.append((timestamp, stopped))
+                unsaved.append((source, stopped))
         pending = unsaved
 
     total = tuple(map(max, zip(total, *checkpoints, strict=True)))
@@ -176,9 +179,7 @@ def reconcile(runs):
 
 
 def claude_session(runs):
-    ordered = [(path.stat().st_mtime_ns, run) for path, run in runs]
-    ordered.sort(key=lambda entry: entry[0])
-    total, known, pending = reconcile(ordered)
+    total, known, pending = reconcile(runs)
     rows = [total] if any(total) else []
     complete = all(run.counts_complete for _, run in runs)
     messages = {}

@@ -46,6 +46,15 @@ the [offline tests](../../test_usage.py) verified the following cases.
 | 100 followed by an empty result in the same log | 100 observed tokens, $0.010 reported, $0.0001 guard estimate at $1/M input |
 | A zero-increment repeat exported before the original 100 | 100 tokens, $0.010 |
 
+The [second review](https://github.com/devGunnin/aeon/pull/61#issuecomment-7729384882)
+added two cases. Live sampling and fresh replay agree on both. A restart
+with 40 tokens of its own and no increment after a 100-token result
+retains 140 tokens, $0.014 and a $0.000140 guard estimate at $1/M input.
+In one log, an empty result, 10 streamed tokens, a resume at 40 adding
+30 and a restart at 5 yield 45 observed tokens. The total stays partial.
+A separate test verifies that equal timestamps across files leave
+the order unknown.
+
 Replaying the saved CLI logs against the published records reproduced
 all 96 token counts, reported costs and guard estimates, including
 unknown and partial values. No trials ran again. The three corrections

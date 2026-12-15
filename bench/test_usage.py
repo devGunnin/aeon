@@ -117,6 +117,49 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(totals["tokens"], 140)
         self.assertAlmostEqual(totals["cost"], 0.014)
 
+    def test_restart_without_increments_keeps_live_turn_usage(self):
+        first = self.logs / "claude.first.jsonl"
+        initial = (100, 0, 0, 0)
+        append(first, snapshot(initial, 0.010, initial, 0.010))
+        os.utime(first, ns=(1, 1))
+        restart = self.logs / "claude.restart.jsonl"
+        append(restart, assistant("worker", "new", input_tokens=40))
+        self.assertEqual(self.sample()["tokens"], 140)
+        event = result("worker", 40, 0.004)
+        event["usage"] = {"input_tokens": 40, "output_tokens": 0}
+        append(restart, event)
+        totals = self.sample(final=True)
+        self.assertEqual(totals["tokens"], 140)
+        self.assertAlmostEqual(totals["cost"], 0.014)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.000140)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_saved_interruption_and_restart_in_one_log(self):
+        path = self.logs / "claude.worker.jsonl"
+        append(path, result("worker", 0, 0), assistant("worker", "saved", input_tokens=10))
+        self.assertEqual(self.sample()["tokens"], 10)
+        append(path, snapshot((40, 0, 0, 0), 0.004, (30, 0, 0, 0), 0.003))
+        self.assertEqual(self.sample()["tokens"], 40)
+        delta = (5, 0, 0, 0)
+        append(path, snapshot(delta, 0.0005, delta, 0.0005))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], 45)
+        self.assertAlmostEqual(totals["cost"], 0.0045)
+        self.assertAlmostEqual(totals["estimated_usd"], 0.000045)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
+    def test_equal_timestamps_do_not_establish_order_across_logs(self):
+        invocation(self.logs / "claude.stopped.jsonl", "worker", [10], written=1)
+        self.assertEqual(self.sample()["tokens"], 10)
+        resume = self.logs / "claude.resume.jsonl"
+        append(resume, snapshot((40, 0, 0, 0), 0.004, (30, 0, 0, 0), 0.003))
+        os.utime(resume, ns=(1, 1))
+        totals = self.sample(final=True)
+        self.assertIsNone(totals["tokens"])
+        self.assertEqual(totals["observed_tokens"], 50)
+        self.assertEqual(Meter(self.meter.rates).sample(self.home, final=True), totals)
+
     def test_saved_interruption_before_independent_restart(self):
         invocation(self.logs / "claude.stopped.jsonl", "worker", [10], written=1)
         resume = self.logs / "claude.resume.jsonl"
