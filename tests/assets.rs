@@ -291,7 +291,9 @@ async fn a_proxied_app_needs_a_second_origin_for_agent_files() {
     let (status, head, bytes) = exchange(daemon.asset_addr, "GET", &path, &headers, None).await;
     assert_eq!((status, bytes.as_str()), (200, svg));
     assert!(head.contains("content-type: image/svg+xml\r\n"), "{head}");
+    assert!(head.contains("content-security-policy: sandbox;"), "{head}");
     assert!(head.contains(&format!("access-control-allow-origin: {app}\r\n")), "{head}");
+    assert_eq!(exchange(daemon.asset_addr, "GET", "/api/status", &headers, None).await.0, 404);
     let (status, head, _) = exchange(daemon.addr, "GET", "/", proxied, None).await;
     assert_eq!(status, 200);
     assert!(head.contains(&format!("img-src 'self' data: {files};")), "{head}");
