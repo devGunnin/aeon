@@ -10,7 +10,7 @@ const GROUPS = [
   ["Failed", ["failed", "cancelled"]],
 ];
 const LAYOUTS = [["list", "List"], ["board", "Board"], ["tree", "Tree"]];
-const BOARD_MIN_PX = 900;
+const BOARD_MIN_PX = 860;
 // The narrowest readable column of a tree read left to right, and the gap between columns.
 const COLUMN_MIN_PX = 188;
 const COLUMN_GAP_PX = 36;
@@ -106,8 +106,8 @@ function isAbove(node, below) {
 }
 
 /**
- * Open items as trees: each hangs below the deepest item it still waits for and names the others.
- * A failed dependency stays as a root, since it is the reason for everything below it.
+ * Open items as trees: each hangs below the deepest item it still waits for, and it and any
+ * others it waits for name each other. A failed dependency stays, as the reason for the rest.
  */
 export function dependencyForest(items) {
   const byId = new Map(items.map((item) => [item.id, item]));
@@ -121,15 +121,17 @@ export function dependencyForest(items) {
     parents.sort((a, b) => b.level - a.level || (b.item.id === item.stack_on) - (a.item.id === item.stack_on) || inQueueOrder(a.item, b.item));
     const [parent = null, ...rest] = parents;
     const others = rest.filter((each) => !isAbove(each, parent));
-    const node = { item, level: parent ? parent.level + 1 : 1, depth: 1, parent, others, children: [] };
+    const node = { item, level: parent ? parent.level + 1 : 1, depth: 1, parent, others, children: [], alsoUnblocks: [] };
     nodes.set(item.id, node);
+    for (const other of others) other.alsoUnblocks.push(node);
     parent?.children.push(node);
     for (let above = parent, depth = 2; above && above.depth < depth; above = above.parent, depth += 1) above.depth = depth;
   }
   const all = [...nodes.values()].sort((a, b) => inQueueOrder(a.item, b.item));
   for (const node of all) node.children.sort((a, b) => inQueueOrder(a.item, b.item));
   const roots = all.filter((node) => !node.parent);
-  return { trees: roots.filter((node) => node.children.length), alone: roots.filter((node) => !node.children.length) };
+  const tied = (node) => node.children.length > 0 || node.alsoUnblocks.length > 0;
+  return { trees: roots.filter(tied), alone: roots.filter((node) => !tied(node)) };
 }
 
 /** Where an item's work goes when that is not its own branch off the base. */
@@ -139,14 +141,16 @@ export function target(item) {
   return item.onto ? `onto ${item.onto}` : "";
 }
 
-function treeNode({ item, parent, others }) {
-  const waiting = parent || others.length;
+const names = (nodes) => nodes.map((node) => `#${node.item.id}`).join(", ");
+
+function treeNode({ item, parent, others, children, alsoUnblocks }) {
   const stopped = !active(item) && !waits(item);
   const notes = [
     item.stack_on && `on #${item.stack_on}’s branch`,
-    others.length > 0 && `also after ${others.map((each) => `#${each.item.id}`).join(", ")}`,
+    others.length > 0 && `also after ${names(others)}`,
+    alsoUnblocks.length > 0 && `${children.length ? "also unblocks" : "unblocks"} ${names(alsoUnblocks)}`,
     target(item),
-    stopped ? item.error || item.state : !active(item) && !waiting && story(item),
+    stopped ? item.error || item.state : !active(item) && !parent && story(item),
   ].filter(Boolean);
   return h(`a.node.${item.state}`, { href: `#/item/${item.id}`, dataset: { job: item.id, after: others.map((each) => each.item.id).join(" ") } },
     h("span.state-symbol", { title: item.state, "aria-label": item.state, role: "img" }, icon(item.state, 16)),
@@ -162,12 +166,12 @@ function forest(items) {
   const { trees, alone } = dependencyForest(items);
   if (trees.length + alone.length === 0) return [h("p.empty.muted", {}, "Nothing is running or waiting.")];
   return [
-    trees.length > 0 && h("div.trees", {}, ...trees.map((node) => {
-      const tree = h("ul.chain", { dataset: { depth: node.depth } }, branch(node));
+    trees.length > 0 && h("div.trees", { dataset: { depth: Math.max(...trees.map((node) => node.depth)) } }, ...trees.map((node) => {
+      const tree = h("ul.chain", {}, branch(node));
       tree.style.setProperty("--depth", node.depth);
       return tree;
     })),
-    alone.length > 0 && h("section.alone", {}, h("h2", {}, trees.length ? "Not tied to other items" : "No item waits for another"),
+    alone.length > 0 && h("section.alone", {}, h("h2", {}, trees.length ? "Not tied to other open items" : "No item waits for another"),
       h("ul.lanes", {}, ...alone.map(branch))),
   ].filter(Boolean);
 }
@@ -187,21 +191,27 @@ function lineage(host, id) {
   return nodes.filter((node) => related.has(node.dataset.job) || below.has(node.dataset.job));
 }
 
-/** Pointing at a node leaves only what it waits for and what waits for it at full strength. */
+/** Pointing at a node leaves only what it waits for and what waits for it at full strength.
+ *  Returns what redraws the nodes: the new ones are marked before they are ever painted. */
 function traceLineage(host) {
   let traced = null;
-  const trace = (node) => {
-    if (node === traced) return;
-    traced = node;
+  const mark = (id) => {
+    traced = id && host.querySelector(`.trees .node[data-job="${id}"]`) ? id : null;
     for (const each of host.querySelectorAll(".node.related")) each.classList.remove("related");
-    host.classList.toggle("tracing", node !== null);
-    if (node) for (const each of lineage(host, node.dataset.job)) each.classList.add("related");
+    host.classList.toggle("tracing", traced !== null);
+    if (traced) for (const each of lineage(host, traced)) each.classList.add("related");
   };
-  const at = (event) => trace(event.target.closest(".trees .node"));
+  const trace = (id) => id !== traced && mark(id);
+  const at = (event) => trace(event.target.closest(".trees .node")?.dataset.job ?? null);
   host.addEventListener("pointerover", (event) => event.pointerType === "mouse" && at(event));
   host.addEventListener("pointerleave", () => trace(null));
   host.addEventListener("focusin", at);
   host.addEventListener("focusout", () => trace(null));
+  return (redraw) => {
+    const id = traced;
+    redraw();
+    mark(id);
+  };
 }
 
 function moveJobs(host, update) {
@@ -255,16 +265,16 @@ export function mountQueue(root) {
   });
   const page = h("div.page.queue", {}, pageTitle("Queue", controls.element, subtitle), jobs);
   root.replaceChildren(page);
+  const keepLineage = traceLineage(jobs);
 
   const draw = () => {
     const items = [...state.items.values()];
     assert(items.every((item) => GROUPS.some(([, states]) => states.includes(item.state))), "each item has a queue lane");
     const agents = new Map(state.agents.map((agent) => [agent.item_id, agent]));
-    jobs.replaceChildren(...(layout === "tree" ? forest(items) : lanes(items, agents)));
+    keepLineage(() => jobs.replaceChildren(...(layout === "tree" ? forest(items) : lanes(items, agents))));
   };
   /** Picks the layout and the trees' direction that fit the page. */
   function arrange() {
-    const width = jobs.clientWidth;
     const narrow = root.clientWidth < BOARD_MIN_PX;
     const next = chosen === "board" && narrow ? "list" : chosen ?? (narrow ? "list" : "board");
     controls.show(next, narrow);
@@ -282,14 +292,14 @@ export function mountQueue(root) {
         if (switching) jobs.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
       }
     }
-    const fitting = Math.floor((width + COLUMN_GAP_PX) / (COLUMN_MIN_PX + COLUMN_GAP_PX));
-    let columns = 1;
-    for (const tree of jobs.querySelectorAll(".chain")) {
-      const depth = Number(tree.dataset.depth);
-      tree.classList.toggle("across", !narrow && depth <= fitting);
-      if (depth <= fitting) columns = Math.max(columns, depth);
-    }
-    jobs.style.setProperty("--columns", columns);
+    const trees = jobs.querySelector(".trees");
+    if (!trees) return;
+    const depth = Number(trees.dataset.depth);
+    const fitting = Math.floor((jobs.clientWidth + COLUMN_GAP_PX) / (COLUMN_MIN_PX + COLUMN_GAP_PX));
+    // One direction for the whole page, so trees side by side read as one drawing.
+    const across = !narrow && depth <= fitting;
+    trees.classList.toggle("across", across);
+    trees.style.setProperty("--columns", across ? depth : trees.childElementCount);
   }
   const render = () => {
     const items = [...state.items.values()];
@@ -315,7 +325,6 @@ export function mountQueue(root) {
     }
   };
   render();
-  traceLineage(jobs);
   const resized = new ResizeObserver(arrange);
   resized.observe(root);
   const stops = [subscribe("items", render), subscribe("agents", refresh), () => resized.disconnect()];

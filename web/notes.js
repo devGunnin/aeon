@@ -7,7 +7,7 @@ const SEARCH_DELAY_MS = 200;
 function row(entry, label, remove) {
   assert(Number.isSafeInteger(entry.id) && entry.id > 0, "a memory or directive has an id");
   assert(typeof entry.text === "string", "a memory or directive has text");
-  return h("li", {},
+  return h("li", { dataset: { note: entry.id } },
     h("div", {}, h("p", {}, entry.text), h("small", {}, `#${entry.id} · Saved ${clock(entry.created_at)}`)),
     h("button.button.quiet", { type: "button", onclick: () => remove(entry) }, label));
 }

@@ -30,7 +30,7 @@
 
 .agent {--inset: 34px; border-top: 1px solid var(--line); padding-bottom: 14px}
 .agents .lanes > h2 {grid-column: 1/-1; font-size: 16px; padding: 40px 0 14px}
-.agents .lanes {--lane: max(360px, 20cqi)}
+.agents .lanes {--lane: max(360px, 18 * var(--view))}
 /* The orchestrator heads the page; its workers fill the lanes below. */
 .agent[data-kind="orchestrator"] {grid-column: 1/-1}
 [data-kind="orchestrator"] .agent-row {grid-template-columns: 20px auto minmax(0,1fr) 14px}
@@ -52,13 +52,19 @@
   content: ""; position: absolute; left: -.5px; top: -6px; height: 14px; width: 1px; background: var(--edge);
 }
 .agent-helper:has(~ .agent-helper:not([data-settled="yes"]))::after {top: 22px; height: auto; bottom: 0}
-.agent-helpers .agent-helpers > .agent-helper::before {
-  top: 14px; left: -23.5px; width: 16px; height: 1px;
+/* A nested subagent hangs by an elbow from a line that starts at its parent's dot. */
+.agent-helper:has(> .agent-helpers > .agent-helper:not([data-settled="yes"])) > .helper-chip::after {
+  content: ""; position: absolute; left: -.5px; top: 22px; bottom: 0; width: 1px; background: var(--edge);
 }
+.agent-helpers .agent-helpers > .agent-helper::before {
+  left: -24.5px; top: 0; width: 16px; height: 14px; background: none;
+  border: solid var(--edge); border-width: 0 0 1px 1px; border-bottom-left-radius: 6px;
+}
+.agent-helpers .agent-helpers > .agent-helper::after {left: -24.5px; top: 0}
 .agent-helper[data-settled="yes"] {display: none}
 .agent-card[open] ~ .agent-helpers .agent-helper {display: block}
 .agent-card[open] ~ .agent-finished {display: none}
-.helper-chip {font-size: 13px}
+.helper-chip {position: relative; font-size: 13px}
 .helper-chip summary {display: flex; align-items: center; min-height: 30px; list-style: none}
 .helper-chip strong {font-weight: 480; transition: color 150ms}
 .helper-chip .dot {margin: 0 20.5px 0 -3.5px}
@@ -80,7 +86,7 @@
 .thread-text {white-space: pre-wrap; max-width: var(--measure); overflow-wrap: anywhere}
 .queue-link {display: inline-flex; align-items: center; gap: 8px; margin-top: 32px; color: var(--muted)}
 
-.live {padding: 0 clamp(20px, 2.2cqi, 56px) 32px; border-left: 1px solid var(--line); overflow-y: auto}
+.live {padding: 0 clamp(20px, 2.2 * var(--view), 56px) 32px; border-left: 1px solid var(--line); overflow-y: auto}
 .work-heading {min-height: 88px; font-size: 17px; font-weight: 570; letter-spacing: -.025em}
 .work-heading svg {color: var(--muted)}
 .strip {display: none}
@@ -93,7 +99,9 @@
 .live-helper::before {content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent)}
 .orchestrator-warning {display: block; padding-bottom: 12px; color: var(--accent-ink); font-size: 13px}
 .waiting-heading {border-top: 1px solid var(--line); margin-top: 8px; padding: 20px 0 6px; font-size: 15px; font-weight: 560}
-.pending {display: flex; gap: 12px; align-items: baseline; padding: 9px 0; font-size: 13px; font-weight: 510; overflow-wrap: anywhere}
+.waiting {container: waiting / inline-size}
+.waiting-list {columns: 280px; column-gap: var(--gap)}
+.pending {break-inside: avoid; display: flex; gap: 12px; align-items: baseline; padding: 9px 0; font-size: 13px; font-weight: 510; overflow-wrap: anywhere}
 .pending .mono {flex: none; color: var(--muted)}
 .pending small {display: block; font-weight: 400; margin-top: 1px}
 
@@ -104,7 +112,10 @@
 @container view (width < 1600px) {
   .pending:nth-child(n+6):not(.more) {display: none}
 }
-@container view (width < 900px) {
+@container waiting (width < 620px) {
+  .pending:nth-child(n+15):not(.more) {display: none}
+}
+@container view (width < 860px) {
   .live-list, .work-heading {display: none}
   .live {order: -1; flex: none; padding: 0 var(--gutter); border: none; border-bottom: 1px solid var(--line)}
   .strip, .strip a {display: flex; align-items: center; gap: 8px}

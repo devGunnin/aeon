@@ -85,7 +85,7 @@
   padding: 8px 12px; border-radius: 10px; background: var(--ink); color: var(--paper); font-size: 12px;
   white-space: nowrap; box-shadow: var(--shadow); transform-origin: top;
 }
-@container view (width >= 900px) {
+@container view (width >= 860px) {
   .trends {grid-template-columns: repeat(2, minmax(0, 1fr))}
   .stats {grid-column: 1/-1}
 }

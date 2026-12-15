@@ -15,12 +15,15 @@
   --mono: Plex, monospace;
   --ease: cubic-bezier(.2,.75,.2,1);
   /* Layout: a view fills its room in lanes; only running text is held to a measure.
-     Every view changes shape at the same widths of #view: 600, 900, 1600 and 2200px. */
-  --gutter: clamp(20px, 4.6cqi, 136px);
-  --gap: clamp(24px, 2.4cqi, 56px);
+     Every view changes shape at the same widths of #view: 600, 860, 1600 and 2200px. */
+  --rail-width: clamp(196px, 16vw, 248px);
+  /* 1% of #view. Not cqi: along with the @container rules it tripled the board's style work per update. */
+  --view: calc((100vw - var(--rail-width)) / 100);
+  --gutter: clamp(20px, 4.6 * var(--view), 136px);
+  --gap: clamp(24px, 2.2 * var(--view), 56px);
   --lane: 360px;
   --measure: 68ch;
-  --text: clamp(15px, 13.6px + .16cqi, 19px);
+  --text: clamp(15px, 13.6px + .16 * var(--view), 19px);
   font: 14px/1.5 Inter, sans-serif;
   letter-spacing: -.015em;
   -webkit-font-smoothing: antialiased;
@@ -45,7 +48,7 @@
 body, h1, h2, h3, p, ul, ol, dl, dd {margin: 0}
 body {
   display: grid;
-  grid-template-columns: clamp(196px,16vw,248px) minmax(0,1fr);
+  grid-template-columns: var(--rail-width) minmax(0,1fr);
   height: 100dvh;
   color: var(--ink);
   background: var(--paper);
@@ -71,7 +74,7 @@ button:active:not(:disabled), .button:active {transform: scale(.97)}
 svg, img {flex: none; display: block}
 [hidden] {display: none !important}
 h1, h2, h3, strong, b {font-weight: 580}
-h1 {font-size: clamp(28px, 25px + .75cqi, 44px); line-height: 1.18; letter-spacing: -.052em}
+h1 {font-size: clamp(28px, 25px + .68 * var(--view), 44px); line-height: 1.18; letter-spacing: -.052em}
 h2 {font-size: 18px; letter-spacing: -.032em}
 h3 {font-size: 15px; letter-spacing: -.021em}
 small, .muted {color: var(--muted)}
@@ -156,7 +159,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
 .appearance button, .segmented button {flex: 1; height: 30px; border-radius: 7px}
 .appearance [aria-pressed=true], .segmented [aria-pressed=true] {background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px #0001}
 #view {overflow-y: auto; outline: none; position: relative; container: view / inline-size}
-.page {padding: clamp(24px, 4cqi, 60px) var(--gutter) 72px; container: page / inline-size}
+.page {padding: clamp(24px, 4 * var(--view), 60px) var(--gutter) 72px}
 .lanes {display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--lane)), 1fr)); column-gap: var(--gap); align-items: start}
 .page-title {display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 36px}
 .page-title .button {white-space: nowrap}
@@ -207,7 +210,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
 @keyframes rise {from {opacity: 0; transform: translateY(6px)}}
 #view > :first-child {animation: rise 240ms var(--ease)}
 @media (min-width: 761px) and (max-width: 1080px) {
-  body {grid-template-columns: 88px minmax(0,1fr)}
+  :root {--rail-width: 88px}
   .rail {padding: 24px 6px}
   .brand {font-size: 0; gap: 0; align-self: center}
   nav a {flex-direction: column; justify-content: center; font-size: 11px; gap: 4px; height: 56px; padding: 0}
@@ -217,6 +220,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
   .appearance button {flex: none}
 }
 @media (max-width: 760px) {
+  :root {--rail-width: 0px}
   body {display: flex; flex-direction: column}
   .rail {flex: none; padding: 0 16px; flex-direction: row; align-items: center; justify-content: space-between; height: 56px; border: none; border-bottom: 1px solid var(--line)}
   .brand {font-size: 18px; align-self: center; padding: 0; gap: 8px}

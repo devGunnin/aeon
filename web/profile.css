@@ -24,8 +24,8 @@
 .proposal small {font-weight: 420; margin-left: 6px}
 .proposal .changes {overflow-wrap: anywhere}
 
-@container view (width >= 900px) {
-  .directives {display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 30cqi, 480px); gap: calc(var(--gap) * 1.6); align-items: start}
+@container view (width >= 860px) {
+  .directives {display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 27 * var(--view), 480px); gap: calc(var(--gap) * 1.6); align-items: start}
   .directive {order: 1; margin: 0; position: sticky; top: 32px}
   .directive textarea {min-height: 7rem}
   .profile-parts {display: grid; grid-template: "editor mode" auto "editor pending" 1fr / minmax(0, 1.5fr) minmax(0, 1fr); column-gap: calc(var(--gap) * 1.6)}

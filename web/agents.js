@@ -5,9 +5,9 @@ import { state, subscribe } from "./state.js";
 export const QUIET_SECS = 300;
 const JUST_FINISHED_SECS = 900;
 const JUST_FINISHED_MAX = 3;
-// agents.css shows the first five until the panel is wide.
+// agents.css shows 5 of these, 14 on a wide view, and all once the list has two lanes.
 const WAITING_PREVIEW = 5;
-const WAITING_PREVIEW_MAX = 14;
+const WAITING_PREVIEW_MAX = 28;
 const LIVE_HELPERS_MAX = 3;
 const SETTLED_HELPERS = ["ok", "cancelled"];
 const PHASE_WORDS = {
@@ -395,7 +395,7 @@ let livePlace = 0;
 export function mountLive(host) {
   const workerList = h("div.lanes");
   const empty = h("p.empty.muted", {}, "No workers running");
-  const waiting = h("div");
+  const waiting = h("div.waiting-list");
   const count = h("span.count");
   const orchestratorWarning = h("a.orchestrator-warning", { href: "#/agents", hidden: true });
   const total = h("span");
@@ -403,7 +403,7 @@ export function mountLive(host) {
   const strip = h("div.strip", {}, overview);
   host.replaceChildren(h("a.between.work-heading", { href: "#/agents" }, "Live work", icon("next", 15)), strip,
     h("div.live-list", {}, h("div", {}, orchestratorWarning, workerList, empty),
-      h("div", {}, h("a.between.waiting-heading", { href: "#/queue" }, "Waiting", count), waiting)));
+      h("div.waiting", {}, h("a.between.waiting-heading", { href: "#/queue" }, "Waiting", count), waiting)));
   function render() {
     const workers = state.agents.filter((agent) => agent.kind === "worker");
     placeRows(workerList, keyedRows(workerList, workers, createLiveWorker, updateLiveWorker));

@@ -176,7 +176,19 @@ function followingLog(host) {
   return host.scrollHeight - host.scrollTop - host.clientHeight < NEAR_BOTTOM_PX;
 }
 
-function logRows(host, place) {
+/** Remembers the place in the log; behind the diff or still empty it has none to read. */
+function keepLogPlace(host, id) {
+  if (host.hidden || !host.querySelector(".log-line")) return;
+  if (followingLog(host)) logPlaces.delete(id);
+  else logPlaces.set(id, readingPlace(host, "id"));
+}
+
+function showLogPlace(host, id) {
+  const place = logPlaces.get(id);
+  if (!place || !returnToPlace(host, "id", place)) host.scrollTop = host.scrollHeight;
+}
+
+function logRows(host, id) {
   let last = 0;
   const add = (entries, { cut = false } = {}) => {
     assert(Array.isArray(entries), "log rows come as a list");
@@ -185,12 +197,12 @@ function logRows(host, place) {
     const fresh = entries.filter((entry) => entry.id > last);
     if (fresh.length === 0) return;
     const first = last === 0;
-    const follow = !host.hidden && (first || followingLog(host));
+    const follow = !host.hidden && !first && followingLog(host);
     if (first) host.replaceChildren(...present([cut && h("p.empty.muted", {}, "Earlier rows are not shown.")]));
     host.append(...fresh.map(logLine));
     last = fresh[fresh.length - 1].id;
-    if (first && place && returnToPlace(host, place)) return;
-    if (follow) host.scrollTop = host.scrollHeight;
+    if (first) showLogPlace(host, id);
+    else if (follow) host.scrollTop = host.scrollHeight;
   };
   return { add, last: () => last };
 }
@@ -221,7 +233,7 @@ async function readLog(id, rows, tail, signal) {
 
 /** Loads the item's log and keeps appending what the live stream brings. */
 function mountLog(host, id, signal) {
-  const rows = logRows(host, logPlaces.get(id));
+  const rows = logRows(host, id);
   // Live rows wait in `held` while a load reads the older ones: shown first, they would
   // move the cursor past rows the load has yet to bring.
   let held = [];
@@ -269,11 +281,7 @@ function mountLog(host, id, signal) {
   return () => {
     window.clearTimeout(retry);
     stops.forEach((stop) => stop());
-    // A hidden log, behind the diff, has no place to read: keep the last one.
-    if (host.hidden || rows.last() === 0) return;
-    const place = followingLog(host) ? null : readingPlace(host);
-    if (place) logPlaces.set(id, place);
-    else logPlaces.delete(id);
+    keepLogPlace(host, id);
   };
 }
 
@@ -332,20 +340,19 @@ function mountTabs(host, id, signal) {
     return h("button.tab", { type: "button", "aria-pressed": selected, dataset: { tab: name } }, label);
   };
   const tabs = h("div.tabs", { role: "group", "aria-label": "Run activity" }, tab("log", "Log"), tab("diff", "Diff"));
-  let follow = true;
   let diffRead;
   tabs.addEventListener("click", (event) => {
     const chosen = event.target.closest(".tab")?.dataset.tab;
     if (!chosen) return;
     assert(chosen === "log" || chosen === "diff", "the activity tab selects an existing pane");
     for (const each of tabs.children) each.setAttribute("aria-pressed", String(each.dataset.tab === chosen));
-    if (!log.hidden) follow = followingLog(log);
+    keepLogPlace(log, id);
     log.hidden = chosen !== "log";
     diff.hidden = chosen !== "diff";
     if (chosen === "diff") {
       diffRead ??= loadDiff(diff, id, signal).finally(() => { diffRead = undefined; });
-    } else if (follow) {
-      log.scrollTop = log.scrollHeight;
+    } else {
+      showLogPlace(log, id);
     }
   });
   host.replaceChildren(tabs, log, diff);

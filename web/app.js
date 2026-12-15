@@ -19,6 +19,9 @@ const ROUTES = {
   usage: mountUsage,
 };
 
+/** Views whose rows can move while the operator is away, and the data key that names a row. */
+const ROWS = { queue: "job", memory: "note", directives: "note" };
+
 function parseRoute(hash) {
   const [name, arg] = hash.replace(/^#\/?/, "").split("/");
   if (name === "item" && /^\d+$/.test(arg) && Number(arg) > 0 && Number.isSafeInteger(Number(arg))) {
@@ -52,7 +55,7 @@ function mountRouter(view, nav) {
     assert(view.firstElementChild, `the ${route.name} view has content`);
     assert(typeof leave === "function", `the ${route.name} view returns its unmount`);
     const key = route.name === "item" ? `item/${route.id}` : route.name;
-    const stopRestoring = restoreScroll(view, places.get(key) ?? 0);
+    const stopRestoring = restoreScroll(view, ROWS[route.name] ?? null, places.get(key));
     unmount = () => {
       places.set(key, stopRestoring());
       leave();

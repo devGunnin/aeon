@@ -90,32 +90,53 @@ export function still() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/** The first row in view and its distance from the top edge, to find again in a rebuilt list. */
-export function readingPlace(scroller) {
-  const top = scroller.getBoundingClientRect().top;
-  for (const row of scroller.querySelectorAll("[data-id]")) {
-    const box = row.getBoundingClientRect();
-    if (row.dataset.id && box.bottom > top) return { id: row.dataset.id, offset: box.top - top };
+/** A row's distance from the top of the scrolled content in the layout, whatever is animating. */
+function rowTop(scroller, row) {
+  const onPage = (el) => (el ? el.offsetTop + onPage(el.offsetParent) : 0);
+  return onPage(row) - onPage(scroller.firstElementChild);
+}
+
+/** The row being read, by its `data-<key>`, and how far past the scroll position it starts.
+ *  A row with an empty key cannot be found again: its neighbours hold the place. */
+export function readingPlace(scroller, key) {
+  const edge = scroller.getBoundingClientRect().top;
+  const top = scroller.scrollTop;
+  const place = { id: null, offset: 0, top };
+  const rows = key ? [...scroller.querySelectorAll(`[data-${key}]`)] : [];
+  // Above the first row there is only the distance scrolled.
+  if (rows.length === 0 || rows[0].getBoundingClientRect().top > edge) return place;
+  for (const row of rows) {
+    if (!row.dataset[key]) continue;
+    [place.id, place.offset] = [row.dataset[key], rowTop(scroller, row) - top];
+    if (row.getBoundingClientRect().bottom > edge) break;
   }
-  return null;
+  return place;
+}
+
+/** The scroll position that shows `place` in a rebuilt list; null when its row is not there. */
+function topOf(scroller, key, place) {
+  if (place.id === null) return place.top;
+  const row = scroller.querySelector(`[data-${key}="${CSS.escape(place.id)}"]`);
+  return row && rowTop(scroller, row) - place.offset;
 }
 
 /** Scrolls a rebuilt list to a `readingPlace`; false when that row is no longer there. */
-export function returnToPlace(scroller, place) {
-  const row = scroller.querySelector(`[data-id="${CSS.escape(place.id)}"]`);
-  if (!row) return false;
-  scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - place.offset;
+export function returnToPlace(scroller, key, place) {
+  const top = topOf(scroller, key, place);
+  if (top === null) return false;
+  scroller.scrollTop = top;
   return true;
 }
 
-const RESTORE_MS = 5000;
+// A view still without its content by now has failed to load.
+const RESTORE_MS = 60_000;
 
 /**
- * Scrolls a view back to `top`, retrying for a while as its content loads, until it fits
- * or the operator takes over. The returned function stops that and gives the place to remember.
+ * Scrolls a view back to `place`, retrying as its content loads, until it fits or the
+ * operator takes over. The returned function stops that and gives the place to remember.
  */
-export function restoreScroll(scroller, top) {
-  assert(Number.isFinite(top) && top >= 0, "a remembered place is a distance from the top");
+export function restoreScroll(scroller, key, place = { id: null, offset: 0, top: 0 }) {
+  assert(Number.isFinite(place.top) && place.top >= 0, "a remembered place has a distance from the top");
   const takeovers = ["wheel", "touchmove", "pointerdown", "keydown"];
   let waiting = true;
   const settle = () => {
@@ -125,9 +146,12 @@ export function restoreScroll(scroller, top) {
     for (const type of takeovers) scroller.removeEventListener(type, settle);
   };
   const apply = () => {
+    const found = topOf(scroller, key, place);
+    const top = found ?? place.top;
     scroller.scrollTop = top;
+    const gone = found === null && scroller.querySelector(`[data-${key}]`) !== null;
     // Fractional scroll positions can land just short of the target.
-    if (scroller.scrollTop >= top - 1) settle();
+    if (gone || scroller.scrollTop >= top - 1) settle();
   };
   const grown = new ResizeObserver(apply);
   const timeout = window.setTimeout(settle, RESTORE_MS);
@@ -135,9 +159,9 @@ export function restoreScroll(scroller, top) {
   if (scroller.firstElementChild) grown.observe(scroller.firstElementChild);
   apply();
   return () => {
-    const place = waiting ? top : scroller.scrollTop;
+    const left = waiting ? place : readingPlace(scroller, key);
     settle();
-    return place;
+    return left;
   };
 }
 

@@ -306,8 +306,8 @@ only the API below.
   been quiet for five minutes.
 - **Queue** groups running, waiting, finished and failed items on a board or in a list.
   **Tree** draws open items by what they wait for: each hangs below the deepest item it
-  depends on and names any others. Point at an item to pick out everything it waits for
-  and everything that waits for it. An item's page has its brief, dependencies, live log,
+  depends on, and it and any others it waits for name each other. Point at an item to pick
+  out everything it waits for and everything that waits for it. An item's page has its brief, dependencies, live log,
   diff, pull request, cost and time, and Cancel and Retry when available.
 - **Memory** and **Directives** list what lasts, and let you forget, add and clear.
 - **Profile** edits global and repo preferences, reviews pending diffs and sets approval mode.
@@ -335,8 +335,8 @@ Spend is the cost the engines reported for Aeon's own items, by the day they fin
 
 Light and dark follow the system until you choose one. Every view fills the window, from
 a phone to an ultrawide screen. On a phone the sections move to the bottom of the screen
-and the agents become a strip above the chat. Each view keeps its scroll position while
-the page stays open; Chat returns to the newest message unless you had scrolled up.
+and the agents become a strip above the chat. While the page stays open, each view returns
+to what you were reading; Chat returns to the newest message unless you had scrolled up.
 
 The app uses plain HTML, CSS and JavaScript modules in `web/`. It needs no build step
 or external services. The binary includes Inter and IBM Plex Mono alongside the app.

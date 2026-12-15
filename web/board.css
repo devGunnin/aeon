@@ -69,10 +69,12 @@
 .board .job-model { color: var(--muted) }
 .board .job-model small { display: inline; margin-left: 6px }
 
-/* Trees read left to right while every level has a column, else as an indented outline. */
-.trees { display: flex; flex-wrap: wrap; gap: 36px }
+/* Trees read left to right while every level has a column, else as indented outlines in lanes.
+   However deep, an outline's indents take at most 30% of its width. */
+.trees { columns: var(--columns) 400px; column-gap: var(--gap) }
 .chain, .chain ul, .alone ul { list-style: none; padding: 0 }
-.chain { --row: 10px; --elbow: 21px; --indent: clamp(10px, 30cqi / var(--depth), 26px); flex: 1 1 100% }
+.chain { --row: 10px; --elbow: 21px; --indent: min(26px, 30cqi / var(--depth)); break-inside: avoid; margin-bottom: 36px }
+.trees:not(.across) .chain { container-type: inline-size }
 .chain li { position: relative; padding-top: var(--row) }
 .chain > li { padding-top: 0 }
 .chain ul { padding-left: var(--indent) }
@@ -102,9 +104,14 @@
 .chain ul > li::before { height: calc(var(--row) + var(--elbow)); border-bottom: 1px solid var(--edge); border-bottom-left-radius: 8px }
 .chain ul > li:not(:last-child)::after { bottom: 0 }
 
-.chain.across { --indent: 36px; flex: none }
+/* Trees sharing a row stand much further apart than the 36px between linked items. */
+.trees.across { container-type: inline-size; --link: 36px; --apart: 108px; display: flex; flex-wrap: wrap; gap: 36px var(--apart) }
+.across .chain { --indent: var(--link); flex: none; margin: 0 }
 .across li { display: flex; align-items: start }
-.across .node { flex: none; width: clamp(188px, (100cqi - 36px * (var(--columns) - 1)) / var(--columns), 400px) }
+.across .node {
+  flex: none;
+  width: clamp(188px, (100cqi - var(--apart) - var(--link) * (var(--columns) - 2)) / var(--columns), 400px);
+}
 .across ul > li:first-child { padding-top: 0 }
 .across ul > li:first-child::before {
   left: calc(var(--indent) * -1); top: var(--elbow); width: var(--indent); height: 0; border: 0; border-top: 1px solid var(--edge); border-radius: 0;
@@ -112,7 +119,8 @@
 .across ul > li:first-child:not(:last-child)::after { top: var(--elbow) }
 
 .alone h2 { border: 0; padding-bottom: 10px }
-.trees + .alone { margin-top: 48px }
+.trees + .alone { margin-top: 12px }
+.trees.across + .alone { margin-top: 48px }
 .alone ul { row-gap: 10px }
 
 @container view (width >= 1600px) {
@@ -123,7 +131,7 @@
 @container view (width >= 2200px) {
   .jobs.board { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 2fr) minmax(0, 1fr) }
 }
-@container view (width < 900px) {
+@container view (width < 860px) {
   .job {
     grid-template-columns: 20px max-content fit-content(24%) 1fr 80px;
     grid-template-areas: "symbol id title title time" ". . repo model .";
@@ -169,7 +177,7 @@
 .item-info dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
 .relations { list-style: none; padding: 0; display: grid; gap: 4px }
 .relations li { display: flex; gap: 8px; justify-content: space-between }
-.relation-state { color: var(--muted); display: grid; align-items: center; height: 20px }
+.relation-state { flex: none; color: var(--muted); display: grid; align-items: center; height: 20px }
 .relation-state:is(.running, .shipping) { color: var(--accent) }
 .relation-state:is(.failed, .blocked) { color: var(--accent-ink) }
 .relations a:hover { color: var(--accent-ink) }
@@ -201,7 +209,7 @@
   .run:has(.item-report > *) { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: calc(var(--gap) * 1.6); align-items: start }
   .run .item-report { order: 1 }
 }
-@container view (width < 900px) {
+@container view (width < 860px) {
   .detail .split { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 24px }
   .item-info dl { margin: 12px 0 }
   .item-info .item-fact { padding-block: 4px }

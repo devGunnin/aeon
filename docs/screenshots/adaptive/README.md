@@ -2,7 +2,7 @@
 
 Every pair shows the same data, size and theme in the same headless Chromium: 47 items, 5 agents
 with 8 subagents, 14 notes, 6 directives and 2 profile suggestions, with the clock frozen.
-*Before* is `web/` at `c193ddb`.
+*Before* is `web/` at `c193ddb`, except under "Fixed after review".
 
 ## Coming back to a view
 
@@ -29,6 +29,73 @@ numbers is the scroll position on leaving and after returning.
 | usage at 390 | 713 → 0 | 686 → 686 |
 | chat left at the newest message at 390 | 0px from it | 0px from it |
 | chat left scrolled up at 390 | 420px → 0px from the newest | 420px → 420px from the newest |
+
+These cases need more than the same scroll position. Each shows what was at the top of the view
+on leaving and after returning, at 1440px.
+
+| Left while reading | Before | After |
+| --- | --- | --- |
+| A reply being written | Paragraph 33 → 49 | Paragraph 14 → 14 |
+| The same, and it grew by 3 paragraphs meanwhile | Paragraph 33 → 52 | Paragraph 14 → 14 |
+| A reply of more than 50 parts, of which the daemon keeps the latest 50; 10 more arrived | Paragraph 37 → 54 | Paragraph 19 → 19 |
+| A reply that was finished meanwhile | Paragraph 26 → 53 | Paragraph 2 → 1, the same distance down |
+| The queue, with 6 urgent items added meanwhile | #40 → #14 | #40 → #40 |
+| An item's log, left from its diff | Row 6 → 11 | Row 6 → 6 |
+| Memory, when the daemon takes 6.5 s to answer | 300px → 0 | 300px → 300px |
+
+## Fixed after review
+
+*Before* is the reviewed version of this change, `web/` at `2f78967`. The first two use a small
+queue with more than one dependency per item, the stack one of 30 items that each build on the last.
+
+### #25 also waits for #15, 1440px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![ties, 1440px light, before](review/before/ties-1440-light.webp) | ![ties, 1440px light, after](review/after/ties-1440-light.webp) |
+| Dark | ![ties, 1440px dark, before](review/before/ties-1440-dark.webp) | ![ties, 1440px dark, after](review/after/ties-1440-dark.webp) |
+
+### Chains that share a row, 2560px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![chains, 2560px light, before](review/before/chains-2560-light.webp) | ![chains, 2560px light, after](review/after/chains-2560-light.webp) |
+| Dark | ![chains, 2560px dark, before](review/before/chains-2560-dark.webp) | ![chains, 2560px dark, after](review/after/chains-2560-dark.webp) |
+
+### Chat beside the wide rail, 1085px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![narrow-chat, 1085px light, before](review/before/narrow-chat-1085-light.webp) | ![narrow-chat, 1085px light, after](review/after/narrow-chat-1085-light.webp) |
+| Dark | ![narrow-chat, 1085px dark, before](review/before/narrow-chat-1085-dark.webp) | ![narrow-chat, 1085px dark, after](review/after/narrow-chat-1085-dark.webp) |
+
+### Queue beside the wide rail, board picked, 1085px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![narrow-queue, 1085px light, before](review/before/narrow-queue-1085-light.webp) | ![narrow-queue, 1085px light, after](review/after/narrow-queue-1085-light.webp) |
+| Dark | ![narrow-queue, 1085px dark, before](review/before/narrow-queue-1085-dark.webp) | ![narrow-queue, 1085px dark, after](review/after/narrow-queue-1085-dark.webp) |
+
+### The end of a 30-item stack, 390px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![deep, 390px light, before](review/before/deep-390-light.webp) | ![deep, 390px light, after](review/after/deep-390-light.webp) |
+| Dark | ![deep, 390px dark, before](review/before/deep-390-dark.webp) | ![deep, 390px dark, after](review/after/deep-390-dark.webp) |
+
+### Nested subagents, 1440px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![nested, 1440px light, before](review/before/nested-1440-light.webp) | ![nested, 1440px light, after](review/after/nested-1440-light.webp) |
+| Dark | ![nested, 1440px dark, before](review/before/nested-1440-dark.webp) | ![nested, 1440px dark, after](review/after/nested-1440-dark.webp) |
+
+### Chat on an ultrawide screen, 5120px
+
+| | Before | After |
+| --- | --- | --- |
+| Light | ![ultrawide-chat, 5120px light, before](review/before/ultrawide-chat-5120-light.webp) | ![ultrawide-chat, 5120px light, after](review/after/ultrawide-chat-5120-light.webp) |
+| Dark | ![ultrawide-chat, 5120px dark, before](review/before/ultrawide-chat-5120-dark.webp) | ![ultrawide-chat, 5120px dark, after](review/after/ultrawide-chat-5120-dark.webp) |
 
 ## Chat and live work
 

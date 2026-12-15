@@ -1,6 +1,6 @@
 .conversation {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(300px, 27cqi, 460px);
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 27 * var(--view), 460px);
   grid-template-rows: minmax(0, 1fr);
   height: 100%;
 }
@@ -306,7 +306,7 @@
   }
 }
 
-@container view (width < 900px) {
+@container view (width < 860px) {
   .conversation {
     display: flex;
     flex-direction: column;

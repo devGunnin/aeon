@@ -69,33 +69,50 @@ function turn(message, fresh) {
   }
 }
 
-function draftPart(part) {
-  assert(part.kind === "text" || part.kind === "tool", `unknown stream part ${part.kind}`);
-  assert(typeof part.text === "string", "a stream part has text");
-  if (part.kind === "tool") return h("p.tool-call", {}, icon("terminal", 16), part.text);
-  return h("div.draft-text.prose", {}, markdown(part.text));
+const samePart = (part, other) => part?.kind === other?.kind && part?.text === other?.text;
+
+/** The running reply as last seen, and the number its first part has among all it wrote. */
+let reply = { parts: [], first: 0 };
+
+/** The daemon keeps a turn's latest parts only: counts the ones gone from the front. */
+function droppedParts(before, after) {
+  const gone = before.findIndex((_, start) => before.slice(start).every((part, index) => samePart(part, after[index])));
+  if (gone >= 0) return gone;
+  return samePart(before[0], after[0]) ? 0 : before.length;
 }
 
-function syncDraft(draft, parts, previous, stream, hidden) {
-  assert(parts.childElementCount === previous.length, "the draft contains the previously rendered parts");
+/** Numbers the parts for as long as the app runs, so one is found again after it moved. */
+function runningReply() {
+  if (reply.parts !== state.stream) {
+    reply = { parts: state.stream, first: reply.first + droppedParts(reply.parts, state.stream) };
+  }
+  return reply;
+}
+
+function draftPart(part, number) {
+  assert(part.kind === "text" || part.kind === "tool", `unknown stream part ${part.kind}`);
+  assert(typeof part.text === "string", "a stream part has text");
+  const dataset = { id: `part-${number}` };
+  if (part.kind === "tool") return h("p.tool-call", { dataset }, icon("terminal", 16), part.text);
+  return h("div.draft-text.prose", { dataset }, markdown(part.text));
+}
+
+function syncDraft(draft, host, before, after, hidden) {
+  assert(host.childElementCount === before.parts.length, "the draft contains the previously rendered parts");
+  const gone = Math.min(after.first - before.first, before.parts.length);
+  const previous = before.parts.slice(gone);
+  const stream = after.parts;
   let same = 0;
-  while (same < previous.length && same < stream.length) {
-    const before = previous[same];
-    const after = stream[same];
-    if (before.kind !== after.kind || before.text !== after.text) break;
-    same += 1;
-  }
-  const changed = draft.hidden !== hidden || same !== stream.length || same !== previous.length;
+  while (same < previous.length && same < stream.length && samePart(previous[same], stream[same])) same += 1;
+  const changed = draft.hidden !== hidden || gone > 0 || same !== stream.length || same !== previous.length;
   if (!changed) return false;
-  const suffix = document.createDocumentFragment();
-  for (let index = same; index < stream.length; index += 1) {
-    suffix.append(draftPart(stream[index]));
-  }
+  const suffix = stream.slice(same).map((part, index) => draftPart(part, after.first + same + index));
   if (draft.hidden !== hidden) draft.hidden = hidden;
-  while (parts.children.length > same) parts.lastElementChild.remove();
-  parts.append(suffix);
-  assert(parts.children.length === stream.length, "every stream part has one node");
-  assert(!draft.hidden || parts.childElementCount === 0, "an inactive draft has no parts");
+  for (const part of [...host.children].slice(0, gone)) part.remove();
+  while (host.children.length > same) host.lastElementChild.remove();
+  host.append(...suffix);
+  assert(host.children.length === stream.length, "every stream part has one node");
+  assert(!draft.hidden || host.childElementCount === 0, "an inactive draft has no parts");
   return true;
 }
 
@@ -175,9 +192,11 @@ function wireDialogue(log, scroll, jump) {
   function restore() {
     const place = leftAt;
     toBottom();
-    if (place === null || !returnToPlace(scroll, place)) return;
+    if (place === null) return;
+    // A finished reply replaced its parts: the same distance down is the closest there is.
+    if (!returnToPlace(scroll, "id", place)) scroll.scrollTop = place.top;
     following = false;
-    jump.hidden = state.messages.at(-1) === place.newest;
+    jump.hidden = state.messages.at(-1) === place.newest && samePart(state.stream.at(-1), place.written);
   }
 
   const empty = h("p.empty.muted.chat-empty", {}, "Tell the orchestrator what you want built. Type / for commands.");
@@ -194,8 +213,7 @@ function wireDialogue(log, scroll, jump) {
     restore,
     leave() {
       resized.disconnect();
-      const place = following ? null : readingPlace(scroll);
-      leftAt = place && { ...place, newest: state.messages.at(-1) };
+      leftAt = following ? null : { ...readingPlace(scroll, "id"), newest: state.messages.at(-1), written: state.stream.at(-1) };
     },
   };
 }
@@ -222,20 +240,20 @@ export function mountChat(root) {
   composer.refresh();
 
   const dialogue = wireDialogue(log, scroll, jump);
-  let rendered = [];
+  let rendered = { parts: [], first: 0 };
   function updateLiveTurn() {
     const orchestrator = state.agents.find((agent) => agent.kind === "orchestrator");
-    const stream = state.stream;
-    const hidden = (!orchestrator || orchestrator.phase === "idle") && stream.length === 0;
+    const latest = runningReply();
+    const hidden = (!orchestrator || orchestrator.phase === "idle") && latest.parts.length === 0;
     const label = orchestrator ? choices(reportedChoices(orchestrator)) : "";
     if (model.textContent !== label) model.textContent = label;
     // A reconnect sends the new turn before the messages missed while offline: place it every time.
     if (hidden) draft.remove();
     else placeDraft(log, draft, orchestrator?.started_at);
-    if (stream === rendered && draft.hidden === hidden) return;
+    if (latest === rendered && draft.hidden === hidden) return;
     const follow = dialogue.following();
-    const changed = syncDraft(draft, parts, rendered, stream, hidden);
-    rendered = stream;
+    const changed = syncDraft(draft, parts, rendered, latest, hidden);
+    rendered = latest;
     if (changed) {
       if (follow) dialogue.toBottom();
       else if (!draft.hidden) jump.hidden = false;
