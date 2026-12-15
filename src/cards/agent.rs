@@ -157,15 +157,16 @@ async fn converse(
 }
 
 impl Store {
-    /// Open cards their agent has work for: the operator's questions first, then the oldest.
-    pub(crate) fn cards_due(&self) -> Result<Vec<i64>> {
+    /// Open cards their agent has work for, and whether the operator asked something there.
+    /// Those come first, then the oldest.
+    pub(crate) fn cards_due(&self) -> Result<Vec<(i64, bool)>> {
         self.read(|conn| {
             let sql = "SELECT id, EXISTS(SELECT 1 FROM card_messages
                          WHERE card_id = cards.id AND answered = 0) AS asked
                        FROM cards WHERE state = 'open' AND (compose OR asked)
                        ORDER BY asked DESC, id";
             let mut query = conn.prepare_cached(sql)?;
-            let rows = query.query_map([], |row| row.get(0))?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -318,8 +319,8 @@ nothing of it: {{\"level\": 0}} without a value, citing every file listed under 
 Clipped fragments, no filler, no full sentences: \"Breaks API clients older than 2.3\".
 
 When the operator asks something, your final text is the reply they read under the card: one \
-to three short sentences, the answer first. Say so when you do not know. Save the card again \
-only if the reply changes it. You never decide for them."
+to three short sentences, the answer first. When you do not know, say that and nothing like yes \
+or no before it. Save the card again only if the reply changes it. You never decide for them."
     )
 }
 

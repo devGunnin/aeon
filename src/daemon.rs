@@ -34,7 +34,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 const STALE_STOP_GRACE: Duration = Duration::from_secs(8);
 /// The shelf of an agent that has ended is looked at once in this many ticks.
 const SHELF_TURNS: i64 = 10;
-/// Card agents at once. They only read, so they cost the machine little.
+/// Card agents at once, and one more for a reply: the operator is waiting for that.
 const CARD_AGENTS: usize = 3;
 const LOCK_TRIES: u32 = 40;
 const LOCK_RETRY: Duration = Duration::from_millis(25);
@@ -443,15 +443,15 @@ impl Queue {
         let due = store.cards_due()?;
         for (id, (cancel, _)) in &self.cards {
             // Its card was settled: nobody reads what it would still write.
-            if !due.contains(id) {
+            if !due.iter().any(|(due, _)| due == id) {
                 cancel.cancel(Stop::Operator);
             }
         }
         if self.ctx.bus.lock().unwrap().url().is_err() {
             return Ok(());
         }
-        for id in due {
-            if self.cards.len() >= CARD_AGENTS {
+        for (id, asked) in due {
+            if self.cards.len() >= CARD_AGENTS + usize::from(asked) {
                 break;
             }
             self.cards.entry(id).or_insert_with(|| {

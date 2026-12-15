@@ -544,6 +544,30 @@ async fn a_question_sent_during_a_reply_gets_its_own() {
 }
 
 #[tokio::test]
+async fn a_reply_does_not_wait_for_cards_that_are_being_written() {
+    let world = World::new("inbox-reply-slot", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let card = json!({ "title": "Left or right?", "options": [{ "label": "Left" }, { "label": "Right" }] });
+    let note = writes(&world, &card);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    settled_card(addr, 1).await;
+    for number in 2..=5 {
+        let question = format!("Question {number}?");
+        let slow = ["ask", &question, "--note", "CARD SLEEP: 30"];
+        assert!(as_agent(&world, "orchestrator", &slow, "").0);
+    }
+    wait_for("three cards being written", || (runs(&world).len() >= 4).then_some(())).await;
+
+    let asked = json!({ "text": "How long?\nCARD SAY: An hour." });
+    assert_eq!(http(addr, "POST", "/api/cards/1/messages", Some(asked)).await.0, 200);
+    let talk = settled_card(addr, 1).await["messages"].clone();
+    assert_eq!(talk[1]["text"], "An hour.", "{talk:#}");
+    assert_eq!(runs(&world)[4..], ["card-1"], "c5 still waits: {:?}", runs(&world));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_pull_request_that_ends_on_github_takes_its_merge_card_along() {
     for (state, end) in [("MERGED", "merged"), ("CLOSED", "closed")] {
         let world = World::new(&format!("inbox-pull-{end}"), Delivery::Pr);

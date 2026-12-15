@@ -179,8 +179,8 @@ facet, add a row to `FACETS` in `src/cards/facets.rs`.
   was merged or closed on GitHub (Aeon looks once a minute). The orchestrator can withdraw one.
 - If the card agent fails, the card shows the bare question and the reason, and can be answered.
 
-Nothing limits how many cards the orchestrator raises. Up to three card agents run at once,
-beside the queue: they do not count against `max_agents` or `max_session_turns`. Each works in
+Nothing limits how many cards the orchestrator raises. Up to three card agents run at once, and
+one more when you asked something, beside the queue: they do not count against `max_agents` or `max_session_turns`. Each works in
 `$AEON_HOME/cards/ID/`, where Aeon keeps the diff the card was read from. Choose their model with
 `aeon config card_engine`, `card_model` and `card_effort` (default Claude Code, `haiku`, `low`).
 For another engine, set `card_model` first: an engine is refused while the model is a Claude alias.
