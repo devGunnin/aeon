@@ -111,6 +111,12 @@ lost the session (unless the lost turn had already used a tool: then the failure
 reported instead of doing things twice). Because the block is in front of every turn, an
 engine that compacts a long session by itself takes nothing away.
 
+The Chat header chooses the orchestrator's engine, model and effort (the same settings as
+`aeon config orchestrator_engine`). Engines whose CLI is missing or signed out are shown
+with the reason, and any model or effort name may be typed. A change applies from the
+next turn: a turn in flight finishes as it began. A model or effort change continues the
+conversation; an engine change starts a fresh session from the saved state.
+
 ## Helpers and messages
 
 The orchestrator and workers share Tau's bus. Address them as `orchestrator`

@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="../web/chat.css">
 <link rel="stylesheet" href="../web/profile.css">
 <link rel="stylesheet" href="../web/usage.css">
+<link rel="stylesheet" href="../web/orchestrator.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -18,6 +19,7 @@
   import { runLocal } from "../web/commands.js";
   import { assert, restoreScroll, still } from "../web/dom.js";
   import { mountItem } from "../web/item.js";
+  import { mountOrchestrator, statement } from "../web/orchestrator.js";
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
   import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
@@ -133,8 +135,32 @@
     return Response.json({});
   }
 
+  const picked = { engine: "claude-code", model: "opus", effort: "high" };
+  const effect = { busy: false, running: null, turns: 3, max_turns: 40, fresh_because: null };
+  let refuseSettings = null;
+  const settingsReply = () => ({
+    settings: Object.entries(picked).map(([name, value]) => ({ key: `orchestrator_${name}`, value })),
+    orchestrator: effect,
+  });
+  const engineReply = {
+    catalog_error: null,
+    engines: [
+      { id: "claude-code", state: "ready", reason: null, models: ["opus", "sonnet", "claude-opus-5-5"], efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "codex", state: "ready", reason: null, models: ["gpt-6.3-astra", "gpt-6.2-sol"], efforts: ["low", "medium", "high", "xhigh"] },
+      { id: "agy", state: "not_installed", reason: "No agy found on PATH. Install it to use this engine.", models: ["gemini-4-neon"], efforts: ["low", "high"] },
+    ],
+  };
   const usageSample = await fetch("./usage-reply.txt");
   window.fetch = async (path, options) => {
+    if (path === "/api/settings" && options.method === "GET") return Response.json(settingsReply());
+    if (path === "/api/engines") return Response.json(engineReply);
+    if (path === "/api/settings") {
+      const body = JSON.parse(options.body);
+      mutations.push({ method: "PUT", path, data: body });
+      if (refuseSettings) return Response.json({ error: refuseSettings }, { status: 400 });
+      for (const [key, value] of Object.entries(body)) picked[key.replace("orchestrator_", "")] = value;
+      return Response.json(settingsReply());
+    }
     if (path.startsWith("/api/profile")) return profileRequest(path, options);
     if (path === "/api/directives" && options.method === "POST") {
       directive = JSON.parse(options.body).text;
@@ -153,6 +179,82 @@
   }
 
   const cases = {
+    async orchestrator_control_offers_suggestions_but_sends_what_is_typed() {
+      const host = document.createElement("div");
+      view.replaceChildren(host);
+      const picker = mountOrchestrator();
+      host.append(picker.el);
+      try {
+        const trigger = picker.el.querySelector(".orch-trigger");
+        const panel = picker.el.querySelector(".orch-panel");
+        await until(() => trigger.textContent.includes("opus"), "the trigger shows the current choice");
+        assert(trigger.textContent.includes("claude-code · high") && panel.hidden, "closed, with engine and effort in the trigger");
+        trigger.focus();
+        trigger.click();
+        await until(() => panel.querySelector('[data-id="agy"] .orch-reason'), "the engines are checked");
+        const rows = [...panel.querySelectorAll("[data-id]")].map((row) => row.textContent);
+        assert(rows[0].includes("Ready") && rows[1].includes("Ready"), "both signed-in engines read ready");
+        assert(rows[2].includes("Not installed") && rows[2].includes("No agy found"), `the missing engine says why: ${rows[2]}`);
+        assert(panel.querySelector('[data-id="agy"]').getAttribute("aria-selected") === "false", "an unavailable engine is shown, not chosen");
+        assert(document.activeElement === panel.querySelector('[data-id="claude-code"]'), "opening puts focus on the current engine");
+
+        // Keyboard: arrows move, Enter chooses; a new engine brings a model of its own.
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        assert(document.activeElement === panel.querySelector('[data-id="codex"]'), "ArrowDown moves to the next engine");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await until(() => picked.engine === "codex" && trigger.textContent.includes("codex"), "Enter chose the engine");
+        const sent = mutations.at(-1).data;
+        assert(sent.orchestrator_engine === "codex" && sent.orchestrator_model === "gpt-6.3-astra" && sent.orchestrator_effort === "high",
+          `engine, model and effort go together: ${JSON.stringify(sent)}`);
+
+        // A model nobody listed is sent exactly as typed.
+        const input = panel.querySelector("input.orch-input");
+        input.focus();
+        input.value = "claude-fable-5-2";
+        input.dispatchEvent(new Event("input"));
+        assert(panel.querySelector(".models").textContent.includes("Use “claude-fable-5-2”"), "the typed name is offered as it is");
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await until(() => picked.model === "claude-fable-5-2" && trigger.textContent.includes(picked.model), "the typed model was sent and shown");
+        assert(picked.model === "claude-fable-5-2", "the daemon was sent the name as typed");
+        assert(panel.querySelector('.models [aria-selected="true"]').textContent.includes("Custom"), "a typed model stays visible and chosen");
+
+        // Same for an effort the list lacks.
+        panel.querySelector("[data-other]").click();
+        const field = panel.querySelector(".orch-segments input");
+        field.value = "ultra";
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await until(() => picked.effort === "ultra" && trigger.textContent.includes("ultra"), "the typed effort was sent and shown");
+        assert(picked.effort === "ultra", "the daemon was sent the effort as typed");
+
+        // A refused write says so and shows what the daemon still holds.
+        refuseSettings = "setting `orchestrator_model` must be nonempty";
+        panel.querySelector('[data-value="low"]').click();
+        await until(() => panel.querySelector(".orch-problem:not([hidden])"), "the refusal is shown");
+        assert(panel.querySelector(".orch-problem").textContent.includes("Not changed"), "the refusal is plain");
+        assert(trigger.textContent.includes("ultra") && !trigger.textContent.includes("low"), "the control went back to what the daemon holds");
+        refuseSettings = null;
+
+        panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        assert(panel.hidden && document.activeElement === trigger, "Escape closes the panel and returns focus to the trigger");
+      } finally {
+        picker.destroy();
+        Object.assign(picked, { engine: "claude-code", model: "opus", effort: "high" });
+      }
+    },
+    async orchestrator_control_says_plainly_when_a_change_takes_effect() {
+      const chosen = { engine: "codex", model: "gpt-6.3-astra", effort: "high" };
+      const running = { engine: "claude-code", model: "opus", effort: "high" };
+      const text = (effectNow, engine) => statement(chosen, { ...effect, ...effectNow }, engine).join(" ");
+      assert(text({ busy: true, running }).includes("running on claude-code · opus · high and finishes as it began"),
+        "a running turn is said to finish on its own choice");
+      assert(text({ busy: true, running }).includes("applies from the next turn"), "and the change is said to wait");
+      assert(text({ fresh_because: null }).includes("continues this conversation (3 of 40 turns)"), "a resumed session says how far it is");
+      assert(text({ fresh_because: "the engine changed" }).includes("starts a fresh conversation, because the engine changed"),
+        "a new engine says it starts afresh");
+      assert(text({}, { state: "not_installed" }).includes("codex is not installed"), "an unavailable engine is named");
+      assert(text({}, { state: "unknown", reason: "Installed; Aeon cannot check its sign-in." }).includes("could not confirm"),
+        "an unknown state is not called ready or missing");
+    },
     async item_brief_and_focus_survive_agents_update() {
       const loaded = new Promise((resolve) => {
         const unsubscribe = subscribe("items", (id) => {
@@ -679,7 +781,7 @@
         assert(actual === tone, `${outcome} rendered as ${actual}, expected ${tone}`);
       }
     },
-    async chat_stream_uses_reported_choices_and_retains_parts() {
+    async chat_stream_retains_parts_while_the_run_changes() {
       const orchestrator = { ...worker, id: "orchestrator", kind: "orchestrator", item_id: null };
       frame({ type: "agents", agents: [orchestrator] });
       const narrow = document.createElement("section");
@@ -690,16 +792,14 @@
       const draft = view.querySelector(".draft");
       const live = view.querySelector(".conversation > aside.live");
       const scroll = view.querySelector(".chat-scroll");
-      const model = view.querySelector(".chat-model");
       const tool = { kind: "tool", text: "Bash: aeon list" };
       try {
         await document.fonts.ready;
         assert(scroll.scrollHeight > scroll.clientHeight, "the narrow dialogue has overflow");
         assert(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2, "the initial view shows the latest chat");
         assert(live?.querySelector(".work-heading"), "the conversation mounts live work in its aside");
-        assert(!draft.hidden && model.textContent === "claude · sonnet · low", "the active orchestrator comes from agents");
+        assert(!draft.hidden, "the active orchestrator comes from agents");
         bus(true, [{ ...rootRun, id: "orchestrator" }]);
-        assert(model.textContent === "codex · sol · high", "the active run supplies its actual choices");
         frame({ type: "stream", parts: [tool] });
         const earlier = draft.querySelector(".tool-call");
         frame({ type: "stream", parts: [tool, { kind: "text", text: "Checking **#1**." }] });
@@ -711,7 +811,6 @@
         Object.defineProperty(scroll, "scrollHeight", { get() { heightReads++; return readHeight.call(scroll); } });
         frame({ type: "agents", agents: [{ ...orchestrator, elapsed_secs: 43 }] });
         bus(false, [{ ...rootRun, id: "orchestrator", model: "astra" }]);
-        assert(model.textContent === "codex · astra · high", "changing run choices still updates the header");
         assert(heightReads === 0, `unchanged output triggered ${heightReads} scroll height reads`);
         frame({ type: "stream", parts: [tool, { kind: "text", text: "Checking **#1**. Done." }] });
         assert(earlier === draft.querySelector(".tool-call") && draft.querySelector(".draft-text").textContent.includes("Done."),
