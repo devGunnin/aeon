@@ -10,6 +10,7 @@ pub mod cli;
 pub mod context;
 pub mod daemon;
 pub mod diff;
+mod engines;
 pub mod items;
 pub mod log;
 pub mod memory;

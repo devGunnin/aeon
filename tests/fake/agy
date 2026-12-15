@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake agy: installed, and with no sign-in check Aeon can run.
+exit 2

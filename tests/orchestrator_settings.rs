@@ -1,0 +1,203 @@
+//! The orchestrator's engine, model and effort as the web app changes them: what the
+//! settings API accepts, and that a change reaches the next turn and no earlier.
+
+mod common;
+
+use std::net::SocketAddr;
+
+use aeon::model::Delivery;
+use common::*;
+use serde_json::{Value, json};
+
+async fn put(addr: SocketAddr, body: Value) -> (u16, Value) {
+    http(addr, "PUT", "/api/settings", Some(body)).await
+}
+
+async fn settings(addr: SocketAddr) -> Value {
+    let (status, body) = http(addr, "GET", "/api/settings", None).await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+fn value(body: &Value, key: &str) -> String {
+    let all = body["settings"].as_array().expect("a list of settings");
+    all.iter().find(|s| s["key"] == key).expect("the setting is listed")["value"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn say_and_wait(world: &World, addr: SocketAddr, text: &str) {
+    let before = world.store().chat(Some(0), 500).unwrap().len();
+    let (status, body) = http(addr, "POST", "/api/chat", Some(json!({ "text": text }))).await;
+    assert_eq!(status, 200, "{body}");
+    wait_for("the orchestrator's reply", || {
+        let chat = world.store().chat(Some(0), 500).unwrap();
+        chat.iter().skip(before).any(|m| m.role == "orchestrator").then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_known_settings_are_written_and_a_batch_lands_whole_or_not_at_all() {
+    let world = World::new("settings-api", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let first = settings(addr).await;
+    assert_eq!(value(&first, "orchestrator_engine"), "claude-code");
+    assert_eq!(value(&first, "orchestrator_model"), "opus");
+
+    for bad in [
+        json!({}),
+        json!({ "orchestrator_modle": "opus" }),
+        json!({ "allow_origin": "https://aeon.example.ts.net" }),
+        json!({ "asset_origin": "https://assets.example.ts.net" }),
+        json!({ "orchestrator_engine": "gemini", "orchestrator_model": "x" }),
+        json!({ "orchestrator_model": "fine", "orchestrator_effort": "  " }),
+        json!({ "orchestrator_model": 7 }),
+    ] {
+        let (status, error) = put(addr, bad.clone()).await;
+        assert_eq!(status, 400, "{bad} -> {error}");
+        assert!(error["error"].is_string(), "{error}");
+    }
+    let unchanged = settings(addr).await;
+    assert_eq!(unchanged["settings"], first["settings"], "a refused write changes nothing");
+
+    // Values Tau itself refuses would break every later turn, so they stop here.
+    let long = "m".repeat(129);
+    for bad in [
+        json!({ "orchestrator_effort": "very high" }),
+        json!({ "orchestrator_effort": "a\"b" }),
+        json!({ "orchestrator_effort": "-x" }),
+        json!({ "orchestrator_effort": "hi\u{7}gh" }),
+        json!({ "orchestrator_effort": "high".repeat(40) }),
+        json!({ "orchestrator_model": "-opus" }),
+        json!({ "orchestrator_model": "op\nus" }),
+        json!({ "orchestrator_model": "op\u{0}us" }),
+        json!({ "orchestrator_model": long }),
+    ] {
+        let (status, error) = put(addr, bad.clone()).await;
+        assert_eq!(status, 400, "{bad:.60} -> {error}");
+        let message = error["error"].as_str().unwrap();
+        assert!(message.contains("must"), "the reason names the problem: {message}");
+    }
+    assert_eq!(settings(addr).await["settings"], first["settings"], "nothing was stored");
+
+    // A model the engine CLI takes is never refused for being unlisted or unusual.
+    let (status, now) = put(
+        addr,
+        json!({ "orchestrator_model": "  gpt-6.3-astra:preview/x.y_z  ", "orchestrator_effort": " max " }),
+    )
+    .await;
+    assert_eq!(status, 200, "{now}");
+    assert_eq!(value(&now, "orchestrator_model"), "gpt-6.3-astra:preview/x.y_z", "trimmed");
+    assert_eq!(value(&now, "orchestrator_effort"), "max");
+    let (_, _) =
+        put(addr, json!({ "orchestrator_model": "opus", "orchestrator_effort": "high" })).await;
+
+    // The UI's idea of what exists never limits a model or effort.
+    let (status, now) = put(
+        addr,
+        json!({ "orchestrator_model": "claude-fable-5-2", "orchestrator_effort": "ultra" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{now}");
+    assert_eq!(value(&now, "orchestrator_model"), "claude-fable-5-2");
+    assert_eq!(value(&now, "orchestrator_effort"), "ultra");
+    assert_eq!(world.store().setting("orchestrator_model").unwrap(), "claude-fable-5-2");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_reaches_the_next_turn_and_only_a_new_engine_starts_a_fresh_session() {
+    let world = World::new("settings-next-turn", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+
+    say_and_wait(&world, addr, "SAY: one").await;
+    let (_, now) = put(addr, json!({ "orchestrator_model": "claude-fable-5-2" })).await;
+    assert_eq!(now["orchestrator"]["fresh_because"], Value::Null, "a model change resumes");
+    say_and_wait(&world, addr, "SAY: two").await;
+
+    let (_, now) =
+        put(addr, json!({ "orchestrator_engine": "codex", "orchestrator_model": "gpt-x" })).await;
+    assert_eq!(now["orchestrator"]["fresh_because"], "the engine changed");
+    say_and_wait(&world, addr, "SAY: three").await;
+
+    let choices = world.orchestrator_choices();
+    assert_eq!(
+        choices,
+        [
+            "claude-code opus high resumed=",
+            "claude-code claude-fable-5-2 high resumed=yes",
+            "codex gpt-x high resumed=",
+        ]
+    );
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_in_flight_finishes_on_its_own_choices_and_says_so() {
+    let world = World::new("settings-in-flight", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let (status, _) =
+        http(addr, "POST", "/api/chat", Some(json!({ "text": "SLEEP: 2\nSAY: slow" }))).await;
+    assert_eq!(status, 200);
+    let reading = async {
+        loop {
+            let body = settings(addr).await;
+            if body["orchestrator"]["running"].is_object() {
+                return body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
+    let running = tokio::time::timeout(std::time::Duration::from_secs(10), reading)
+        .await
+        .expect("the turn reads its settings");
+    assert_eq!(running["orchestrator"]["running"]["model"], "opus");
+
+    let (_, changed) = put(addr, json!({ "orchestrator_model": "sonnet" })).await;
+    assert_eq!(changed["orchestrator"]["busy"], true);
+    assert_eq!(
+        changed["orchestrator"]["running"]["model"], "opus",
+        "the running turn is unchanged"
+    );
+    let (_, agents) = http(addr, "GET", "/api/agents", None).await;
+    assert_eq!(agents["agents"][0]["model"], "opus", "the overview names what is running");
+
+    wait_for("the slow turn to end", || {
+        let chat = world.store().chat(Some(0), 50).unwrap();
+        chat.iter().any(|m| m.role == "orchestrator").then_some(())
+    })
+    .await;
+    say_and_wait(&world, addr, "SAY: after").await;
+    let choices = world.orchestrator_choices();
+    assert_eq!(choices, ["claude-code opus high resumed=", "claude-code sonnet high resumed=yes"]);
+    let (_, agents) = http(addr, "GET", "/api/agents", None).await;
+    assert_eq!(agents["agents"][0]["model"], "sonnet");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engines_report_installed_and_signed_in_state_with_suggestions() {
+    let world = World::new("engines-api", Delivery::Local);
+    let daemon = world.start().await;
+    let (status, body) = http(daemon.addr, "GET", "/api/engines", None).await;
+    assert_eq!(status, 200, "{body}");
+    let engines = body["engines"].as_array().unwrap();
+    let ids: Vec<_> = engines.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude-code", "codex", "agy"]);
+    // The fake `claude` first on PATH answers `auth status` as signed in.
+    assert_eq!(engines[0]["state"], "ready");
+    assert_eq!(engines[0]["reason"], Value::Null);
+    let models = engines[0]["models"].as_array().unwrap();
+    assert!(models.iter().any(|m| m == "opus"), "{models:?}");
+    // tests/fake has a signed-out `codex` and an `agy` with no sign-in check.
+    assert_eq!(engines[1]["state"], "not_signed_in");
+    assert_eq!(engines[1]["reason"], "Run codex once to sign in.");
+    assert_eq!(engines[2]["state"], "unknown");
+    assert_eq!(engines[2]["reason"], "Installed; Aeon cannot check its sign-in.");
+    daemon.stop().await.unwrap();
+}

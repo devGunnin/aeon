@@ -107,11 +107,8 @@ impl Ctx {
 
     /// The live overview: the orchestrator, then one agent per active item.
     pub fn agents(&self) -> Result<Vec<AgentView>> {
-        let effort = self.store.setting("orchestrator_effort")?;
-        let engine = self.store.setting("orchestrator_engine")?;
-        let model = self.store.setting("orchestrator_model")?;
-        let mut orchestrator =
-            self.session.lock().expect("session lock").view(engine, model, effort);
+        let selected = orchestrator::selected(&self.store)?;
+        let mut orchestrator = self.session.lock().expect("session lock").view(selected);
         if self.bus.lock().unwrap().url().is_err() {
             orchestrator.activity = Some("Waiting for the Tau bus to reconnect.".into());
         }

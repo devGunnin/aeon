@@ -167,42 +167,24 @@ impl Store {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
-        if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
-            AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
-        }
-        let range = match key {
-            "calm" if !matches!(value, "on" | "off") => Some("on or off"),
-            "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
-                Some("squash, merge or rebase")
-            }
-            "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
-                Some("claude-code, codex or agy")
-            }
-            "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
-            "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => {
-                Some("nonempty")
-            }
-            "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
-            "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
-                Some("a finite nonnegative number")
-            }
-            "time_limit_secs" if !value.parse::<i64>().is_ok_and(|n| n >= 0) => {
-                Some("a nonnegative integer in seconds")
-            }
-            "max_session_turns" if !value.parse::<u32>().is_ok_and(|n| n > 0) => {
-                Some("a positive integer up to 4294967295")
-            }
-            _ => None,
-        };
-        if let Some(range) = range {
-            bail!("setting `{key}` must be {range}");
-        }
+        self.set_settings(&[(key, value)])
+    }
+
+    /// Changes several settings together: every pair is checked first, then all land in
+    /// one transaction or none does.
+    pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
+        let stored = changes
+            .iter()
+            .map(|(key, value)| validate_setting(key, value))
+            .collect::<Result<Vec<_>>>()?;
         self.write(|tx| {
             let sql = "INSERT INTO settings (key, value) VALUES (?1, ?2)
                        ON CONFLICT(key) DO UPDATE SET value = excluded.value";
-            tx.execute(sql, [key, value])?;
-            append_event(tx, "setting", None, json!({ "key": key, "value": value }))
+            for ((key, _), value) in changes.iter().zip(&stored) {
+                tx.execute(sql, [key, value.as_str()])?;
+                append_event(tx, "setting", None, json!({ "key": key, "value": value }))?;
+            }
+            Ok(())
         })
     }
 
@@ -565,6 +547,66 @@ impl Store {
     pub fn log_event(&self, kind: &str, item_id: Option<i64>, data: Value) -> Result<()> {
         self.write(|tx| append_event(tx, kind, item_id, data))
     }
+}
+
+/// Longest model or effort name accepted; real ones are far shorter.
+const MAX_CHOICE_LEN: usize = 128;
+
+/// Mirrors what Tau refuses in a run spec, so a bad choice fails here and not on every turn.
+fn check_choice(key: &str, value: &str) -> Result<()> {
+    let reason = if value.starts_with('-') {
+        "not start with `-`"
+    } else if value.chars().any(char::is_control) {
+        "have no control characters"
+    } else if value.chars().count() > MAX_CHOICE_LEN {
+        "be at most 128 characters"
+    } else if key == "orchestrator_effort"
+        && !value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        "be a single word of letters, digits, `_` or `-`"
+    } else {
+        return Ok(());
+    };
+    bail!("setting `{key}` must {reason}")
+}
+
+/// Rejects an unknown key, or a value its setting cannot take. Returns the value to store.
+fn validate_setting(key: &str, value: &str) -> Result<String> {
+    ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
+    if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
+        AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
+    }
+    let range = match key {
+        "calm" if !matches!(value, "on" | "off") => Some("on or off"),
+        "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
+            Some("squash, merge or rebase")
+        }
+        "orchestrator_engine" if !matches!(value, "claude-code" | "codex" | "agy") => {
+            Some("claude-code, codex or agy")
+        }
+        "profile_updates" if !matches!(value, "ask" | "auto") => Some("ask or auto"),
+        "orchestrator_model" | "orchestrator_effort" if value.trim().is_empty() => Some("nonempty"),
+        "max_agents" if value.parse::<usize>().is_err() => Some("a nonnegative integer"),
+        "max_load" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0) => {
+            Some("a finite nonnegative number")
+        }
+        "time_limit_secs" if !value.parse::<i64>().is_ok_and(|n| n >= 0) => {
+            Some("a nonnegative integer in seconds")
+        }
+        "max_session_turns" if !value.parse::<u32>().is_ok_and(|n| n > 0) => {
+            Some("a positive integer up to 4294967295")
+        }
+        _ => None,
+    };
+    if let Some(range) = range {
+        bail!("setting `{key}` must be {range}");
+    }
+    if matches!(key, "orchestrator_model" | "orchestrator_effort") {
+        let value = value.trim();
+        check_choice(key, value)?;
+        return Ok(value.to_owned());
+    }
+    Ok(value.to_owned())
 }
 
 pub(crate) fn setting(conn: &Connection, key: &str) -> Result<String> {

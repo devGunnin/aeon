@@ -27,12 +27,6 @@
   letter-spacing: -.04em;
 }
 
-.chat-model {
-  color: var(--muted);
-  font-size: 12px;
-  text-align: right;
-}
-
 .chat-scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -314,10 +308,15 @@
 
   .chat {
     flex: 1;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
   .chat-head {
+    min-height: 56px;
+    margin: 0 var(--gutter);
+  }
+
+  .chat-head h1 {
     display: none;
   }
 }

@@ -1,6 +1,7 @@
 //! The HTTP and WebSocket API on 127.0.0.1; `docs/api.md` is its reference. The web app
 //! uses nothing else.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -20,10 +21,11 @@ use tokio::sync::watch;
 
 use crate::chat_images::{MAX_MESSAGE_BYTES, Upload};
 use crate::daemon::Ctx;
-use crate::orchestrator::stream_message;
-use crate::origin::is_loopback_host;
+use crate::orchestrator::{self, stream_message};
+use crate::origin::{self, is_loopback_host};
 use crate::profile::MODE;
-use crate::{assets, chat, diff, quota, web};
+use crate::store::{SETTINGS, setting};
+use crate::{assets, chat, diff, engines, quota, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -91,6 +93,8 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/events", get(events))
         .route("/api/repos", get(repos))
         .route("/api/usage", get(usage))
+        .route("/api/settings", get(settings).put(settings_set))
+        .route("/api/engines", get(engines))
         .route("/api/ws", get(ws))
         .layer(middleware::from_fn(json_errors))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
@@ -250,6 +254,52 @@ fn upload_error(err: MultipartError) -> anyhow::Error {
 async fn usage(State(ctx): Shared) -> Reply {
     let (at, reports) = quota::refresh_if_stale(&ctx.store, quota::FRESH_SECS).await?;
     Ok(Json(quota::overview(&ctx.store, at, &reports)?))
+}
+
+fn settings_body(ctx: &Ctx) -> Result<Value, ApiError> {
+    let (all, engine, max_turns) = ctx.store.read(|conn| {
+        let snapshot = conn.unchecked_transaction()?;
+        let all = SETTINGS
+            .iter()
+            .map(|(key, default, about)| {
+                let value = setting(&snapshot, key)?;
+                Ok(json!({ "key": key, "value": value, "default": default, "about": about }))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let engine = setting(&snapshot, "orchestrator_engine")?;
+        let max_turns = setting(&snapshot, "max_session_turns")?.parse::<u32>()?.max(1);
+        snapshot.commit()?;
+        Ok((all, engine, max_turns))
+    })?;
+    Ok(
+        json!({ "settings": all, "orchestrator": orchestrator::takes_effect(ctx, &engine, max_turns) }),
+    )
+}
+
+async fn settings(State(ctx): Shared) -> Reply {
+    Ok(Json(settings_body(&ctx)?))
+}
+
+/// Changes the named settings together, or none; answers like `GET /api/settings`.
+async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, String>>) -> Reply {
+    if changes.is_empty() {
+        return Err(anyhow::anyhow!("name at least one setting to change").into());
+    }
+    if let Some(key) =
+        [origin::SETTING, origin::ASSET_SETTING].into_iter().find(|key| changes.contains_key(*key))
+    {
+        return Err(
+            anyhow::anyhow!("`{key}` is read at startup: change it with `aeon config`").into()
+        );
+    }
+    let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    ctx.store.set_settings(&pairs)?;
+    settings_body(&ctx).map(Json)
+}
+
+async fn engines(State(ctx): Shared) -> Reply {
+    let detection = engines::detect(&ctx.tau, &orchestrator::agent_path(&ctx)?).await;
+    Ok(Json(serde_json::to_value(detection)?))
 }
 
 #[derive(Deserialize)]
