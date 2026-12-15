@@ -338,13 +338,15 @@ people, for somebody who has not heard of it. Both sides of each way to go. And 
 see for themselves, so go and get it: for a user interface the same screen before and after, for \
 motion a recording, else numbers, test output, or a picture you draw of what the words cannot \
 show: how parts connect, what a layout would look like, where the time or the money goes.
-- Markdown: text, lists, tables, links. Keep it to a few short sentences.
+- Markdown: text, lists, tables, links. Keep it to a few short sentences. `#12` links to an \
+item; a pull request is `PR #12`.
 - `![caption](name.png)` alone on a line: a picture, a recording, a PDF or a page on the asset \
 shelf, `.aeon/assets/` in your directory. Look at a picture before you use it.
 - compare CAPTION: two pictures or two recordings, shown as one comparison.
 - sides TITLE: reasons for (+) and against (-), short enough to weigh against each other.
-- measure: one a line, the number before left out if there is none. The words it was read in \
-follow after `>`, copied exactly.
+- measure: a number that a change moved, before and after, one a line; the number before left out \
+if there is none. The words it was read in follow after `>`, copied exactly. Parts of a whole or \
+steps in a row are no before and after: draw them.
 - quote CAPTION: lines of output, copied exactly.
 - diff CAPTION: the few changed lines that decide it.
 - html HEIGHT CAPTION, svg HEIGHT CAPTION: a page you build, HEIGHT pixels tall ({PAGE_HEIGHT} if \
@@ -392,6 +394,12 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
     if let Some(name) = &record.repo {
         let repo = ctx.store.repo(name)?;
         out.push_str(&format!("\n# Repository `{name}`\n{} (base {})\n", repo.path, repo.base));
+        if record.item_id.is_none() && record.pr_url.is_none() {
+            out.push_str(
+                "Nothing more is handed to you. Search it before you write: what its documents, \
+                 code and history say about the question, and any numbers they have on it.\n",
+            );
+        }
     }
     if let Some(url) = &record.pr_url {
         out.push_str(&about_pull(record.id, url));
