@@ -150,13 +150,13 @@ async function loadShelves() {
   emit("assets");
 }
 
-/** Reads one item's shelf: the first load leaves old ones out. */
+/** Reads one item's shelf: the first load leaves old ones out. Its "assets" event names the item. */
 export async function loadShelf(itemId) {
   const { shelves } = await get(`/api/assets?item=${itemId}`);
   assert(shelves.every((shelf) => shelf.item_id === itemId), "the shelf is the requested item's");
   if (shelves.length === 0) return;
   shelves.forEach(keepShelf);
-  emit("assets");
+  emit("assets", itemId);
 }
 
 /** Opens the asset panel on what one item published. */

@@ -24,7 +24,7 @@
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
   import { mountShelf } from "../web/shelf.js";
-  import { addMessages, putItem, start, state, subscribe } from "../web/state.js";
+  import { addMessages, loadShelf, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
   import { lineChart } from "../web/usage-charts.js";
 
@@ -153,7 +153,7 @@
       // A dumped page draws hardly any frames for the browser to blend.
       document.startViewTransition = undefined;
       window.localStorage.removeItem("aeon.shelf");
-      window.localStorage.removeItem("aeon.shelf.seen");
+      window.localStorage.removeItem("aeon.shelf.versions");
       shelfPanel = document.createElement("aside");
       shelfPanel.id = "shelf";
       const toggle = document.createElement("button");
@@ -1417,6 +1417,64 @@
         closeShelf();
       }
       assert(panel.hidden && !view.inert, "closing the panel gives the view back");
+    },
+    async the_badge_counts_what_was_not_on_the_screen() {
+      const old = Array.from({ length: 3 }, (_, at) => asset(`old-${at}.png`, "image"));
+      const panel = await openShelf(...old);
+      const toggle = document.getElementById("shelf-toggle");
+      const badge = () => toggle.querySelector("small").textContent;
+      const put = (...assets) => frame({ type: "assets", shelf: shelf(...assets) });
+      const shown = () => [...panel.querySelectorAll(".tile")].filter((tile) => tile.offsetWidth > 0);
+      const said = () => panel.querySelector(".group-new").textContent;
+      try {
+        assert(badge() === "", "what was there on the first visit is not new");
+        toggle.click();
+        assert(panel.hidden, "the panel is closed");
+
+        const moved = asset("moved.png", "image", { modified_at: now - 90 * 86400 });
+        put(...old, moved);
+        assert(badge() === "1", `a file moved here with its old time is new: ${badge()}`);
+        put(...old, asset("moved.png", "image", { src: null, writing: true }));
+        assert(badge() === "", "a file under way is not counted yet");
+
+        const many = Array.from({ length: 20 }, (_, at) => asset(`new-${at}.png`, "image"));
+        put(...many, ...old);
+        assert(badge() === "20", `all that arrived are counted: ${badge()}`);
+        toggle.click();
+        const first = shown().length;
+        assert(first > 0 && first < 20, `the overview has room for some: ${first}`);
+        assert(badge() === String(20 - first), `and the rest stays new: ${badge()}`);
+        assert(said() === `${badge()} new`, `and its item says so: ${said()}`);
+        toggle.click();
+        assert(panel.querySelectorAll("[data-fresh]").length === 12 - first, "closing the panel takes the mark off what was seen");
+        toggle.click();
+
+        showFile(panel, "new-0.png");
+        put(asset("later.png", "image"), ...many, ...old);
+        assert(badge() === String(21 - first), `a file that arrives behind an open one is new: ${badge()}`);
+        panel.querySelector(".stage-back").click();
+        panel.querySelector(".group-head").click();
+        assert(shown().length === 24 && badge() === "", "the item's own shelf has room for all");
+        const { length } = panel.querySelectorAll("[data-fresh]");
+        assert(length === 21 - first, `and marks those that are new: ${length}`);
+
+        const remembered = () => JSON.parse(window.localStorage.getItem("aeon.shelf.versions")).length;
+        assert(remembered() === 24, `only what is listed is remembered: ${remembered()}`);
+        // As on a page just opened, where a change can come before the list of shelves.
+        state.shelfLink.loaded = false;
+        put(asset("early.png", "image"));
+        state.shelfLink.loaded = true;
+        assert(remembered() === 24, `nothing is forgotten before every shelf is known: ${remembered()}`);
+
+        toggle.click();
+        replies["/api/assets?item=77"] = { shelves: [{ ...shelf(...old.map((file) => ({ ...file, id: `77/${file.path}`, src: `77/${file.path}?v=1` }))), item_id: 77 }] };
+        put();
+        await loadShelf(77);
+        assert(state.shelves.has(77) && badge() === "", `an old shelf that is asked for holds no news: ${badge()}`);
+      } finally {
+        state.shelves.delete(77);
+        closeShelf();
+      }
     },
     async an_open_file_keeps_its_place_while_the_shelf_changes() {
       const url = (version) => `${assetOrigin}/1/run.log?v=${version}`;

@@ -62,10 +62,11 @@ function showAsset(tile, asset, watch) {
 function groupFor(shelf, onScope) {
   const title = h("span.group-title");
   const count = h("span.count");
+  const fresh = h("span.group-new");
   const label = shelf.item_id === null ? null : h("span.ref", {}, `#${shelf.item_id}`);
-  const head = h("button.group-head", { type: "button", onclick: () => onScope(shelf.item_id) }, label, title, count, icon("next", 14));
+  const head = h("button.group-head", { type: "button", onclick: () => onScope(shelf.item_id) }, label, title, fresh, count, icon("next", 14));
   const list = h("ul.tiles");
-  return { el: h("section.shelf-group", {}, h("h3", {}, head), list), title, count, list, tiles: new Map() };
+  return { el: h("section.shelf-group", {}, h("h3", {}, head), list), title, fresh, count, list, tiles: new Map() };
 }
 
 /** Puts `nodes` into `host` in order, touching only those out of place. */
@@ -173,9 +174,23 @@ export function shelfGrid(host, { onOpen, onScope }) {
       for (const group of groups.values()) if (group.tiles.has(id)) return group.tiles.get(id).button;
       return null;
     },
-    /** Forgets which tiles were new. */
-    settle() {
-      for (const tile of host.querySelectorAll("[data-fresh]")) delete tile.dataset.fresh;
+    /** The assets with a tile on the page: the style sheet leaves out those past the second row. */
+    shown() {
+      const tiles = [...groups.values()].flatMap((group) => [...group.tiles.values()]);
+      return tiles.filter((tile) => tile.el.offsetWidth > 0).map((tile) => tile.asset);
+    },
+    /** Says of each group how many of its assets `unseen` still holds for. */
+    countNew(unseen) {
+      for (const [owner, group] of groups) {
+        const count = state.shelves.get(owner).assets.filter(unseen).length;
+        group.fresh.textContent = count > 0 ? `${count} new` : "";
+      }
+    },
+    /** Takes the mark off the tiles that are not new any more. */
+    settle(isNew) {
+      for (const { tiles } of groups.values()) {
+        for (const tile of tiles.values()) if (!isNew(tile.asset)) delete tile.button.dataset.fresh;
+      }
     },
   };
 }

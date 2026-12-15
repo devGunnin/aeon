@@ -66,7 +66,8 @@
 .group-head:hover {background: var(--hover)}
 .group-head:active:not(:disabled) {transform: none}
 .group-title {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550}
-.group-head .count {margin-left: auto; font-size: 12px}
+.group-new {margin-left: auto; font-size: 12px; color: var(--accent-ink); white-space: nowrap}
+.group-head .count {font-size: 12px}
 .group-head svg {color: var(--muted)}
 
 /* Two rows per item in the overview: what is past them is a click on the item's name away. */

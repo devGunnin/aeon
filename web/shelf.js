@@ -8,7 +8,7 @@ import { stage } from "./stage.js";
 import { loadShelf, state, subscribe } from "./state.js";
 
 const OPEN_KEY = "aeon.shelf";
-const SEEN_KEY = "aeon.shelf.seen";
+const SEEN_KEY = "aeon.shelf.versions";
 /** How long a picture may hold up the move that shows it. */
 const PATIENCE_MS = 140;
 
@@ -27,23 +27,33 @@ function transition(kind, update) {
   move.ready.catch(() => {});
 }
 
-/** Which assets the operator has not had in front of them yet. */
-function seenMarks() {
-  let until = Number(window.localStorage.getItem(SEEN_KEY)) || 0;
-  const shown = new Set();
-  const key = (asset) => `${asset.id} ${asset.src}`;
-  const unseen = (asset) => asset.modified_at > until && !shown.has(key(asset));
+/** Which of the assets `listed()` gives the operator has not had in front of them yet. */
+function seenMarks(listed) {
+  // Told by version, not by time: what is moved onto a shelf keeps its old one.
+  const version = (asset) => asset.src ?? asset.id;
+  const stored = window.localStorage.getItem(SEEN_KEY);
+  let seen = stored === null ? null : new Set(JSON.parse(stored));
+  const unseen = (asset) => seen !== null && !asset.writing && !seen.has(version(asset));
+
+  function see(assets) {
+    const fresh = assets.filter(unseen);
+    if (fresh.length === 0) return;
+    for (const asset of fresh) seen.add(version(asset));
+    // What no shelf lists any more is forgotten.
+    seen = new Set(listed().map(version).filter((name) => seen.has(name)));
+    window.localStorage.setItem(SEEN_KEY, JSON.stringify([...seen]));
+  }
+
   return {
     unseen,
-    /** Nothing stands out on the very first visit, when everything would. */
-    isNew: (asset) => until > 0 && (asset.writing || unseen(asset)),
-    see(assets, all) {
-      for (const asset of assets) if (!asset.writing) shown.add(key(asset));
-      if (!all) return;
-      const newest = Math.max(until, ...assets.map((asset) => asset.modified_at ?? 0));
-      if (newest === until) return;
-      until = newest;
-      window.localStorage.setItem(SEEN_KEY, String(until));
+    see,
+    isNew: (asset) => asset.writing || unseen(asset),
+    /** On the very first visit everything would be new, so nothing is. */
+    begin() {
+      if (seen !== null) return;
+      seen = new Set();
+      window.localStorage.setItem(SEEN_KEY, "[]");
+      see(listed());
     },
   };
 }
@@ -80,7 +90,8 @@ function ownerPicker(onScope) {
 export function mountShelf(panel, toggle, view) {
   assert(panel && toggle && view, "the panel has its hosts");
   const narrow = window.matchMedia("(max-width: 1199px)");
-  const marks = seenMarks();
+  const listed = () => [...state.shelves.values()].flatMap((shelf) => shelf.assets);
+  const marks = seenMarks(listed);
   /**
    * The whole state of the panel: `render` draws nothing else. `asset` is the file on the stage,
    * as `{ id, running }`.
@@ -147,8 +158,7 @@ export function mountShelf(panel, toggle, view) {
   }
 
   function count() {
-    const assets = [...state.shelves.values()].flatMap((shelf) => shelf.assets);
-    const unseen = assets.filter(marks.unseen).length;
+    const unseen = listed().filter(marks.unseen).length;
     const text = unseen > 99 ? "99+" : String(unseen || "");
     if (badge.textContent === text) return;
     badge.textContent = text;
@@ -157,6 +167,8 @@ export function mountShelf(panel, toggle, view) {
   }
 
   function render({ step = 0, arriving = false } = {}) {
+    const { loaded } = state.shelfLink;
+    if (loaded) marks.begin();
     // A published file can be withdrawn while it is on the stage.
     const asset = shown();
     if (asset === null) now.asset = null;
@@ -178,7 +190,9 @@ export function mountShelf(panel, toggle, view) {
       panel.dataset.scope = now.scope === "all" ? "all" : "one";
       explain();
       grid.render(now.scope, { arriving: arriving && asset === null, isNew: marks.isNew });
-      marks.see(shelvesOf(now.scope).flatMap((shelf) => shelf.assets), now.scope === "all");
+      // Until every shelf is known, marking one would forget the marks of the others.
+      if (loaded) marks.see(asset === null ? grid.shown() : [asset]);
+      grid.countNew(marks.unseen);
     }
     count();
   }
@@ -200,7 +214,7 @@ export function mountShelf(panel, toggle, view) {
     transition("panel", () => {
       Object.assign(now, { open: false, wide: false, asset: null });
       render();
-      grid.settle();
+      grid.settle(marks.isNew);
       if (returning) toggle.focus({ preventScroll: true });
     });
     window.localStorage.setItem(OPEN_KEY, "closed");
@@ -297,7 +311,11 @@ export function mountShelf(panel, toggle, view) {
     else if (now.open) explain();
   });
   narrow.addEventListener("change", () => render());
-  subscribe("assets", () => render({ arriving: now.open }));
+  subscribe("assets", (asked) => {
+    // An old shelf that was asked for holds no news.
+    if (asked !== undefined) marks.see(listed().filter((asset) => ownerOf(asset) === asked));
+    render({ arriving: now.open });
+  });
   subscribe("items", () => { if (now.open) picker.show(now.scope); });
   subscribe("show-assets", showItem);
   now.open = window.localStorage.getItem(OPEN_KEY) === "open" && !narrow.matches;
