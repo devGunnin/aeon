@@ -57,6 +57,8 @@ pub struct Config {
     pub allow_origins: Option<Vec<AllowedOrigin>>,
     /// How often to record subscription usage; `None` records it only when asked.
     pub usage_every: Option<Duration>,
+    /// How often to ask GitHub about the pull requests of open cards.
+    pub pulls_every: Duration,
 }
 
 /// What the daemon's tasks share.
@@ -190,6 +192,7 @@ pub struct Daemon {
     stop_bus: tokio::sync::oneshot::Sender<()>,
     bus: JoinHandle<Result<()>>,
     usage: Option<JoinHandle<()>>,
+    pulls: JoinHandle<()>,
     /// Held while the daemon lives: one daemon per home.
     _lock: std::fs::File,
 }
@@ -256,6 +259,8 @@ impl Daemon {
         let usage = config.usage_every.map(|every| {
             tokio::spawn(crate::quota::sample(ctx.store.clone(), every, stopped.clone()))
         });
+        let pulls = cards::watch_pulls(ctx.clone(), config.pulls_every, stopped.clone());
+        let pulls = tokio::spawn(pulls);
         let queue = tokio::spawn(queue.run(config.tick, stopped, recovery_url));
         Ok(Daemon {
             addr,
@@ -268,6 +273,7 @@ impl Daemon {
             stop_bus,
             bus,
             usage,
+            pulls,
             _lock: lock,
         })
     }
@@ -283,6 +289,7 @@ impl Daemon {
         if let Some(usage) = self.usage {
             usage.await.context("the usage task panicked")?;
         }
+        self.pulls.await.context("the pull request task panicked")?;
         queue.context("the queue task panicked")
     }
 }

@@ -302,6 +302,7 @@ async fn a_proxied_app_needs_a_second_origin_for_agent_files() {
         web_dir: None,
         allow_origins: None,
         usage_every: None,
+        pulls_every: Duration::from_secs(60),
     };
     let daemon = Daemon::start(config).await.unwrap();
     let (status, body) = http_with(daemon.addr, "GET", "/api/assets", proxied, None).await;

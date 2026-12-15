@@ -6,6 +6,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
 
+use aeon::cards::State;
 use aeon::model::{Delivery, ItemState};
 use serde_json::{Value, json};
 
@@ -540,4 +541,47 @@ async fn a_question_sent_during_a_reply_gets_its_own() {
     assert!(last.contains("under the card:\nAnd what does it cost?"), "{last}");
     assert!(!last.contains("How long?"), "that has its answer: {last}");
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pull_request_that_ends_on_github_takes_its_merge_card_along() {
+    for (state, end) in [("MERGED", "merged"), ("CLOSED", "closed")] {
+        let world = World::new(&format!("inbox-pull-{end}"), Delivery::Pr);
+        world.queue("Ship it", &pr_brief("one.txt"), |_| {});
+        let daemon = world.start().await;
+        let addr = daemon.addr;
+        world.wait_item(1, ItemState::Succeeded).await;
+        ask_to_merge(&world, "1");
+        let (ok, said) =
+            as_agent(&world, "orchestrator", &["ask", "Announce it?", "--item", "1"], "");
+        assert!(ok, "{said}");
+        for id in [1, 2] {
+            let open = settled_card(addr, id).await["card"].clone();
+            assert_eq!((&open["state"], &open["stale"]), (&json!("open"), &Value::Null));
+        }
+        let turns = quiet_orchestrator(&world).await;
+
+        let status = world.root.join("gh-status.json");
+        let ended = fs::read_to_string(&status).unwrap().replace("OPEN", state);
+        fs::write(&status, ended).unwrap();
+        let why = format!("its pull request was {end} on GitHub");
+        wait_for("an overtaken card", || {
+            (world.store().card(1).unwrap().state == State::Overtaken).then_some(())
+        })
+        .await;
+        assert_eq!(card(addr, 1).await["card"]["settled_why"], json!(why));
+        let answer = json!({ "choice": { "label": "Merge", "revision": 0 } });
+        let (status, body) = http(addr, "POST", "/api/cards/1/resolve", Some(answer)).await;
+        assert_eq!((status, &body["error"]), (400, &json!("card c1 is already overtaken")));
+        // Any other question about the item may still want its answer.
+        let other = card(addr, 2).await["card"].clone();
+        assert_eq!((&other["state"], &other["stale"]), (&json!("open"), &json!(why)));
+
+        assert_eq!(quiet_orchestrator(&world).await, turns + 1);
+        let told = format!("#1 card c1 no longer fits: {why}.");
+        assert!(world.orchestrator_prompts().last().unwrap().contains(&told));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(quiet_orchestrator(&world).await, turns + 1, "it is told once");
+        daemon.stop().await.unwrap();
+    }
 }

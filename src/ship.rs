@@ -428,6 +428,38 @@ async fn origin_tip(shell: &Shell, dir: &Path, branch: &str) -> Result<String> {
     Ok(tip)
 }
 
+/// How a pull request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PullEnd {
+    Merged,
+    Closed,
+}
+
+impl PullEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PullEnd::Merged => "merged",
+            PullEnd::Closed => "closed",
+        }
+    }
+}
+
+/// `None` while the pull request is open.
+pub(crate) async fn pull_end(shell: &Shell, dir: &Path, url: &str) -> Result<Option<PullEnd>> {
+    #[derive(Deserialize)]
+    struct Seen {
+        state: String,
+    }
+    let output = shell.run("gh", dir, &["pr", "view", url, "--json", "state"]).await?;
+    let seen: Seen = serde_json::from_str(&output).context("could not read a pull request")?;
+    match seen.state.as_str() {
+        "OPEN" => Ok(None),
+        "MERGED" => Ok(Some(PullEnd::Merged)),
+        "CLOSED" => Ok(Some(PullEnd::Closed)),
+        other => bail!("pull request {url} has the unknown state `{other}`"),
+    }
+}
+
 /// Merges a shipped item, only when the operator authorized it.
 pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -> Result<String> {
     let item = store.item(id)?;

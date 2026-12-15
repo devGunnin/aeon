@@ -229,6 +229,7 @@ exec git "$@"
             web_dir,
             allow_origins: None,
             usage_every: None,
+            pulls_every: Duration::from_millis(100),
         };
         Daemon::start(config).await.unwrap()
     }

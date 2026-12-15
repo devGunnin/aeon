@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS cards (
   body TEXT, evidence TEXT, reach TEXT, revision INTEGER NOT NULL DEFAULT 0,
   compose INTEGER NOT NULL DEFAULT 1, tries INTEGER NOT NULL DEFAULT 0, problem TEXT,
   resolution TEXT, settled_why TEXT, settled_after INTEGER, taken_back_by INTEGER,
-  session TEXT,
+  pr_end TEXT, session TEXT,
   model TEXT, runs INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
   created_at INTEGER NOT NULL, settled_at INTEGER);
 CREATE INDEX IF NOT EXISTS open_cards ON cards (id) WHERE state = 'open';

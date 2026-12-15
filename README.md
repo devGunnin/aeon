@@ -175,7 +175,8 @@ facet, add a row to `FACETS` in `src/cards/facets.rs`.
   builds on unmerged work, the card shows that this lands too.
 - **What waits** for a card is listed on it, and cards that hold up work come first.
 - A card says when its item moved on since it was written, and offers to check again. A card
-  whose item was merged or cancelled closes by itself, and the orchestrator can withdraw one.
+  whose item was merged or cancelled closes by itself, as does a merge card whose pull request
+  was merged or closed on GitHub (Aeon looks once a minute). The orchestrator can withdraw one.
 - If the card agent fails, the card shows the bare question and the reason, and can be answered.
 
 Nothing limits how many cards the orchestrator raises. Up to three card agents run at once,

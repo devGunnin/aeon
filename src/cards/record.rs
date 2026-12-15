@@ -22,6 +22,8 @@ pub(super) struct Record {
     pub repo: Option<String>,
     pub item_id: Option<i64>,
     pub pr_url: Option<String>,
+    /// `merged` or `closed` once GitHub says so.
+    pub pr_end: Option<String>,
     pub suggestion_id: Option<i64>,
     pub commit_sha: Option<String>,
     /// The item when the card was last written.
@@ -120,6 +122,7 @@ impl Record {
             repo: row.get("repo")?,
             item_id: row.get("item_id")?,
             pr_url: row.get("pr_url")?,
+            pr_end: row.get("pr_end")?,
             suggestion_id: row.get("suggestion_id")?,
             commit_sha: row.get("commit_sha")?,
             seen: json(row, "seen")?,
@@ -249,8 +252,12 @@ impl Record {
         } else if item.state != ItemState::Succeeded || item.commit_sha != self.commit_sha {
             Some(format!("#{id} has newer work than this card"))
         } else {
-            None
+            self.pull_ended()
         })
+    }
+
+    pub fn pull_ended(&self) -> Option<String> {
+        self.pr_end.as_ref().map(|end| format!("its pull request was {end} on GitHub"))
     }
 
     /// What moved under an open card since it was written.

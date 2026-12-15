@@ -262,6 +262,7 @@ struct ProfileWrite {
     text: String,
 }
 
+const PULLS_EVERY: Duration = Duration::from_secs(60);
 const NO_INBOX: &str = "workers have no inbox: say what blocks you and what you need with \
                         `tau send orchestrator TEXT`";
 
@@ -476,6 +477,7 @@ async fn serve(
         web_dir,
         allow_origins: serve_origins(allow_origin)?,
         usage_every,
+        pulls_every: PULLS_EVERY,
     };
     let daemon = Daemon::start(config).await?;
     println!("aeon: serving http://{} (home {})", daemon.addr, home.display());

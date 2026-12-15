@@ -92,7 +92,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 | Field | Meaning |
 | --- | --- |
 | `kind` | `decision`, `question` (its item's worker is running, and waiting), `merge` or `profile`. A kind differs from the others only in the answers it always offers. |
-| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, or has newer work than a merge card). Only an open card changes. |
+| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, has newer work than a merge card, or the pull request of a merge card ended on GitHub). Only an open card changes. |
 | `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
 | `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit. |
 | `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
@@ -103,7 +103,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 | `revision` | Counts how often the card was written. An answer names it. |
 | `work` | `composing` or `replying` while the card agent has work to do, else `null`. |
 | `blocks` | Open items that cannot go on before the answer. |
-| `stale` | What moved since the card was written, such as `#4 was running, now failed`, or `null`. |
+| `stale` | What moved since the card was written, such as `#4 was running, now failed` or a pull request that ended on GitHub, or `null`. |
 | `resolution` | `{"label", "words", "effect"}`: the option chosen, or the operator's own words. |
 | `settled_why` | Why the card was withdrawn or overtaken, if known. |
 | `taken_back_by` | On a card answered Merge, the later merge card whose answer ended that permission before it was used. |

@@ -6,6 +6,7 @@ mod draft;
 mod evidence;
 mod facets;
 mod patch;
+mod pulls;
 mod record;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ pub(crate) use agent::{NAME_PREFIX, run};
 use draft::{Draft, Rules};
 pub(crate) use evidence::evidence;
 use patch::Patch;
+pub(crate) use pulls::watch as watch_pulls;
 use record::{Record, Seen, Waiting};
 
 const QUESTION_CHARS: usize = 300;
@@ -492,10 +494,15 @@ impl Store {
             self.write(|tx| {
                 // The operator may have answered, or the item come back, since the look above.
                 let record = Record::find(tx, id)?.filter(|card| card.state == State::Open);
-                let why = record.map(|record| record.overtaken(tx)).transpose()?.flatten();
-                if let Some(why) = why {
+                let Some(record) = record else { return Ok(()) };
+                if let Some(why) = record.overtaken(tx)? {
                     settle(tx, id, State::Overtaken, None, Some(&why))?;
                     self.card_changed(tx, id)?;
+                    // Everything else that overtakes a card, the orchestrator did or was told.
+                    if record.pull_ended().as_ref() == Some(&why) {
+                        let line = format!("{} no longer fits: {why}.", record.name());
+                        self.insert_chat(tx, "event", &line, false)?;
+                    }
                 }
                 Ok(())
             })?;
@@ -651,7 +658,7 @@ impl Store {
                 Some(id) => self
                     .suggested_profile_moved(conn, id)?
                     .then(|| "the profile changed since this was suggested".into()),
-                None => record.item_moved(conn)?,
+                None => record.item_moved(conn)?.or_else(|| record.pull_ended()),
             };
             let (work, blocks) = (work(conn, &record)?, waiting.on(&record));
             Ok(record.view(work, blocks, stale))
