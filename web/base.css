@@ -225,7 +225,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
   :root {--rail-width: 0px}
   body {display: flex; flex-direction: column}
   .rail {flex: none; padding: 0 16px; flex-direction: row; align-items: center; gap: 8px; height: 56px; border: none; border-bottom: 1px solid var(--line)}
-  .brand {font-size: 18px; align-self: center; padding: 0; gap: 8px}
+  .brand {font-size: 18px; align-self: center; padding: 0; gap: 8px; white-space: nowrap}
   .brand img {width: 25px; height: 25px}
   .settings {display: flex; margin: 0 0 0 auto; gap: 8px; align-items: center}
   #calm {padding: 4px; gap: 6px; font-size: 12px}
@@ -242,9 +242,11 @@ nav a[href="#/agents"] small:not(:empty)::before {
   nav small, nav a:nth-child(4)::before {display: none}
   #view {flex: 1; margin-bottom: calc(61px + env(safe-area-inset-bottom))}
   .page {padding-bottom: 40px}
+  #link-state {top: 64px}
   #toasts {bottom: calc(76px + env(safe-area-inset-bottom))}
 }
 @media (max-width: 360px) {
+  .rail {padding-inline: 12px}
   #calm span {display: none}
 }
 @container view (width < 600px) {
