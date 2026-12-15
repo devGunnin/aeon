@@ -5,7 +5,14 @@ import { assert, EASE, fileSize, h, iconButton, still } from "./dom.js";
 /** The daemon refuses with the same limits (src/chat_images.rs). */
 const MAX_IMAGES = 8;
 const MAX_BYTES = 20e6;
+const NAME_CHARS = 80;
 const TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/** The file's name in a reason. One from a website can be any length: its middle is left out. */
+function named(file) {
+  const chars = Array.from(file.name);
+  return `“${chars.length > NAME_CHARS ? `${chars.slice(0, NAME_CHARS - 20).join("")}…${chars.slice(-19).join("")}` : file.name}”`;
+}
 
 /** "“a.pdf”, “b.svg”, “c.txt” and 4 more". */
 function listed(names) {
@@ -70,6 +77,9 @@ export function createAttachments(field, onChange) {
     excuse();
     focusField();
   } }));
+  /** What was refused so far, and the reasons a held message waits with. */
+  let refused = 0;
+  let held = [];
   let items = [];
   let adding = Promise.resolve();
   let sorting = 0;
@@ -83,13 +93,20 @@ export function createAttachments(field, onChange) {
   }
 
   function refuse(reason) {
+    refused += 1;
     refusals.hidden = false;
     reasons.append(h("p", {}, reason));
   }
 
   function excuse() {
-    refusals.hidden = true;
-    reasons.replaceChildren();
+    held = [];
+    excuseRest();
+  }
+
+  /** Attaching more makes way for new reasons, but a held message keeps its own. */
+  function excuseRest() {
+    for (const reason of [...reasons.children]) if (!held.includes(reason)) reason.remove();
+    refusals.hidden = held.length === 0;
   }
 
   /** Typing goes on after a click or a drop. On touch this would raise the keyboard. */
@@ -122,14 +139,26 @@ export function createAttachments(field, onChange) {
       return true;
     } catch (err) {
       if (!items.includes(item)) return true;
-      refuse(`“${item.file.name}” ${err.message}`);
+      refuse(`${named(item.file)} ${err.message}`);
+      remove(item);
+      return false;
+    }
+  }
+
+  /** The browser reads the file again to send it, and fails without saying which one is gone. */
+  async function isStillThere(item) {
+    try {
+      await item.file.slice(-1).arrayBuffer();
+      return true;
+    } catch {
+      refuse(`${named(item.file)} was changed or removed after it was attached. Attach it again to send it.`);
       remove(item);
       return false;
     }
   }
 
   function place(file) {
-    const item = { file, preview: null };
+    const item = { file, preview: null, going: false };
     item.el = h("li", { title: file.name }, iconButton("close", `Remove ${file.name}`, { onclick: (event) => {
       remove(item);
       // From the keyboard, the next one can go at once.
@@ -146,22 +175,21 @@ export function createAttachments(field, onChange) {
 
   async function sort(files) {
     const known = await Promise.all(files.map(isImage));
-    const refused = { type: [], size: [], count: [] };
+    const left = { type: [], size: [], count: [] };
     files.forEach((file, index) => {
-      const name = `“${file.name}”`;
-      if (!known[index]) refused.type.push(name);
-      else if (file.size > MAX_BYTES) refused.size.push(`${name} (${fileSize(file.size)})`);
-      else if (items.length < MAX_IMAGES) place(file);
-      else refused.count.push(name);
+      if (!known[index]) left.type.push(named(file));
+      else if (file.size > MAX_BYTES) left.size.push(`${named(file)} (${fileSize(file.size)})`);
+      else if (items.filter((item) => !item.going).length < MAX_IMAGES) place(file);
+      else left.count.push(named(file));
     });
-    if (refused.type.length > 0) refuse(`Only PNG, JPEG, WebP and GIF images can be attached, not ${listed(refused.type)}.`);
-    if (refused.size.length > 0) refuse(`An image can have up to 20 MB. Too large: ${listed(refused.size)}.`);
-    if (refused.count.length > 0) refuse(`A message takes up to ${MAX_IMAGES} images. Left out: ${listed(refused.count)}.`);
+    if (left.type.length > 0) refuse(`Only PNG, JPEG, WebP and GIF images can be attached, not ${listed(left.type)}.`);
+    if (left.size.length > 0) refuse(`An image can have up to 20 MB. Too large: ${listed(left.size)}.`);
+    if (left.count.length > 0) refuse(`A message takes up to ${MAX_IMAGES} images. Left out: ${listed(left.count)}.`);
   }
 
   function add(files) {
     if (files.length === 0) return;
-    if (!taking) excuse();
+    if (!taking) excuseRest();
     focusField();
     sorting += 1;
     adding = adding.then(() => sort(files)).finally(() => {
@@ -172,9 +200,10 @@ export function createAttachments(field, onChange) {
 
   /** Shows `going` as on their way, or as waiting in the tray again. */
   function mark(going, on) {
-    for (const { el } of going) {
-      el.inert = on;
-      el.toggleAttribute("data-sending", on);
+    for (const item of going) {
+      item.going = on;
+      item.el.inert = on;
+      item.el.toggleAttribute("data-sending", on);
     }
   }
 
@@ -186,14 +215,19 @@ export function createAttachments(field, onChange) {
     // What was refused so far has been read.
     excuse();
     taking = true;
+    const before = refused;
     try {
       await adding;
-      const accepted = refusals.hidden;
+      // Images back from a failed send can meet others attached meanwhile.
+      const extra = items.length - MAX_IMAGES;
+      if (extra > 0) refuse(`A message takes up to ${MAX_IMAGES} images. Remove ${extra} to send this one.`);
+      const accepted = refused === before;
       const going = [...items];
       mark(going, true);
-      const prepared = await Promise.all(going.map((item) => item.ready));
-      if (accepted && prepared.every(Boolean)) return going;
+      const ready = await Promise.all(going.map(async (item) => await item.ready && await isStillThere(item)));
+      if (accepted && ready.every(Boolean)) return going;
       mark(going.filter((item) => items.includes(item)), false);
+      held = [...reasons.children];
       return null;
     } finally {
       taking = false;
@@ -210,10 +244,11 @@ export function createAttachments(field, onChange) {
       for (const { el } of sent) el.remove();
       changed();
     },
-    /** For pastes anywhere on the page. Another field's are its own, and a covered chat takes none. */
+    /** For pastes anywhere on the page. Another field's are its own, and a covered chat takes none.
+     *  A modal dialog covers the chat without making it inert. */
     onPaste(event) {
       const other = event.target.closest?.("input, textarea, select, [contenteditable]") ?? field;
-      if (other !== field || field.closest("[inert]")) return;
+      if (other !== field || field.closest("[inert]") || document.querySelector("dialog:modal")) return;
       const files = pastedFiles(event.clipboardData);
       if (files.length === 0) return;
       event.preventDefault();

@@ -57,6 +57,10 @@ pub(crate) fn operator_shows(
 ) -> Result<Vec<ChatMessage>> {
     let text = text.trim();
     ensure!(!uploads.is_empty(), "the message has no image");
+    ensure!(
+        text.len() <= chat_images::MAX_TEXT_BYTES,
+        "the text is too long: beside images it can have up to 2 MB"
+    );
     let command = text.split_whitespace().next().filter(|word| COMMANDS.contains(word));
     if let Some(command) = command {
         bail!("{command} takes no images; remove them or write a message");

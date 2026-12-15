@@ -21,11 +21,13 @@ pub(crate) const MAX_IMAGES: usize = 8;
 pub(crate) const MAX_IMAGE_BYTES: usize = 20_000_000;
 /// A small file can unpack to a picture no browser tab survives.
 const MAX_PIXELS: usize = 120_000_000;
-/// Twice the largest WebP the app makes: a browser that can only write PNG needs more.
+/// Twice the largest WebP the app makes. `web/shrink.js` draws a larger PNG smaller.
 const MAX_PREVIEW_BYTES: usize = 6_000_000;
-/// Room for every image and preview at its limit, and the text.
+/// About what `/api/chat` takes. Every client that opens the chat has to draw it.
+pub(crate) const MAX_TEXT_BYTES: usize = 2_000_000;
+/// Room for every part at its limit, and the form around them.
 pub(crate) const MAX_MESSAGE_BYTES: usize =
-    MAX_IMAGES * (MAX_IMAGE_BYTES + MAX_PREVIEW_BYTES) + 2_000_000;
+    MAX_IMAGES * (MAX_IMAGE_BYTES + MAX_PREVIEW_BYTES) + MAX_TEXT_BYTES + 100_000;
 const NAME_CHARS: usize = 120;
 
 /// An image as it arrived: nothing about it is known to be true yet.

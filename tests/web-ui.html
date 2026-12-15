@@ -1158,6 +1158,10 @@
       const refusals = form.querySelector(".refusals");
       await eventually(() => !refusals.hidden, "refused files are named");
       assert(refusals.textContent.includes("“notes.pdf”, “logo.png”") && refusals.textContent.includes("PNG, JPEG, WebP and GIF"), refusals.textContent);
+      const endless = `${"long".repeat(100_000)}.pdf`;
+      paste(carrying(Array(5).fill(new File(["%PDF-1.7"], endless))));
+      await eventually(() => refusals.textContent.includes("and 2 more"), "long names are refused too");
+      assert(refusals.textContent.includes("longlong.pdf”") && refusals.textContent.length < 400, `they are cut: ${refusals.textContent.length}`);
       paste(carrying([new File([await files[0].slice(0, 40).arrayBuffer()], "cut.png", { type: "image/png" })]));
       await eventually(() => refusals.textContent.includes("“cut.png” cannot be opened"), `a damaged file is refused: ${refusals.textContent}`);
       paste(carrying(Array(9).fill(files[0])));
@@ -1213,11 +1217,141 @@
         await eventually(() => !send.disabled && tiles() === "wide.png,second.png", "the rest is back");
         assert(sent === 0 && field.value === "Both", "the message is not sent without it");
         assert(refusals.textContent.includes("cut.png"), "attaching more does not hide the reason");
+        paste(second);
+        await eventually(() => form.querySelectorAll(".attachments canvas").length === 3, "another comes after the send has ended");
+        assert(!refusals.hidden && refusals.textContent.includes("cut.png"), "the held message keeps its reason");
+        paste(new File(["%PDF-1.7"], "notes.pdf"));
+        await eventually(() => refusals.textContent.includes("notes.pdf"), "a new reason joins it");
+        paste(second);
+        assert(refusals.textContent.includes("cut.png") && !refusals.textContent.includes("notes.pdf"), "only the new one makes way");
+        await eventually(() => form.querySelectorAll(".attachments canvas").length === 4, "the last is ready");
+        form.requestSubmit();
+        assert(refusals.hidden, "sending it again has answered the reason");
+        await eventually(() => sent === 1 && form.querySelector(".attachments").hidden, "the rest is sent");
+        paste(new File([await wide.slice(0, 60).arrayBuffer()], "cut.png", { type: "image/png" }));
+        type("Again");
+        form.requestSubmit();
+        await eventually(() => !refusals.hidden && !send.disabled, "another message is held");
+        refusals.querySelector("button").click();
+        assert(refusals.hidden, "its reason can be dismissed");
+        paste(second);
+        await eventually(() => tiles() === "second.png", "and stays away");
+        assert(refusals.hidden, "a dismissed reason does not come back");
         form.querySelectorAll(".attachments li:not([inert]) button").forEach((button) => button.click());
         await eventually(() => form.querySelector(".attachments").hidden, "the tray closes");
       } finally {
         window.fetch = fetch;
         type("");
+      }
+    },
+    async images_on_their_way_take_no_room_in_the_next_message() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const { message: field } = form.elements;
+      const send = form.querySelector(".send");
+      const refusals = form.querySelector(".refusals");
+      const tiles = () => [...form.querySelectorAll(".attachments li:not([inert])")];
+      const paste = (files) => field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying(files), cancelable: true, bubbles: true }));
+      const image = await pngFile("one.png");
+      const ninth = await pngFile("ninth.png");
+      const fetch = window.fetch;
+      const sent = [];
+      let answer;
+      window.fetch = (path, { body }) => {
+        sent.push(body.getAll("image").length);
+        return new Promise((resolve) => { answer = resolve; });
+      };
+      try {
+        paste(Array(8).fill(image));
+        form.requestSubmit();
+        await eventually(() => sent.length === 1, "eight are being sent");
+        paste([ninth]);
+        await eventually(() => tiles().length === 1 && tiles()[0].querySelector("canvas"), "the next message takes one more");
+        assert(refusals.hidden, `without a reason against it: ${refusals.textContent}`);
+        answer(Response.json({ error: "the disk is full" }, { status: 400 }));
+        await eventually(() => !send.disabled && tiles().length === 9, "all are in the tray after the send failed");
+        form.requestSubmit();
+        await eventually(() => !send.disabled && !refusals.hidden, "nine are too many for one message");
+        assert(sent.length === 1 && refusals.textContent.includes("Remove 1 to send"), `it says what to do: ${refusals.textContent}`);
+        assert(tiles().length === 9, "nothing is lost");
+        tiles()[0].querySelector("button").click();
+        form.requestSubmit();
+        await eventually(() => sent.length === 2, "eight can be sent");
+        answer(Response.json({ messages: [] }));
+        await eventually(() => form.querySelector(".attachments").hidden, "the tray closes");
+        assert(sent[1] === 8 && refusals.hidden, "with nothing left to say");
+      } finally {
+        window.fetch = fetch;
+      }
+    },
+    async a_file_gone_before_the_send_is_named() {
+      unmount = mountChat(view);
+      const form = view.querySelector(".composer");
+      const { message: field } = form.elements;
+      const send = form.querySelector(".send");
+      const refusals = form.querySelector(".refusals");
+      const tiles = () => [...form.querySelectorAll(".attachments li:not([inert])")].map((tile) => tile.title).join();
+      const { fetch } = window;
+      const { slice } = Blob.prototype;
+      let sent = 0;
+      window.fetch = async () => {
+        sent += 1;
+        return Response.json({ messages: [] });
+      };
+      try {
+        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carrying([await pngFile("gone.png"), await pngFile("kept.png")]), cancelable: true, bubbles: true }));
+        await eventually(() => form.querySelectorAll(".attachments canvas").length === 2, "both are ready");
+        // What a browser does with a file that was deleted or written to.
+        Blob.prototype.slice = function (...range) {
+          if (this.name !== "gone.png") return slice.apply(this, range);
+          return { arrayBuffer: () => Promise.reject(new DOMException("It could not be read", "NotReadableError")) };
+        };
+        field.value = "Look";
+        form.requestSubmit();
+        await eventually(() => !send.disabled, "the message is back");
+        assert(sent === 0 && field.value === "Look" && tiles() === "kept.png", `it waits with the rest: ${sent} ${tiles()}`);
+        assert(refusals.textContent.includes("“gone.png” was changed or removed"), `the file is named: ${refusals.textContent}`);
+        form.requestSubmit();
+        await eventually(() => sent === 1 && form.querySelector(".attachments").hidden, "the rest can be sent");
+      } finally {
+        Blob.prototype.slice = slice;
+        window.fetch = fetch;
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+      }
+    },
+    async a_preview_fits_its_limit_in_a_browser_without_webp() {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 5000, height: 480 });
+      const context = canvas.getContext("2d");
+      const noise = context.createImageData(canvas.width, canvas.height);
+      for (let at = 0; at < noise.data.length; at += 65536) crypto.getRandomValues(noise.data.subarray(at, at + 65536));
+      for (let at = 3; at < noise.data.length; at += 4) noise.data[at] = 255;
+      context.putImageData(noise, 0, 0);
+      const strip = await new Promise((resolve) => { canvas.toBlob(resolve); });
+      const source = await new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.onload = () => resolve(request.responseText);
+        request.onerror = () => reject(new Error("shrink.js could not be read"));
+        request.open("GET", new URL("../web/shrink.js", window.location.href));
+        request.send();
+      });
+      const png = "const { convertToBlob } = OffscreenCanvas.prototype; OffscreenCanvas.prototype.convertToBlob = function () { return convertToBlob.call(this); };";
+      const url = URL.createObjectURL(new Blob([png, source], { type: "text/javascript" }));
+      const worker = new Worker(url);
+      try {
+        const { error, preview } = await new Promise((resolve, reject) => {
+          worker.onmessage = ({ data }) => resolve(data);
+          worker.onerror = (event) => reject(new Error(event.message));
+          worker.postMessage(strip);
+        });
+        assert(!error && preview.type === "image/png", `the browser wrote a PNG: ${error ?? preview.type}`);
+        assert(strip.size > 6e6 && preview.size <= 6e6, `it fits: ${strip.size} became ${preview.size}`);
+        const copy = await createImageBitmap(preview);
+        assert(Math.abs(copy.width / copy.height / (5000 / 480) - 1) < 0.01, `in its shape: ${copy.width}×${copy.height}`);
+        assert(copy.height > 300, `and no smaller than it has to be: ${copy.height}`);
+      } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
       }
     },
     async a_failed_send_keeps_the_images() {
@@ -2082,8 +2216,20 @@
       assert(viewer.open && viewer.querySelector(".count").textContent === "1 / 3", "a picture opens large");
       viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
       assert(viewer.getAttribute("aria-label") === "gone.png", "the arrow keys go through the message");
+      const copied = await pngFile("copied.png");
+      const paste = (target) => {
+        const event = new ClipboardEvent("paste", { clipboardData: carrying([copied]), cancelable: true, bubbles: true });
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      assert(!paste(viewer.querySelector("button")) && !paste(document.body), "nothing is attached behind the viewer");
       viewer.close();
       await eventually(() => !document.querySelector(".viewer"), "closing removes it");
+      assert(paste(document.body), "the chat takes pastes again");
+      const tile = () => view.querySelector(".attachments li");
+      await eventually(() => tile()?.querySelector("canvas"), "the picture is attached");
+      tile().querySelector("button").click();
+      await eventually(() => !tile(), "and removed");
     },
     async images_without_an_address_say_why_and_come_back() {
       await serveImagesFrom(assetOrigin);
