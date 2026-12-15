@@ -4,16 +4,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 
 use super::facets::{self, Reading};
 use super::patch::Patch;
 use super::record::{Pinned, Record};
-use super::{Kind, card_dir};
+use super::{Kind, Lands, card_dir};
 use crate::daemon::Ctx;
 use crate::diff::{self, Diff};
 use crate::model::ItemState;
+use crate::ship;
 use crate::store::Store;
 
 pub(super) const FILE: &str = "evidence.patch";
@@ -24,7 +25,7 @@ fn file(home: &Path, id: i64) -> PathBuf {
 
 /// The kept diff, if the card has one.
 pub(super) fn pinned(home: &Path, record: &Record) -> Result<Option<Diff>> {
-    let Some(Pinned { from, to, truncated }) = record.evidence.clone() else { return Ok(None) };
+    let Some(Pinned { from, to, truncated, .. }) = record.evidence.clone() else { return Ok(None) };
     let diff = fs::read_to_string(file(home, record.id))
         .with_context(|| format!("could not read the diff kept for card c{}", record.id))?;
     Ok(Some(Diff { diff, from, to, truncated }))
@@ -43,28 +44,34 @@ pub(crate) fn evidence(ctx: &Ctx, id: i64) -> Result<Diff> {
     })
 }
 
-/// Reads the diff as it is now and keeps it. `None`: the card is about no change.
-pub(super) async fn pin(ctx: &Ctx, record: &Record) -> Result<Option<Diff>> {
-    let diff = read(ctx, record).await?.filter(|diff| !diff.diff.is_empty());
-    // A kept diff that cannot be read is replaced like an older one.
-    if let (Some(now), Ok(Some(kept))) = (&diff, pinned(&ctx.home, record))
-        && (&now.diff, now.truncated) == (&kept.diff, kept.truncated)
-    {
-        return Ok(diff);
-    }
-    let pinned = diff.as_ref().map(|diff| Pinned {
+/// Reads the diff as it is now and keeps it, with what a merge card's merge would bring.
+/// `None`: the card is about no change.
+pub(super) async fn pin(ctx: &Ctx, record: &Record) -> Result<Option<(Diff, Option<Lands>)>> {
+    let (diff, lands) = match record.kind {
+        Kind::Merge => landing(ctx, record).await.map(|(diff, lands)| (Some(diff), Some(lands)))?,
+        _ => (read(ctx, record).await?, None),
+    };
+    let Some(diff) = diff.filter(|diff| !diff.diff.is_empty()) else {
+        ctx.store.keep_evidence(record.id, None, None)?;
+        return Ok(None);
+    };
+    let now = Pinned {
         from: diff.from.clone(),
         to: diff.to.clone(),
         truncated: diff.truncated,
-    });
-    let patch = diff.as_ref().map(|diff| Patch::parse(&diff.diff, !diff.truncated));
-    // A profile is text of the operator's own: the facets of a code change say nothing of it.
-    let reach = patch.filter(|_| record.kind != Kind::Profile).map(|patch| facets::measure(&patch));
-    ctx.store.keep_evidence(record.id, pinned.as_ref(), reach.as_ref())?;
-    if let Some(diff) = &diff {
+        lands: lands.clone(),
+    };
+    // A kept diff that cannot be read is replaced like an older one.
+    let same = record.evidence.as_ref() == Some(&now)
+        && matches!(pinned(&ctx.home, record), Ok(Some(kept)) if kept.diff == diff.diff);
+    if !same {
+        let patch = Patch::parse(&diff.diff, !diff.truncated);
+        // A profile is the operator's own text: the facets of a code change say nothing of it.
+        let reach = (record.kind != Kind::Profile).then(|| facets::measure(&patch));
+        ctx.store.keep_evidence(record.id, Some(&now), reach.as_ref())?;
         save(&ctx.home, record.id, &diff.diff)?;
     }
-    Ok(diff)
+    Ok(Some((diff, lands)))
 }
 
 fn save(home: &Path, id: i64, text: &str) -> Result<()> {
@@ -84,11 +91,13 @@ async fn read(ctx: &Ctx, record: &Record) -> Result<Option<Diff>> {
     }
     if let Some(id) = record.item_id {
         let item = ctx.store.item(id)?;
-        // What would be merged, without anything a worker left uncommitted.
-        let shipped = item.state == ItemState::Succeeded && item.commit_sha.is_some();
-        let diff = match shipped {
-            true => diff::committed_diff(ctx, &item).await?,
-            false => diff::item_diff(ctx, id).await?,
+        let diff = match (&item.start_sha, &item.commit_sha) {
+            // What the item delivered, without anything a worker left uncommitted.
+            (Some(from), Some(to)) if item.state == ItemState::Succeeded => {
+                let repo = ctx.store.repo(&item.repo)?;
+                diff::committed_diff(ctx, &repo, from.clone(), to.clone()).await?
+            }
+            _ => diff::item_diff(ctx, id).await?,
         };
         return Ok(Some(diff));
     }
@@ -96,6 +105,42 @@ async fn read(ctx: &Ctx, record: &Record) -> Result<Option<Diff>> {
         return diff::pull_request_diff(ctx, &ctx.store.repo(repo)?, url).await.map(Some);
     }
     Ok(None)
+}
+
+/// Everything that merging the item puts into its base branch: the diff from where the two
+/// part, which for work built on other work starts before the item did.
+async fn landing(ctx: &Ctx, record: &Record) -> Result<(Diff, Lands)> {
+    let item = ctx.store.item(record.item_id.context("a merge card is about an item")?)?;
+    let commit = record.commit_sha.clone().context("a merge card is about a commit")?;
+    let repo = ctx.store.repo(&item.repo)?;
+    let (shell, dir) = (&ctx.shell, Path::new(&repo.path));
+    let target = ship::merge_target(&ctx.store, shell, &repo, &item).await?;
+    let base = shell.ask("git", dir, &["merge-base", &target.tip, &commit]).await?;
+    let base = base.with_context(|| format!("it shares no commit with `{}`", target.branch))?;
+    let count = async |revs: &[&str]| -> Result<usize> {
+        let args = [&["rev-list", "--count", "--end-of-options"], revs].concat();
+        let count = shell.git(dir, &args).await?;
+        count.parse().with_context(|| format!("`git rev-list` counted `{count}`"))
+    };
+    let without = format!("^{}", target.tip);
+    let commits = count(&[&commit, &without]).await?;
+    let own = match &item.start_sha {
+        Some(start) => count(&[&commit, &without, &format!("^{start}")]).await?,
+        None => commits,
+    };
+    let mut with = Vec::new();
+    let mut below = item.stack_on;
+    while let Some(id) = below {
+        let parent = ctx.store.item(id)?;
+        let ships = parent.commit_sha.as_deref().filter(|_| parent.merged_at.is_none());
+        if ships.is_some() {
+            with.push(id);
+        }
+        ensure!(parent.stack_on.is_none_or(|next| next < id), "invalid stack parent of #{id}");
+        below = parent.stack_on;
+    }
+    let lands = Lands { into: target.branch, commits, earlier: commits.saturating_sub(own), with };
+    Ok((diff::committed_diff(ctx, &repo, base, commit).await?, lands))
 }
 
 fn suggested(store: &Store, id: i64) -> Result<Option<Diff>> {

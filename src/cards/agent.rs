@@ -13,7 +13,7 @@ use super::draft::{
 use super::evidence::{self, pin};
 use super::patch::Patch;
 use super::record::{AgentSession, Record};
-use super::{CardMessage, Kind, State, card_dir, facets, messages, work};
+use super::{CardMessage, Kind, Lands, State, card_dir, facets, messages, work};
 use crate::assets::{self, Owner};
 use crate::daemon::Ctx;
 use crate::diff::Diff;
@@ -349,7 +349,12 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
         out.push_str(&format!("Pull request: {url} (`gh pr view` reads its discussion)\n"));
     }
     match pin(ctx, record).await {
-        Ok(Some(diff)) => out.push_str(&about_diff(record, &diff)),
+        Ok(Some((diff, lands))) => {
+            if let Some(lands) = &lands {
+                out.push_str(&about_landing(lands));
+            }
+            out.push_str(&about_diff(record, &diff));
+        }
         Ok(None) => out.push_str("\nThere is no diff: leave `facets` out.\n"),
         Err(err) => {
             let why = ctx.store.redactor.redact(&format!("{err:#}"));
@@ -369,6 +374,23 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
         None => out.push_str("\nWrite the card now."),
     }
     Ok(out)
+}
+
+fn about_landing(lands: &Lands) -> String {
+    let Lands { into, commits, earlier, with } = lands;
+    let mut out = format!("\n# The merge\nIt puts {commits} commits into `{into}`");
+    if *earlier > 0 {
+        out.push_str(&format!(", {earlier} of them from before this item's work"));
+    }
+    if !with.is_empty() {
+        let items: Vec<String> = with.iter().map(|id| format!("#{id}")).collect();
+        out.push_str(&format!("; the unmerged {} comes along", items.join(", ")));
+    }
+    out.push_str(
+        ". The change below is all of that: judge the whole of it. The card says itself where it \
+         goes and which items come along.\n",
+    );
+    out
 }
 
 fn answers(kind: Kind) -> String {

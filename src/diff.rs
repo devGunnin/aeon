@@ -45,14 +45,16 @@ pub async fn item_diff(ctx: &Ctx, id: i64) -> Result<Diff> {
     Ok(finished(patch, from, to, &ctx.store.redactor))
 }
 
-/// The commits the item delivered, without what its worktree holds beside them.
-pub(crate) async fn committed_diff(ctx: &Ctx, item: &Item) -> Result<Diff> {
-    let commit = item.commit_sha.clone().context("the item recorded no commit")?;
-    let Some(from) = item.start_sha.clone() else { return Ok(Diff::default()) };
-    let repo = ctx.store.repo(&item.repo)?;
+/// The difference between two commits, without what any worktree holds beside them.
+pub(crate) async fn committed_diff(
+    ctx: &Ctx,
+    repo: &Repo,
+    from: String,
+    to: String,
+) -> Result<Diff> {
     let dir = File::open(&repo.path).with_context(|| format!("could not open {}", repo.path))?;
-    let patch = git_diff(&ctx.shell, &dir, &[&from, &commit]).await?;
-    Ok(finished(patch, from, commit, &ctx.store.redactor))
+    let patch = git_diff(&ctx.shell, &dir, &[&from, &to]).await?;
+    Ok(finished(patch, from, to, &ctx.store.redactor))
 }
 
 /// A pull request's diff as GitHub has it, for work that is no item of ours.

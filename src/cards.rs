@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::assets::{self, Owner};
 use crate::items::{self, clip};
 use crate::model::{Item, ItemState};
+use crate::ship;
 use crate::store::{Store, append_event, now};
 
 pub(crate) use agent::{NAME_PREFIX, run};
@@ -150,6 +151,22 @@ pub struct FacetView {
     evidence: Vec<facets::Evidence>,
 }
 
+/// What a merge puts into its base branch. For work built on other work that is more than what
+/// the item itself changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lands {
+    pub into: String,
+    pub commits: usize,
+    /// How many of them were there before the item started.
+    pub earlier: usize,
+    /// Unmerged items it builds on, whose work comes along.
+    pub with: Vec<i64>,
+}
+
+/// The answered merge cards about an item, or about the same commit in its repository.
+const MERGES_ANSWERED: &str = "kind = 'merge' AND state = 'resolved'
+    AND (item_id = ?1 OR (repo = ?2 AND commit_sha = ?3))";
+
 /// What the card agent has spent on a card.
 #[derive(Debug, Clone, Serialize)]
 pub struct Spent {
@@ -174,6 +191,8 @@ pub struct Card {
     pub commit_sha: Option<String>,
     /// Whether there is a diff to look at.
     pub has_diff: bool,
+    /// Set for a merge card once Aeon has read what the merge brings.
+    pub lands: Option<Lands>,
     pub title: Option<String>,
     pub points: Vec<String>,
     pub options: Vec<Choice>,
@@ -194,6 +213,8 @@ pub struct Card {
     pub resolution: Option<Resolution>,
     /// Why a card was withdrawn or overtaken.
     pub settled_why: Option<String>,
+    /// The later card whose answer took back the permission to merge given on this one.
+    pub taken_back_by: Option<i64>,
     pub agent: Spent,
     pub created_at: i64,
     pub settled_at: Option<i64>,
@@ -207,6 +228,27 @@ pub struct CardMessage {
     pub role: String,
     pub text: String,
     pub at: i64,
+}
+
+/// The operator's last word on a merge, given on a card.
+#[derive(Debug, PartialEq)]
+pub(crate) enum MergeVerdict {
+    Granted {
+        card: i64,
+        /// The commit the change on the card started from, if it showed one.
+        shown_from: Option<String>,
+    },
+    Refused(Refusal),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Refusal {
+    pub card: i64,
+    pub said: String,
+    /// The last event before the answer: only words said later can overrule it.
+    pub after: i64,
+    /// It was about the commit the item is at now, not an earlier one.
+    pub this_commit: bool,
 }
 
 /// All the orchestrator hands over: the card agent finds the rest.
@@ -252,6 +294,11 @@ impl Store {
             "the note is for what only you know, in at most {NOTE_CHARS} characters"
         );
         let note = note.map(|note| self.redactor.redact(note));
+        if asked.merge {
+            let item = self.item(asked.item.context("--merge needs --item ID")?)?;
+            check_mergeable(&item)?;
+            ship::route(&self.repo(&item.repo)?, &item)?;
+        }
         self.write(|tx| {
             let item = asked.item.map(|id| existing(tx, id)).transpose()?;
             for &id in &asked.blocks {
@@ -262,8 +309,9 @@ impl Store {
                 Some(item) if item.state == ItemState::Running => Kind::Question,
                 _ => Kind::Decision,
             };
-            if kind == Kind::Merge {
-                check_mergeable(item.as_ref())?;
+            // It may have changed since the look above.
+            if let (Kind::Merge, Some(item)) = (kind, &item) {
+                check_mergeable(item)?;
             }
             let commit = item.as_ref().and_then(|item| item.commit_sha.clone());
             let sql = "SELECT id FROM cards WHERE state = 'open' AND kind = ?1 AND item_id IS ?2
@@ -357,11 +405,31 @@ impl Store {
             if let Some(suggestion) = record.suggestion_id {
                 self.decide_profile(tx, suggestion, resolution.effect == Effect::Approve)?;
             }
+            if record.kind == Kind::Merge && resolution.effect != Effect::Merge {
+                self.take_back(tx, &record)?;
+            }
             if let Some(line) = handed_back(tx, &record, &resolution)? {
                 self.insert_chat(tx, "event", &line, false)?;
             }
             self.card_changed(tx, id)
         })
+    }
+
+    /// Marks the permissions that the refusal on card `no` ends. One that a merge has used is past.
+    fn take_back(&self, tx: &Transaction, no: &Record) -> Result<()> {
+        let args = params![no.item_id, no.repo, no.commit_sha];
+        for earlier in Record::select(tx, MERGES_ANSWERED, args)? {
+            let granted = earlier.resolution.is_some_and(|answer| answer.effect == Effect::Merge);
+            let item = earlier.item_id.map(|item| items::load(tx, item)).transpose()?.flatten();
+            let merged = item.is_some_and(|item| item.merged_at.is_some());
+            if !granted || merged || earlier.taken_back_by.is_some() {
+                continue;
+            }
+            let sql = "UPDATE cards SET taken_back_by = ?2 WHERE id = ?1";
+            tx.execute(sql, [earlier.id, no.id])?;
+            self.card_changed(tx, earlier.id)?;
+        }
+        Ok(())
     }
 
     fn resolution(&self, record: &Record, answer: &Answer) -> Result<Resolution> {
@@ -434,17 +502,25 @@ impl Store {
         Ok(())
     }
 
-    /// The card whose answer authorizes merging this item at its recorded commit, if any.
-    pub(crate) fn merge_approval(&self, item: &Item) -> Result<Option<i64>> {
-        self.read(|conn| {
-            let sql = "SELECT id FROM cards WHERE kind = 'merge' AND state = 'resolved'
-                         AND item_id = ?1 AND commit_sha = ?2
-                         AND json_extract(resolution, '$.effect') = 'merge'
-                       ORDER BY id DESC LIMIT 1";
-            Ok(conn
-                .query_row(sql, params![item.id, item.commit_sha], |row| row.get(0))
-                .optional()?)
-        })
+    /// What the last answered merge card about this item, or about the same commit, says of
+    /// merging it as it is now.
+    pub(crate) fn merge_verdict(&self, item: &Item) -> Result<Option<MergeVerdict>> {
+        let filter = format!("{MERGES_ANSWERED} ORDER BY settled_after DESC, id DESC LIMIT 1");
+        let args = params![item.id, item.repo, item.commit_sha];
+        let last = self.read(|conn| Ok(Record::select(conn, &filter, args)?.pop()))?;
+        let Some(record) = last else { return Ok(None) };
+        let card = record.id;
+        let answer = record.resolution.context("a resolved card has an answer")?;
+        let this_commit = record.commit_sha == item.commit_sha;
+        if answer.effect == Effect::Merge {
+            let granted = this_commit && record.item_id == Some(item.id);
+            let shown_from = record.evidence.and_then(|shown| shown.from);
+            return Ok(granted.then_some(MergeVerdict::Granted { card, shown_from }));
+        }
+        let said = answer.label.or(answer.words).context("an answer has content")?;
+        let after = record.settled_after.context("an answer has its place in the events")?;
+        let said = clip(&said, QUESTION_CHARS);
+        Ok(Some(MergeVerdict::Refused(Refusal { card, said, after, this_commit })))
     }
 
     /// Gives every profile suggestion the operator can decide its card.
@@ -635,8 +711,7 @@ fn existing(conn: &Connection, id: i64) -> Result<Item> {
     items::load(conn, id)?.with_context(|| format!("no item #{id}"))
 }
 
-fn check_mergeable(item: Option<&Item>) -> Result<()> {
-    let item = item.context("--merge needs --item ID")?;
+fn check_mergeable(item: &Item) -> Result<()> {
     let id = item.id;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
@@ -663,8 +738,10 @@ fn settle(
 ) -> Result<()> {
     assert_ne!(state, State::Open, "a settled card does not reopen");
     let resolution = resolution.map(serde_json::to_string).transpose()?;
+    // Events order chat and answers exactly; timestamps do not.
     let sql = "UPDATE cards SET state = ?2, resolution = ?3, settled_why = ?4, settled_at = ?5,
-                 compose = 0 WHERE id = ?1 AND state = 'open'";
+                 settled_after = (SELECT COALESCE(MAX(id), 0) FROM events), compose = 0
+               WHERE id = ?1 AND state = 'open'";
     let changed = tx.execute(sql, params![id, state.as_str(), resolution, why, now()])?;
     ensure!(changed == 1, "card c{id} is settled already");
     tx.execute("UPDATE card_messages SET answered = 1 WHERE card_id = ?1", [id])?;

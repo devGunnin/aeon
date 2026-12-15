@@ -381,3 +381,132 @@ async fn checking_again_reads_the_new_diff_and_forgets_what_was_read_in_the_old(
     assert!(after["revision"].as_i64() > before["revision"].as_i64());
     daemon.stop().await.unwrap();
 }
+
+/// Has the operator pick an answer on a card whose agent is done.
+async fn choose(addr: SocketAddr, id: i64, label: &str) -> Value {
+    let revision = settled_card(addr, id).await["card"]["revision"].clone();
+    let answer = json!({ "choice": { "label": label, "revision": revision } });
+    let (status, body) =
+        http(addr, "POST", &format!("/api/cards/{id}/resolve"), Some(answer)).await;
+    assert_eq!(status, 200, "{body}");
+    body["card"].clone()
+}
+
+fn ask_to_merge(world: &World, item: &str) {
+    let (ok, said) = as_agent(world, "orchestrator", &["ask", "--merge", "--item", item], "");
+    assert!(ok, "{said}");
+}
+
+#[tokio::test]
+async fn a_merge_card_shows_the_stacked_work_that_comes_along() {
+    let world = World::new("inbox-stacked", Delivery::Local);
+    git(&world.repo, &["commit", "--allow-empty", "-qm", "before the items"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    let base = git(&world.repo, &["rev-parse", "main"]);
+    world.queue("First", &commit_brief("one.txt"), |_| {});
+    world.queue("Second", &commit_brief("two.txt"), |item| item.stack_on = Some(1));
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(2, ItemState::Succeeded).await;
+
+    ask_to_merge(&world, "2");
+    let shown = settled_card(addr, 1).await["card"].clone();
+    let lands = json!({ "into": "main", "commits": 2, "earlier": 1, "with": [1] });
+    assert_eq!(shown["lands"], lands, "{shown:#}");
+    assert_eq!(shown["facets"][0]["value"], "2 files, 2 lines");
+    let (_, evidence) = http(addr, "GET", "/api/cards/1/evidence", None).await;
+    assert_eq!(evidence["from"], json!(base));
+    let diff = evidence["diff"].as_str().unwrap();
+    assert!(diff.contains("b/one.txt") && diff.contains("b/two.txt"), "{diff}");
+    let prompt = fs::read_to_string(world.home.join("cards/1.prompts.log")).unwrap();
+    assert!(prompt.contains("It puts 2 commits into `main`, 1 of them from before"), "{prompt}");
+    assert!(prompt.contains("the unmerged #1 comes along"), "{prompt}");
+
+    // The base goes back after the answer: the merge would now bring one commit more.
+    choose(addr, 1, "Merge").await;
+    git(&world.repo, &["reset", "-q", "--hard", "main^"]);
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "2"], "");
+    assert!(!ok && said.contains("would bring more than the operator was shown"), "{said}");
+    git(&world.repo, &["reset", "-q", "--hard", &base]);
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "2"], "");
+    assert!(ok, "{said}");
+    assert!(world.repo.join("one.txt").exists() && world.repo.join("two.txt").exists());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_merge_card_shows_the_whole_pull_request_an_item_was_added_to() {
+    let world = World::new("inbox-onto", Delivery::Pr);
+    for (branch, file) in [("parent", "parent.txt"), ("feature", "earlier.txt")] {
+        git(&world.repo, &["checkout", "-qb", branch]);
+        fs::write(world.repo.join(file), "old\n").unwrap();
+        git(&world.repo, &["add", "."]);
+        git(&world.repo, &["commit", "-qm", file]);
+        git(&world.repo, &["push", "-q", "origin", branch]);
+    }
+    git(&world.repo, &["checkout", "-q", "main"]);
+    world.selected_pr("parent", false);
+    let brief = commit_brief("more.txt");
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let work = ["--title", "Extend it", "--brief", &brief, "--onto", "#12"];
+    let (ok, said) = world.aeon(&[&["queue", "--repo", "demo"][..], &model, &work].concat());
+    assert!(ok, "{said}");
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(1, ItemState::Succeeded).await;
+
+    ask_to_merge(&world, "1");
+    let shown = settled_card(addr, 1).await["card"].clone();
+    let lands = json!({ "into": "parent", "commits": 2, "earlier": 1, "with": [] });
+    assert_eq!(shown["lands"], lands, "{shown:#}");
+    let (_, evidence) = http(addr, "GET", "/api/cards/1/evidence", None).await;
+    let diff = evidence["diff"].as_str().unwrap();
+    assert!(diff.contains("b/earlier.txt") && diff.contains("b/more.txt"), "{diff}");
+    assert!(!diff.contains("parent.txt"), "that is in the base already: {diff}");
+
+    // Retargeted after the answer: the parent's work would come along unseen.
+    choose(addr, 1, "Merge").await;
+    world.selected_pr("main", false);
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(!ok && said.contains("would bring more than the operator was shown"), "{said}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    world.selected_pr("parent", false);
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(ok, "{said}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refusal_outweighs_every_permission_given_before_it() {
+    let world = World::new("inbox-refused", Delivery::Local);
+    world.queue("Ship it", &commit_brief("one.txt"), |_| {});
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    world.wait_item(1, ItemState::Succeeded).await;
+    let says = |text: &str| world.store().post_chat("operator", text, true).unwrap();
+    let merge = |asked: &[&str]| {
+        as_agent(&world, "orchestrator", &[&["merge", "1"][..], asked].concat(), "")
+    };
+    let early = "Merge item 1 when it is green";
+    says(early);
+    world.store().set_directive(early, None).unwrap();
+    ask_to_merge(&world, "1");
+    choose(addr, 1, "Merge").await;
+    ask_to_merge(&world, "1");
+    choose(addr, 2, "Not yet").await;
+
+    let refusal = "card c2 asked about this commit and was answered \"Not yet\"";
+    for asked in [&[][..], &["--asked", early]] {
+        let (ok, said) = merge(asked);
+        assert!(!ok && said.contains(refusal), "{asked:?}: {said}");
+    }
+    assert!(world.store().item(1).unwrap().merged_at.is_none());
+
+    let now = "OK, merge item 1 now";
+    let (ok, said) = merge(&["--asked", now]);
+    assert!(!ok && said.contains(refusal), "words nobody said: {said}");
+    says(now);
+    let (ok, said) = merge(&["--asked", now]);
+    assert!(ok, "{said}");
+    daemon.stop().await.unwrap();
+}

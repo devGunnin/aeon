@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::draft::{Body, Draft, MAX_OPTIONS, Rules};
 use super::facets::{Basis, Evidence, measure};
 use super::patch::Patch;
-use super::{Answer, Card, Effect, Kind, Referent, State};
+use super::{Answer, Card, Effect, Kind, MergeVerdict, Referent, State};
 use crate::items::Outcome;
 use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
 use crate::store::Store;
@@ -250,7 +250,10 @@ fn merge_authority_is_the_merge_answer_for_that_commit_and_nothing_else() {
     let early = desk.ask("Merge?", |r| (r.item, r.merge) = (Some(item), true)).unwrap_err();
     assert_eq!(early.to_string(), "item #1 is queued");
     let shipped = desk.succeed(item, "abc1234def");
-    let granted = |item: &Item| desk.store.merge_approval(item).unwrap();
+    let granted = |item: &Item| match desk.store.merge_verdict(item).unwrap() {
+        Some(MergeVerdict::Granted { card, .. }) => Some(card),
+        _ => None,
+    };
 
     let card = desk.merge_card(item);
     assert_eq!(granted(&shipped), None, "asking grants nothing");
@@ -272,6 +275,34 @@ fn merge_authority_is_the_merge_answer_for_that_commit_and_nothing_else() {
         line.starts_with("#1 card c3 answered: Merge. The operator authorized merging abc1234")
     );
     assert!(line.contains("run `aeon merge 1`"), "{line}");
+}
+
+#[test]
+fn the_last_answer_about_a_commit_is_the_one_that_counts() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    let shipped = desk.succeed(item, "abc1234def");
+    let verdict = |item: &Item| desk.store.merge_verdict(item).unwrap();
+    assert!(verdict(&shipped).is_none());
+    desk.choose(&desk.merge_card(item), "Merge").unwrap();
+    assert!(matches!(verdict(&shipped), Some(MergeVerdict::Granted { card: 1, .. })));
+
+    desk.choose(&desk.merge_card(item), "Not yet").unwrap();
+    let Some(MergeVerdict::Refused(no)) = verdict(&shipped) else { panic!("it was refused") };
+    assert_eq!((no.card, no.said.as_str(), no.this_commit), (2, "Not yet", true));
+    let newer = Item { commit_sha: Some("fff".into()), ..shipped.clone() };
+    let Some(MergeVerdict::Refused(no)) = verdict(&newer) else { panic!("words before it count?") };
+    assert!(!no.this_commit, "a refusal is about the commit it was shown");
+    let review = Item { id: 9, ..shipped.clone() };
+    assert!(matches!(verdict(&review), Some(MergeVerdict::Refused(_))), "nor by another item");
+
+    let taken_back = |id| desk.store.card(id).unwrap().taken_back_by;
+    assert_eq!((taken_back(1), taken_back(2)), (Some(2), None), "the first card says so");
+
+    desk.choose(&desk.merge_card(item), "Merge").unwrap();
+    assert!(matches!(verdict(&shipped), Some(MergeVerdict::Granted { card: 3, .. })));
+    assert_eq!((taken_back(1), taken_back(3)), (Some(2), None), "a new permission is another one");
+    assert!(verdict(&review).is_none(), "authority is for the item the card named");
 }
 
 #[test]
@@ -337,6 +368,38 @@ fn newer_work_overtakes_a_merge_card_even_before_the_daemon_looks() {
     assert_eq!(late.to_string(), "card c1 no longer fits: #1 has newer work than this card");
     desk.store.overtake_cards().unwrap();
     assert_eq!(desk.store.card(card.id).unwrap().state, State::Overtaken);
+}
+
+#[test]
+fn a_card_for_work_that_nothing_could_merge_is_not_raised() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    desk.succeed(item, "abc1234def");
+    let repo = Repo { delivery: Delivery::Pr, ..desk.store.repo("demo").unwrap() };
+    desk.store.add_repo(&repo).unwrap();
+    let told = desk.ask("Merge it?", |r| (r.item, r.merge) = (Some(item), true)).unwrap_err();
+    assert!(told.to_string().contains("has no open pull request on record"), "{told}");
+}
+
+#[test]
+fn cancelling_what_came_after_a_delivery_leaves_its_merge_card_as_it_was() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    let shipped = Item { session: Some("s".into()), ..desk.succeed(item, "abc1234def") };
+    let card = desk.merge_card(item);
+    assert!(desk.store.cancel_item(item).is_err(), "what succeeded cannot be cancelled");
+    desk.store.queue_follow_up(&shipped, Some("one more thing")).unwrap();
+    assert!(desk.choose(&card, "Merge").is_err(), "the commit may be replaced");
+
+    desk.store.cancel_item(item).unwrap();
+    desk.store.overtake_cards().unwrap();
+    let back = desk.store.card(card.id).unwrap();
+    assert_eq!((back.state, back.settled_why), (State::Open, None));
+    desk.choose(&card, "Merge").unwrap();
+    let item = desk.store.item(item).unwrap();
+    assert_eq!((item.state, &item.commit_sha), (ItemState::Succeeded, &shipped.commit_sha));
+    let verdict = desk.store.merge_verdict(&item).unwrap();
+    assert!(matches!(verdict, Some(MergeVerdict::Granted { .. })));
 }
 
 #[test]

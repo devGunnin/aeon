@@ -167,8 +167,10 @@ add a row to `FACETS` in `src/cards/facets.rs`.
 
 - **Answer** with an option, or in your own words. An answer is final.
 - **Merge** on a merge card is your authorization, for the commit the card shows and no other.
-  The orchestrator then runs `aeon merge ID`, which finds it. Newer work on the item closes the
-  card, and the authorization does not carry over. Words never authorize a merge.
+  The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
+  counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
+  card, and the authorization does not carry over. Words never authorize a merge. If the item
+  builds on unmerged work, the card shows that this lands too.
 - **What waits** for a card is listed on it, and cards that hold up work come first.
 - A card says when its item moved on since it was written, and offers to check again. A card
   whose item was merged or cancelled closes by itself, and the orchestrator can withdraw one.

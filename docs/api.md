@@ -73,6 +73,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 ```json
 {"id": 5, "kind": "merge", "state": "open", "question": "Merge the audit log export?",
  "repo": "api", "item_id": 1, "pr_url": null, "commit_sha": "4f2a9c1...", "has_diff": true,
+ "lands": {"into": "main", "commits": 3, "earlier": 2, "with": [4]},
  "title": "Merge the audit log export?", "points": ["Index build locks audit_log, about 40 s"],
  "options": [{"label": "Merge", "detail": "authorizes this commit, no other", "effect": "merge"},
              {"label": "Not yet", "detail": "nothing is merged", "effect": "answer"}],
@@ -82,7 +83,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
             {"key": "network", "label": "Network", "level": null, "value": "not checked",
              "basis": null, "evidence": []}],
  "show": ["export.png"], "revision": 1, "work": null, "problem": null, "blocks": [3],
- "stale": null, "resolution": null, "settled_why": null,
+ "stale": null, "resolution": null, "settled_why": null, "taken_back_by": null,
  "agent": {"model": "haiku", "runs": 1, "tokens": 178787, "cost_usd": 0.0065},
  "created_at": 1797112030, "settled_at": null}
 ```
@@ -93,6 +94,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 | `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, or has newer work than a merge card). Only an open card changes. |
 | `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
 | `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit. |
+| `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
 | `options` | What can be chosen. `effect` is `answer` (only tells the orchestrator), `defer` (tells it to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
 | `facets` | What the change does, always all of them in the same order; empty when the card is about no change. `level` is 0 (untouched) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `checked` (read by the card agent in lines that Aeon found in the diff, or for level 0 in a diff where Aeon's own search found no sign) or `inferred` (its judgement). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. |
@@ -103,6 +105,7 @@ since the daemon started) or `worker` (state `running` or `shipping`).
 | `stale` | What moved since the card was written, such as `#4 was running, now failed`, or `null`. |
 | `resolution` | `{"label", "words", "effect"}`: the option chosen, or the operator's own words. |
 | `settled_why` | Why the card was withdrawn or overtaken, if known. |
+| `taken_back_by` | On a card answered Merge, the later merge card whose answer ended that permission before it was used. |
 | `agent` | What the card agent has used on this card, replies included. |
 
 **Card message**: `{"id": 9, "card_id": 5, "role": "agent", "text": "...", "at": 1797112030}`.

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::draft::{Body, Offer};
 use super::facets::{FACETS, Facet, REACH, Reading};
-use super::{Card, Choice, Effect, FacetView, Kind, Resolution, Spent, State};
+use super::{Card, Choice, Effect, FacetView, Kind, Lands, Resolution, Spent, State};
 use crate::items;
 use crate::model::{Item, ItemState};
 
@@ -38,6 +38,9 @@ pub(super) struct Record {
     pub problem: Option<String>,
     pub resolution: Option<Resolution>,
     pub settled_why: Option<String>,
+    /// The last event before the card was settled.
+    pub settled_after: Option<i64>,
+    pub taken_back_by: Option<i64>,
     pub session: Option<AgentSession>,
     pub spent: Spent,
     pub created_at: i64,
@@ -56,6 +59,8 @@ pub(super) struct Pinned {
     pub from: Option<String>,
     pub to: Option<String>,
     pub truncated: bool,
+    /// Set for a merge card.
+    pub lands: Option<Lands>,
 }
 
 /// The card agent's conversation, resumed for each follow-up, and what its engine counted.
@@ -128,6 +133,8 @@ impl Record {
             problem: row.get("problem")?,
             resolution: json(row, "resolution")?,
             settled_why: row.get("settled_why")?,
+            settled_after: row.get("settled_after")?,
+            taken_back_by: row.get("taken_back_by")?,
             session: json(row, "session")?,
             spent: Spent {
                 model: row.get("model")?,
@@ -210,6 +217,7 @@ impl Record {
             pr_url: self.pr_url,
             commit_sha: self.commit_sha,
             has_diff: self.evidence.is_some() || self.suggestion_id.is_some(),
+            lands: self.evidence.and_then(|shown| shown.lands),
             revision: self.revision,
             work,
             problem: self.problem,
@@ -217,6 +225,7 @@ impl Record {
             stale,
             resolution: self.resolution,
             settled_why: self.settled_why,
+            taken_back_by: self.taken_back_by,
             agent: self.spent,
             created_at: self.created_at,
             settled_at: self.settled_at,

@@ -107,7 +107,8 @@ CREATE TABLE IF NOT EXISTS cards (
   suggestion_id INTEGER UNIQUE, commit_sha TEXT, seen TEXT, blocks TEXT,
   body TEXT, evidence TEXT, reach TEXT, revision INTEGER NOT NULL DEFAULT 0,
   compose INTEGER NOT NULL DEFAULT 1, tries INTEGER NOT NULL DEFAULT 0, problem TEXT,
-  resolution TEXT, settled_why TEXT, session TEXT,
+  resolution TEXT, settled_why TEXT, settled_after INTEGER, taken_back_by INTEGER,
+  session TEXT,
   model TEXT, runs INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
   created_at INTEGER NOT NULL, settled_at INTEGER);
 CREATE INDEX IF NOT EXISTS open_cards ON cards (id) WHERE state = 'open';
@@ -499,8 +500,9 @@ impl Store {
     }
 
     /// What the operator said that can be about `item`, oldest first: the last message
-    /// before queueing or the latest follow-up, unless a merge answered that one since, and all later ones.
-    pub fn operator_words_about(&self, item: i64) -> Result<Vec<String>> {
+    /// before queueing or the latest follow-up, unless a merge answered that one since, and all
+    /// later ones. Nothing from before the event `after`.
+    pub(crate) fn operator_words_about(&self, item: i64, after: i64) -> Result<Vec<String>> {
         assert!(item > 0, "item ids start at 1");
         // The events table orders chat, queueing and merges exactly; timestamps do not.
         let sql = "WITH born(id) AS (SELECT COALESCE(MAX(id), 0) FROM events
@@ -516,11 +518,12 @@ impl Store {
                                        WHERE kind = 'merge' AND events.id > origin.id
                                          AND events.id < born.id))
                    SELECT said.text FROM said, origin, answered
-                   WHERE said.id > origin.id OR (said.id = origin.id AND NOT answered.yes)
+                   WHERE said.id > ?2
+                     AND (said.id > origin.id OR (said.id = origin.id AND NOT answered.yes))
                    ORDER BY said.id";
         self.read(|conn| {
             let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([item], |row| row.get(0))?;
+            let rows = query.query_map([item, after], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
         })
     }

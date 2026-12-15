@@ -36,11 +36,13 @@ function consequence(card) {
   if (card.state === "overtaken") return `No answer is needed any more: ${why}`;
   const commit = card.commit_sha?.slice(0, 7);
   return {
-    merge: `You authorized merging ${commit}. The orchestrator merges it.`,
+    merge: card.taken_back_by
+      ? [`You had authorized merging ${commit}. `, h("a.inline", { href: `#/inbox/${card.taken_back_by}` }, "A later answer"), " took that back."]
+      : `You authorized merging ${commit}. The orchestrator merges it.`,
     approve: "The profile is changed.",
     reject: "The profile stays as it is.",
     defer: "The orchestrator decides.",
-    answer: card.kind === "merge" ? "The orchestrator has your answer. Nothing is merged." : "The orchestrator has your answer.",
+    answer: card.kind === "merge" ? "The orchestrator has your answer. Nothing is merged, and an earlier permission no longer counts." : "The orchestrator has your answer.",
   }[card.resolution.effect];
 }
 
@@ -49,13 +51,22 @@ function itemLink(id, { named = true } = {}) {
   return h("a.item-link", { href: `#/item/${id}` }, h("span.ref", {}, `#${id}`), title && ` ${title}`);
 }
 
+/** For work built on other work, what a merge brings beside the item itself. */
+function alsoLands({ earlier, with: items }) {
+  const commits = `${earlier} earlier ${earlier === 1 ? "commit" : "commits"}`;
+  return h("div.card-blocks", {}, h("strong", {}, "Also lands"),
+    h("ul", {}, items.map((id) => h("li", {}, itemLink(id))), h("li", {}, commits)));
+}
+
 function heading(card) {
+  const { lands } = card;
   const pr = card.pr_url && /^https:\/\//.test(card.pr_url)
     && h("a.inline", { href: card.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Pull request", icon("link", 13));
   return present([
-    h("p.card-about", {}, h("span", {}, kindOf(card)), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo), pr, h("span.card-age")),
+    h("p.card-about", {}, h("span", {}, kindOf(card)), card.item_id !== null ? itemLink(card.item_id) : card.repo && h("span", {}, card.repo), lands && h("span", {}, "into ", h("code", {}, lands.into)), pr, h("span.card-age")),
     h("h1", {}, titleOf(card)),
     card.points.length > 0 && h("ul.card-points", {}, card.points.map((point) => h("li", {}, point))),
+    lands?.earlier > 0 && alsoLands(lands),
     card.blocks.length > 0 && h("div.card-blocks", {}, h("strong", {}, "Waiting for this"), h("ul", {}, card.blocks.map((id) => h("li", {}, itemLink(id, { named: id !== card.item_id }))))),
   ]);
 }
@@ -179,8 +190,8 @@ export function cardView(id, { back, next }) {
   const talk = cardTalk(card, { answer: (words) => resolve({ words }) });
   const evidence = evidencePane(id, { onClose: () => pick(null) });
   const parts = [
-    part("header.card-head", ({ kind, item_id, repo, pr_url, title, question, points, blocks }) =>
-      [kind, item_id, repo, pr_url, title, question, points, blocks, blocks.map((each) => state.items.get(each)?.title)], heading),
+    part("header.card-head", ({ kind, item_id, repo, pr_url, lands, title, question, points, blocks }) =>
+      [kind, item_id, repo, pr_url, lands, title, question, points, blocks, [...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading),
     part("div.card-notices", ({ state: now, work, problem, stale }) => [now, work === "composing", problem, stale], (now) => notice(now, recheck)),
     part("div.card-facets", ({ facets }) => facets, ({ facets }) => (facets.length > 0 ? [facetStrip(facets, (key) => look(facet === key ? null : key))] : [])),
     part("div.card-files", ({ show, item_id }) => [show, show.length > 0 && state.shelves.get(item_id)?.assets], shownFiles),
@@ -227,7 +238,7 @@ export function cardView(id, { back, next }) {
   /** Both the answers and the evidence belong to one revision of one card. */
   let drawn = "";
   function drawAnswers() {
-    const now = JSON.stringify([card.state, card.revision, card.options, card.resolution]);
+    const now = JSON.stringify([card.state, card.revision, card.options, card.resolution, card.taken_back_by]);
     if (now === drawn) return;
     const answering = answers.contains(document.activeElement) || talk.sending();
     const first = drawn === "";

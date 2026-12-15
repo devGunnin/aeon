@@ -52,6 +52,7 @@ kbd {font: 11px/18px var(--mono)}
 .card-age {margin-left: auto}
 .card h1 {margin-top: 10px; font-size: clamp(23px, 19px + 1cqi, 32px); line-height: 1.2; letter-spacing: -.042em; text-wrap: balance}
 .card-points {list-style: none; padding: 0; margin-top: 14px; display: grid; gap: 4px; font-size: 15.5px; line-height: 1.5}
+.card-about code {font-size: .95em}
 .card-blocks {display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 16px; font-size: 13.5px; color: var(--muted)}
 .card-blocks strong {color: var(--accent-ink); font-weight: 550}
 .card-blocks ul {display: contents; list-style: none}

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::cards::{MergeVerdict, Refusal};
 use crate::items::{clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
 use crate::shell::Shell;
@@ -360,6 +361,73 @@ pub fn operator_said(asked: &str, id: i64, operator_texts: &[String]) -> bool {
     })
 }
 
+/// How an item's work gets into its base branch.
+pub(crate) enum Route<'a> {
+    PullRequest(&'a str),
+    Local,
+}
+
+/// Fails for work that should have a pull request and has none: nothing could merge it.
+pub(crate) fn route<'a>(repo: &Repo, item: &'a Item) -> Result<Route<'a>> {
+    let id = item.id;
+    match &item.pr_url {
+        Some(url) => Ok(Route::PullRequest(url)),
+        None if delivery(repo, item) == Delivery::Pr => bail!(
+            "item #{id} has no open pull request on record; have its worker push and open \
+             one with `aeon retry {id} --message TEXT`, then merge"
+        ),
+        None => Ok(Route::Local),
+    }
+}
+
+/// The branch a merge goes into, and the commit it is at.
+pub(crate) struct Target {
+    pub branch: String,
+    pub tip: String,
+}
+
+/// Where [`merge`] would put the item now.
+pub(crate) async fn merge_target(
+    store: &Store,
+    shell: &Shell,
+    repo: &Repo,
+    item: &Item,
+) -> Result<Target> {
+    let dir = Path::new(&repo.path);
+    match route(repo, item)? {
+        Route::PullRequest(url) => {
+            let shipped = item.commit_sha.as_deref().context("the item recorded no commit")?;
+            let branch = pr_status(shell, dir, item.id, url, shipped).await?.base_ref_name;
+            Ok(Target { tip: origin_tip(shell, dir, &branch).await?, branch })
+        }
+        Route::Local => {
+            check_local_base(store, repo, item)?;
+            Ok(Target { tip: local_tip(shell, dir, &repo.base).await?, branch: repo.base.clone() })
+        }
+    }
+}
+
+async fn local_tip(shell: &Shell, dir: &Path, branch: &str) -> Result<String> {
+    let reference = format!("refs/heads/{branch}");
+    shell.git(dir, &["show-ref", "--verify", "--hash", &reference]).await
+}
+
+/// The commit origin's branch is at, with its history fetched. Writes no ref: agents fetch into
+/// the same ones, and Git fails the second of two at once.
+async fn origin_tip(shell: &Shell, dir: &Path, branch: &str) -> Result<String> {
+    let reference = format!("refs/heads/{branch}");
+    let listed = shell.git(dir, &["ls-remote", "origin", &reference]).await?;
+    let tip = listed.split_whitespace().next();
+    let tip = tip.with_context(|| format!("origin has no branch `{branch}`"))?.to_owned();
+    let verify = ["rev-parse", "--verify", "-q", &format!("{tip}^{{commit}}")];
+    if shell.ask("git", dir, &verify).await?.is_none() {
+        let quiet = ["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin"];
+        shell.git(dir, &[&quiet[..], &[&reference]].concat()).await?;
+        shell.git(dir, &verify).await.context("origin moved meanwhile; try again")?;
+    }
+    Ok(tip)
+}
+
 /// Merges a shipped item, only when the operator authorized it.
 pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -> Result<String> {
     let item = store.item(id)?;
@@ -367,38 +435,80 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
     let consent = consent(store, &item, asked)?;
     let repo = store.repo(&item.repo)?;
-    let merged = match &item.pr_url {
-        Some(url) => merge_pr(store, shell, &item, url).await?,
-        None if delivery(&repo, &item) == Delivery::Pr => bail!(
-            "item #{id} has no open pull request on record; have its worker push and open \
-             one with `aeon retry {id} --message TEXT`, then merge"
-        ),
-        None => {
+    let merged = match route(&repo, &item)? {
+        Route::PullRequest(url) => merge_pr(store, shell, &item, url, &consent).await?,
+        Route::Local => {
             check_local_base(store, &repo, &item)?;
+            let tip = local_tip(shell, Path::new(&repo.path), &repo.base).await?;
+            consent.check_shown(shell, &repo, &item, &tip).await?;
             merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
         }
     };
-    store.set_merged(id, &consent)?;
+    store.set_merged(id, &consent.quote)?;
     Ok(merged)
 }
 
-/// What authorizes merging the item, to be recorded with the merge: the operator's answer to a
-/// card about this very commit, or words in `asked` that they said, or that stand in the repo's
-/// profile as merge authority.
-fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<String> {
-    if let Some(card) = store.merge_approval(item)? {
-        return Ok(format!("inbox card c{card}, answered Merge"));
+/// What authorizes a merge.
+struct Consent {
+    /// Recorded with the merge.
+    quote: String,
+    /// Where the change starts that the operator was shown, when a card showed them one.
+    shown_from: Option<String>,
+}
+
+impl Consent {
+    /// A base that was reset or retargeted since would take more than the card showed.
+    async fn check_shown(&self, shell: &Shell, repo: &Repo, item: &Item, tip: &str) -> Result<()> {
+        let Some(from) = &self.shown_from else { return Ok(()) };
+        let holds = ["merge-base", "--is-ancestor", from, tip];
+        ensure!(
+            shell.ask("git", Path::new(&repo.path), &holds).await?.is_some(),
+            "merge refused: the branch it goes into changed, so this merge would bring more than \
+             the operator was shown ({}); ask again with `aeon ask --merge --item {}`",
+            self.quote,
+            item.id
+        );
+        Ok(())
     }
+}
+
+/// The operator's answer to a card about this very commit, or words in `asked` that they said,
+/// or that stand in the repo's profile as merge authority. The last answered card wins over
+/// everything said before it.
+fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     let id = item.id;
-    let asked = asked.with_context(|| {
+    let refused = match store.merge_verdict(item)? {
+        Some(MergeVerdict::Granted { card, shown_from }) => {
+            return Ok(Consent {
+                quote: format!("inbox card c{card}, answered Merge"),
+                shown_from,
+            });
+        }
+        Some(MergeVerdict::Refused(refusal)) => Some(refusal),
+        None => None,
+    };
+    let overrule = |no: &Refusal| {
         format!(
+            "merge refused: card c{} asked about this commit and was answered \"{}\"; only words \
+             the operator said since, or a new card (`aeon ask --merge --item {id}`), overrule it",
+            no.card, no.said
+        )
+    };
+    let standing_refusal = refused.as_ref().filter(|no| no.this_commit);
+    let asked = asked.with_context(|| match standing_refusal {
+        Some(no) => overrule(no),
+        None => format!(
             "merge refused: no merge card for the recorded commit of item #{id} was approved; \
              quote the operator with --asked, or ask with `aeon ask --merge --item {id}`"
-        )
+        ),
     })?;
     // Words older than the item's own request, or already answered by a merge before it
     // existed, are not about this item. A directive counts only with words said in chat.
-    let recent = store.operator_words_about(id)?;
+    let recent = store.operator_words_about(id, refused.as_ref().map_or(0, |no| no.after))?;
+    let said_for_this = operator_said(asked, id, &recent);
+    if let Some(no) = standing_refusal.filter(|_| !said_for_this) {
+        bail!(overrule(no));
+    }
     let standing: Vec<String> = store.directives()?.into_iter().map(|d| d.text).collect();
     let standing_ok = || -> Result<bool> {
         let ever = store.operator_words()?;
@@ -414,18 +524,25 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<String> {
         Ok(operator_said(asked, id, &grants))
     };
     ensure!(
-        operator_said(asked, id, &recent) || standing_ok()? || granted()?,
+        said_for_this || standing_ok()? || granted()?,
         "merge refused: --asked must quote the operator asking for this merge, word for \
          word, from a chat message no older than the request item #{id} came from, from \
          words of theirs that stand as a directive, or from the \"Standing merge authority\" \
          line of the {} profile; words that name other items do not count",
         item.repo
     );
-    Ok(asked.to_string())
+    Ok(Consent { quote: asked.to_string(), shown_from: None })
 }
 
-async fn merge_pr(store: &Store, shell: &Shell, item: &Item, url: &str) -> Result<String> {
-    let dir = Path::new(&store.repo(&item.repo)?.path).to_owned();
+async fn merge_pr(
+    store: &Store,
+    shell: &Shell,
+    item: &Item,
+    url: &str,
+    consent: &Consent,
+) -> Result<String> {
+    let repo = store.repo(&item.repo)?;
+    let dir = Path::new(&repo.path).to_owned();
     let shipped = item.commit_sha.as_deref().context("the item recorded no commit")?;
     // A force-push back to a superseded SHA must not revive the old item's approval.
     let latest = store.shipped_pr_head(url)?;
@@ -444,6 +561,10 @@ async fn merge_pr(store: &Store, shell: &Shell, item: &Item, url: &str) -> Resul
         return Ok(merged);
     }
     ensure!(pr.state == "OPEN", "merge refused: pull request {url} is {}", pr.state);
+    if consent.shown_from.is_some() {
+        let tip = origin_tip(shell, &dir, &pr.base_ref_name).await?;
+        consent.check_shown(shell, &repo, item, &tip).await?;
+    }
     let method = format!("--{}", store.setting("merge_method")?);
     let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
     shell.run("gh", &dir, &args).await?;

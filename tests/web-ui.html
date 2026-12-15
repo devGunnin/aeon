@@ -144,8 +144,8 @@
   const card = (id, more = {}) => ({
     id, kind: "decision", state: "open", question: `Question ${id}?`, repo: "demo", item_id: null, pr_url: null,
     commit_sha: null, has_diff: false, title: `Card ${id}`, points: [], options: [option("Yes"), option("No"), option("You decide", "defer")],
-    suggest: null, facets: [], show: [], revision: 1, work: null, problem: null, blocks: [], stale: null, resolution: null,
-    settled_why: null, agent: { model: "haiku", runs: 1, tokens: 900, cost_usd: 0.01 }, created_at: now - 30, settled_at: null, ...more,
+    lands: null, suggest: null, facets: [], show: [], revision: 1, work: null, problem: null, blocks: [], stale: null, resolution: null,
+    settled_why: null, taken_back_by: null, agent: { model: "haiku", runs: 1, tokens: 900, cost_usd: 0.01 }, created_at: now - 30, settled_at: null, ...more,
   });
   function cardEvent(data, kind = "card") {
     frame({ type: "event", event: { id: ++lastEvent, kind, data } });
@@ -2164,6 +2164,23 @@
       await until(() => inbox.querySelector('.card-turn[data-from="operator"]'), "asking goes to the card agent");
       button("network").click();
       assert(evidence.hidden, "the facet closes its evidence again");
+    },
+    async a_merge_card_says_what_else_lands() {
+      settleAll();
+      const lands = { into: "main", commits: 3, earlier: 0, with: [] };
+      const inbox = openInbox(view, [card(135, { kind: "merge", lands })], 135);
+      assert(inbox.querySelector(".card-about").textContent.includes("into main"), "where it lands is on the card");
+      assert(!inbox.textContent.includes("Also lands"), "nothing comes along with work of its own");
+      cardEvent(card(135, { kind: "merge", lands: { ...lands, earlier: 2, with: [4] } }));
+      await until(() => inbox.textContent.includes("Also lands"), "a change to what lands reaches the open card");
+      const along = inbox.querySelector(".card-blocks");
+      assert(along.textContent.includes("#4") && along.textContent.includes("2 earlier commits"), "work that comes along is named");
+      const given = { kind: "merge", lands, state: "resolved", settled_at: now, commit_sha: "4f2a9c1d0", resolution: { label: "Merge", words: null, effect: "merge" } };
+      cardEvent(card(135, given));
+      await until(() => inbox.querySelector(".outcome")?.textContent.includes("The orchestrator merges it"), "a permission says what it allows");
+      cardEvent(card(135, { ...given, taken_back_by: 136 }));
+      await until(() => inbox.querySelector('.outcome a[href="#/inbox/136"]'), "and, once a later answer took it back, that it did");
+      assert(!inbox.querySelector(".outcome").textContent.includes("The orchestrator merges it"), "so that nobody relies on it");
     },
     async a_card_says_when_it_could_not_be_written_or_traced() {
       settleAll();
