@@ -85,7 +85,10 @@ class WarningTests(unittest.TestCase):
         os.close(reader)
         with os.fdopen(writer, "wb") as broken_pipe:
             result = self.launch("codex", "exec", "-m", "wrong", stderr=broken_pipe)
-        self.assertEqual(result.stdout, "exec -m wrong\n")
+        self.assertEqual(
+            result.stdout,
+            "-c agents.enabled=false -c features.multi_agent_v2=false exec -m wrong\n",
+        )
         (transcript,) = self.root.glob("codex.*.jsonl")
         self.assertEqual(transcript.read_text(), result.stdout)
 

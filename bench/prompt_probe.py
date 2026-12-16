@@ -250,6 +250,8 @@ def compare(pin, default, empty, *, resume=False):
         changed = [k for k in default.keys() | empty.keys() if default.get(k) != empty.get(k)]
         raise ValueError(f"Vendor fallback or unexpected request differences in {changed}")
     assert removed and tools
+    if pin[0] == "codex":
+        assert not any(t.get("name") == "collaboration" for t in tools), "Native Codex subagents"
     schemas = json.dumps(tools, sort_keys=True).encode()
     result = {
         "pin": pin,

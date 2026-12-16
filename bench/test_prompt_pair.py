@@ -242,6 +242,7 @@ cat
         return output
 
     def test_fresh_and_resumed_launches_preserve_every_argument_and_stdin(self):
+        disable_agents = ["-c", "agents.enabled=false", "-c", "features.multi_agent_v2=false"]
         for job_id in ("orchestrator", "item-1", "child"):
             for resume in (False, True):
                 codex = ["exec", *(["resume"] if resume else [])]
@@ -272,7 +273,7 @@ cat
                     if bare:
                         settings += ["-c", 'instructions=""']
                     actual = self.launch("codex", job_id, mode, codex + flags)
-                    self.assertEqual(actual, [*codex, *settings, *flags, "task\n"])
+                    self.assertEqual(actual, [*disable_agents, *codex, *settings, *flags, "task\n"])
                     actual = self.launch("claude-code", job_id, mode, claude)
                     expected = claude + (["--system-prompt="] if bare else [])
                     self.assertEqual(actual, [*expected, "task\n"])
