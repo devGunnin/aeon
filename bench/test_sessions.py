@@ -1,0 +1,303 @@
+"""Exercise the scoring boundary using disposable homes and a passing stub grader."""
+
+import contextlib
+import hashlib
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import trial
+from usage import Meter
+
+MODEL = "gpt-6.3-astra"
+BASE = "Private synthetic vendor text"
+APPEND = "Synthetic Tau + Aeon guidance π"
+PIN = {"engine": "codex", "model": MODEL, "effort": "high"}
+
+
+def append(path, *events):
+    with path.open("a") as stream:
+        for event in events:
+            print(json.dumps(event), file=stream)
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.logs = self.root / "logs"
+        self.logs.mkdir()
+        self.sessions = self.root / ".codex/sessions"
+        self.sessions.mkdir(parents=True)
+        self.config = dict(PIN, arm="Aeon", prompt="task", prompt_mode="noprompt")
+
+    def launch(self, name, resume=False):
+        job = dict(self.config, id=name, resume=name if resume else None)
+        append(
+            self.logs / "bus.jsonl",
+            {"type": "register", "job": job},
+            {"type": "finished", "id": name, "done": {"status": "ok", "session": name}},
+        )
+        phase = "resume" if resume else "fresh"
+        cli = self.config["engine"].removesuffix("-code")
+        path = self.logs / f"{cli}.{name}-{phase}.jsonl"
+        path.with_suffix(".jsonl.launch").write_text(
+            f"{self.config['prompt_mode']}\n{phase}\n{name}\n"
+        )
+        if cli == "claude":
+            append(path, {"type": "system", "subtype": "init", "model": MODEL, "session_id": name})
+            if not resume:
+                data = APPEND.encode()
+                path.with_suffix(".jsonl.append").write_text(
+                    f"{len(data)} {hashlib.sha256(data).hexdigest()}"
+                )
+            return
+        append(
+            path,
+            {"type": "thread.started", "thread_id": name},
+            {"type": "turn.started"},
+            {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    def codex(self, name, *, base="", effort="high", resume=False):
+        self.launch(name, resume)
+        path = self.sessions / f"rollout-{name}.jsonl"
+        if not resume:
+            append(
+                path,
+                {
+                    "type": "session_meta",
+                    "payload": {"id": name, "base_instructions": {"text": base}},
+                },
+            )
+        turn = "resume" if resume else "initial"
+        append(
+            path,
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+            {
+                "type": "turn_context",
+                "payload": {"model": MODEL, "effort": effort, "turn_id": turn},
+            },
+            {"type": "event_msg", "payload": {"type": "task_complete"}},
+        )
+        return path
+
+    def claude(self, name, *, resume=False, base="", reference="shape", effort="high"):
+        self.config["engine"] = "claude-code"
+        self.launch(name, resume)
+        folder = self.root / ".claude/projects/project"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}.jsonl"
+        append(path, {"type": "user", "promptSource": "sdk", "sessionId": name})
+        if not resume:
+            shape = {
+                "system": [{"text": "identity"}, {"text": base + APPEND}],
+                "tools": [{"name": "Read"}],
+            }
+            append(
+                path,
+                {
+                    "type": "api-request-shape",
+                    "shapeHash": "shape",
+                    "sessionId": name,
+                    "shape": shape,
+                },
+            )
+        params = {"model": MODEL, "output_config": {"effort": effort}}
+        append(
+            path,
+            {
+                "type": "api-request",
+                "querySource": "sdk",
+                "sessionId": name,
+                "shapeHash": reference,
+                "params": params,
+            },
+        )
+        return path
+
+    def logs_copy(self, name, source, directory):
+        usage = Meter([1] * 4).sample(self.root, final=True)
+        data = dict(status="finished", seconds=1, work="/trial/delivered", error="", **usage)
+        (self.logs / "agent.json").write_text(json.dumps(data))
+        shutil.copytree(self.logs, directory, dirs_exist_ok=True)
+
+    def archive(self, name, source):
+        folder = self.root / Path(source).relative_to("/trial")
+        for path in folder.rglob("*.jsonl"):
+            with path.open("rb") as stream:
+                yield path.relative_to(folder), None, stream
+
+    def score(self, expected):
+        arm = "Aeon" if self.config["prompt_mode"] == "default" else "Aeon-noprompt"
+        row = dict(
+            self.config,
+            id="fixture",
+            error="",
+            arm=arm,
+            probe_tools_sha256=hashlib.sha256(json.dumps([{"name": "Read"}]).encode()).hexdigest(),
+            probe_identity_sha256=hashlib.sha256(b"identity").hexdigest(),
+            probe_base_sha256=hashlib.sha256(BASE.encode()).hexdigest(),
+        )
+        with (
+            patch.object(
+                trial, "container", return_value=contextlib.nullcontext(("id", [], "image"))
+            ),
+            patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
+            patch.object(trial, "logs", side_effect=self.logs_copy),
+            patch.object(trial, "archive", side_effect=self.archive),
+            patch.object(trial, "transfer") as transfer,
+            patch.object(trial, "grade", return_value=1) as grade,
+            patch.object(
+                trial, "verifier_checks", return_value={"checks_passed": 1, "checks_total": 1}
+            ),
+        ):
+            result = trial.trial(
+                row, {"environment": {}, "artifacts": []}, self.config, None, self.root
+            )
+        self.assertEqual(result["status"], expected, result["error"])
+        self.assertEqual(grade.call_count, int(expected == "pass"))
+        self.assertEqual(transfer.call_count, grade.call_count)
+        self.assertEqual("reward" in result, expected == "pass")
+        self.assertNotIn(BASE, json.dumps(result))
+        self.assertNotIn(APPEND, json.dumps(result, ensure_ascii=False))
+        if expected == "pass":
+            self.assertEqual(result["prompt_audit"], "matched local session records")
+        else:
+            self.assertNotEqual(result["prompt_audit"], "matched local session records")
+        self.assertEqual(result["seconds"], 1)
+        return result
+
+    def test_restored_child_base(self):
+        self.codex("orchestrator")
+        self.codex("item-1")
+        self.codex("child", base=BASE)
+        self.assertIn("restored", self.score("infra")["error"])
+
+    def test_wrong_child_effort(self):
+        self.codex("orchestrator")
+        self.codex("item-1")
+        self.codex("child", effort="low")
+        self.assertIn("effort mismatch", self.score("infra")["error"])
+
+    def test_valid_control(self):
+        self.codex("orchestrator")
+        self.codex("item-1")
+        self.codex("child")
+        self.score("pass")
+
+    def test_codex_default_and_repeated_turns(self):
+        self.config["prompt_mode"] = "default"
+        self.codex("orchestrator", base=BASE)
+        self.codex("orchestrator", resume=True)
+        self.assertEqual(self.score("pass")["session_evidence"][0]["turns"], 2)
+
+    def test_default_must_match_probe(self):
+        self.config["prompt_mode"] = "default"
+        self.codex("orchestrator", base="substitute")
+        self.assertIn("probe", self.score("infra")["error"])
+
+    def test_missing_rollout(self):
+        self.codex("orchestrator")
+        self.codex("child").unlink()
+        self.assertIn("Missing measured", self.score("infra")["error"])
+
+    def test_unmatched_rollout(self):
+        path = self.codex("orchestrator")
+        shutil.copyfile(path, self.sessions / "rollout-unmatched.jsonl")
+        self.assertIn("duplicate", self.score("infra")["error"])
+
+    def test_resume_missing_context(self):
+        self.codex("orchestrator")
+        self.launch("orchestrator", resume=True)
+        self.assertIn("turn contexts", self.score("infra")["error"])
+
+    def test_duplicate_context_cannot_cover_a_resume(self):
+        path = self.codex("orchestrator")
+        self.codex("orchestrator", resume=True)
+        path.write_text(path.read_text().replace("resume", "initial"))
+        self.assertIn("duplicate Codex turn ID", self.score("infra")["error"])
+
+    def test_resume_wrong_model(self):
+        path = self.codex("orchestrator")
+        self.launch("orchestrator", resume=True)
+        append(path, {"type": "turn_context", "payload": {"model": "other", "effort": "high"}})
+        self.assertIn("model mismatch", self.score("infra")["error"])
+
+    def test_mixed_session_metadata(self):
+        path = self.codex("orchestrator")
+        append(
+            path,
+            {
+                "type": "session_meta",
+                "payload": {"id": "orchestrator", "base_instructions": {"text": BASE}},
+            },
+        )
+        self.assertIn("Duplicate", self.score("infra")["error"])
+
+    def test_truncated_rollout(self):
+        path = self.codex("orchestrator")
+        with path.open("a") as stream:
+            stream.write('{"type":')
+        self.assertIn("Truncated", self.score("infra")["error"])
+
+    def test_resume_mismatched_thread(self):
+        self.codex("orchestrator")
+        self.codex("child")
+        self.codex("child", resume=True)
+        path = self.logs / "codex.child-resume.jsonl"
+        path.write_text(path.read_text().replace("child", "orchestrator"))
+        self.assertIn("contradicts", self.score("infra")["error"])
+
+    def test_claude_resume_reuses_prior_shape(self):
+        self.claude("orchestrator")
+        self.claude("child")
+        self.claude("child", resume=True)
+        evidence = self.score("pass")["session_evidence"]
+        self.assertEqual(sum(item["requests"] for item in evidence), 3)
+
+    def test_claude_default(self):
+        self.config["prompt_mode"] = "default"
+        self.claude("orchestrator", base=BASE + " denied call confirm first\n\n")
+        self.score("pass")
+
+    def test_claude_restored_child_base(self):
+        self.claude("orchestrator")
+        self.claude("child", base=BASE)
+        self.assertIn("restored", self.score("infra")["error"])
+
+    def test_claude_missing_resume_reference(self):
+        self.claude("orchestrator")
+        self.claude("orchestrator", resume=True, reference="missing")
+        self.assertIn("resolved shape", self.score("infra")["error"])
+
+    def test_claude_wrong_resume_effort(self):
+        self.claude("orchestrator")
+        self.claude("orchestrator", resume=True, effort="low")
+        self.assertIn("effort mismatch", self.score("infra")["error"])
+
+    def test_claude_missing_resume_request(self):
+        self.claude("orchestrator")
+        self.launch("orchestrator", resume=True)
+        self.assertIn("turn evidence", self.score("infra")["error"])
+
+    def test_claude_tool_drift(self):
+        path = self.claude("orchestrator")
+        path.write_text(path.read_text().replace("Read", "Write"))
+        self.assertIn("tools differ", self.score("infra")["error"])
+
+    def test_claude_incorrect_append(self):
+        path = self.claude("orchestrator")
+        path.write_text(path.read_text().replace("Synthetic Tau", "Changed Tau"))
+        self.assertIn("append mismatch", self.score("infra")["error"])
+
+    def test_claude_contradictory_later_request(self):
+        path = self.claude("orchestrator")
+        event = json.loads(path.read_text().splitlines()[-1])
+        event["params"]["model"] = "unexpected"
+        append(path, event)
+        self.assertIn("model mismatch", self.score("infra")["error"])

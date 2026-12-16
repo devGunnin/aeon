@@ -393,10 +393,17 @@ function incompleteLabel(summary) {
 function displayOverview(run, summary, hasBaseline) {
   const overview = get("overview");
   const config = run.config ?? {};
-  const models = Object.values(config.models ?? {}).join(" + ");
-  get("subtitle").textContent = [config.dataset, models, config.engine && config.engine + " wrappers", config.effort,
-    Number.isFinite(config.limit) && `${config.limit} s limit`, hasBaseline ? "Compared with baseline" : "Reference run"]
-    .filter(Boolean).join("  ·  ");
+  if (config.prompt_pair) {
+    document.title = "Aeon Default vs Aeon Bare";
+    document.querySelector("h1").textContent = document.title;
+    get("subtitle").textContent = [config.dataset, config.engine, config.models[config.engine],
+      `${config.effort} effort`].join("  ·  ");
+  } else {
+    const models = Object.values(config.models ?? {}).join(" + ");
+    get("subtitle").textContent = [config.dataset, models, config.engine && config.engine + " wrappers", config.effort,
+      Number.isFinite(config.limit) && `${config.limit} s limit`, hasBaseline ? "Compared with baseline" : "Reference run"]
+      .filter(Boolean).join("  ·  ");
+  }
   overview.append(scoreLine(summary, true, true));
   if (summary.incomplete) overview.append(node("p", "incomplete", incompleteLabel(summary)));
   const prior = run.prior_attempts ?? [];
@@ -659,7 +666,11 @@ function trialSelector(all) {
 }
 
 const run = JSON.parse(get("report-data").textContent);
-const groups = matrixGroups(run.trials, run.baseline ?? []);
+const pairLabels = { default: "Aeon Default", noprompt: "Aeon Bare" };
+const trials = run.config?.prompt_pair
+  ? run.trials.map(t => ({ ...t, arm: pairLabels[t.prompt_mode] ?? t.arm }))
+  : run.trials;
+const groups = matrixGroups(trials, run.baseline ?? []);
 const select = trialSelector(groups.all);
 displayOverview(run, totals(groups.all.current, groups.all.baseline), Boolean(groups.all.baseline.length));
 displayContext(run);

@@ -170,14 +170,18 @@ def compare(pin, default, empty):
         changed = [k for k in default.keys() | empty.keys() if default.get(k) != empty.get(k)]
         raise ValueError(f"Vendor fallback or unexpected request differences in {changed}")
     assert removed and tools
-    return {
+    result = {
         "pin": pin,
         "removed_chars": len(removed),
         "git_context_chars_removed": git_chars,
         "removed_sha256": hashlib.sha256(removed.encode()).hexdigest(),
         "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
-        "scope": "Synthetic first requests only. Live prompts unverified.",
+        "scope": "Synthetic request comparison and local session checks only. Provider processing unverified.",
     }
+    if pin[0] == "claude-code":
+        identity = empty["system"][0]["text"]
+        result["identity_sha256"] = hashlib.sha256(identity.encode()).hexdigest()
+    return result
 
 
 def fixture(pin):

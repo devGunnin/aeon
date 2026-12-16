@@ -41,11 +41,19 @@ if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
     for arg in "$@"; do
         case "$arg" in
             resume|--resume=*) phase=resume ;;
+            --append-system-prompt=*) append=${arg#*=} ;;
             --system-prompt*|instructions=*|model_instructions_file=*)
                 echo "Conflicting prompt override" >&2
                 exit 2 ;;
         esac
     done
+    if [[ $cli == claude && $phase == fresh ]]; then
+        (
+            export LC_ALL=C
+            hash=$(printf '%s' "${append:?Missing Claude append}" | sha256sum)
+            printf '%s %s\n' "${#append}" "${hash%% *}" > "$transcript.append"
+        )
+    fi
     case "$TRIAL_PROMPT_MODE:$cli" in
         default:claude|default:codex) ;;
         noprompt:claude) set -- "$@" --system-prompt= ;;

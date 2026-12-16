@@ -54,7 +54,15 @@ class PairTests(unittest.TestCase):
                 patch.object(run, "trial", side_effect=lambda row, *_: row) as launch,
                 patch.object(run, "output", return_value="runner"),
                 patch.object(run, "provider_proxy"),
-                patch.object(run, "probe", return_value={"scope": "fixture"}) as probe,
+                patch.object(
+                    run,
+                    "probe",
+                    return_value={
+                        "removed_sha256": "base",
+                        "identity_sha256": "identity",
+                        "tools_sha256": "tools",
+                    },
+                ) as probe,
                 patch("builtins.print"),
             ):
                 args.out = Path(tmp)
@@ -193,8 +201,8 @@ class LaunchTests(unittest.TestCase):
                 audit_launches(row, self.root)
             self.assertEqual(row["prompt_audit"], "unverified")
         second.write_text(resume)
-        audit_launches(row, self.root)
-        self.assertEqual(row["prompt_audit"], "matched launch arguments only")
+        self.assertEqual(len(audit_launches(row, self.root)), 2)
+        self.assertEqual(row["prompt_audit"], "unverified")
         (self.root / "codex.third.jsonl").touch()
         (self.root / "codex.third.jsonl.launch").write_text(resume)
         with self.assertRaises(ValueError):

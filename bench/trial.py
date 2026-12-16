@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from journal import audit_launches, audit_settings
+from session_audit import audit_sessions
 
 LOGINS = {"codex": ".codex/auth.json", "claude-code": ".claude/bench-token"}
 
@@ -175,7 +176,9 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
                 row["error"] = f"{data['auth_error']}. {row['error']}".strip()
             return False
         if "prompt_mode" in config:
-            audit_launches(row, directory)
+            launches = audit_launches(row, directory)
+            folder = ".codex/sessions" if row["engine"] == "codex" else ".claude/projects"
+            audit_sessions(row, launches, archive(name, f"/trial/{folder}"))
         if data["work"] is None:
             if config["arm"] != "Aeon" or data["status"] != "error" or not data["error"]:
                 raise ValueError("Missing trial submission without an Aeon delivery error")
