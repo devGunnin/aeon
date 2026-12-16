@@ -7,6 +7,9 @@ trials in parallel. The 96 trials have a planning estimate of $2.05 and a
 runaway guard of $0.50 per trial ($48 summed across the panel). There is no
 agent deadline or guaranteed wall time. Use a dedicated Linux host.
 
+[Merged Aeon Sol #211](evidence/sol-211/README.md) scored 276/288 checks
+and 15/24 passes. Solver missed twice again. Tokens fell 9.6% vs #201.
+
 [Sol repeat #201](evidence/v0.1.2-sol-repeat/README.md) scored 277/288
 checks and 17/24 passes. Only solver accuracy fell in both runs vs #188.
 
