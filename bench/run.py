@@ -283,9 +283,8 @@ def run_series(args, run, tools, selected):
             tools, engine, config["models"][engine], config["effort"], args.out
         )
         for row in run["trials"]:
-            if engine == "codex":
-                row["probe_base_sha256"] = run["prompt_probe"]["removed_sha256"]
-            else:
+            row["probe_base_sha256"] = run["prompt_probe"]["removed_sha256"]
+            if engine == "claude-code":
                 row["probe_identity_sha256"] = run["prompt_probe"]["identity_sha256"]
                 row["probe_tools_sha256"] = run["prompt_probe"]["tools_sha256"]
         plan.write_text(json.dumps(run, indent=2))

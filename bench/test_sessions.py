@@ -14,6 +14,8 @@ from usage import Meter
 
 MODEL = "gpt-6.3-astra"
 BASE = "Private synthetic vendor text"
+MEMORY = "`/trial/.claude/projects/-app/memory/`"
+CLAUDE_BASE = f"{BASE}\nUse {MEMORY}\nHandle a denied call\nAlways confirm first"
 APPEND = "Synthetic Tau + Aeon guidance π"
 PIN = {"engine": "codex", "model": MODEL, "effort": "high"}
 
@@ -134,6 +136,7 @@ class SessionTests(unittest.TestCase):
 
     def score(self, expected):
         arm = "Aeon" if self.config["prompt_mode"] == "default" else "Aeon-noprompt"
+        base = CLAUDE_BASE if self.config["engine"] == "claude-code" else BASE
         row = dict(
             self.config,
             id="fixture",
@@ -141,7 +144,7 @@ class SessionTests(unittest.TestCase):
             arm=arm,
             probe_tools_sha256=hashlib.sha256(json.dumps([{"name": "Read"}]).encode()).hexdigest(),
             probe_identity_sha256=hashlib.sha256(b"identity").hexdigest(),
-            probe_base_sha256=hashlib.sha256(BASE.encode()).hexdigest(),
+            probe_base_sha256=hashlib.sha256(base.encode()).hexdigest(),
         )
         with (
             patch.object(
@@ -260,9 +263,62 @@ class SessionTests(unittest.TestCase):
         evidence = self.score("pass")["session_evidence"]
         self.assertEqual(sum(item["requests"] for item in evidence), 3)
 
-    def test_claude_default(self):
+    def claude_default_child(self, base):
         self.config["prompt_mode"] = "default"
-        self.claude("orchestrator", base=BASE + " denied call confirm first\n\n")
+        self.claude("orchestrator", base=CLAUDE_BASE + "\n\n")
+        self.claude("child", base=base + "\n\n")
+        return self.claude("child", resume=True)
+
+    def test_claude_default_project_directory_variation(self):
+        path = self.claude_default_child(CLAUDE_BASE.replace("-app", "-trial-aeon-not-git"))
+        append(path, {"type": "assistant", "message": {"model": MODEL}})
+        self.score("pass")
+
+    def test_claude_default_marker_lines_only(self):
+        self.claude_default_child("\n".join(CLAUDE_BASE.splitlines()[-2:]))
+        self.assertIn("memory path", self.score("infra")["error"])
+
+    def test_claude_default_marker_words_only(self):
+        self.claude_default_child("denied call confirm first")
+        self.assertIn("memory path", self.score("infra")["error"])
+
+    def test_claude_default_extra_text(self):
+        self.claude_default_child(CLAUDE_BASE + "\nextra")
+        self.assertIn("Default probe", self.score("infra")["error"])
+
+    def test_claude_default_same_length_rewrite(self):
+        self.claude_default_child(CLAUDE_BASE.replace("Use", "See"))
+        self.assertIn("Default probe", self.score("infra")["error"])
+
+    def test_claude_default_no_nested_memory_path(self):
+        self.claude_default_child(CLAUDE_BASE.replace("-app", "-app/extra"))
+        self.assertIn("memory path", self.score("infra")["error"])
+
+    def test_claude_default_duplicate_memory_path(self):
+        self.claude_default_child(CLAUDE_BASE + MEMORY)
+        self.assertIn("memory path", self.score("infra")["error"])
+
+    def test_claude_wrong_response_in_resume_journal(self):
+        path = self.claude_default_child(CLAUDE_BASE)
+        append(
+            path, {"type": "assistant", "message": {"model": "fixture-unexpected-response-model"}}
+        )
+        self.assertIn("response model mismatch", self.score("infra")["error"])
+
+    def test_claude_wrong_response_in_resume_transcript(self):
+        self.claude("orchestrator")
+        self.claude("child")
+        self.claude("child", resume=True)
+        path = self.logs / "claude.child-resume.jsonl"
+        append(path, {"type": "assistant", "message": {"model": MODEL + "-other"}})
+        self.assertIn("response model mismatch", self.score("infra")["error"])
+
+    def test_claude_synthetic_error_is_not_a_response_model(self):
+        journal = self.claude_default_child(CLAUDE_BASE)
+        transcript = self.logs / "claude.child-resume.jsonl"
+        error = {"type": "assistant", "message": {"model": "<synthetic>"}}
+        append(journal, dict(error, isApiErrorMessage=True))
+        append(transcript, dict(error, is_api_error_message=True))
         self.score("pass")
 
     def test_claude_restored_child_base(self):

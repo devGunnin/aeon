@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import Counter
 
 
@@ -32,6 +33,15 @@ def records(stream):
         yield event
 
 
+def check_assistant_model(event, model):
+    message = event["message"]
+    require(isinstance(message, dict), "Malformed Claude assistant message")
+    api_error = event.get("is_api_error_message") is True or event.get("isApiErrorMessage") is True
+    if api_error and message.get("model") == "<synthetic>":
+        return
+    require(message.get("model") == model, "Claude assistant response model mismatch")
+
+
 def transcript(path, row):
     session = None
     turns = 0
@@ -49,6 +59,8 @@ def transcript(path, row):
                 session = event["session_id"]
                 require(event["model"] == row["model"], "Claude initialization model mismatch")
                 turns += 1
+            elif event["type"] == "assistant":
+                check_assistant_model(event, row["model"])
             if event.get("session_id") and not event.get("parent_tool_use_id"):
                 require(event["session_id"] == session, "Mixed transcript session IDs")
     require(isinstance(session, str) and session and turns == 1, "Missing or mixed launch turn")
@@ -115,6 +127,17 @@ def check_codex(stream, row, sessions, counts, evidence):
     return session
 
 
+def check_default_base(base, expected):
+    # The staged probe runs in /app. Only the quoted memory directory's project slug varies.
+    canonical, paths = re.subn(
+        rb"`/trial/\.claude/projects/-[A-Za-z0-9_-]+/memory/`",
+        b"`/trial/.claude/projects/-app/memory/`",
+        base,
+    )
+    require(paths == 1, "Missing or ambiguous Claude project memory path")
+    require(digest(canonical) == expected, "Claude base differs from the staged Default probe")
+
+
 def check_shape(shape, row, append):
     system = shape["system"]
     require(len(system) == 2, "Unexpected Claude system blocks")
@@ -132,11 +155,9 @@ def check_shape(shape, row, append):
     if row["prompt_mode"] == "noprompt":
         require(not base, "Claude restored a base in Bare")
     else:
-        require(
-            base.endswith(b"\n\n") and b"denied call" in base and b"confirm first" in base,
-            "Missing or unrecognized Claude default base",
-        )
+        require(base.endswith(b"\n\n"), "Missing Claude default separator")
         base = base[:-2]
+        check_default_base(base, row["probe_base_sha256"])
     tools = shape["tools"]
     require(
         tools and all(t["name"] not in ("Task", "Agent") for t in tools),
@@ -162,6 +183,8 @@ def check_claude(stream, session, row, sessions, counts, evidence):
     pending = False
     for event in records(stream):
         tag = event["type"]
+        if tag == "assistant":
+            check_assistant_model(event, row["model"])
         if tag == "user" and event.get("promptSource") == "sdk":
             require(event["sessionId"] == session, "Claude turn belongs to another session")
             require(not pending, "Claude turn without request evidence")

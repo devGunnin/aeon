@@ -125,6 +125,7 @@ def claude_delta(default, empty):
     assert len(default["system"]) == 2 and base.endswith("\n\n" + APPEND)
     removed = base.removesuffix("\n\n" + APPEND)
     assert "denied call" in removed and "confirm first" in removed, "Unknown Claude base"
+    assert removed.count("`/trial/.claude/projects/-app/memory/`") == 1, "Unknown Claude memory path"
     assert empty["system"][-1]["text"] == APPEND, "Claude fallback or append drift"
     default["system"][-1]["text"] = APPEND
     reminder = default["messages"][0]["content"].pop(1)["text"]

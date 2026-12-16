@@ -180,11 +180,18 @@ persist. Ordinary trial logs still contain sensitive material.
   request must resolve a shape in that session and match the model, effort,
   identity and tool schema. The system text must end with the original
   append, checked by byte count and SHA-256. Claude can reuse the first
-  shape on resume. Bare permits no prefix in that block. Default checks
-  known guidance markers and the separator because the base varies with
-  the working directory. This recognizes the default without verifying
-  every byte. The Git reminder difference was observed in the offline
-  probe and is outside this system-text check.
+  shape on resume. Bare permits no prefix in that block. Default requires
+  the exact separator and the SHA-256 of the entire staged base. The probe
+  runs in `/app`. For comparison only, the audit maps the single project
+  name in the backtick-quoted `/trial/.claude/projects/-app/memory/` path
+  back to `-app`. All surrounding bytes must match. The Git reminder
+  difference is outside this system-text check.
+
+  Assistant response models in both the CLI transcript and project journal
+  must match the requested model exactly. No equivalent aliases have been
+  verified. Only explicitly flagged synthetic API errors may report
+  `<synthetic>`. A matching request or usage summary cannot override a
+  contradictory response.
 
 Missing, unmatched, mixed or contradictory evidence produces `infra` and
 skips grading. Review the error and fingerprints against the pinned CLI

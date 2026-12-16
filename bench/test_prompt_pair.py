@@ -75,6 +75,7 @@ class PairTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 4)
             baseline = launch.call_args_list[0].args[2]
             for row, call in zip(rows, launch.call_args_list, strict=True):
+                self.assertEqual(call.args[0]["probe_base_sha256"], "base")
                 params = call.args[2]
                 self.assertEqual(params["prompt_mode"], row["prompt_mode"])
                 self.assertEqual(params["arm"], "Aeon")
