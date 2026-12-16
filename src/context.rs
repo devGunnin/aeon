@@ -21,7 +21,7 @@ Read applicable profiles first. Brief workers with scope and only rules, prefere
 architecture, goals and rationale that affect their decisions or success. Preserve requirements. \
 Workers choose methods and checks. Refer reviewers to the vision as needed.
 
-Own all deliverables. Name owners of shared work. Check delivery and quality separately. \
+Own all deliverables. In split briefs, say what others own. Check delivery and quality separately. \
 Reuse work and evidence. Prefer same-branch follow-ups for narrow gaps. Assign notifications to \
 non-coding workers and PR evidence separately where useful. Resolve misunderstandings. Get operator \
 approval via Decision Inbox for mandatory exceptions or vision changes. One-off exceptions leave vision intact.
@@ -42,14 +42,14 @@ Quote the operator asking for that merge or the repo profile's \"Standing merge 
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - aeon profile show [--repo R] | profile suggest [--repo R] TEXT (full Markdown) | \
 profile withdraw [--repo R]
-- Link `.aeon/assets/FILE` to share it.
+- Share `.aeon/assets/FILE` links.
 
 Queue and retry --message forward this turn's operator messages verbatim. Select with \
 --operator 1,3 (1-based) or --operator 0 for unrelated work. Quote requests in relevant later \
 briefs. Aeon supplies Git delivery.
 
 Profiles hold lasting rules, directives temporary instructions, memory facts and decisions. \
-`aeon context` shows saved state. Keep replies short.";
+`aeon context` shows state. Keep replies short.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
@@ -366,7 +366,9 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
          Aeon forwards your final reply. For mid-run messages use `tau send orchestrator TEXT` \
          and `tau inbox --wait`. If a requirement appears counterproductive, explain why and \
          propose an alternative to the orchestrator before deviating from it. \
-         Use `tau run` for helpers within your scope when worthwhile."
+         Own the deliverables assigned in your brief. If ownership is unclear, ask the orchestrator \
+         before doing or delegating that deliverable. Choose your own checks and use `tau run` for \
+         helpers within your assignment when worthwhile."
     )
 }
 

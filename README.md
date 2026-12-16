@@ -325,10 +325,11 @@ tool call returns. Codex workers need Tau with
 [devGunnin/tau#11](https://github.com/devGunnin/tau/pull/11) for this. Without it,
 they see a message only if they run `tau inbox` themselves.
 
-The orchestrator checks quality and delivery separately. It can assign notifications and
-evidence to other workers, reuse existing evidence, and follow up on the same branch for a
-missing deliverable. The inbox handles operator approval for an exception to a mandatory
-requirement or a change to project vision.
+The orchestrator checks quality and delivery separately. When it assigns notifications or
+evidence to other workers, the briefs say who owns each deliverable. Workers raise unclear
+ownership with the orchestrator before starting or delegating that work. The orchestrator can
+reuse existing evidence and follow up on the same branch for a missing deliverable. The inbox
+handles operator approval for an exception to a mandatory requirement or a change to project vision.
 
 When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head
