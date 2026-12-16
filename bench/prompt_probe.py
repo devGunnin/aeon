@@ -157,10 +157,11 @@ def request(server, pin, mode, resume=None, discover=()):
 def launch_info(engine, output):
     events = [json.loads(line) for line in output.splitlines()]
     if engine == "claude-code":
+        from session_audit import check_claude_init
+
         (init,) = [e for e in events if e.get("subtype") == "init"]
-        assert init["permissionMode"] == "bypassPermissions"
+        check_claude_init(init)
         assert "WebSearch" in init["tools"] and "ToolSearch" in init["tools"]
-        assert {"Task", "Agent", "Workflow"}.isdisjoint(init["tools"]), "Native Claude subagents"
         return init["session_id"], init["tools"]
     assert engine == "codex"
     (session,) = [e["thread_id"] for e in events if e["type"] == "thread.started"]
@@ -168,6 +169,8 @@ def launch_info(engine, output):
 
 
 def claude_delta(default, empty):
+    from session_audit import BLOCKED_CLAUDE_TOOLS
+
     for body in (default, empty):
         metadata = json.loads(body["metadata"]["user_id"])
         del metadata["session_id"], metadata["device_id"]
@@ -177,7 +180,7 @@ def claude_delta(default, empty):
         row = body["messages"][0]
         assert row["role"] == "user" and row["content"][-1]["text"] == TASK
         assert any(GUIDE in t["text"] for t in row["content"])
-        assert not any(t["name"] in ("Task", "Agent", "Workflow") for t in body["tools"])
+        assert BLOCKED_CLAUDE_TOOLS.isdisjoint(t["name"] for t in body["tools"])
     if len(default["system"]) == 3:
         middle = default["system"].pop(1)
         assert middle["type"] == "text" and middle["text"]

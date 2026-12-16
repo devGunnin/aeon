@@ -5,6 +5,8 @@ import json
 import re
 from collections import Counter
 
+BLOCKED_CLAUDE_TOOLS = frozenset({"Task", "Agent", "Workflow", "Skill"})
+
 
 class EvidenceError(ValueError):
     """Only include fixed labels, counts and digests in session diagnostics."""
@@ -42,6 +44,15 @@ def check_assistant_model(event, model):
     require(message.get("model") == model, "Claude assistant response model mismatch")
 
 
+def check_claude_init(event):
+    require(event["permissionMode"] == "bypassPermissions", "Claude permission mismatch")
+    require(BLOCKED_CLAUDE_TOOLS.isdisjoint(event["tools"]), "Unexpected Claude tool available")
+    require(
+        event["skills"] == [] and event["slash_commands"] == [],
+        "Claude skills or slash commands enabled",
+    )
+
+
 def transcript(path, row):
     session = None
     turns = 0
@@ -58,9 +69,7 @@ def transcript(path, row):
                 require(session is None, "Multiple Claude initializations")
                 session = event["session_id"]
                 require(event["model"] == row["model"], "Claude initialization model mismatch")
-                require(
-                    event["permissionMode"] == "bypassPermissions", "Claude permission mismatch"
-                )
+                check_claude_init(event)
                 require(
                     digest(json.dumps(event["tools"]).encode()) == row["probe_available_sha256"],
                     "Claude available tools differ from the staged probe",
@@ -257,7 +266,7 @@ def check_shape(shape, row, append, evidence, discovery):
             base = middle + b"\n\n" + base
         check_default_base(base, row["probe_base_sha256"], diagnostic)
     require(
-        tools and all(t["name"] not in ("Task", "Agent", "Workflow") for t in tools),
+        tools and BLOCKED_CLAUDE_TOOLS.isdisjoint(t["name"] for t in tools),
         "Missing or unexpected Claude tools",
     )
     discovery.verify(tools, tools_hash)

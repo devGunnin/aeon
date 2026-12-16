@@ -85,9 +85,9 @@ class ProbeTests(unittest.TestCase):
                 self.assertGreater(result["tool_count"], 0)
                 if engine == "claude-code":
                     self.assertGreater(result["git_context_chars_removed"], 0)
-                    self.assertEqual(result["available_count"], 20)
-                    self.assertEqual(result["tool_count"], 10)
-                    self.assertEqual(len(result["tool_catalog"]), 21)
+                    self.assertEqual(result["available_count"], 19)
+                    self.assertEqual(result["tool_count"], 9)
+                    self.assertEqual(len(result["tool_catalog"]), 20)
                     self.assertNotIn("WebSearch", json.dumps(result))
                     self.assertGreater(result["tools_bytes"], 0)
                 else:
@@ -110,6 +110,16 @@ class ProbeTests(unittest.TestCase):
         wrapper = (HERE / "record.sh").read_text()
         with self.assertRaisesRegex(ValueError, "Unverified prompt pair"):
             self.probe("claude-code", wrapper.replace("Task,Agent,Workflow", "Task,Agent"))
+
+    def test_claude_rejects_skills_even_when_the_skill_tool_is_hidden(self):
+        wrapper = (HERE / "record.sh").read_text()
+        for replacement in ("", ",Skill"):
+            changed = wrapper.replace(" --disable-slash-commands", replacement)
+            with (
+                self.subTest(replacement=replacement),
+                self.assertRaisesRegex(ValueError, "Unverified prompt pair"),
+            ):
+                self.probe("claude-code", changed)
 
     def test_codex_catalog_drift_even_when_both_variants_use_it(self):
         wrapper = (HERE / "record.sh").read_text()
@@ -200,6 +210,9 @@ class PairTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
 
 
+CLAUDE_LIMITS = ["--disallowedTools=Task,Agent,Workflow", "--disable-slash-commands"]
+
+
 class LaunchTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -281,15 +294,13 @@ cat
                     self.assertEqual(actual, [*disable_agents, *codex, *settings, *flags, "task\n"])
                     actual = self.launch("claude-code", job_id, mode, claude)
                     expected = claude + (["--system-prompt="] if bare else [])
-                    self.assertEqual(
-                        actual, [*expected, "--disallowedTools=Task,Agent,Workflow", "task\n"]
-                    )
+                    self.assertEqual(actual, [*expected, *CLAUDE_LIMITS, "task\n"])
         self.assertEqual(len(list(self.root.glob("*.launch"))), 24)
 
     def test_native_claude_blocks_untracked_delegation_only_on_measured_calls(self):
         args = ["-p", "--model", "claude-haiku-5-5", "--effort", "low", "native task"]
         actual = self.launch("claude-code", "", None, args)
-        self.assertEqual(actual, [*args, "--disallowedTools=Task,Agent,Workflow", "task\n"])
+        self.assertEqual(actual, [*args, *CLAUDE_LIMITS, "task\n"])
         auth = self.launch("claude-code", "", None, ["auth", "status"])
         self.assertEqual(auth, ["auth", "status", "task\n"])
         self.assertEqual(len(list(self.root.glob("claude.*.jsonl"))), 1)

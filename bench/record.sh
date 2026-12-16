@@ -76,7 +76,8 @@ if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
 fi
 # Native subagents can bypass Tau registration and the trial model and effort pins.
 if [[ $cli == claude ]]; then
-    set -- "$@" --disallowedTools=Task,Agent,Workflow
+    # Denying the Skill tool alone still lets a /command change effort or fork another model.
+    set -- "$@" --disallowedTools=Task,Agent,Workflow --disable-slash-commands
 elif [[ $cli == codex ]]; then
     set -- -c agents.enabled=false -c features.multi_agent_v2=false "$@"
 fi
