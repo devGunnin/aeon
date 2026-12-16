@@ -33,7 +33,8 @@ async function retry(rest) {
 async function directive(rest) {
   if (rest.trim() === "") throw new Error("Write the directive after the command.");
   const made = (await post("/api/directives", { text: rest.trim() })).directive;
-  addNote(`Directive ${made.id} stands: ${made.text}`);
+  addNote(`Directive ${made.id} set until you clear it: ${made.text}\n` +
+    `If it should also hold on later, unrelated work, it is a rule: add it to Profile, then clear directive ${made.id}.`);
 }
 
 async function forget(rest) {
