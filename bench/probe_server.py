@@ -40,10 +40,46 @@ class Reject(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(length))
         assert "system" in data and "messages" in data
         self.server.posts.append(data)
+        if self.server.discover and len(self.server.posts) == 1:
+            self.tool_search(data["model"], self.server.discover)
+            return
         self.send_response(400)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps({"type": "error", "error": ERROR}).encode())
+
+    def tool_search(self, model, names):
+        """Ask the real CLI to load schemas. Never execute the discovered tools."""
+        assert names and len(set(names)) == len(names)
+        assert model and all(name and "," not in name for name in names)
+        query = {"query": "select:" + ",".join(names), "max_results": len(names)}
+        message = {
+            "type": "message",
+            "id": "msg_fixture",
+            "role": "assistant",
+            "model": model,
+            "content": [],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        block = {"type": "tool_use", "name": "ToolSearch", "id": "toolu_fixture", "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(query)}
+        frames = [
+            ("message_start", {"message": message}),
+            ("content_block_start", {"index": 0, "content_block": block}),
+            ("content_block_delta", {"index": 0, "delta": delta}),
+            ("content_block_stop", {"index": 0}),
+            (
+                "message_delta",
+                {"delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 2}},
+            ),
+            ("message_stop", {}),
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for kind, body in frames:
+            event = json.dumps({"type": kind, **body})
+            self.wfile.write(f"event: {kind}\ndata: {event}\n\n".encode())
 
     def do_GET(self):
         if (

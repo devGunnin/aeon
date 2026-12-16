@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import trial
+from prompt_probe import tool_catalog
 from usage import Meter
 
 MODEL = "gpt-6.3-astra"
@@ -18,6 +19,10 @@ MEMORY = "`/trial/.claude/projects/-app/memory/`"
 CLAUDE_TAIL = f"Use {MEMORY}\nHandle a denied call\nAlways confirm first"
 CLAUDE_BASE = f"{BASE}\n\n{CLAUDE_TAIL}"
 APPEND = "Synthetic Tau + Aeon guidance π"
+INITIAL = [{"name": "Read"}, {"name": "ToolSearch"}]
+SEARCH = {"name": "WebSearch", "description": "private schema", "defer_loading": True}
+CATALOG = [*INITIAL, SEARCH, {"name": "Write", "defer_loading": True}]
+AVAILABLE = [tool["name"] for tool in CATALOG]
 PIN = {"engine": "codex", "model": MODEL, "effort": "high"}
 
 
@@ -60,7 +65,7 @@ class SessionTests(unittest.TestCase):
                     "model": MODEL,
                     "session_id": name,
                     "permissionMode": "bypassPermissions",
-                    "tools": ["Read", "WebSearch"],
+                    "tools": AVAILABLE,
                 },
             )
             if not resume:
@@ -111,7 +116,7 @@ class SessionTests(unittest.TestCase):
                 "system": [
                     {"type": "text", "text": text} for text in ("identity", *middle, base + APPEND)
                 ],
-                "tools": [{"name": "Read"}],
+                "tools": INITIAL,
             }
             append(
                 path,
@@ -155,10 +160,9 @@ class SessionTests(unittest.TestCase):
             id="fixture",
             error="",
             arm=arm,
-            probe_available_sha256=hashlib.sha256(
-                json.dumps(["Read", "WebSearch"]).encode()
-            ).hexdigest(),
-            probe_tools_sha256=hashlib.sha256(json.dumps([{"name": "Read"}]).encode()).hexdigest(),
+            probe_available_sha256=hashlib.sha256(json.dumps(AVAILABLE).encode()).hexdigest(),
+            probe_tool_catalog=tool_catalog(INITIAL, CATALOG, AVAILABLE),
+            probe_tools_sha256=hashlib.sha256(json.dumps(INITIAL).encode()).hexdigest(),
             probe_identity_sha256=hashlib.sha256(b"identity").hexdigest(),
             probe_base_sha256=hashlib.sha256(base.encode()).hexdigest(),
         )
@@ -335,7 +339,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(rejected["canonical_sha256"], hashlib.sha256(canonical).hexdigest())
         self.assertEqual(rejected["middle_bytes"], len(middle.encode()))
         self.assertEqual(rejected["middle_sha256"], hashlib.sha256(middle.encode()).hexdigest())
-        tools = json.dumps([{"name": "private-tool"}]).encode()
+        tools = json.dumps([{"name": "private-tool"}, {"name": "ToolSearch"}]).encode()
         self.assertEqual(rejected["tools_sha256"], hashlib.sha256(tools).hexdigest())
 
     def test_claude_default_split_extra_block(self):
@@ -428,6 +432,84 @@ class SessionTests(unittest.TestCase):
         self.claude("orchestrator")
         self.launch("orchestrator", resume=True)
         self.assertIn("turn evidence", self.score("infra")["error"])
+
+    def discovery(self, *, tools=None, failed=False, source="reply", reference="expanded"):
+        path = self.claude("orchestrator")
+        _, shape, request = map(json.loads, path.read_text().splitlines())
+        session = {"sessionId": "orchestrator"}
+        call = {"type": "tool_use", "name": "ToolSearch", "id": "call", "input": {"query": "web"}}
+        result = {
+            "type": "tool_result",
+            "tool_use_id": "call",
+            "is_error": failed,
+            "content": [{"type": "tool_reference", "tool_name": "WebSearch"}],
+        }
+        shape["shape"]["tools"] = tools if tools is not None else [*INITIAL, SEARCH]
+        append(
+            path,
+            dict(
+                session, type="assistant", uuid="reply", message={"model": MODEL, "content": [call]}
+            ),
+            dict(
+                session,
+                type="user",
+                sourceToolAssistantUUID=source,
+                message={"content": [result]},
+                toolUseResult={"matches": ["WebSearch"], "query": "web"},
+            ),
+            dict(shape, shapeHash="expanded"),
+            dict(request, shapeHash="expanded"),
+        )
+        self.claude("orchestrator", resume=True, reference=reference)
+        return path
+
+    def test_discovery_survives_resume_without_disclosing_schema(self):
+        self.discovery()
+        row = self.score("pass")
+        (session,) = row["session_evidence"]
+        self.assertEqual(session["requests"], 3)
+        self.assertEqual(session["shape"]["discovered"], 1)
+        self.assertNotIn("private schema", json.dumps(row))
+        self.assertNotIn("WebSearch", json.dumps(row))
+
+    def test_discovery_cannot_authorize_unreturned_catalog_entry(self):
+        self.discovery(tools=CATALOG)
+        self.assertIn("tools differ", self.score("infra")["error"])
+
+    def test_discovery_cannot_authorize_changed_schema(self):
+        self.discovery(tools=[*INITIAL, dict(SEARCH, description="different")])
+        self.assertIn("tools differ", self.score("infra")["error"])
+
+    def test_discovery_cannot_reorder_schemas(self):
+        self.discovery(tools=[SEARCH, *INITIAL])
+        self.assertIn("tools differ", self.score("infra")["error"])
+
+    def test_failed_search_cannot_authorize_addition(self):
+        self.discovery(failed=True)
+        self.assertIn("tools differ", self.score("infra")["error"])
+
+    def test_search_result_must_match_assistant(self):
+        self.discovery(source="another")
+        self.assertIn("Unlinked", self.score("infra")["error"])
+
+    def test_discovery_requires_consistent_result_references(self):
+        path = self.discovery()
+        path.write_text(
+            path.read_text().replace('"tool_name": "WebSearch"', '"tool_name": "Write"')
+        )
+        self.assertIn("Contradictory", self.score("infra")["error"])
+
+    def test_resume_cannot_reuse_pre_discovery_shape(self):
+        self.discovery(reference="shape")
+        self.assertIn("Stale", self.score("infra")["error"])
+
+    def test_discovery_is_session_local(self):
+        self.discovery()
+        path = self.claude("child")
+        path.write_text(
+            path.read_text().replace(json.dumps(INITIAL), json.dumps([*INITIAL, SEARCH]))
+        )
+        self.assertIn("tools differ", self.score("infra")["error"])
 
     def test_claude_resume_loses_deferred_tool(self):
         self.claude("orchestrator")

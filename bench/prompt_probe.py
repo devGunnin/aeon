@@ -87,7 +87,7 @@ def probe(tools, engine, model, effort, directory):
         evidence["pin"] != [engine, model, effort]
         or not evidence["removed_chars"]
         or not evidence["tool_count"]
-        or evidence["turns_per_mode"] != 2
+        or evidence["turns_per_mode"] != (3 if engine == "claude-code" else 2)
     ):
         raise ValueError("Offline probe returned inconsistent evidence")
     if engine == "codex":
@@ -97,7 +97,7 @@ def probe(tools, engine, model, effort, directory):
     return evidence
 
 
-def request(server, pin, mode, resume=None):
+def request(server, pin, mode, resume=None, discover=()):
     from probe_server import STOP
 
     guidance = EXTRA if resume else APPEND
@@ -134,25 +134,24 @@ def request(server, pin, mode, resume=None):
         TRIAL_PROMPT_MODE=mode,
         TAU_RUN="fixture",
     )
-    server.posts.clear()
+    server.posts = []
+    server.discover = discover
     result = subprocess.run(
         args, input=prompt, env=env, text=True, capture_output=True, timeout=30, check=False
     )
     if (
         result.returncode != 1
         or STOP not in result.stdout + result.stderr
-        or len(server.posts) != 1
+        or len(server.posts) != (2 if discover else 1)
     ):
         raise ValueError(f"{mode} failed fixture rejection ({len(server.posts)} requests)")
-    body = server.posts[0]
-    assert body["model"] == model, "Model changed"
-    assert body.get("reasoning", body.get("output_config"))["effort"] == effort, "Effort changed"
+    for body in server.posts:
+        assert body["model"] == model, "Model changed"
+        config = body.get("reasoning", body.get("output_config"))
+        assert config["effort"] == effort, "Effort changed"
     session, available = launch_info(engine, result.stdout)
-    if engine == "claude-code":
-        names = [tool["name"] for tool in body["tools"]]
-        assert sorted(names) == sorted(available), "Claude deferred or omitted tool schemas"
     assert session and (not resume or session == resume)
-    return body, session, available
+    return server.posts, session, available
 
 
 def launch_info(engine, output):
@@ -160,7 +159,7 @@ def launch_info(engine, output):
     if engine == "claude-code":
         (init,) = [e for e in events if e.get("subtype") == "init"]
         assert init["permissionMode"] == "bypassPermissions"
-        assert "WebSearch" in init["tools"] and "ToolSearch" not in init["tools"]
+        assert "WebSearch" in init["tools"] and "ToolSearch" in init["tools"]
         return init["session_id"], init["tools"]
     assert engine == "codex"
     (session,) = [e["thread_id"] for e in events if e["type"] == "thread.started"]
@@ -296,13 +295,23 @@ def capture(server, pin, mode):
     subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
     for name in ("CLAUDE.md", "AGENTS.md"):
         Path(name).write_text(GUIDE + "\n")
-    fresh, session, tools = request(server, pin, mode)
-    resumed, _, resumed_tools = request(server, pin, mode, session)
+    bodies, session, tools = request(server, pin, mode)
+    deferred = []
+    if pin[0] == "claude-code":
+        initial = {tool["name"] for tool in bodies[0]["tools"]}
+        deferred = sorted(set(tools) - initial)
+        assert "ToolSearch" in initial and deferred, "Missing Claude tool discovery"
+    resumed, _, resumed_tools = request(server, pin, mode, session, deferred)
     assert tools == resumed_tools, "CLI tools changed on resume"
+    bodies.extend(resumed)
+    if deferred:
+        final, _, final_tools = request(server, pin, mode, session)
+        assert tools == final_tools, "CLI tools changed after discovery"
+        bodies.extend(final)
     os.chdir("/")
     repo.rename("/" + mode + "-repo")
     home.rename("/" + mode + "-home")
-    return fresh, resumed, tools
+    return bodies, tools
 
 
 def verify_journal(pin, mode, evidence):
@@ -322,17 +331,40 @@ def verify_journal(pin, mode, evidence):
     if engine == "claude-code":
         row["probe_identity_sha256"] = evidence["identity_sha256"]
         row["probe_available_sha256"] = evidence["available_sha256"]
+        row["probe_tool_catalog"] = evidence["tool_catalog"]
     launches = []
     for path in (home / "logs").glob("*.jsonl"):
         label, phase, job = path.with_suffix(".jsonl.launch").read_text().splitlines()
         assert label == mode and job == "fixture"
         launches.append((path, job, phase))
-    assert sorted(phase for _, _, phase in launches) == ["fresh", "resume"]
+    turns = evidence["turns_per_mode"]
+    assert sorted(phase for _, _, phase in launches) == ["fresh"] + ["resume"] * (turns - 1)
     folder = ".codex/sessions" if engine == "codex" else ".claude/projects"
     (journal,) = (home / folder).rglob("*.jsonl")
     with journal.open("rb") as stream:
         audit_sessions(row, launches, [(journal, None, stream)])
-    assert row["session_evidence"][0]["turns"] == 2
+    session = row["session_evidence"][0]
+    assert session["turns"] == turns
+    if engine == "claude-code":
+        assert session["requests"] == 4
+        assert session["shape"]["tools_sha256"] == evidence["catalog_sha256"]
+
+
+def tool_catalog(initial, full, available):
+    from session_audit import digest
+
+    names = {t["name"] for t in initial}
+    all_names = {t["name"] for t in full}
+    assert len(names) == len(initial) and len(all_names) == len(full)
+    assert all_names == names | set(available) and all_names > names
+    assert [t for t in full if t["name"] in names] == initial, "Initial Claude schemas changed"
+    return [
+        {
+            "requires": None if t["name"] in names else digest(t["name"].encode()),
+            "schema": digest(json.dumps(t, sort_keys=True).encode()),
+        }
+        for t in full
+    ]
 
 
 def fixture(pin):
@@ -343,20 +375,27 @@ def fixture(pin):
     with loopback(pin[0]) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            default, resumed_default, tools = capture(server, pin, "default")
-            empty, resumed_empty, bare_tools = capture(server, pin, "noprompt")
+            default, tools = capture(server, pin, "default")
+            empty, bare_tools = capture(server, pin, "noprompt")
         finally:
             server.shutdown()
-    evidence = compare(pin, default, empty)
-    resumed = compare(pin, resumed_default, resumed_empty, resume=True)
+    evidence = compare(pin, default[0], empty[0])
+    resumed = compare(pin, default[1], empty[1], resume=True)
     assert resumed == evidence, "Resume drift"
     assert tools == bare_tools, "CLI tools differ between variants"
     if pin[0] == "claude-code":
+        expanded = compare(pin, default[2], empty[2])
+        final = compare(pin, default[3], empty[3])
+        assert expanded == final, "Discovered tools changed on resume"
+        for key in ("identity_sha256", "removed_sha256", "git_context_chars_removed"):
+            assert expanded[key] == evidence[key], "Prompt changed after discovery"
+        evidence["tool_catalog"] = tool_catalog(default[0]["tools"], default[2]["tools"], tools)
+        evidence["catalog_sha256"] = expanded["tools_sha256"]
         evidence["available_sha256"] = hashlib.sha256(json.dumps(tools).encode()).hexdigest()
         evidence["available_count"] = len(tools)
+    evidence["turns_per_mode"] = 3 if pin[0] == "claude-code" else 2
     for mode in ("default", "noprompt"):
         verify_journal(pin, mode, evidence)
-    evidence["turns_per_mode"] = 2
     print(json.dumps(evidence))
 
 

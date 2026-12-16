@@ -81,12 +81,14 @@ class ProbeTests(unittest.TestCase):
                 wrapper = (HERE / "record.sh").read_text()
                 result = self.probe(engine, wrapper)
                 self.assertGreater(result["removed_chars"], 0)
-                self.assertEqual(result["turns_per_mode"], 2)
+                self.assertEqual(result["turns_per_mode"], 3 if engine == "claude-code" else 2)
                 self.assertGreater(result["tool_count"], 0)
                 if engine == "claude-code":
                     self.assertGreater(result["git_context_chars_removed"], 0)
-                    self.assertEqual(result["available_count"], 20)
-                    self.assertEqual(result["tool_count"], result["available_count"])
+                    self.assertEqual(result["available_count"], 21)
+                    self.assertEqual(result["tool_count"], 11)
+                    self.assertEqual(len(result["tool_catalog"]), 22)
+                    self.assertNotIn("WebSearch", json.dumps(result))
                     self.assertGreater(result["tools_bytes"], 0)
                 else:
                     self.assertEqual(len(result["catalog_sha256"]), 64)
@@ -96,11 +98,13 @@ class ProbeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unverified prompt pair"):
                     self.probe(engine, noop)
 
-    def test_claude_rejects_deferred_tools_even_when_both_variants_agree(self):
+    def test_claude_rejects_eager_tools_even_when_both_variants_agree(self):
         wrapper = (HERE / "record.sh").read_text()
-        deferred = wrapper.replace("ENABLE_TOOL_SEARCH=false", "ENABLE_TOOL_SEARCH=true")
+        eager = wrapper.replace(
+            "set -eo pipefail", "set -eo pipefail\nexport ENABLE_TOOL_SEARCH=false"
+        )
         with self.assertRaisesRegex(ValueError, "Unverified prompt pair"):
-            self.probe("claude-code", deferred)
+            self.probe("claude-code", eager)
 
     def test_codex_catalog_drift_even_when_both_variants_use_it(self):
         wrapper = (HERE / "record.sh").read_text()
@@ -142,6 +146,7 @@ class PairTests(unittest.TestCase):
                         "identity_sha256": "identity",
                         "tools_sha256": "tools",
                         "available_sha256": "inventory",
+                        "tool_catalog": ["schema"],
                     },
                 ) as probe,
                 patch("builtins.print"),
@@ -159,6 +164,7 @@ class PairTests(unittest.TestCase):
                 self.assertEqual(call.args[0]["probe_base_sha256"], "base")
                 if engine == "claude-code":
                     self.assertEqual(call.args[0]["probe_available_sha256"], "inventory")
+                    self.assertEqual(call.args[0]["probe_tool_catalog"], ["schema"])
                 params = call.args[2]
                 self.assertEqual(params["prompt_mode"], row["prompt_mode"])
                 self.assertEqual(params["arm"], "Aeon")
@@ -232,7 +238,7 @@ cat
         feature, search, *output = result.stdout.split("\0")
         paired_claude = mode and engine == "claude-code"
         self.assertEqual(feature, "1" if paired_claude else "off")
-        self.assertEqual(search, "false" if paired_claude else "unset")
+        self.assertEqual(search, "unset")
         return output
 
     def test_fresh_and_resumed_launches_preserve_every_argument_and_stdin(self):

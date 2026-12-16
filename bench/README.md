@@ -149,13 +149,11 @@ resumes and helpers. Release arms and native controls are unchanged.
   With the stock endpoint the Default base splits across two text blocks.
   Removing the base moves the cache boundary from the first fragment to
   the identity and removes its global scope. The probe checks this change.
-* Both Claude modes set `ENABLE_TOOL_SEARCH=false`. ToolSearch is absent.
-  All 20 substantive tools, including WebSearch, have schemas from the
-  first request. This keeps discovery from changing the list on later
-  requests and resumes. At the Haiku pin, the initial schema list grew
-  from 26,348 to 61,536 bytes in the sorted JSON used for the audit hash
-  (`prompt_probe.tools_bytes`). Both modes carry the extra input. Token
-  usage and cache behavior determine the actual cost.
+* Both Claude modes retain normal ToolSearch discovery. The initial
+  Haiku request has 11 schema entries (26,348 bytes of sorted JSON).
+  Discovering WebSearch expands it to 12 (27,275 bytes). The byte counts
+  describe the audit serialization. Actual cost depends on token usage
+  and caching.
 * Codex requires exactly one matching entry with instructions in
   `~/.codex/models_cache.json`. The runner stages only that model, without
   access programs or cache metadata, in the temporary read-only tools bundle.
@@ -163,12 +161,20 @@ resumes and helpers. Release arms and native controls are unchanged.
   the selected instruction template byte for byte. Missing entries or
   templates that need further rendering stop the series.
 
-Before starting the trial clock or provider proxy, the runner probes a fresh
-and a resumed request per mode in a network namespace. Each mode gets a new
-home, Git repo, dummy subscription credentials and synthetic guidance. The
-probe uses Tau's launch options. A loopback TLS stub rejects requests at
-the stock Claude Messages and ChatGPT Responses WebSocket endpoints. Its
-temporary certificate stays inside the namespace.
+Before starting the trial clock or provider proxy, the runner probes fresh
+and resumed requests in a network namespace. Each mode gets a new home,
+Git repo, dummy subscription credentials and synthetic guidance. The probe
+uses Tau's launch options. A loopback TLS stub handles the stock Claude
+Messages and ChatGPT Responses WebSocket endpoints. Its temporary
+certificate stays inside the namespace.
+
+The stub rejects requests except for one synthetic ToolSearch call per
+Claude mode. On the first resume it asks the CLI for every available tool
+missing from the initial request. The CLI returns references and sends
+the expanded list. A second resume must retain that list. Both modes must
+agree on the full ordered catalog, including the initial placeholder.
+The runner saves schema and deferred-name hashes in `prompt_probe.tool_catalog`.
+Measured trials never supply the references for this catalog.
 
 The probe compares requests and tools across modes, excluding volatile IDs,
 times, cache keys and Claude's billing header. It verifies the same base and
@@ -206,10 +212,15 @@ persist. Ordinary trial logs still contain sensitive material.
 * **Claude** requires an SDK request for every recorded SDK turn. Each
   request must resolve a shape in that session and match the model, effort,
   identity and tool schema. The CLI's permission mode and full list of
-  available tools must also match on every launch.
+  available tools must also match on every launch. Each session starts
+  with the probe's exact initial schemas. A successful ToolSearch result
+  must match the call ID, source assistant, query and returned references
+  before it can add schemas. Subsequent requests must contain exactly the
+  corresponding entries in catalog order. This includes cached shapes on
+  resume. Missing evidence or a reset after compaction can exclude a run.
+
   The system text must end with the original append, checked by byte count
-  and SHA-256. Claude can reuse the first
-  shape on resume. Bare requires exactly the identity and the append.
+  and SHA-256. Bare requires exactly the identity and the append.
   Default requires the exact separator and the SHA-256 of the entire staged
   base. Claude 2.1.346 can split that base across two text blocks. The audit
   rejoins those fragments with two newlines before hashing and records the

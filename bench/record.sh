@@ -7,7 +7,6 @@ if [[ $cli == claude ]]; then
     export CLAUDE_CODE_OAUTH_TOKEN
     if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
         export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-        export ENABLE_TOOL_SEARCH=false
     fi
 fi
 if [[ $1 != exec && $1 != -p ]]; then
