@@ -1,0 +1,277 @@
+{
+  "config": {
+    "dataset": "Terminal-Bench 4.1.0",
+    "tasks": [
+      "risk-scorer-replay",
+      "wal-recovery-ordering",
+      "photonic-waveguide-routing"
+    ],
+    "engine": "codex",
+    "models": {
+      "claude-code": "claude-haiku-5-5",
+      "codex": "gpt-6.2-sol"
+    },
+    "prices": {
+      "claude-code": [
+        0.1,
+        0.5,
+        0.01,
+        0.2
+      ],
+      "codex": [
+        0.1,
+        0.5,
+        0.01,
+        0.2
+      ]
+    },
+    "spend_rates": [
+      0.1,
+      0.5,
+      0.01,
+      0.2
+    ],
+    "effort": "medium",
+    "prompt SHA256": {
+      "risk-scorer-replay": "b5245aea2ff61039fd0f091a63ce6cdd8823158f44a4130ed11b5389309e8bc1",
+      "wal-recovery-ordering": "5ec9551ce21d7928a8b33d828e83cd5d696a4f28bb09228918f85acc54c432a5",
+      "photonic-waveguide-routing": "7d665dd38ee48aaa8a9b77b8e26d635fc76b08f1369ca427f67c66ba855ba086"
+    },
+    "spend": 0.5,
+    "reps": 1,
+    "jobs": 10
+  },
+  "versions": {
+    "aeon": "aeon 0.1.1",
+    "aeon SHA256": "d77f117620cac3a628d7b045b69e0328ede822fb0b26feed14e206b9a69fd8ce",
+    "tau": "tau 0.1.0",
+    "tau SHA256": "580887f2fda7d18bcdb77373993ced0413820e1f8eae73c65d73f9fdcbeebe6d",
+    "git": "git version 2.55.0",
+    "git SHA256": "93473c28694fd72bd889364107cd2770514de59780885a6a4aafca4d602e30ad",
+    "claude": "2.1.346 (Claude Code)",
+    "claude SHA256": "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06",
+    "codex": "codex-cli 0.177.4",
+    "codex SHA256": "3a06dba71debee8e224a2456767df20081b94478eae5341af05a8ba5f132885f",
+    "aeon revision": "e6a33a43a9c868b5d15d554d9621c8e6ee13c100",
+    "tau revision": "1e58bb600bd5293de7d2a74a500ae508413c0273",
+    "task manifest SHA256": "1fbf634874349812413b45a0492780306bdfa6e7aa10d1fb10c59179b0997ef7",
+    "started UTC": "2026-12-16T08:11:20Z"
+  },
+  "trials": [
+    {
+      "id": "risk-scorer-replay-aeon-1",
+      "task": "risk-scorer-replay",
+      "arm": "Aeon",
+      "rep": 1,
+      "engine": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "status": "pass",
+      "tokens": 895608,
+      "cost": null,
+      "seconds": 346.168,
+      "error": "",
+      "agent_runs": [
+        {
+          "id": "orchestrator",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "orchestrator",
+          "tokens": {
+            "input": 726,
+            "output": 203,
+            "cache_read": 27872,
+            "cache_write": 0
+          }
+        },
+        {
+          "id": "item-1",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "worker",
+          "includes_request": true,
+          "tokens": {
+            "input": 44698,
+            "output": 14184,
+            "cache_read": 792960,
+            "cache_write": 0
+          }
+        },
+        {
+          "id": "orchestrator",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "orchestrator",
+          "tokens": {
+            "input": 405,
+            "output": 144,
+            "cache_read": 14416,
+            "cache_write": 0
+          }
+        }
+      ],
+      "work": "/trial/delivered",
+      "estimated_usd": 0.02020088,
+      "agent_status": "finished",
+      "reward": 1.0,
+      "checks_passed": 5,
+      "checks_total": 5,
+      "wall_seconds": 354.635,
+      "uncached_input": 45829,
+      "output": 14531,
+      "cached_input": 835248,
+      "cache_write": 0,
+      "list_usd": 0.3204928,
+      "codex_threads": 2,
+      "observed_turn_contexts": 3,
+      "failed_checks": []
+    },
+    {
+      "id": "wal-recovery-ordering-aeon-1",
+      "task": "wal-recovery-ordering",
+      "arm": "Aeon",
+      "rep": 1,
+      "engine": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "status": "pass",
+      "tokens": 388636,
+      "cost": null,
+      "seconds": 233.469,
+      "error": "",
+      "agent_runs": [
+        {
+          "id": "orchestrator",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "orchestrator",
+          "tokens": {
+            "input": 3303,
+            "output": 176,
+            "cache_read": 25859,
+            "cache_write": 0
+          }
+        },
+        {
+          "id": "item-1",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "worker",
+          "includes_request": true,
+          "tokens": {
+            "input": 22983,
+            "output": 9467,
+            "cache_read": 311705,
+            "cache_write": 0
+          }
+        },
+        {
+          "id": "orchestrator",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "orchestrator",
+          "tokens": {
+            "input": 343,
+            "output": 111,
+            "cache_read": 14689,
+            "cache_write": 0
+          }
+        }
+      ],
+      "work": "/trial/delivered",
+      "estimated_usd": 0.01106243,
+      "agent_status": "finished",
+      "reward": 1.0,
+      "checks_passed": 97,
+      "checks_total": 97,
+      "wall_seconds": 565.158,
+      "uncached_input": 26629,
+      "output": 9754,
+      "cached_input": 352253,
+      "cache_write": 0,
+      "list_usd": 0.1860233,
+      "codex_threads": 2,
+      "observed_turn_contexts": 3,
+      "failed_checks": []
+    },
+    {
+      "id": "photonic-waveguide-routing-aeon-1",
+      "task": "photonic-waveguide-routing",
+      "arm": "Aeon",
+      "rep": 1,
+      "engine": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "status": "pass",
+      "tokens": 691800,
+      "cost": null,
+      "seconds": 376.909,
+      "error": "",
+      "agent_runs": [
+        {
+          "id": "orchestrator",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "orchestrator",
+          "tokens": {
+            "input": 3092,
+            "output": 244,
+            "cache_read": 25589,
+            "cache_write": 0
+          }
+        },
+        {
+          "id": "item-1",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "worker",
+          "includes_request": true,
+          "tokens": {
+            "input": 32461,
+            "output": 15630,
+            "cache_read": 599819,
+            "cache_write": 0
+          }
+        },
+        {
+          "id": "orchestrator",
+          "engine": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "orchestrator",
+          "tokens": {
+            "input": 386,
+            "output": 101,
+            "cache_read": 14478,
+            "cache_write": 0
+          }
+        }
+      ],
+      "work": "/trial/delivered",
+      "estimated_usd": 0.01798026,
+      "agent_status": "finished",
+      "reward": 1.0,
+      "checks_passed": 14,
+      "checks_total": 14,
+      "wall_seconds": 445.094,
+      "uncached_input": 35939,
+      "output": 15975,
+      "cached_input": 639886,
+      "cache_write": 0,
+      "list_usd": 0.2956166,
+      "codex_threads": 2,
+      "observed_turn_contexts": 3,
+      "failed_checks": []
+    }
+  ],
+  "seconds": 565.61,
+  "summary": "Benchmark wall time: 565.61s\nAeon: pass 3/3 (100.0%), fail 0, timeout 0, spend 0, error 0, infra 0 | checks 116/116 (100.0%) | cost unknown | tokens 1,976,044 known, 0 unknown\nRegressions: no stored baseline"
+}
