@@ -1662,6 +1662,9 @@
       const scope = view.querySelector("#profile-scope");
       const save = view.querySelector("button[type=submit]");
       await until(() => field.value === "# Global\n", "the global document loaded");
+      assert(field.hidden && view.querySelector(".editor .prose").textContent === "Global", "Profile starts in rendered Markdown");
+      assert(view.querySelector(".document-scope .segmented").hidden, "Global has no Vision");
+      view.querySelector(".editor .between button").click();
       field.value = "# Global\n\n  Keep this Markdown.\n";
       field.focus();
       field.dispatchEvent(new Event("input"));
@@ -1699,6 +1702,7 @@
       scope.value = repoName;
       scope.dispatchEvent(new Event("change"));
       await until(() => field.value === "# Repo\n", "the repository document loaded");
+      phone.querySelector(".editor .between button").click();
       field.value = "# Draft";
       field.dispatchEvent(new Event("input"));
       documents.set(repoDocument, "# Changed");
@@ -1707,8 +1711,9 @@
       const status = phone.querySelector("#profile-document-status");
       await until(() => mode.value === "auto" && status.textContent.includes("changed"), "the CLI setting and conflict arrived");
       assert(field.value === "# Draft" && phone.querySelector("button[type=submit]").disabled, "the conflicted draft remains readable");
-      phone.querySelector(".editor button[type='button']").click();
+      phone.querySelector(".editor .inline button[type='button']").click();
       await until(() => field.value === "# Changed", "the operator reloaded the saved text");
+      phone.querySelector(".editor .between button").click();
       field.value = "# Repo revised\n";
       field.dispatchEvent(new Event("input"));
       phone.querySelector("button[type=submit]").click();
@@ -1722,10 +1727,48 @@
       await until(() => [...scope.options].some((option) => option.value === "new repo"), "repo events refresh the scope options");
       assert(scope.value === repoName, "registering a repo preserves the current scope");
     },
+    async vision_preserves_a_stale_draft_and_separates_pending_changes() {
+      const path = `/api/vision/${encodeURIComponent(repoName)}`;
+      const doc = { repo: repoName, version: 0, text: "", path: "/test", history: [] };
+      replies[path] = doc;
+      unmount = mountProfile(view);
+      const scope = view.querySelector("#profile-scope");
+      await until(() => !scope.disabled, "scopes loaded");
+      const choose = (name) => {
+        scope.value = name;
+        scope.dispatchEvent(new Event("change"));
+      };
+      const tabs = view.querySelector(".document-scope .segmented");
+      choose(repoName);
+      tabs.lastChild.click();
+      await until(() => view.textContent.includes("No Vision yet"), "optional empty state");
+      const panel = view.querySelector(".vision-history").parentElement;
+      panel.querySelector(".editor button").click();
+      const field = panel.querySelector("#vision-text");
+      assert(field.value === "", "no seeded Markdown");
+      field.value = "# My draft";
+      field.dispatchEvent(new Event("input"));
+      tabs.firstChild.click();
+      choose("");
+      assert(tabs.hidden && panel.hidden, "Vision never shows globally");
+      choose(repoName);
+      tabs.lastChild.click();
+      doc.version = 1;
+      doc.text = "Keep **offline**";
+      doc.history = [{ card: 904, state: "open" }];
+      frame({ type: "event", event: { id: 33, kind: "profile", data: {} } });
+      await until(() => panel.querySelector("strong")?.textContent === "offline", "approved document rendered");
+      assert(panel.querySelector("#vision-text").value === "# My draft", "draft survives scope and base changes");
+      assert(panel.querySelector(".vision-pending a").hash === "#/inbox/904", "pending diff has its own link");
+      const submit = panel.querySelector("button[type=submit]");
+      assert(submit.disabled, "a stale draft cannot be sent");
+      submit.nextElementSibling.click();
+      assert(!submit.disabled && panel.querySelector("#vision-text").value === "# My draft", "reviewing a new base preserves text");
+    },
     profile_suggestion_is_literal_in_chat() {
       unmount = mountChat(view);
       const text = `Profile suggestion #31\n\n${literalDiff}`;
-      frame({ type: "event", event: { id: 33, kind: "chat", data: { id: 31, role: "system", at: now, text } } });
+      frame({ type: "event", event: { id: 34, kind: "chat", data: { id: 31, role: "system", at: now, text } } });
       const said = view.querySelector(".dialogue article:last-child .said");
       assert(said?.textContent === text && !said.querySelector("img"), "system chat shows the entire diff literally");
       assert(getComputedStyle(said).whiteSpace === "pre-wrap", "system chat preserves diff whitespace");
@@ -2982,6 +3025,23 @@
       replies["/api/cards/141/recheck"] = () => Response.json({ error: "The card is being written" }, { status: 409 });
       inbox.querySelector(".card-notice button").click();
       await until(() => inbox.querySelector(".card-notice .problem"), "a failed retry says so");
+    },
+    async a_vision_decision_requires_the_exact_change_and_repository() {
+      settleAll();
+      const draft = card(951, { kind: "vision", title: null, revision: 4, options: [option("Approve", "approve")] });
+      replies["/api/cards/951/vision"] = { repo: "demo", base: 3, diff: literalDiff, rationale: "Reason", tradeoffs: "Cost" };
+      replies["/api/cards/951/resolve"] = { card: { ...draft, state: "resolved", resolution: { label: "Approve", effect: "approve" } } };
+      const inbox = openInbox(view, [draft], 951);
+      assert(inbox.querySelector(".card-answers").inert, "decisions wait for the diff");
+      await until(() => inbox.querySelector(".vision-review .changes"), "the complete change is visible");
+      const review = inbox.querySelector(".vision-review");
+      assert(review.textContent.includes("Reason") && review.textContent.includes("Cost"), "tradeoffs accompany the diff");
+      assert(review.textContent.includes("<img src=x>") && !review.querySelector("img"), "the diff is literal");
+      inbox.querySelector(".option input").click();
+      inbox.querySelector(".answer-commit button").click();
+      await until(() => inbox.querySelector(".outcome"), "the decision was accepted");
+      const { vision } = mutations.find(({ path }) => path === "/api/cards/951/resolve").data;
+      assert(vision.repo === "demo" && vision.base === 3 && vision.revision === 4 && vision.label === "Approve", "exact decision");
     },
     async a_profile_card_shows_its_change_literally_in_a_narrow_view() {
       settleAll();

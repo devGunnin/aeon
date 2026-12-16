@@ -35,3 +35,28 @@
   .page-title .search {flex: 1 1 100%}
   .notes li {gap: 8px}
 }
+
+.document-scope {display: grid; gap: 18px; justify-items: start; margin-bottom: 20px}
+.document-scope label {font-weight: 530; min-width: 0; max-width: 100%}
+.document-scope select {min-width: 0}
+.document-scope .segmented {width: min(240px, 100%)}
+.profile-parts > * {min-width: 0}
+.profile-parts .prose {margin: 22px 0; line-height: 1.65; font-size: 15px; overflow-wrap: anywhere}
+.profile-parts .prose :is(h2,h3) {margin-top: 1.5em}
+.profile-parts .prose > :first-child {margin-top: 0}
+.profile .editor .inline {display: flex; margin-top: 16px}
+.vision-history summary {padding: 12px 0; cursor: pointer; font-weight: 520}
+.vision-history details {border-bottom: 1px solid var(--line); padding: 6px 0}
+.vision-history details p, .vision-history .inline {margin: 8px 0; overflow-wrap: anywhere; flex-wrap: wrap}
+.vision-history a, .vision-pending a {color: var(--accent-ink)}
+.vision-pending a {display: block; margin-top: 10px}
+.profile .vision-draft label {display: block; font-weight: 530; margin-top: 16px}
+.vision-draft textarea.field {min-height: 5em; margin: 8px 0; padding: 10px; font: inherit; font-weight: 400}
+.vision-draft #vision-text {min-height: 14em; font: 13px/1.6 var(--mono)}
+.vision-draft .problem {margin-top: 12px}
+.vision-review {display: grid; gap: 16px; margin: 20px 0; overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr)}
+.vision-review p {white-space: pre-wrap}
+.vision-review .diff header {display: flex; align-items: center; gap: 8px; font-weight: 530}
+.vision-review .changes {margin-top: 8px}
+.vision-review .changes .remove {color: var(--ink); text-decoration: none; background: var(--hover)}
+.vision-history details p {white-space: pre-wrap}

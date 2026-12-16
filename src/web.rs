@@ -58,6 +58,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("item.js"),
     embed!("notes.js"),
     embed!("profile.js"),
+    embed!("vision.js"),
     embed!("usage.js"),
     embed!("usage-charts.js"),
     embed!("shelf.js"),

@@ -85,6 +85,8 @@ shell:
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Temporary instructions, in the operator's words. See [what goes where](#what-goes-where). |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
 | `aeon profile show\|set\|suggest\|withdraw [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin; `withdraw` drops the pending suggestion. |
+| `aeon vision show --repo R` | Read this repository’s approved Vision. Version 0 means no Vision yet. |
+| `aeon vision propose --repo R --base N --rationale WHY --tradeoffs COSTS TEXT` | Orchestrator only. Send the full Markdown or `-` for stdin. The Inbox shows the change against version N. |
 | `aeon context` | Print the session start again. |
 
 When the orchestrator runs `queue` or `retry --message`, the worker receives all
@@ -119,6 +121,7 @@ passing, in the middle of other work.
 | It holds | Store | Example |
 | --- | --- | --- |
 | On later, unrelated work too | Profile. Global, or the repo's if it is only about that repo | "I want PRs opened with before and after screenshots for UI/UX", "use only claude-code on this machine" |
+| As a goal, architectural principle or essential constraint for a project | [Repository Vision](#repository-vision) | "Route planning must work without a network connection" |
 | Until this work or a date is over | Directive, cleared afterwards | "Finish this project tonight, I will not be here to answer", "leave billing alone until Friday" |
 | As something true or decided, not an instruction | Memory | "We chose Postgres because several writers need it at once" |
 
@@ -138,6 +141,30 @@ Write repo rules in plain language, such as “Never merge this repo” or “Ru
 before pushing.” The orchestrator follows these rules when deciding what work to do and
 what to ask of a worker.
 
+## Repository Vision
+
+Vision starts empty. Work can start immediately. Under **Profile**, select a repository
+in **Scope** and open **Vision**. The approved Markdown and its history live in
+`aeon.db` in this Aeon home, keyed by repository name and checkout path. Aeon creates
+no project file and imports no profile text.
+
+The orchestrator proposes lasting direction as the project evolves. You can also draft
+an edit here. **Send to Inbox** opens a decision with the exact diff, rationale,
+tradeoffs and long-term effects. **Approve** applies only that proposal, even when
+Profile updates apply automatically. Ask questions under the card without deciding.
+Rejecting or answering in your own words leaves the current version in place.
+
+**History** keeps the decisions and their original drafts. **Restore** proposes the
+selected text against the current version. Approval adds a new revision. If another
+change lands first, **Revise draft** lets you recover the older proposal and review
+a new diff. Unsent edits stay in this page session across scope and tab changes.
+
+The orchestrator sees an index such as `atlas@2` and reads Vision on first use or
+revision change. It gives each worker the relevant constraints and reasons alongside
+the request. Reviewers can read Vision on demand. For a conflict with an essential
+constraint, the orchestrator asks in the Inbox for an exception limited to that task.
+Other work continues and Vision stays unchanged.
+
 ## The inbox
 
 Everything the orchestrator cannot decide alone is a card in **Inbox**. Its kind says what your
@@ -149,6 +176,7 @@ answer does, and nothing about what the card shows:
 | Question from a running worker | Goes back to that worker. |
 | Merge | Merge authorizes the commit the card shows, into the branch it shows, and no other. |
 | Change to a profile | Approve applies it, Reject drops it. |
+| Repository Vision | Approve adopts the reviewed Markdown for that repository. Reject keeps the current version. |
 
 The orchestrator hears every answer too. To add a kind, see `src/cards/kind.rs`.
 
@@ -483,8 +511,8 @@ only the API below.
 - **Assets** shows what the agents produced, as they produce it (see below).
 - **Memory** lists saved facts and decisions and lets you forget them. **Directives** lists
   temporary instructions and lets you add and clear them.
-- **Profile** edits global and repo preferences and sets approval mode. Suggested changes
-  arrive in the Inbox.
+- **Profile** shows and edits global and repository preferences and sets their approval mode.
+  Select a repository for its Vision, pending diffs and revision history.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
   runs out before the reset, and spend and limits over the last 7 or 30 days (see below).
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,

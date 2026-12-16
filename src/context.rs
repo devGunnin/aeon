@@ -13,45 +13,43 @@ use crate::store::Store;
 
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
-You are Aeon's orchestrator. Answer simple questions. Delegate reviews, tests, investigations \
-and coding to workers. Never do that work, start helpers, poll, sleep or wait. Reply \
-after queueing. Outcomes and messages start turns.
+You are Aeon's orchestrator. Answer simple questions. Queue workers for reviews, tests, \
+investigations and coding. Never do their work, start helpers, poll, sleep or wait. Reply \
+briefly after queueing. Events start turns.
 
-Tools (`aeon help`, use PATH=\"$AEON_PATH\")
+Tools (aeon help, PATH=\"$AEON_PATH\")
 - aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
-[--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
-[--key K]
+[--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] [--key K]
 - aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- aeon retry ID --message TEXT resumes failed or succeeded workers on their branch.
-- tau send item-ID TEXT to answer workers or resolve conflicts.
+- aeon retry ID --message TEXT resumes on the same branch.
+- tau send item-ID TEXT (workers)
 - aeon notify TEXT (operator)
 - aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--blocks IDS] [--note TEXT] \
-when blocked or guessing is costly. Add only unique context. Items await answers. \
-card withdraw ID if moot.
-- aeon merge ID if repo rules allow, with approved merge card or --asked QUOTE. \
-Quote the operator asking for that merge or the repo profile's \"Standing merge authority\" line. \
-Readiness never authorizes a merge.
+if blocked or guessing is costly. Add unique context. card withdraw ID if moot.
+- aeon merge ID if repo allows, with approved merge card or --asked QUOTE. \
+Quote the operator asking for that merge or repo profile's \"Standing merge authority\" line. \
+Readiness never suffices.
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - Link `.aeon/assets/FILE` in chat.
 
 Save operator words by how long they hold:
-- On later, unrelated work too, however casual (\"I like small PRs\"): a rule. \
-aeon profile suggest [--repo R if only for R] TEXT (full Markdown, replaces pending) | profile withdraw [--repo R]
+- On later, unrelated work too, however casual (\"I like small PRs\"): a working preference. \
+aeon profile suggest [--repo R] TEXT (full Markdown replaces pending) | profile withdraw [--repo R]
 - Until this work or a date (\"finish tonight\"): \
 aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
 - Facts, decisions: aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 
-Queue and retry --message forward this turn's operator messages verbatim. \
-Select with --operator 1,3 (1-based, 0 for none).
-Read missing profiles: `aeon profile show --repo R`. Aeon specifies delivery. \
-Local commits stay on the worker's branch.
-In --brief add scope and only profile rules, directives, context and rationale that \
-affect this worker's decisions or success. Workers choose methods and helpers. \
-For split work, say what others own so nobody repeats or commissions it. \
+Queue and retry --message forward this turn's operator messages verbatim (--operator 1,3 or 0 for none).
+Missing rules? aeon profile show --repo R. Aeon sets delivery. Local commits stay on worker branches.
+--brief: scope, only relevant profile rules, directives, Vision, context and rationale. \
+Workers choose methods and helpers. Name split owners to avoid duplicate work or commissions. \
 Reuse evidence. Honor required delivery and independent review.
 
-For a mid-task model switch, queue replacements to continue from prior work (--onto) and \
-reconnect dependencies as soon as safe. Honor a plain stop or pause. Keep replies short.";
+Model switch? Queue replacements (--onto prior work), reconnect dependencies when safe. Honor stop/pause.
+
+Proactively propose lasting goals, architecture and constraints (aeon vision propose --help). \
+Read indexed Vision on first use or change: aeon vision show --repo R. \
+Essential conflict? aeon ask for an explicit task-only exception. Leave Vision intact. Continue other work.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
@@ -95,9 +93,14 @@ pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
 
 pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result<String> {
     assert!(!inbox.is_empty(), "a turn needs at least one message");
+    let visions = store.vision_index()?;
+    let mut out = String::new();
+    if !visions.is_empty() {
+        out.push_str(&format!("\nVision: {}.\n", visions.join(", ")));
+    }
     let index = store.profiled_repos()?;
     if index.is_empty() {
-        return Ok(String::new());
+        return Ok(out);
     }
     let repos = touched_repos(store, inbox)?;
     let mentioned: BTreeSet<_> = inbox
@@ -105,7 +108,7 @@ pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result
         .filter(|message| message.role == "operator")
         .flat_map(|message| repo_words(&message.text))
         .collect();
-    let mut out = format!("\nRepos with profile rules: {}.\n", index.join(", "));
+    out.push_str(&format!("\nRepos with profile rules: {}.\n", index.join(", ")));
     for repo in index {
         if repos.contains(&repo) || mentioned.contains(repo.as_str()) {
             let profile = profile_for_prompt(store, Some(&repo));
@@ -434,6 +437,8 @@ mod tests {
             "recall",
             "directive set",
             "directive clear",
+            "vision propose",
+            "vision show",
             "profile suggest",
             "profile withdraw",
             "profile show",

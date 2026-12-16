@@ -35,6 +35,9 @@ pub(super) fn pinned(home: &Path, record: &Record) -> Result<Option<Diff>> {
 pub(crate) fn evidence(ctx: &Ctx, id: i64) -> Result<Diff> {
     let record = ctx.store.read(|conn| Record::find(conn, id))?;
     let record = record.with_context(|| format!("no card c{id}"))?;
+    if record.kind == Kind::Vision {
+        return Ok(Diff { diff: ctx.store.vision_change(id)?.diff, ..Diff::default() });
+    }
     if let Some(diff) = pinned(&ctx.home, &record)? {
         return Ok(diff);
     }

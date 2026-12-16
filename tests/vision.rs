@@ -1,0 +1,258 @@
+mod common;
+
+use std::net::SocketAddr;
+use std::process::Command;
+
+use aeon::cards::{Answer, Effect, Referent, State};
+use aeon::model::{Delivery, Repo};
+use common::{World, aeon_bin, git, http};
+use serde_json::{Value, json};
+
+const FIRST: &str = "# Maps\nKeep routes offline.\n";
+const SECOND: &str = "# Maps\nSync by default.";
+const URL: &str = "/api/vision/demo";
+
+async fn get(addr: SocketAddr, path: &str) -> Value {
+    let (status, data) = http(addr, "GET", path, None).await;
+    assert_eq!(status, 200, "{data}");
+    assert!(data.is_object());
+    data
+}
+
+async fn propose(addr: SocketAddr, base: i64, mut change: Value) -> i64 {
+    let doc = get(addr, URL).await;
+    change["path"] = doc["path"].clone();
+    change["base"] = json!(base);
+    change["rationale"] = json!("Support offline clients.");
+    change["tradeoffs"] = json!("Costs disk space.");
+    let (status, result) = http(addr, "POST", URL, Some(change)).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["card"]["state"], "open");
+    assert_eq!(get(addr, URL).await["version"], base);
+    result["card"]["id"].as_i64().unwrap()
+}
+
+fn approve(base: i64) -> Value {
+    json!({"vision":{"label":"Approve","revision":1,"repo":"demo","base":base}})
+}
+
+async fn decide(addr: SocketAddr, id: i64, body: Value, status: u16) {
+    let path = format!("/api/cards/{id}/resolve");
+    let (actual, data) = http(addr, "POST", &path, Some(body)).await;
+    assert_eq!(actual, status, "{data}");
+    if status == 200 {
+        assert_eq!(data["card"]["state"], "resolved");
+    } else {
+        assert!(data["error"].is_string(), "{data}");
+    }
+}
+
+#[tokio::test]
+async fn only_explicit_scoped_approval_applies_even_in_auto_mode() {
+    let world = World::new("vision-auto", Delivery::Local);
+    world.store().set_setting("profile_updates", "auto").unwrap();
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let id = propose(addr, 0, json!({"text":FIRST})).await;
+    let patch = get(addr, &format!("/api/cards/{id}/vision")).await;
+    assert_eq!(
+        patch["diff"],
+        "--- vision/demo.md\n+++ vision/demo.md\n@@ -0,0 +1,2 @@\n+# Maps\n+Keep routes offline.\n"
+    );
+    assert_eq!(patch["tradeoffs"], "Costs disk space.");
+    let evidence = get(addr, &format!("/api/cards/{id}/evidence")).await;
+    assert_eq!(evidence["diff"], patch["diff"]);
+    assert_eq!(evidence["truncated"], false);
+    let path = format!("/api/cards/{id}/messages");
+    assert_eq!(http(addr, "POST", &path, Some(json!({"text":"Why?"}))).await.0, 200);
+    for wrong in [
+        json!({"choice":{"label":"Approve","revision":1}}),
+        json!({"vision":{"label":"Approve","revision":1,"repo":"other","base":0}}),
+        json!({"vision":{"label":"Approve","revision":2,"repo":"demo","base":0}}),
+        approve(1),
+    ] {
+        decide(addr, id, wrong, 400).await;
+    }
+    assert_eq!(get(addr, URL).await["text"], "");
+    decide(addr, id, approve(0), 200).await;
+    decide(addr, id, approve(0), 400).await;
+    let rejected = propose(addr, 1, json!({"text":SECOND})).await;
+    decide(addr, rejected, json!({"words":"Approve"}), 200).await;
+    let store = world.store();
+    assert_eq!(store.card(rejected).unwrap().resolution.unwrap().effect, Effect::Reject);
+    let (exception, _) = store
+        .raise_card(&Referent {
+            question: "Use sync for this test only?".into(),
+            repo: Some("demo".into()),
+            ..Referent::default()
+        })
+        .unwrap();
+    store.resolve_card(exception.id, &Answer::Words("Yes, once.".into())).unwrap();
+    let doc = get(addr, URL).await;
+    assert_eq!(doc["text"], FIRST);
+    assert_eq!(doc["history"][1]["version"], 1);
+    assert_eq!(doc["history"][1]["rationale"], "Support offline clients.");
+    assert_eq!(store.profile(Some("demo")).unwrap(), "");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stale_draft_survives_and_restore_needs_a_fresh_decision_after_restart() {
+    let world = World::new("vision-restore", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let first = propose(addr, 0, json!({"text":FIRST})).await;
+    let competing = propose(addr, 0, json!({"text":SECOND})).await;
+    decide(addr, first, approve(0), 200).await;
+    decide(addr, competing, approve(0), 400).await;
+    assert_eq!(world.store().card(competing).unwrap().state, State::Overtaken);
+    let saved = get(addr, &format!("/api/cards/{competing}/vision")).await;
+    assert_eq!(saved["text"], SECOND);
+    let second = propose(addr, 1, json!({"text":saved["text"]})).await;
+    assert!(
+        get(addr, &format!("/api/cards/{second}/vision")).await["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-Keep routes offline.\n+Sync by default.\n\\ No newline")
+    );
+    decide(addr, second, approve(1), 200).await;
+    let restore = propose(addr, 2, json!({"restore":1})).await;
+    daemon.stop().await.unwrap();
+
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    assert_eq!(get(addr, URL).await["text"], SECOND);
+    let patch = get(addr, &format!("/api/cards/{restore}/vision")).await;
+    assert!(patch["diff"].as_str().unwrap().contains("-Sync by default."));
+    assert_eq!(patch["text"], FIRST);
+    decide(addr, restore, approve(1), 400).await;
+    decide(addr, restore, approve(2), 200).await;
+    let doc = get(addr, URL).await;
+    assert_eq!(doc["version"], 3);
+    assert_eq!(doc["text"], FIRST);
+    assert_eq!(doc["history"][0]["restore"], 1);
+    assert_eq!(doc["history"][1]["version"], 2);
+    assert!(doc["history"][0]["settled_at"].is_number());
+    assert_eq!(get(addr, &format!("/api/cards/{first}/vision")).await["text"], FIRST);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_repository_has_no_vision_and_workers_get_only_their_brief() {
+    let world = World::new("vision-scope", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let initial = get(addr, URL).await;
+    assert_eq!(initial["version"], 0);
+    assert_eq!(initial["text"], "");
+    assert_eq!(initial["history"], json!([]));
+    let id = propose(addr, 0, json!({"text":FIRST})).await;
+    decide(addr, id, approve(0), 200).await;
+    let store = world.store();
+    let mut other = Repo { name: "other".into(), ..store.repo("demo").unwrap() };
+    store.add_repo(&other).unwrap();
+    let fresh = get(addr, "/api/vision/other").await;
+    assert_eq!(fresh["text"], "");
+    assert_eq!(fresh["history"], json!([]));
+    assert_eq!(
+        world.aeon(&["vision", "show", "--repo", "other"]),
+        (true, "other Vision v0".into())
+    );
+    assert!(!world.repo.join("VISION.md").exists());
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "");
+    daemon.stop().await.unwrap();
+
+    let brief = "Correct the help text.";
+    for repo in ["demo", "other"] {
+        let (ok, output) = world.aeon(&[
+            "queue",
+            "--repo",
+            repo,
+            "--title",
+            "Help",
+            "--brief",
+            brief,
+            "--engine",
+            "claude-code",
+            "--model",
+            "haiku",
+            "--effort",
+            "low",
+        ]);
+        assert!(ok && !output.contains("offline"), "{output}");
+    }
+    assert_eq!(store.items(true).unwrap().len(), 2);
+    assert!(store.items(true).unwrap().iter().all(|item| item.brief == brief));
+    other.name = "demo".into();
+    other.path = world.remote.display().to_string();
+    store.add_repo(&other).unwrap();
+    assert_eq!(world.aeon(&["vision", "show", "--repo", "demo"]), (true, "demo Vision v0".into()));
+}
+
+#[test]
+fn only_the_orchestrator_can_propose_from_the_cli() {
+    let world = World::new("vision-cli", Delivery::Local);
+    let args = [
+        "vision",
+        "propose",
+        "--repo",
+        "demo",
+        "--base",
+        "0",
+        "--rationale",
+        "Coverage",
+        "--tradeoffs",
+        "Disk usage",
+        FIRST,
+    ];
+    assert!(!world.aeon(&args).0);
+    for role in ["worker", "card", "orchestrator"] {
+        let result = Command::new(aeon_bin())
+            .arg("--home")
+            .arg(&world.home)
+            .args(args)
+            .env("AEON_AGENT", role)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), role == "orchestrator", "{result:?}");
+    }
+    let store = world.store();
+    assert_eq!(store.cards(false).unwrap().len(), 1);
+    assert!(store.cards(false).unwrap()[0].work.is_none());
+    assert!(store.remove_repo("demo").unwrap());
+    assert_eq!(store.card(1).unwrap().state, State::Overtaken);
+}
+
+#[tokio::test]
+async fn invalid_or_stale_input_creates_no_card_and_never_changes_history() {
+    let world = World::new("vision-boundary", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let doc = get(addr, URL).await;
+    let first = propose(addr, 0, json!({"text":FIRST})).await;
+    decide(addr, first, approve(0), 200).await;
+    for invalid in [
+        json!({"path":"/another/checkout"}),
+        json!({"base":0}),
+        json!({"text":"  "}),
+        json!({"text":FIRST}),
+        json!({"rationale":""}),
+        json!({"tradeoffs":" "}),
+        json!({"restore":1}),
+        json!({"restore":9, "text":null}),
+    ] {
+        let mut draft = json!({
+            "path":doc["path"], "base":1, "text":SECOND,
+            "rationale":"Devices stay in sync", "tradeoffs":"Needs a connection",
+        });
+        draft.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+        let (status, result) = http(addr, "POST", URL, Some(draft)).await;
+        assert_eq!(status, 400, "{result}");
+        assert!(result["error"].is_string());
+    }
+    let current = get(addr, URL).await;
+    assert_eq!(current["text"], FIRST);
+    assert_eq!(current["history"].as_array().unwrap().len(), 1);
+    assert!(world.store().cards(false).unwrap().is_empty());
+    daemon.stop().await.unwrap();
+}

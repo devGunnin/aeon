@@ -106,15 +106,15 @@ the card agent composed to show this decision.
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. The kind says nothing about `canvas`. Show a kind you do not know like any other card: its options work the same. |
-| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, has newer work than a merge card, or the pull request of a merge card ended on GitHub). While other items wait for its answer, a card stays open and says so in `stale`: only a merge decides them too. Only an open card changes. |
+| `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. `vision` reviews an immutable repository proposal and requires a scoped decision. |
+| `state` | `open`, `resolved` (answered), `withdrawn` (taken back) or `overtaken` (its item was merged or cancelled, has newer work than a merge card, or the pull request of a merge card ended on GitHub, or a Vision base or repository changed). While other items wait for its answer, a card stays open and says so in `stale`: only a merge decides them too. Only an open card changes. |
 | `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
 | `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit, and no branch but `lands.into`. |
 | `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
 | `change` | The size of the change behind the card, in words, or `null`. |
 | `canvas` | What the card agent composed, top to bottom: a list of blocks, described below. Can be empty. |
 | `backed` | Whether the canvas has something the operator can see for themselves: a file, a comparison, a measurement, a quote, a diff or facets read from one. A view has to say when it does not. |
-| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (the profile suggestion). |
+| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (a Profile or Vision proposal). |
 | `withheld` | Why an open merge card does not offer Merge: Aeon has not read yet what the merge brings, could not read it, or the card no longer fits its item. Otherwise `null`. |
 | `unpictured` | For a merge that changes an interface while `canvas` compares no before with its after: `{"files", "first"}`, how many such files and one of them. Otherwise `null`. Aeon goes by the names of the files. A view has to say it. |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
@@ -199,14 +199,14 @@ characters, only the last 50.
 **Event**: `{"id": 88, "at": 1797112030, "kind": "item", "item_id": 4, "data": {...}}`.
 Ids only grow, so a client can resume from the last one it saw.
 
-| `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. The kind says nothing about `canvas`. Show a kind you do not know like any other card: its options work the same. |
+| `kind` | What the answer does. `direction`: it goes to the items that wait for it. `question`: back to the running worker that asked. `merge`: it can authorize `aeon merge`. `profile`: it applies or drops a suggestion. `vision` reviews an immutable repository proposal and requires a scoped decision. |
 | --- | --- |
 | `chat` | A Message. |
 | `item` | `{"what": ..., "item": Item without brief}`; `what` is `queued`, `started`, `shipping`, `succeeded`, `failed`, `cancelled`, `cancel_requested`, `blocked`, `unblocked`, `requeued`, `retried`, `follow_up` (a CLI request requeued a succeeded item), `follow_up_failed`, `follow_up_cancelled` or `waiting` (the reason a queued item waits changed). |
 | `memory` | `{"what": "remembered" or "forgotten", "id": ..}` |
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
 | `wakeup` | `{"what": "scheduled" or "cancelled", "id": ..}`. A firing wakeup posts an `event` chat message. |
-| `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh the document and pending suggestions. |
+| `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh Profile and any open Vision for this repository. |
 | `card` | A Card, with its `item_id` if it is about an item. Sent whenever the card itself changed. |
 | `card_message` | A Card message. |
 | `merge` | `{"asked": "the operator's words"}` for `item_id`, or `"inbox card c5, answered Merge"`. |
@@ -224,10 +224,10 @@ Ids only grow, so a client can resume from the last one it saw.
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |
 | `GET /api/cards?all=true` | `{"cards": [...]}`: the open cards, longest wait first, and with `all` the last 100 settled ones. |
 | `GET /api/cards/{id}` | `{"card": ..., "messages": [Card message, ...]}` |
-| `GET /api/cards/{id}/evidence` | The Diff the card's facets were read from, kept when it was written. For a `profile` card the suggested change. Empty when the card is about no change. |
+| `GET /api/cards/{id}/evidence` | The Diff the card's facets were read from, kept when it was written. For Profile or Vision, the proposed change. Empty when the card is about no change. |
 | `POST /api/cards/{id}/messages` `{"text": "..."}` | The operator asks the card agent something, in at most 4000 characters. `{"message": ...}`; the reply arrives later, as an event. |
 | `POST /api/cards/{id}/recheck` | Has the card agent read everything again and write the card anew. `{"card": ...}` |
-| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"words": "..."}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. Words never merge or approve: on a `profile` card they reject. |
+| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"words": "..."}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. Words never merge or approve: on Profile and Vision cards they reject. For Vision choices send `{"vision":{"repo","base","revision","label"}}` with the displayed repository, approved base version, card revision and `Approve` or `Reject`. |
 | `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
@@ -241,6 +241,9 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/directives` | `{"directives": [{"id", "text", "created_at"}]}` |
 | `POST /api/directives` `{"text": "..."}` | Adds a directive, a temporary instruction in the operator's words. `{"directive": ...}`; `400` when all directives together would no longer fit the session start. |
 | `DELETE /api/directives/{id}` | `{"cleared": id}` |
+| `GET /api/vision/{repo}` | `{"repo","path","version","text","history"}`. Version 0 has empty text. History lists proposals newest first, with card ID, author, rationale, tradeoffs, state, creation and settlement times, approved version and any restore source. |
+| `POST /api/vision/{repo}` | Submit `{"path","base","text","rationale","tradeoffs"}` for review against the current checkout path and version. For a restore replace `text` with `restore` (an approved version number). Returns `{"card": ...}`. |
+| `GET /api/cards/{id}/vision` | `{"repo","path","base","text","author","rationale","tradeoffs","diff"}`. Show the literal diff before enabling choices. Vision cards need no agent composition and cannot be rewritten. |
 | `GET /api/profile` | `{"mode": "ask" or "auto", "repos": [registered names], "suggestions": [{"id", "repo", "diff"}]}`. A suggestion's `repo` is `null` for the global profile. |
 | `GET /api/profile/document?repo=NAME` | `{"text": "Markdown"}`. Omit `repo` for the global document. |
 | `PUT /api/profile/document?repo=NAME` `{"text", "base"}` | Saves the Markdown and returns `{}`. Omit `repo` for global. An optional `base` rejects the edit if the saved text has changed. |

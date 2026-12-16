@@ -154,6 +154,13 @@ fn line(card: &Card) -> String {
 fn show(store: &Store, id: i64) -> Result<()> {
     let card = store.card(id)?;
     println!("{}\nasked: {}", line(&card), card.question);
+    if card.kind == cards::Kind::Vision {
+        let change = store.vision_change(id)?;
+        println!(
+            "Rationale: {}\nTradeoffs: {}\n{}",
+            change.rationale, change.tradeoffs, change.diff
+        );
+    }
     for choice in &card.options {
         println!("[{}] {}", choice.label, choice.detail);
     }

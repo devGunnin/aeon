@@ -396,6 +396,14 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
         out.push_str(&format!("The orchestrator adds: {note}\n"));
     }
     out.push_str(&about_kind(record));
+    if record.kind == Kind::Vision {
+        let change = ctx.store.vision_change(record.id)?;
+        out.push_str(&format!(
+            "Rationale: {}\nTradeoffs: {}\n{}\n",
+            change.rationale, change.tradeoffs, change.diff
+        ));
+        return Ok(with_discussion(out, job));
+    }
     if let Some(id) = record.item_id {
         out.push_str(&about_item(ctx, &ctx.store.item(id)?)?);
     }
@@ -435,10 +443,16 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
             ctx.store.note_on_card(record.id, &note)?;
         }
     }
+    Ok(with_discussion(out, job))
+}
+
+fn with_discussion(mut out: String, job: &Job) -> String {
     if job.asked.is_empty() {
+        assert_ne!(job.record.kind, Kind::Vision, "Vision needs no composition");
         out.push_str("\nWrite the card now.");
-        return Ok(out);
+        return out;
     }
+    assert!(job.talk.len() >= job.asked.len(), "questions are part of the discussion");
     let waits = |message: &CardMessage| job.asked.iter().any(|asked| asked.id == message.id);
     let before = job.talk.iter().filter(|message| message.role != "note" && !waits(message));
     let before: String = before.map(|said| format!("[{}] {}\n", said.role, said.text)).collect();
@@ -446,7 +460,7 @@ async fn material(ctx: &Ctx, job: &Job) -> Result<String> {
         out.push_str(&format!("\n# The talk under the card so far\n{before}"));
     }
     out.push_str(&format!("\n{}", question(&job.asked)));
-    Ok(out)
+    out
 }
 
 fn about_landing(lands: &Lands) -> String {
@@ -488,6 +502,10 @@ fn about_kind(record: &Record) -> String {
              `options` only for a real alternative, such as a split or a change to ask for \
              first.\n"
         ),
+        Kind::Vision => {
+            "Discuss the proposed project direction. Reply only. Never write or decide this card.\n"
+                .into()
+        }
         Kind::Profile => format!(
             "It asks whether agents should follow this change to their standing instructions. \
              Its answers are {fixed}: leave `options` out. The change itself is shown below your \

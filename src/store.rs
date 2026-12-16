@@ -116,6 +116,12 @@ CREATE TABLE IF NOT EXISTS cards (
 CREATE INDEX IF NOT EXISTS open_cards ON cards (id) WHERE state = 'open';
 CREATE INDEX IF NOT EXISTS settled_cards ON cards (settled_at, id) WHERE state != 'open';
 CREATE INDEX IF NOT EXISTS merge_cards ON cards (item_id) WHERE kind = 'merge';
+CREATE TABLE IF NOT EXISTS vision_proposals (
+  card_id INTEGER PRIMARY KEY REFERENCES cards(id), repo TEXT NOT NULL, path TEXT NOT NULL,
+  base INTEGER NOT NULL, text TEXT NOT NULL, restore INTEGER, author TEXT NOT NULL,
+  rationale TEXT NOT NULL, tradeoffs TEXT NOT NULL, approved INTEGER,
+  UNIQUE (repo, path, approved));
+CREATE INDEX IF NOT EXISTS vision_history ON vision_proposals (repo, path, card_id);
 CREATE TABLE IF NOT EXISTS card_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, card_id INTEGER NOT NULL REFERENCES cards(id),
   at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, answered INTEGER NOT NULL);
@@ -279,6 +285,7 @@ impl Store {
                        ON CONFLICT(name) DO UPDATE SET path = excluded.path,
                          base = excluded.base, delivery = excluded.delivery";
             tx.execute(sql, params![repo.name, repo.path, repo.base, repo.delivery.as_str()])?;
+            self.retire_vision_cards(tx, &repo.name, Some(&repo.path))?;
             append_event(tx, "repo", None, json!({ "what": "added", "repo": repo }))
         })
     }
@@ -286,6 +293,7 @@ impl Store {
     pub fn remove_repo(&self, name: &str) -> Result<bool> {
         self.write(|tx| {
             let removed = tx.execute("DELETE FROM repos WHERE name = ?1", [name])?;
+            self.retire_vision_cards(tx, name, None)?;
             append_event(tx, "repo", None, json!({ "what": "removed", "name": name }))?;
             Ok(removed == 1)
         })

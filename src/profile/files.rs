@@ -100,8 +100,11 @@ fn relative_path(repo: Option<&str>) -> String {
 }
 
 pub(super) fn diff(repo: Option<&str>, base: &str, text: &str) -> String {
-    assert_ne!(base, text, "nothing changed is not a suggestion");
-    let path = relative_path(repo);
+    markdown_diff(&format!("profile/{}", relative_path(repo)), base, text)
+}
+
+pub(crate) fn markdown_diff(path: &str, base: &str, text: &str) -> String {
+    assert_ne!(base, text, "a diff needs a change");
     let old: Vec<_> = base.split_inclusive('\n').collect();
     let new: Vec<_> = text.split_inclusive('\n').collect();
     let prefix = old.iter().zip(&new).take_while(|(l, r)| l == r).count();
@@ -115,7 +118,7 @@ pub(super) fn diff(repo: Option<&str>, base: &str, text: &str) -> String {
     let new = &new[prefix..new.len() - suffix];
     assert_ne!(old, new, "different documents leave a changed hunk");
     let mut diff = format!(
-        "--- profile/{path}\n+++ profile/{path}\n@@ -{},{} +{},{} @@\n",
+        "--- {path}\n+++ {path}\n@@ -{},{} +{},{} @@\n",
         prefix + usize::from(!old.is_empty()),
         old.len(),
         prefix + usize::from(!new.is_empty()),

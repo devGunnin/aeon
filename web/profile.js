@@ -1,6 +1,8 @@
 import { get, put } from "./api.js";
 import { assert, h, pageTitle, toast } from "./dom.js";
 import { openCards } from "./inbox.js";
+import { markdown } from "./markdown.js";
+import { Vision } from "./vision.js";
 import { subscribe } from "./state.js";
 
 const PROFILE = "/api/profile";
@@ -62,17 +64,20 @@ class DocumentEditor {
       if (this.conflicted()) drafts.delete(this.repo);
       this.open(this.repo);
     } }, "Reload");
-    this.scope.addEventListener("change", () => this.open(this.scope.value));
     this.field.addEventListener("input", () => this.edit());
+    this.preview = h("article.prose");
+    this.toggle = h("button.button", { type: "button", onclick: () => {
+      this.editing = !this.editing;
+      this.paint();
+      if (this.editing) this.field.focus();
+    } });
+    this.actions = h("div.inline", {}, this.save, this.reload, this.status);
     this.element = h("form.editor", { onsubmit: (event) => {
       event.preventDefault();
       if (!this.save.disabled) this.write();
     } },
-    h("div.between", {},
-      h("h2", {}, "Profile document"),
-      h("label", {}, "Scope ", this.scope)),
-    this.field,
-    h("div.inline", {}, this.save, this.reload, this.status));
+    h("div.between", {}, h("h2", {}, "Working preferences"), this.toggle),
+    this.preview, this.field, this.actions);
   }
 
   setRepos(repos) {
@@ -89,6 +94,7 @@ class DocumentEditor {
   open(repo) {
     assert(repo === "" || this.repos.includes(repo), "the profile scope is global or registered");
     assert(this.scope.value === repo, "the selected profile matches the editor");
+    this.editing = drafts.has(repo);
     this.repo = repo;
     this.saved = undefined;
     this.error = "";
@@ -112,6 +118,16 @@ class DocumentEditor {
     this.reload.hidden = this.saving || (!conflict && !this.error);
     this.reload.textContent = conflict ? "Discard draft and reload" : "Retry";
     this.status.textContent = this.documentStatus(conflict, draft);
+    this.toggle.disabled = this.saving || (!ready && !draft);
+    this.toggle.textContent = this.editing ? "Preview" : draft ? "Resume edit" : "Edit profile";
+    this.field.hidden = !this.editing;
+    this.preview.hidden = this.editing;
+    this.actions.hidden = !this.editing && !draft && !this.error;
+    if (!this.editing) {
+      const text = draft?.text ?? this.saved;
+      const empty = ready ? "No preferences saved for this scope." : this.documentStatus(conflict, draft);
+      this.preview.replaceChildren(text?.trim() ? markdown(text) : h("p.muted", {}, empty));
+    }
   }
 
   documentStatus(conflict, draft) {
@@ -163,7 +179,10 @@ class DocumentEditor {
     try {
       await put(documentPath(repo), draft);
       if (drafts.get(repo) === draft) drafts.delete(repo);
-      if (repo === this.repo) this.saved = draft.text;
+      if (repo === this.repo) {
+        this.saved = draft.text;
+        this.editing = false;
+      }
       toast("Profile saved");
     } catch (err) {
       toast(`Could not save the document: ${err.message}`, "error");
@@ -197,6 +216,40 @@ function checkMetadata({ mode, repos }) {
   assert(new Set(repos).size === repos.length, "registered repository names are unique");
 }
 
+function documents(editor, mode, pending) {
+  const vision = new Vision();
+  const profile = h("div.profile-parts", {}, editor.element, mode.element, pending.element);
+  const preferences = h("button", { type: "button", onclick: () => show(false) }, "Profile");
+  const direction = h("button", { type: "button", onclick: () => show(true) }, "Vision");
+  const tabs = h("div.segmented", { role: "group", "aria-label": "Repository documents" }, preferences, direction);
+  const element = h("div", { hidden: true }, h("div.document-scope", {},
+    h("label", {}, "Scope ", editor.scope), tabs), profile, vision.element);
+
+  function show(active) {
+    assert(!active || editor.repo, "Vision requires a repository");
+    tabs.hidden = !editor.repo;
+    profile.hidden = active;
+    vision.element.hidden = !active;
+    preferences.setAttribute("aria-pressed", String(!active));
+    direction.setAttribute("aria-pressed", String(active));
+    if (active) vision.open(editor.repo);
+  }
+
+  editor.scope.addEventListener("change", () => {
+    editor.open(editor.scope.value);
+    show(profile.hidden && !!editor.repo);
+  });
+  show(false);
+  return {
+    element,
+    refresh() {
+      if (!editor.repo) show(false);
+      else if (profile.hidden) vision.open(editor.repo);
+    },
+    leave: () => vision.leave(),
+  };
+}
+
 export function mountProfile(root) {
   let live = true;
   let latest = 0;
@@ -205,10 +258,10 @@ export function mountProfile(root) {
   const pending = suggested();
   const status = h("p.muted", { role: "status" }, "Loading profile…");
   const retry = h("button.button", { type: "button", hidden: true, onclick: refresh }, "Retry");
-  const content = h("div.profile-parts", { hidden: true }, mode.element, editor.element, pending.element);
+  const content = documents(editor, mode, pending);
   root.replaceChildren(h("div.page.profile", {},
-    pageTitle("Profile", null, "Global preferences apply to every turn. Repository rules apply when that project comes up."),
-    status, retry, content));
+    pageTitle("Profile", null, "Global preferences apply to every project. Choose a repository for its preferences and Vision."),
+    status, retry, content.element));
 
   async function refresh() {
     if (!live) return;
@@ -220,7 +273,8 @@ export function mountProfile(root) {
       checkMetadata(profile);
       mode.update(profile.mode);
       editor.setRepos(profile.repos);
-      content.hidden = false;
+      content.refresh();
+      content.element.hidden = false;
       status.hidden = true;
       retry.hidden = true;
     } catch (err) {
@@ -236,6 +290,7 @@ export function mountProfile(root) {
   refresh();
   return () => {
     live = false;
+    content.leave();
     editor.live = false;
     stops.forEach((stop) => stop());
   };

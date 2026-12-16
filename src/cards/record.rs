@@ -274,7 +274,8 @@ impl Record {
             pr_url: self.pr_url,
             commit_sha: self.commit_sha,
             has_diff: self.evidence.as_ref().is_some_and(|shown| !shown.empty)
-                || self.suggestion_id.is_some(),
+                || self.suggestion_id.is_some()
+                || self.kind == Kind::Vision,
             change: self.reach.map(|reach| reach.value),
             lands: self.evidence.and_then(|shown| shown.lands),
             revision: self.revision,

@@ -16,6 +16,7 @@ mod pulls;
 mod record;
 #[cfg(test)]
 mod tests;
+pub(crate) mod vision;
 
 use std::path::{Path, PathBuf};
 
@@ -268,6 +269,12 @@ pub enum Answer {
         label: String,
         revision: i64,
     },
+    Vision {
+        repo: String,
+        base: i64,
+        revision: i64,
+        label: String,
+    },
     Words(String),
 }
 
@@ -433,13 +440,14 @@ impl Store {
     /// Has the card agent read everything again and write the card anew.
     pub fn recheck_card(&self, id: i64) -> Result<Card> {
         self.write(|tx| {
-            Record::open(tx, id)?;
+            let record = Record::open(tx, id)?;
+            ensure!(record.kind != Kind::Vision, "Vision proposals are immutable");
             compose_again(tx, id)?;
             self.card_changed(tx, id)
         })
     }
 
-    /// Takes the operator's answer. It is what authorizes a merge or applies a profile, and
+    /// Takes the operator's answer. It is what authorizes a merge or approves a document, and
     /// the one time a card reaches the orchestrator.
     pub fn resolve_card(&self, id: i64, answer: &Answer) -> Result<Card> {
         self.write(|tx| {
@@ -452,6 +460,9 @@ impl Store {
                 bail!("card c{id} cannot authorize a merge now: {why}");
             }
             settle(tx, id, State::Resolved, Some(&resolution), None)?;
+            if let Answer::Vision { repo, base, .. } = answer {
+                self.decide_vision(tx, &record, repo, *base, resolution.effect)?;
+            }
             let told = self.carry_out(tx, &record, &resolution)?;
             if let Some(line) = handed_back(tx, &record, &resolution, &told)? {
                 self.insert_chat(tx, "event", &line, false)?;
@@ -463,7 +474,7 @@ impl Store {
     /// Brings an answer to what acts on it. Returns the items it was handed to.
     fn carry_out(&self, tx: &Transaction, card: &Record, answer: &Resolution) -> Result<Vec<Item>> {
         match card.kind {
-            Kind::Direction | Kind::Question => {}
+            Kind::Direction | Kind::Question | Kind::Vision => {}
             // A yes lies where `aeon merge` looks for one: see `merge_verdict`.
             Kind::Merge if answer.effect == Effect::Merge => {}
             Kind::Merge => self.take_back(tx, card)?,
@@ -506,7 +517,11 @@ impl Store {
                 let words = Some(self.redactor.redact(words));
                 Ok(Resolution { label: None, words, effect: record.kind.words() })
             }
-            Answer::Choice { label, revision } => {
+            Answer::Choice { label, revision } | Answer::Vision { label, revision, .. } => {
+                ensure!(
+                    matches!(answer, Answer::Vision { .. }) == (record.kind == Kind::Vision),
+                    "a Vision choice requires its repository and base"
+                );
                 ensure!(
                     *revision == record.revision,
                     "card c{} changed while you were reading it; look again",
@@ -667,6 +682,7 @@ impl Store {
         text: &str,
     ) -> Result<(Card, Vec<String>)> {
         let record = self.read(|conn| Record::open(conn, id))?;
+        ensure!(record.kind != Kind::Vision, "Vision proposals are immutable");
         let refused =
             |errors: Vec<String>| anyhow::anyhow!("not saved:\n- {}", errors.join("\n- "));
         let text = self.redactor.redact(text);
@@ -806,6 +822,9 @@ impl Store {
     /// Tells the live stream how a card looks now.
     fn card_changed(&self, tx: &Transaction, id: i64) -> Result<Card> {
         let card = self.card_in(tx, id)?;
+        if card.kind == Kind::Vision {
+            append_event(tx, "profile", None, serde_json::json!({"repo": card.repo}))?;
+        }
         append_event(tx, "card", card.item_id, serde_json::to_value(&card)?)?;
         Ok(card)
     }
