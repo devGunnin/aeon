@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::process::Command;
 
 use aeon::cards::{Answer, Effect, Referent, State};
-use aeon::model::{Delivery, Repo};
+use aeon::model::{Delivery, ItemState, Repo};
 use common::{World, aeon_bin, git, http};
 use serde_json::{Value, json};
 
@@ -275,16 +275,16 @@ async fn resumed_turns_distinguish_checkouts_with_opposite_vision_at_version_one
         } else {
             store.post_chat("operator", "Review demo", false).unwrap();
         }
-        common::wait_for("Vision turn", || {
-            store.undelivered_chat().unwrap().is_empty().then_some(())
-        })
-        .await;
+        drain(&world).await;
         let doc = get(daemon.addr, URL).await;
         assert_eq!(doc["version"], 1);
         assert_eq!(doc["text"], text);
         let prompt = &world.orchestrator_prompts()[turn];
         assert_eq!(prompt.contains("resumed=yes"), turn > 0);
-        assert!(!prompt.contains("sync.") && !prompt.contains(&repo.path));
+        assert!(!prompt.contains(&repo.path));
+        let expected = if matches!(turn, 2 | 3) { 1 } else { 0 };
+        assert_eq!(prompt.matches(text).count(), expected, "{prompt}");
+        assert_eq!(prompt.matches("sync.").count(), expected, "{prompt}");
         let index = prompt.lines().find(|line| line.starts_with("Vision: ")).unwrap();
         indexes.push(index.to_owned());
     }
@@ -316,4 +316,107 @@ async fn cli_history_distinguishes_approval_from_a_rejection_note_saying_approve
         assert!(history.lines().any(|line| line == summary), "{history}");
         assert!(summary.ends_with(outcome), "{summary}");
     }
+}
+
+async fn drain(world: &World) {
+    let store = world.store();
+    common::wait_for("Vision turn", || store.undelivered_chat().unwrap().is_empty().then_some(()))
+        .await;
+}
+
+#[tokio::test]
+async fn vision_follows_the_session_through_changes_and_lost_resumes() {
+    let world = World::new("vision-resume", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    let id = propose(daemon.addr, 0, json!({"text":FIRST})).await;
+    decide(daemon.addr, id, approve(0), 200).await;
+    drain(&world).await;
+    let item = world.queue("Check", "SAY: checked", |_| {});
+    world.wait_item(item.id, ItemState::Succeeded).await;
+    drain(&world).await;
+    let prompts = world.orchestrator_prompts();
+    assert!(!prompts[0].contains(FIRST), "approval alone is not use");
+    assert!(prompts[1].contains(FIRST) && prompts[1].contains("resumed=yes"), "{prompts:?}");
+
+    let next = propose(daemon.addr, 1, json!({"text":SECOND})).await;
+    decide(daemon.addr, next, approve(1), 200).await;
+    drain(&world).await;
+    let authorized = "In demo, I waive the sync default for the pilot only. Keep it offline.";
+    let retry = format!("{authorized}\nFAIL_RESUMED: lost");
+    for request in ["Review item 1", "Review demo", &retry] {
+        store.post_chat("operator", request, false).unwrap();
+        drain(&world).await;
+    }
+    let prompts = world.orchestrator_prompts();
+    assert!(prompts[3].contains(SECOND) && !prompts[3].contains(FIRST), "{prompts:?}");
+    for prompt in &prompts[4..6] {
+        assert!(prompt.contains("resumed=yes") && !prompt.contains(SECOND), "{prompt}");
+    }
+    let fresh = &prompts[6];
+    assert!(fresh.contains("# Session start") && fresh.contains(SECOND));
+    assert!(fresh.contains("explicit operator exception in chat or Inbox"));
+    assert!(fresh.contains(&format!("[operator] {authorized}\n")));
+    assert!(store.cards(false).unwrap().is_empty());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_scoped_direction_allows_independent_progress_and_survives_session_rotation() {
+    let world = World::new("vision-direction", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    let id = propose(daemon.addr, 0, json!({"text":FIRST})).await;
+    decide(daemon.addr, id, approve(0), 200).await;
+    drain(&world).await;
+
+    let request = "In demo, require a connection for the pilot only. Also fix the map legend.";
+    let question = "Allow the pilot alone to require connectivity despite the offline rule?";
+    // The fake engine scripts the calls. Attach the card before dispatch starts.
+    store.set_setting("max_agents", "0").unwrap();
+    let queue = "aeon queue --repo demo --engine codex --model m --effort high";
+    let commands = format!(
+        "ready\nRUN: export PATH=\"$AEON_PATH\"; {queue} --title Pilot --brief 'Follow the decision' && \
+         aeon ask '{question}' --repo demo --blocks 1 && {queue} --title Legend --brief 'Fix legend'"
+    );
+    store.post_chat("operator", request, false).unwrap();
+    store.post_chat("event", &commands, false).unwrap();
+    drain(&world).await;
+    let prompt = world.orchestrator_prompts().pop().unwrap();
+    assert!(prompt.contains(FIRST) && prompt.contains(&format!("[operator] {request}\n")));
+    assert!(prompt.contains("temporary request alone doesn't waive a constraint"));
+    assert!(prompt.contains("hold just that part") && prompt.contains("Continue independent work"));
+    assert_eq!(store.items(true).unwrap().len(), 2, "{prompt}");
+
+    store.set_setting("max_agents", "2").unwrap();
+    let legend = world.wait_item(2, ItemState::Succeeded).await;
+    drain(&world).await;
+    assert!(legend.brief.contains(request) && !legend.brief.contains(FIRST));
+    let open = store.cards(false).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].blocks, [1]);
+    assert_eq!(open[0].repo.as_deref(), Some("demo"));
+    assert_eq!(store.item(1).unwrap().state, ItemState::Queued);
+
+    store.set_setting("max_agents", "0").unwrap();
+    store.set_setting("max_session_turns", "1").unwrap();
+    let exception = "Yes, waive the offline rule for the pilot only.";
+    decide(daemon.addr, open[0].id, json!({"words":exception}), 200).await;
+    drain(&world).await;
+    let prompt = world.orchestrator_prompts().pop().unwrap();
+    assert!(prompt.contains(exception));
+    assert!(prompt.contains("# Session start") && prompt.contains(FIRST), "{prompt}");
+    assert!(
+        prompt.contains(question) && prompt.contains("only within its scope, without asking again")
+    );
+    store.set_setting("max_agents", "2").unwrap();
+    let pilot = world.wait_item(1, ItemState::Succeeded).await;
+    let log = format!("{}.prompts.log", pilot.worktree.unwrap());
+    let worker = std::fs::read_to_string(log).unwrap();
+    assert!(worker.contains(exception) && worker.contains(request) && !worker.contains(FIRST));
+    assert!(store.cards(false).unwrap().is_empty());
+    let doc = get(daemon.addr, URL).await;
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["text"], FIRST);
+    daemon.stop().await.unwrap();
 }

@@ -76,8 +76,35 @@ fn snapshot(conn: &Connection, repo: &str, path: &str, number: i64) -> Result<St
         .with_context(|| format!("no approved Vision v{number} for {repo}"))
 }
 
+pub(crate) struct Revision {
+    pub repo: String,
+    pub card: i64,
+    version: i64,
+}
+
+impl Revision {
+    pub fn label(&self) -> String {
+        format!("{}@{}/c{}", self.repo, self.version, self.card)
+    }
+
+    pub fn text(&self, store: &Store) -> Result<String> {
+        assert!(self.version > 0 && self.card > 0, "only approved revisions are indexed");
+        // Read the immutable snapshot we indexed even if a newer approval arrived since.
+        store.read(|conn| {
+            let sql = "SELECT text FROM vision_proposals
+                       WHERE card_id = ?1 AND repo = ?2 AND approved = ?3";
+            let args = params![self.card, self.repo, self.version];
+            let text: String = conn
+                .query_row(sql, args, |row| row.get(0))
+                .with_context(|| format!("could not load approved Vision {}", self.label()))?;
+            ensure!(!text.trim().is_empty(), "empty approved Vision {}", self.label());
+            Ok(text)
+        })
+    }
+}
+
 impl Store {
-    pub(crate) fn vision_index(&self) -> Result<Vec<String>> {
+    pub(crate) fn vision_index(&self) -> Result<Vec<Revision>> {
         self.read(|conn| {
             // Version numbers are local to a checkout. The approving card identifies the snapshot
             // even when a repository name moves between two checkouts at the same version.
@@ -89,8 +116,7 @@ impl Store {
                        ) ORDER BY r.name";
             let mut query = conn.prepare(sql)?;
             let rows = query.query_map([], |r| {
-                let (repo, version, card): (String, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
-                Ok(format!("{repo}@{version}/c{card}"))
+                Ok(Revision { repo: r.get(0)?, version: r.get(1)?, card: r.get(2)? })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })

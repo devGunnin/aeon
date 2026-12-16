@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use crate::cards::vision::Revision;
 use crate::chat_images;
 use crate::items::{clip, named_items};
 use crate::model::{ChatMessage, Delivery, Directive, Item};
@@ -24,7 +25,7 @@ Tools (aeon help, PATH=\"$AEON_PATH\")
 - aeon retry ID --message TEXT resumes on the same branch.
 - tau send item-ID TEXT (workers)
 - aeon notify TEXT (operator)
-- aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--blocks IDS] [--note TEXT] \
+- aeon ask QUESTION [--item ID|--repo R [--pr N]] [--merge] [--blocks IDS] [--note TEXT] \
 if blocked or guessing is costly. Add unique context. card withdraw ID if moot.
 - aeon merge ID if repo allows, with approved merge card or --asked QUOTE. \
 Quote the operator asking for that merge or repo profile's \"Standing merge authority\" line. \
@@ -48,8 +49,8 @@ Reuse evidence. Honor required delivery and independent review.
 Model switch? Queue replacements (--onto prior work), reconnect dependencies when safe. Honor stop/pause.
 
 Proactively propose lasting goals, architecture and constraints (aeon vision propose --help). \
-Read indexed Vision on first use or change: aeon vision show --repo R. \
-Essential conflict? aeon ask for an explicit task-only exception. Leave Vision intact. Continue other work.";
+Missing the current text for an indexed repo? First run aeon vision show --repo R. \
+Unresolved essential conflict? aeon ask for a task-only exception.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
@@ -91,16 +92,26 @@ pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
     text
 }
 
-pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result<String> {
+const VISION_BUDGET_TOKENS: usize = 4000;
+const VISION_GUIDANCE: &str = "\
+Before delegating, check each outcome against its repo’s Vision, including equivalent effects. \
+Brief workers only on applicable constraints and reasons. A specific or temporary request alone \
+doesn't waive a constraint. Honor an explicit operator exception in chat or Inbox only within its \
+scope, without asking again. For an unresolved essential conflict, hold just that part. Use aeon \
+ask --repo R for a task-only exception explaining the conflict and risk. Continue independent work \
+now. Leave Vision unchanged.";
+
+pub(crate) fn turn_repo_profiles(
+    store: &Store,
+    inbox: &[ChatMessage],
+    delivered: &mut BTreeSet<i64>,
+) -> Result<String> {
     assert!(!inbox.is_empty(), "a turn needs at least one message");
     let visions = store.vision_index()?;
-    let mut out = String::new();
-    if !visions.is_empty() {
-        out.push_str(&format!("\nVision: {}.\n", visions.join(", ")));
-    }
     let index = store.profiled_repos()?;
-    if index.is_empty() {
-        return Ok(out);
+    if visions.is_empty() && index.is_empty() {
+        delivered.clear();
+        return Ok(String::new());
     }
     let repos = touched_repos(store, inbox)?;
     let mentioned: BTreeSet<_> = inbox
@@ -108,9 +119,14 @@ pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result
         .filter(|message| message.role == "operator")
         .flat_map(|message| repo_words(&message.text))
         .collect();
+    let relevant = |repo: &str| repos.contains(repo) || mentioned.contains(repo);
+    let mut out = turn_vision(store, &visions, delivered, relevant)?;
+    if index.is_empty() {
+        return Ok(out);
+    }
     out.push_str(&format!("\nRepos with profile rules: {}.\n", index.join(", ")));
     for repo in index {
-        if repos.contains(&repo) || mentioned.contains(repo.as_str()) {
+        if relevant(&repo) {
             let profile = profile_for_prompt(store, Some(&repo));
             if !profile.trim().is_empty() {
                 out.push_str(&format!("\n## Operator profile for {repo}\n{profile}\n"));
@@ -120,12 +136,67 @@ pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result
     Ok(out)
 }
 
+fn turn_vision(
+    store: &Store,
+    visions: &[Revision],
+    delivered: &mut BTreeSet<i64>,
+    relevant: impl Fn(&str) -> bool,
+) -> Result<String> {
+    let current: BTreeSet<_> = visions.iter().map(|v| v.card).collect();
+    assert_eq!(current.len(), visions.len(), "each approval belongs to one repository");
+    delivered.retain(|id| current.contains(id));
+    if visions.is_empty() {
+        return Ok(String::new());
+    }
+    let labels = visions.iter().map(Revision::label).collect::<Vec<_>>();
+    let mut out = format!("\nVision: {}.\n", labels.join(", "));
+    let mut remaining = VISION_BUDGET_TOKENS;
+    let mut added = false;
+    for revision in visions {
+        if delivered.contains(&revision.card) || !relevant(&revision.repo) {
+            continue;
+        }
+        let text = revision.text(store)?;
+        let tokens = estimate_tokens(&text);
+        if tokens > remaining {
+            out.push_str(&format!(
+                "Read the full {} before deciding: aeon vision show --repo {}\n",
+                revision.label(),
+                revision.repo
+            ));
+            continue;
+        }
+        if !added {
+            out.push_str(&format!("\n{VISION_GUIDANCE}\n"));
+            added = true;
+        }
+        out.push_str(&format!(
+            "\n## Approved Vision for {}\n{text}\n[End Vision]\n",
+            revision.label()
+        ));
+        remaining -= tokens;
+        let new = delivered.insert(revision.card);
+        assert!(new, "each snapshot is sent once");
+    }
+    Ok(out)
+}
+
 fn touched_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
+    let mut repos = BTreeSet::new();
     for message in inbox {
         match message.role.as_str() {
             "operator" => ids.extend(named_items(&message.text)),
             "event" => {
+                if let Some(id) = message
+                    .text
+                    .strip_prefix("Card c")
+                    .and_then(|s| s.split_once(" answered"))
+                    .and_then(|(id, _)| id.parse::<i64>().ok())
+                {
+                    repos.extend(store.direction_repo(id)?);
+                    continue;
+                }
                 let first = message.text.split_whitespace().next().unwrap_or_default();
                 let item = first.strip_prefix('#').or_else(|| first.strip_prefix("item-"));
                 if let Some(id) = item.and_then(|s| s.trim_end_matches(':').parse::<i64>().ok()) {
@@ -135,7 +206,6 @@ fn touched_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String
             _ => {}
         }
     }
-    let mut repos = BTreeSet::new();
     for id in ids {
         repos.extend(store.item_repo(id)?);
     }

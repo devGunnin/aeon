@@ -1,6 +1,7 @@
 //! The orchestrator: one agent in one conversation with the operator. The harness owns
 //! its sessions, and starts each from saved state so nothing depends on its context.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::sync::Arc;
@@ -50,6 +51,7 @@ pub struct Session {
     pub id: Option<String>,
     pub turns: u32,
     global_profile: String,
+    vision_cards: BTreeSet<i64>,
     engine: String,
     /// What the running turn was started with; settings changed since apply from the next turn.
     running: Option<Choice>,
@@ -129,6 +131,7 @@ impl Session {
         if self.fresh_because(engine, profile, max_turns).is_some() {
             self.id = None;
             self.turns = 0;
+            self.vision_cards.clear();
             self.own_usage = SessionUsage::default();
         }
         engine.clone_into(&mut self.engine);
@@ -324,14 +327,15 @@ async fn run_turn(
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let global_profile = profile_for_prompt(&ctx.store, None);
-    let (resume, before, mut prior) = {
+    let (resume, before, mut prior, mut vision_cards) = {
         let mut session = ctx.session.lock().expect("session lock");
         session.prepare(&choice.engine, &global_profile, max_turns.max(1));
         let before = Usage { tokens: session.tokens, cost_usd: session.cost_usd };
-        (session.id.clone(), before, session.own_usage)
+        (session.id.clone(), before, session.own_usage, std::mem::take(&mut session.vision_cards))
     };
     let resumed = resume.is_some();
-    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile)?;
+    assert!(resumed || vision_cards.is_empty(), "a fresh session has no prior Vision");
+    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut vision_cards)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -366,6 +370,9 @@ async fn run_turn(
     })
     .await;
     finish_usage(ctx, &spec, before, prior, &mut done);
+    if done.status == "ok" && (!resumed || done.session == spec.resume) {
+        ctx.session.lock().expect("session lock").vision_cards = vision_cards;
+    }
     Ok(Turn { done, resumed, acted })
 }
 
@@ -425,11 +432,12 @@ fn turn_spec(
     resume: Option<String>,
     choice: Choice,
     global_profile: &str,
+    vision_cards: &mut BTreeSet<i64>,
 ) -> Result<RunSpec> {
     let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
-    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox)?);
+    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, vision_cards)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {
