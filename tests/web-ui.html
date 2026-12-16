@@ -3328,6 +3328,165 @@
         delete replies["/api/assets?item=88"];
       }
     },
+    async chat_opens_each_items_file_by_its_path_in_aeons_home() {
+      const panel = await openShelf();
+      closeShelf();
+      const other = { ...item, id: 2, title: "Second board" };
+      putItem(other);
+      const of = (owner, path) => asset(path, "image", { id: `${owner}/${path}`, src: `${owner}/${path}?v=1` });
+      const first = shelf(of(1, "before-board.png"), of(1, "after-board.png"));
+      const second = { ...shelf(of(2, "before-board.png"), of(2, "after-board.png")), item_id: 2, title: other.title };
+      const home = async (dir) => {
+        const before = state.shelfLink;
+        replies["/api/assets"] = { origin: assetOrigin, dir, shelves: [first, second], more: false };
+        frame({ type: "hello" });
+        await until(() => state.shelfLink !== before && state.shelfLink.loaded && state.shelves.has(2), "the shelves load again");
+      };
+      await home("/srv/aeon/assets");
+      unmount = mountChat(view);
+      const post = (role, text) => {
+        const id = 1 + Math.max(...state.messages.map((message) => message.id ?? 0));
+        addMessages([{ id, role, at: now, text }], { fresh: true });
+        return view.querySelector("[data-id='" + id + "']");
+      };
+      const worker = post("event", "item-2 says (reply with `tau send item-2 TEXT` while it runs): See .aeon/assets/before-board.png");
+      const reply = post("orchestrator", "#1: `$AEON_HOME/assets/1/before-board.png` and [after](<$AEON_HOME/assets/1/after-board.png>)."
+        + "\n\n#2: [before](/srv/aeon/assets/2/before%2Dboard.png) and /srv/aeon/assets/2/after-board.png."
+        + "\n\nNot these: `/elsewhere/assets/1/before-board.png` `$AEON_HOME/assets/1/../2/before-board.png`"
+        + " `$AEON_HOME/assets/0/before-board.png` `$AEON_HOME/assets/1/before-board.png?v=1` .aeon/assets/before-board.png");
+      try {
+        const opened = (card) => {
+          card.click();
+          const id = panel.querySelector(".asset-view:not([data-leaving])")?.dataset.asset;
+          panel.querySelector('[aria-label="Close assets"]').click();
+          return id;
+        };
+        await until(() => reply.querySelectorAll(".chat-asset").length === 4, "four paths resolve");
+        const cards = [...reply.querySelectorAll(".chat-asset")];
+        const ids = cards.map(opened);
+        assert(ids.join() === "1/before-board.png,1/after-board.png,2/before-board.png,2/after-board.png",
+          `each path opens its own item's file of the same name: ${ids}`);
+        assert(cards.every((card) => card.querySelector(".chat-asset-preview")), "each previews the image inline");
+        assert(reply.querySelectorAll("code").length === 4 && reply.textContent.includes(".aeon/assets/before-board.png"),
+          "a path in another home, a step out of the shelf, no owner, a query or the orchestrator's own empty shelf keep their text");
+        assert(opened(worker.querySelector(".chat-asset")) === "2/before-board.png", "a worker's own shelf path still opens its file");
+        await home("/other/assets");
+        assert(reply.querySelectorAll(".chat-asset").length === 2, "a written-out path resolves only in its own home");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: 2 } });
+        closeShelf();
+      }
+    },
+    async chat_keeps_a_path_in_a_dot_aeon_home_on_its_item_when_the_file_is_missing() {
+      const panel = await openShelf();
+      closeShelf();
+      putItem({ ...item, id: 2, title: "Second board" });
+      const of = (owner, path) => asset(path, "image", { id: `${owner}/${path}`, src: `${owner}/${path}?v=1` });
+      const own = (path) => of("orchestrator", path);
+      const orchestrator = { ...shelf(own("1/before-board.png"), own("1/after-board.png")), item_id: null };
+      const first = (...paths) => shelf(...paths.map((path) => of(1, path)));
+      const second = { ...shelf(of(2, "before-board.png"), of(2, "after-board.png")), item_id: 2, title: "Second board" };
+      const before = state.shelfLink;
+      replies["/api/assets"] = { origin: assetOrigin, dir: "/home/me/.aeon/assets",
+        shelves: [orchestrator, first("before-board.png"), second], more: false };
+      frame({ type: "hello" });
+      await until(() => state.shelfLink !== before && state.shelfLink.loaded && state.shelves.has(2), "the shelves load again");
+      unmount = mountChat(view);
+      const post = (role, text) => {
+        const id = 1 + Math.max(...state.messages.map((message) => message.id ?? 0));
+        addMessages([{ id, role, at: now, text }], { fresh: true });
+        return view.querySelector("[data-id='" + id + "']");
+      };
+      const worker = post("event", "item-1 says (reply with `tau send item-1 TEXT` while it runs): "
+        + "See .aeon/assets/before-board.png and /home/me/.aeon/assets/2/after-board.png");
+      const reply = post("orchestrator", "#1: `/home/me/.aeon/assets/1/before-board.png` and [after](/home/me/.aeon/assets/1/after-board.png)."
+        + "\n\n#2: /home/me/.aeon/assets/2/before-board.png"
+        + "\n\nMine: .aeon/assets/1/after-board.png and /work/.aeon/assets/1/before-board.png");
+      const opened = (card) => {
+        card.click();
+        const id = panel.querySelector(".asset-view:not([data-leaving])")?.dataset.asset;
+        panel.querySelector('[aria-label="Close assets"]').click();
+        return id;
+      };
+      try {
+        await until(() => reply.querySelectorAll(".chat-asset").length === 4, "the reply's files resolve");
+        const ids = [...reply.querySelectorAll(".chat-asset")].map(opened);
+        assert(ids.join() === "1/before-board.png,2/before-board.png,orchestrator/1/after-board.png,orchestrator/1/before-board.png",
+          `a path in this Aeon's home names its item, and the sender's own paths stay its own: ${ids}`);
+        assert(reply.textContent.includes("[after](/home/me/.aeon/assets/1/after-board.png)"),
+          "a missing item capture keeps its link instead of opening the orchestrator's file of the same name");
+        const shown = [...worker.querySelectorAll(".chat-asset")].map(opened);
+        assert(shown.join() === "1/before-board.png,2/after-board.png", `a worker's own and another item's paths open their files: ${shown}`);
+        frame({ type: "assets", shelf: first("before-board.png", "after-board.png") });
+        await until(() => reply.querySelectorAll(".chat-asset").length === 5, "the capture appears once it arrives");
+        assert(opened(reply.querySelectorAll(".chat-asset")[1]) === "1/after-board.png", "the arrived capture opens on its item");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: null } });
+        frame({ type: "assets", shelf: { ...shelf(), item_id: 2 } });
+        closeShelf();
+      }
+    },
+    async chat_reads_the_owner_only_after_the_whole_listed_directory() {
+      const panel = await openShelf();
+      closeShelf();
+      putItem({ ...item, id: 2, title: "Second board" });
+      putItem({ ...item, id: 7, title: "Seventh board" });
+      const of = (owner, path) => asset(path, "image", { id: `${owner}/${path}`, src: `${owner}/${path}?v=1` });
+      const orchestrator = { ...shelf(of("orchestrator", "1/before-board.png"), of("orchestrator", "1/after-board.png")), item_id: null };
+      const first = (...paths) => shelf(...paths.map((path) => of(1, path)));
+      const other = (id) => ({ ...shelf(of(id, "before-board.png"), of(id, "after-board.png")), item_id: id, title: `Board ${id}` });
+      const load = async (dir) => {
+        const before = state.shelfLink;
+        replies["/api/assets"] = { origin: assetOrigin, dir, shelves: [orchestrator, first("before-board.png"), other(2), other(7)], more: false };
+        frame({ type: "hello" });
+        await until(() => state.shelfLink !== before && state.shelfLink.loaded && state.shelves.has(7), "the shelves load again");
+      };
+      await load("/srv/assets/7/.aeon/assets");
+      unmount = mountChat(view);
+      const post = (role, text) => {
+        const id = 1 + Math.max(...state.messages.map((message) => message.id ?? 0));
+        addMessages([{ id, role, at: now, text }], { fresh: true });
+        return view.querySelector("[data-id='" + id + "']");
+      };
+      const home = "/srv/assets/7/.aeon";
+      const worker = post("event", "item-7 says (reply with `tau send item-7 TEXT` while it runs): "
+        + `See .aeon/assets/before-board.png and ${home}/assets/1/before-board.png`);
+      const reply = post("orchestrator", `#1: \`${home}/assets/1/before-board.png\` and [after](${home}/assets/1/after-board.png).`
+        + `\n\n#7: ${home}/assets/7/before-board.png and [not #7](/srv/assets/7/after-board.png).`
+        + "\n\n#2: `$AEON_HOME/assets/2/before-board.png`"
+        + `\n\nMine: .aeon/assets/1/after-board.png, /work/.aeon/assets/1/before-board.png and \`${home}/assets/orchestrator/1/after-board.png\``);
+      const opened = (card) => {
+        card.click();
+        const id = panel.querySelector(".asset-view:not([data-leaving])")?.dataset.asset;
+        panel.querySelector('[aria-label="Close assets"]').click();
+        return id;
+      };
+      const cards = (turn) => [...turn.querySelectorAll(".chat-asset")];
+      try {
+        await until(() => cards(reply).length === 6, "the reply's files resolve");
+        const ids = cards(reply).map(opened);
+        assert(ids.join() === "1/before-board.png,7/before-board.png,2/before-board.png,"
+          + "orchestrator/1/after-board.png,orchestrator/1/before-board.png,orchestrator/1/after-board.png",
+          `the owner follows the whole listed directory, and the sender's own paths stay its own: ${ids}`);
+        assert(reply.textContent.includes(`[after](${home}/assets/1/after-board.png)`)
+          && reply.textContent.includes("[not #7](/srv/assets/7/after-board.png)"),
+          "a missing capture and an /assets/7/ inside the home keep their text instead of opening a file of the same name");
+        const shown = cards(worker).map(opened);
+        assert(shown.join() === "7/before-board.png,1/before-board.png", `a worker's own and another item's paths open their files: ${shown}`);
+        frame({ type: "assets", shelf: first("before-board.png", "after-board.png") });
+        await until(() => cards(reply).length === 7, "the capture appears once it arrives");
+        assert(opened(cards(reply)[1]) === "1/after-board.png", "the arrived capture opens on its item");
+        await load(null);
+        await until(() => cards(reply).length === 2, "only paths that need no directory stay");
+        assert(cards(reply).map(opened).join() === "2/before-board.png,orchestrator/1/after-board.png"
+          && cards(worker).map(opened).join() === "7/before-board.png",
+          "without the listed directory a written-out path opens nothing, not the sender's file");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: null } });
+        for (const id of [2, 7]) frame({ type: "assets", shelf: { ...shelf(), item_id: id } });
+        closeShelf();
+      }
+    },
     // Last: these cases change the configured address for asset bytes.
     async an_operators_images_have_their_place_before_they_load() {
       await serveImagesFrom(assetOrigin);

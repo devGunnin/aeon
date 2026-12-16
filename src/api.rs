@@ -443,7 +443,8 @@ async fn shelves(State(ctx): Shared, Query(query): Query<ShelfQuery>, headers: H
     let (shelves, more) = read.await.context("reading the shelves stopped")??;
     let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
     let origin = host.and_then(|host| ctx.site.origin_for(host));
-    Ok(Json(json!({ "origin": origin, "shelves": shelves, "more": more })))
+    let dir = assets::shelves_dir(&ctx.home);
+    Ok(Json(json!({ "origin": origin, "dir": dir.to_str(), "shelves": shelves, "more": more })))
 }
 
 #[derive(Deserialize)]

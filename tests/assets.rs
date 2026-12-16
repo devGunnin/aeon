@@ -49,6 +49,7 @@ async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
                  RUN: git status --porcelain --untracked-files=all > \"$AEON_HOME/status\"\n\
                  RUN: rm .aeon/notes.txt && git clean -qfdx\n\
                  RUN: sleep 0.3; printf second > .aeon/assets/after.txt\n\
+                 RUN: realpath .aeon/assets/after.txt > \"$AEON_HOME/real\"\n\
                  SAY: shown";
     let item = world.queue("Show the evidence", brief, |_| {});
 
@@ -88,6 +89,13 @@ async fn a_workers_file_arrives_live_and_outlives_its_worktree() {
     let after = &body["shelves"][0]["assets"][0];
     assert_eq!((&after["path"], &after["excerpt"]), (&"after.txt".into(), &"second".into()));
     assert_eq!(body["origin"], format!("http://127.0.0.1:{}", daemon.asset_addr.port()));
+    let real = fs::read_to_string(world.home.join("real")).unwrap();
+    let dir = body["dir"].as_str().expect("the shelves' directory is listed");
+    assert_eq!(
+        real.trim_end(),
+        format!("{dir}/{}/after.txt", item.id),
+        "chat links the path an agent sees"
+    );
     let path = format!("/{}", after["src"].as_str().unwrap());
     let (status, head, text) = get(daemon.asset_addr, &path, "").await;
     assert_eq!((status, text.as_str()), (200, "second"));

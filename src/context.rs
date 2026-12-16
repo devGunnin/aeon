@@ -31,7 +31,7 @@ if blocked or guessing is costly. Add unique context. card withdraw ID if moot.
 Quote the operator asking for that merge or repo profile's \"Standing merge authority\" line. \
 Readiness never suffices.
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
-- Link `.aeon/assets/FILE` in chat.
+- Link `$AEON_HOME/assets/ID/FILE`.
 
 Save operator words by duration:
 - On later, unrelated work too, however casual (\"I like small PRs\"): a working preference. \
@@ -494,6 +494,10 @@ mod tests {
         assert!(words * 3 / 2 <= 600, "{words} words");
         assert!(!ORCHESTRATOR_PROMPT.contains("queue one item"));
         assert!(ORCHESTRATOR_PROMPT.contains("Quote the operator asking for that merge"));
+        assert!(
+            ORCHESTRATOR_PROMPT.contains("Link `$AEON_HOME/assets/ID/FILE`"),
+            "links name their shelf"
+        );
         for tool in [
             "queue",
             "--brief TEXT",
