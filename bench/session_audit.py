@@ -127,7 +127,7 @@ def check_codex(stream, row, sessions, counts, evidence):
     return session
 
 
-def check_default_base(base, expected):
+def check_default_base(base, expected, diagnostic):
     # The staged probe runs in /app. Only the quoted memory directory's project slug varies.
     canonical, paths = re.subn(
         rb"`/trial/\.claude/projects/-[A-Za-z0-9_-]+/memory/`",
@@ -135,10 +135,12 @@ def check_default_base(base, expected):
         base,
     )
     require(paths == 1, "Missing or ambiguous Claude project memory path")
-    require(digest(canonical) == expected, "Claude base differs from the staged Default probe")
+    fingerprint = digest(canonical)
+    diagnostic.update(canonical_bytes=len(canonical), canonical_sha256=fingerprint)
+    require(fingerprint == expected, "Claude base differs from the staged Default probe")
 
 
-def check_shape(shape, row, append):
+def check_shape(shape, row, append, evidence=None):
     system = shape["system"]
     split = len(system) == 3 and row["prompt_mode"] == "default"
     require(len(system) == 2 or split, "Unexpected Claude system blocks")
@@ -152,9 +154,24 @@ def check_shape(shape, row, append):
         size > 0 and len(text) >= size and digest(text[-size:]) == fingerprint,
         "Claude system append mismatch",
     )
+    # A base failure can mask simultaneous tool drift. Keep diagnostics out of shape equality.
+    tools = shape["tools"]
+    tools_hash = digest(json.dumps(tools, sort_keys=True).encode())
+    diagnostic = {"tools_sha256": tools_hash}
+    if evidence is None:
+        evidence = {}
+    evidence["rejected_shape"] = diagnostic
     base = text[:-size]
     middle = b""
     if row["prompt_mode"] == "noprompt":
+        if base:
+            payload = base.removesuffix(b"\n\n")
+            diagnostic.update(
+                prefix_bytes=len(base),
+                prefix_sha256=digest(base),
+                base_bytes=len(payload),
+                base_sha256=digest(payload),
+            )
         require(not base, "Claude restored a base in Bare")
     else:
         require(base.endswith(b"\n\n"), "Missing Claude default separator")
@@ -164,15 +181,15 @@ def check_shape(shape, row, append):
             require(all(block.get("type") == "text" for block in system), "Non-text Claude block")
             middle = system[1]["text"].encode()
             require(middle and base, "Empty Claude base fragment")
+            diagnostic.update(middle_bytes=len(middle), middle_sha256=digest(middle))
             base = middle + b"\n\n" + base
-        check_default_base(base, row["probe_base_sha256"])
-    tools = shape["tools"]
+        check_default_base(base, row["probe_base_sha256"], diagnostic)
     require(
         tools and all(t["name"] not in ("Task", "Agent") for t in tools),
         "Missing or unexpected Claude tools",
     )
-    tools_hash = digest(json.dumps(tools, sort_keys=True).encode())
     require(tools_hash == row["probe_tools_sha256"], "Claude tools differ from the staged probe")
+    del evidence["rejected_shape"]
     return {
         "base_bytes": len(base),
         "base_sha256": digest(base),
@@ -206,7 +223,7 @@ def check_claude(stream, session, row, sessions, counts, evidence):
         key = event["shapeHash"]
         require(isinstance(key, str) and key, "Missing Claude shape reference")
         if tag == "api-request-shape":
-            details = check_shape(event["shape"], row, (int(size), fingerprint))
+            details = check_shape(event["shape"], row, (int(size), fingerprint), evidence)
             require(
                 shapes.setdefault(key, details) == details, "Conflicting Claude shape definitions"
             )

@@ -191,6 +191,14 @@ persist. Ordinary trial logs still contain sensitive material.
   back to `-app`. All surrounding bytes must match. The Git reminder
   difference is outside this system-text check.
 
+  On a base or tool mismatch, inspect `session_evidence[].rejected_shape`.
+  After verifying the append, the audit keeps the tools digest even when
+  the base fails first. Compare Default's `canonical_sha256` with the probe's
+  `removed_sha256`. For split bases, `middle_bytes` and `middle_sha256` identify
+  the first fragment. For Bare, `prefix_bytes` counts everything before the
+  append. The diagnostic `base_bytes` excludes one trailing pair of newlines
+  if present. Any nonempty prefix still fails.
+
   Assistant response models in both the CLI transcript and project journal
   must match the requested model exactly. No equivalent aliases have been
   verified. Only explicitly flagged synthetic API errors may report
