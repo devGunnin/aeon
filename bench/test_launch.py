@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import agent
 from bundle import HERE
-from journal import audit_settings, bus_status
+from journal import audit_launches, audit_settings, bus_status
 
 TAU = shutil.which("tau")
 STUB = """#!/bin/bash
@@ -25,7 +25,7 @@ if (( TAU_DEPTH < 2 )); then
     child=$(HOME="$HOME/alternate" tau run --detach --engine="$OTHER" --model wrong --effort high -- '--model=task')
     tau wait "$child" >/dev/null
 fi
-if [[ $1 == exec ]]; then
+if [[ ${0##*/} == codex* ]]; then
     echo '{"type":"thread.started","thread_id":"22222222-2222-4222-8222-222222222222"}'
     echo '{"type":"turn.started"}'
     echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
@@ -111,13 +111,48 @@ class LaunchTests(unittest.TestCase):
                     pin = {"arm": arm, "engine": engine, "model": model, "effort": effort}
                     self.check_launch(Path(tmp), pin)
 
-    def check_launch(self, root, pin):
+    def test_tau_pair_preserves_root_and_nested_launches(self):
+        for engine, model, effort in (
+            ("codex", "gpt-6.2-sol", "medium"),
+            ("claude-code", "claude-haiku-5-5", "low"),
+        ):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
+                pin = {"arm": "Tau", "engine": engine, "model": model, "effort": effort}
+                default = Path(tmp) / "default"
+                bare = Path(tmp) / "noprompt"
+                for root in (default, bare):
+                    root.mkdir()
+                    self.check_launch(root, dict(pin, prompt_mode=root.name))
+                for depth in range(3):
+                    prompt = f"prompt-{depth}"
+                    self.assertEqual((default / prompt).read_bytes(), (bare / prompt).read_bytes())
+                    args = f"args-{depth}"
+                    expected = (default / args).read_text().splitlines()
+                    actual = (bare / args).read_text().splitlines()
+                    if engine == "codex":
+                        catalog = expected.index('model_catalog_json="/tools/catalog.json"')
+                        expected[catalog + 1 : catalog + 1] = ["-c", 'instructions=""']
+                    else:
+                        limits = expected.index("--disallowedTools=Task,Agent,Workflow")
+                        expected.insert(limits, "--system-prompt=")
+                    self.assertEqual(actual, expected)
+
+    def stage(self, root, paired):
         shutil.copy2(TAU, root / "tau.bin")
         shutil.copy2(HERE / "pin_tau.py", root / "tau")
         for cli in ("codex", "claude"):
-            (root / cli).write_text(STUB)
-            (root / cli).chmod(0o755)
+            binary = root / cli
+            if paired:
+                wrapper = (HERE / "record.sh").read_text()
+                binary.write_text(wrapper.replace("/trial/.claude/bench-token", "/dev/null"))
+                binary.chmod(0o755)
+                binary = root / f"{cli}.bin"
+            binary.write_text(STUB)
+            binary.chmod(0o755)
         (root / "alternate").mkdir()
+
+    def check_launch(self, root, pin):
+        self.stage(root, "prompt_mode" in pin)
         logs = root / "logs"
         logs.mkdir()
         codex = pin["engine"] == "codex"
@@ -144,20 +179,26 @@ class LaunchTests(unittest.TestCase):
                 bus.wait(timeout=5)
                 bus.stdout.close()
         self.assertEqual(bus_status(logs / "bus.jsonl"), (False, []))
-        audit_settings(pin, logs)
-        self.assertIn("wrong high", pin["settings_warning"])
-        self.assertEqual(len(pin["agent_runs"]), 3)
-        for job in pin["agent_runs"]:
+        row = dict(pin)
+        if pin.get("prompt_mode") == "noprompt":
+            row["arm"] = "Tau-noprompt"
+        audit_settings(row, logs)
+        if "prompt_mode" in pin:
+            row["prompt_audit"] = "unverified"
+            self.assertEqual(len(audit_launches(row, logs)), 3)
+        self.assertIn("wrong high", row["settings_warning"])
+        self.assertEqual(len(row["agent_runs"]), 3)
+        for job in row["agent_runs"]:
             self.assertEqual(job["engine"], pin["engine"])
-        for child in pin["agent_runs"][1:]:
-            self.assertIn(child["id"], pin["settings_warning"])
+        for child in row["agent_runs"][1:]:
+            self.assertIn(child["id"], row["settings_warning"])
         self.check_cli_arguments(root, pin)
 
     def check_cli_arguments(self, root, pin):
         codex = pin["engine"] == "codex"
         for depth in range(3):
             args = (root / f"args-{depth}").read_text().splitlines()
-            self.assertEqual(args[0], "codex" if codex else "claude")
+            self.assertEqual(args[0].removesuffix(".bin"), "codex" if codex else "claude")
             if codex:
                 self.assertEqual(args[args.index("-m") + 1], pin["model"])
                 self.assertIn('model_reasoning_effort="medium"', args)

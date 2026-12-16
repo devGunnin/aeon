@@ -51,7 +51,8 @@ def audit_settings(row, directory):
     if mismatches.exists():
         issues = mismatches.read_text(encoding="utf-8", errors="backslashreplace").splitlines()
     journal = directory / "bus.jsonl"
-    if row["arm"] in ("Aeon", "Tau", "Aeon-noprompt"):
+    tau = row["arm"] in ("Tau", "Tau-noprompt")
+    if tau or row["arm"] in ("Aeon", "Aeon-noprompt"):
         runs = []
         active = {}
         for event in events(journal):
@@ -72,6 +73,8 @@ def audit_settings(row, directory):
             job = event["job"]
             runs.append({key: job.get(key) for key in ("id", *fields)})
             if "prompt_mode" in row:
+                if tau:
+                    runs[-1]["root"] = job["parent"] is None and job["depth"] == 0
                 active[job["id"]] = runs[-1]
                 runs[-1]["phase"] = "resume" if job.get("resume") else "fresh"
                 if job.get("resume"):
@@ -102,7 +105,11 @@ def audit_launches(row, directory):
         if any(job[key] != row[key] for key in ("engine", "model", "effort")):
             raise ValueError(f"Unexpected settings for {job['id']}. Check bus.jsonl")
         expected[job["id"], job["phase"]] += 1
-    if not expected["orchestrator", "fresh"]:
+    if row["arm"] in ("Tau", "Tau-noprompt"):
+        roots = [job for job in row["agent_runs"] if job["root"]]
+        if len(roots) != 1 or roots[0]["phase"] != "fresh" or not roots[0]["id"]:
+            raise ValueError("Expected one fresh Tau root registration. Check bus.jsonl")
+    elif not expected["orchestrator", "fresh"]:
         raise ValueError("No fresh orchestrator registration. Check bus.jsonl")
     launches = []
     actual = Counter()

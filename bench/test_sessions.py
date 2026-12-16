@@ -45,6 +45,11 @@ class SessionTests(unittest.TestCase):
 
     def launch(self, name, resume=False):
         job = dict(self.config, id=name, resume=name if resume else None)
+        if self.config["arm"] == "Tau":
+            if name == "child":
+                job.update(parent="root", depth=1)
+            else:
+                job.update(parent=None, depth=0)
         append(
             self.logs / "bus.jsonl",
             {"type": "register", "job": job},
@@ -144,7 +149,8 @@ class SessionTests(unittest.TestCase):
 
     def logs_copy(self, name, source, directory):
         usage = Meter([1] * 4).sample(self.root, final=True)
-        data = dict(status="finished", seconds=1, work="/trial/delivered", error="", **usage)
+        work = "/app" if self.config["arm"] == "Tau" else "/trial/delivered"
+        data = dict(status="finished", seconds=1, work=work, error="", **usage)
         (self.logs / "agent.json").write_text(json.dumps(data))
         shutil.copytree(self.logs, directory, dirs_exist_ok=True)
 
@@ -155,7 +161,9 @@ class SessionTests(unittest.TestCase):
                 yield path.relative_to(folder), None, stream
 
     def score(self, expected):
-        arm = "Aeon" if self.config["prompt_mode"] == "default" else "Aeon-noprompt"
+        arm = self.config["arm"]
+        if self.config["prompt_mode"] == "noprompt":
+            arm += "-noprompt"
         base = CLAUDE_BASE if self.config["engine"] == "claude-code" else BASE
         row = dict(
             self.config,
@@ -196,6 +204,32 @@ class SessionTests(unittest.TestCase):
             self.assertNotEqual(result["prompt_audit"], "matched local session records")
         self.assertEqual(result["seconds"], 1)
         return result
+
+    def test_tau_default_grades_working_copy_after_checking_helper_resume(self):
+        self.config.update(arm="Tau", prompt_mode="default")
+        self.codex("root", base=BASE)
+        self.codex("child", base=BASE)
+        self.codex("child", resume=True)
+        row = self.score("pass")
+        self.assertEqual(row["work"], "/app")
+        self.assertEqual(sum(item["turns"] for item in row["session_evidence"]), 3)
+
+    def test_tau_bare_rejects_restored_claude_child_base_before_grading(self):
+        self.config["arm"] = "Tau"
+        self.claude("root")
+        self.claude("child", base=CLAUDE_BASE + "\n\n")
+        self.assertIn("restored", self.score("infra")["error"])
+
+    def test_tau_pair_rejects_child_only_journal(self):
+        self.config["arm"] = "Tau"
+        self.codex("child")
+        self.assertIn("fresh Tau root", self.score("infra")["error"])
+
+    def test_tau_pair_rejects_multiple_roots(self):
+        self.config["arm"] = "Tau"
+        self.codex("root")
+        self.codex("second")
+        self.assertIn("fresh Tau root", self.score("infra")["error"])
 
     def test_restored_child_base(self):
         self.codex("orchestrator")

@@ -115,15 +115,25 @@ python3 bench/run.py --dataset "$dataset" --reference --engine codex \
 python3 -m unittest discover -s bench
 ```
 
-## Opt-in Aeon prompt pair
+## Opt-in Aeon or Tau prompt pair
 
 Run only after the planned changes have merged. Use the same clean builds,
 dataset and dedicated benchmark host as above, plus OpenSSL and Bubblewrap
-with network namespaces. Each invocation compares two fresh Aeon trials per task and
-repetition on one engine. Order alternates. The report labels are **Aeon Default**
-(`Aeon` in JSON) and **Aeon Bare** (`Aeon-noprompt` in JSON). Both use the normal
-Aeon adapter, directives, Tau pins, permissions, tools, subscription checks,
-private homes, network containment, spend guard and verifier. This experiment
+with network namespaces. Each invocation compares two fresh trials per task
+and repetition on one engine. Order alternates. Select one wrapper per panel.
+
+* `--prompt-pair` (or `--prompt-pair aeon`) uses the normal Aeon adapter,
+  directives and Tau pins. The report shows **Aeon Default** and **Aeon Bare**
+  (`Aeon` and `Aeon-noprompt` in JSON).
+* `--prompt-pair tau` uses direct Tau, its normal delegation rule, bus and
+  working-copy delivery. The report shows **Tau Default** and **Tau Bare**
+  (`Tau` and `Tau-noprompt` in JSON). The launch audit requires one fresh
+  parentless depth-zero job with Tau's own ID in place of Aeon's orchestrator.
+
+Both modes keep the same permissions, tools, subscription checks, private
+homes, network containment, spend guard and verifier. Always run a fresh
+Default control. Release trials lack the pair's staged Codex catalog or
+Claude traffic setting and the per-launch prompt audit. This experiment
 cannot take a release baseline or serve as a release reference.
 
 The two modes differ only in the vendor base override. All Aeon and Tau text
@@ -187,15 +197,20 @@ request format before spending. Run
 `TEST_PROMPT_PROBE=1 python3 -m unittest discover -s bench` to exercise both
 default model pins at low effort and the offline rejection controls.
 
-For a paired smoke on each engine, use Bash from the clean merged checkout.
-Keep both builds and settings fixed through the full runs.
+For a Tau smoke on each engine, use Bash from the clean merged checkout.
+Keep both builds and settings fixed through the full runs. The Sol rates
+below reproduce the comparison's shared spend guard. They are estimates
+for stopping trials, not provider prices.
 
 ```bash
-pair=(python3 bench/run.py --prompt-pair --dataset "$dataset"
+pair=(python3 bench/run.py --prompt-pair tau --dataset "$dataset"
       --aeon target/release/aeon --aeon-revision "$(git rev-parse HEAD)"
       --tau ../tau/target/release/tau --tau-revision "$(git -C ../tau rev-parse HEAD)")
-"${pair[@]}" --engine claude-code --task session-window-debug --reps 1 --jobs 2
-"${pair[@]}" --engine codex --task session-window-debug --reps 1 --jobs 2
+haiku=(--engine claude-code --claude-model claude-haiku-5-5 --effort low)
+sol=(--engine codex --codex-model gpt-6.2-sol --effort medium --codex-rates 0.1 0.5 0.01 0.2)
+smoke=(--task session-window-debug --reps 1 --jobs 2)
+"${pair[@]}" "${haiku[@]}" "${smoke[@]}"
+"${pair[@]}" "${sol[@]}" "${smoke[@]}"
 ```
 
 Review both arms for subscription, delivery, verifier and usage errors.
@@ -255,13 +270,19 @@ processing, hidden native activity or changes after compaction that the
 CLI does not record. Hold the comparison on unexpected drift or if a
 required protection depends on removed prose.
 
-After reviewing smoke results, run the fixed full panel in fresh directories
-(48 trials per engine). Pair by engine, task and repetition. Exclude smoke
-from the comparison, retain failures and report incomplete pairs.
+After both smokes pass review, match the full Aeon panels with all 15
+locked tasks in manifest order and two repetitions. Keep the three
+[exploratory tasks](tasks.md) separate from the 12 scored tasks in analysis.
+Pair by engine, task and repetition. Exclude smokes, retain failures and
+report incomplete pairs. Each command plans 60 trials in a fresh directory.
+Remove `--plan` to run on merged main.
 
 ```bash
-"${pair[@]}" --engine claude-code
-"${pair[@]}" --engine codex
+mapfile -t tasks < <(python3 -c 'import json; print(*json.load(open("bench/tasks.json")), sep="\n")')
+full=(--reps 2 --jobs 3)
+for task in "${tasks[@]}"; do full+=(--task "$task"); done
+"${pair[@]}" "${haiku[@]}" "${full[@]}" --plan
+"${pair[@]}" "${sol[@]}" "${full[@]}" --plan
 ```
 
 ## What is measured

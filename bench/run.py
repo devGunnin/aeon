@@ -26,7 +26,6 @@ TASKS = HERE / "tasks.json"
 BASELINE = HERE / "release.json"
 DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
 ARMS = ("Aeon", "Tau", "Claude", "Codex")
-PROMPT_PAIR = {"Aeon": "default", "Aeon-noprompt": "noprompt"}
 # Keep the historical tasks selectable. See tasks.md for the untouched controls.
 EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
 
@@ -72,8 +71,10 @@ def arguments():
     series.add_argument("--reference", action="store_true", help="Explicitly start a new series")
     series.add_argument(
         "--prompt-pair",
-        action="store_true",
-        help="Separate Aeon experiment with and without the vendor base on --engine",
+        nargs="?",
+        choices=("aeon", "tau"),
+        const="aeon",
+        help="Compare a wrapper with and without the vendor base (default wrapper: aeon)",
     )
     parser.add_argument(
         "--plan", action="store_true", help="Check tasks and forecast without running"
@@ -138,7 +139,7 @@ def settings(args, selected):
     assert selected and all(models.values())
     assert args.engine in models
     return {
-        **({"prompt_pair": True} if args.prompt_pair else {}),
+        **({"prompt_pair": True, "pair_arm": args.prompt_pair.title()} if args.prompt_pair else {}),
         "dataset": "Terminal-Bench 4.1.0",
         "tasks": list(selected),
         "engine": args.engine,
@@ -158,7 +159,8 @@ def settings(args, selected):
 
 def matrix(config):
     assert config["reps"] >= 1 and config["tasks"]
-    arms = tuple(PROMPT_PAIR) if config.get("prompt_pair") else ARMS
+    pair = config.get("pair_arm")
+    arms = (pair, f"{pair}-noprompt") if pair else ARMS
     rows = []
     for rep in range(1, config["reps"] + 1):
         for index, task in enumerate(config["tasks"]):
@@ -181,8 +183,8 @@ def matrix(config):
                         "error": "Trial did not complete",
                     }
                 )
-                if config.get("prompt_pair"):
-                    rows[-1]["prompt_mode"] = PROMPT_PAIR[arm]
+                if pair:
+                    rows[-1]["prompt_mode"] = "default" if arm == pair else "noprompt"
     assert len({r["id"] for r in rows}) == len(rows)
     return rows
 
@@ -225,22 +227,22 @@ def schedule(rows, selected, config, tools, root):
         "email": output("git", "config", "user.email"),
     }
     assert common["name"] and common["email"]
-    arms = PROMPT_PAIR if config.get("prompt_pair") else ARMS
-    assert len(rows) == len(selected) * config["reps"] * len(arms)
+    arm_count = 2 if config.get("prompt_pair") else len(ARMS)
+    assert len(rows) == len(selected) * config["reps"] * arm_count
     with ThreadPoolExecutor(config["jobs"]) as pool:
         pending = {}
         for index, row in enumerate(rows):
             spec, prompt = selected[row["task"]]
             params = dict(
                 common,
-                arm="Aeon" if config.get("prompt_pair") else row["arm"],
+                arm=config.get("pair_arm", row["arm"]),
                 engine=row["engine"],
                 model=row["model"],
                 effort=row["effort"],
                 prompt=prompt,
             )
             if config.get("prompt_pair"):
-                params["prompt_mode"] = PROMPT_PAIR[row["arm"]]
+                params["prompt_mode"] = row["prompt_mode"]
             future = pool.submit(trial, row.copy(), spec, params, tools, root)
             pending[future] = index
         for number, future in enumerate(as_completed(pending), 1):
@@ -274,7 +276,8 @@ def forecast(rows, config):
 def run_series(args, run, tools, selected):
     config = run["config"]
     assert run["trials"] and selected
-    assert args.prompt_pair == config.get("prompt_pair", False)
+    assert bool(args.prompt_pair) == config.get("prompt_pair", False)
+    assert not args.prompt_pair or config["pair_arm"] == args.prompt_pair.title()
     plan = args.out / "plan.json"
     plan.write_text(json.dumps(run, indent=2))
     if args.prompt_pair:
@@ -305,7 +308,10 @@ def main():
     config = settings(args, selected)
     rows = matrix(config)
     if args.prompt_pair:
-        print(f"Exploratory Aeon default vs noprompt ({args.engine}). Live prompts unverified.")
+        print(
+            f"Exploratory {args.prompt_pair.title()} default vs noprompt ({args.engine}). "
+            "Live prompts unverified."
+        )
     forecast(rows, config)
     if args.plan:
         if args.baseline:
