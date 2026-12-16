@@ -1,8 +1,8 @@
-"""Offline checks for the opt-in pair. No CLIs or credentials required."""
+"""Offline checks for the opt-in pair. Only the opt-in probes use native CLIs."""
 
+import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,49 +12,102 @@ from unittest.mock import patch
 import run
 from bundle import HERE, executable
 from journal import audit_launches, audit_settings
+from prompt_probe import stage_catalog
 from test_bench import options
+
+
+class CatalogTests(unittest.TestCase):
+    def test_stages_only_one_model_without_cache_metadata(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            root = Path(tmp)
+            (root / ".codex").mkdir()
+            cache = root / ".codex/models_cache.json"
+            model = {
+                "slug": "selected",
+                "model_messages": {"instructions_template": "base"},
+            }
+            models = [
+                dict(model, available_access_programs="private"),
+                {"slug": "other"},
+            ]
+            cache.write_text(json.dumps({"identity": "private", "models": models}))
+            fingerprint, base = stage_catalog(root, "selected")
+            data = (root / "catalog.json").read_bytes()
+            self.assertEqual(json.loads(data), {"models": [model]})
+            self.assertEqual(fingerprint, hashlib.sha256(data).hexdigest())
+            self.assertEqual(base, hashlib.sha256(b"base").hexdigest())
+            self.assertEqual(json.loads(cache.read_bytes())["models"], models)
+
+    def test_rejects_missing_duplicate_and_incomplete_models(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            root = Path(tmp)
+            (root / ".codex").mkdir()
+            model = {
+                "slug": "selected",
+                "model_messages": {"instructions_template": "base"},
+            }
+            for models in ([], [model, model], [{"slug": "selected"}], [None]):
+                (root / ".codex/models_cache.json").write_text(json.dumps({"models": models}))
+                with self.assertRaises(ValueError):
+                    stage_catalog(root, "selected")
+                self.assertFalse((root / "catalog.json").exists())
 
 
 @unittest.skipUnless(os.getenv("TEST_PROMPT_PROBE") == "1", "Requires Bubblewrap and native CLIs")
 class ProbeTests(unittest.TestCase):
-    def test_claude_probe_matches_subscription_tools(self):
+    def probe(self, engine, wrapper):
         with tempfile.TemporaryDirectory() as tmp:
             tools = Path(tmp)
-            wrapper = tools / "claude"
-            shutil.copy2(HERE / "record.sh", wrapper)
-            (tools / "claude.bin").symlink_to(executable("claude"))
-            pin = ["claude-code", "gpt-6.3-astra", "high"]
-            staged = run.probe(tools, *pin, tools)
+            cli = engine.removesuffix("-code")
+            binary = executable(cli)
+            (tools / cli).write_text(wrapper)
+            (tools / cli).chmod(0o755)
+            (tools / (cli + ".bin")).symlink_to(binary)
+            if cli == "codex":
+                for name in ("codex-code-mode-host", "codex-exec-server"):
+                    if (binary.parent / name).is_file():
+                        (tools / name).symlink_to(binary.parent / name)
+            return run.probe(tools, engine, run.DEFAULT_MODELS[engine], "low", tools)
 
-            control = tools / "subscription"
-            control.mkdir()
-            wrapper.write_text(
-                "#!/bin/bash\nset -e\nunset ANTHROPIC_API_KEY\n"
-                "echo synthetic > /trial/.claude/bench-token\n" + wrapper.read_text()
-            )
-            subscription = run.probe(tools, *pin, control)
-            self.assertEqual(staged["removed_sha256"], subscription["removed_sha256"])
-            self.assertEqual(staged["tools_sha256"], subscription["tools_sha256"])
-
-    def test_real_cli_first_request_and_noop_rejection(self):
-        for engine in ("claude-code", "codex"):
-            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
-                tools = Path(tmp)
-                cli = engine.removesuffix("-code")
-                wrapper = tools / cli
-                shutil.copy2(HERE / "record.sh", wrapper)
-                (tools / (cli + ".bin")).symlink_to(executable(cli))
-                pin = [engine, "gpt-6.3-astra", "high"]
-                result = run.probe(tools, *pin, tools)
+    def test_real_pins_fresh_resume_and_noop_rejection(self):
+        for engine in run.DEFAULT_MODELS:
+            with self.subTest(engine=engine):
+                wrapper = (HERE / "record.sh").read_text()
+                result = self.probe(engine, wrapper)
                 self.assertGreater(result["removed_chars"], 0)
-                self.assertEqual(result["git_context_chars_removed"] > 0, cli == "claude")
-
-                control = tools / "control"
-                control.mkdir()
-                wrapper.write_text('#!/bin/bash\nexec "$0.bin" "$@"\n')
+                self.assertEqual(result["turns_per_mode"], 2)
+                self.assertGreater(result["tool_count"], 0)
+                if engine == "claude-code":
+                    self.assertGreater(result["git_context_chars_removed"], 0)
+                    self.assertGreaterEqual(result["available_count"], result["tool_count"])
+                else:
+                    self.assertEqual(len(result["catalog_sha256"]), 64)
+                noop = wrapper.replace('set -- "$@" --system-prompt=', ":").replace(
+                    """settings+=(-c 'instructions=""')""", ":"
+                )
                 with self.assertRaisesRegex(ValueError, "Unverified prompt pair"):
-                    run.probe(tools, *pin, control)
-                self.assertIn("fallback", (control / "prompt-probe.log").read_text())
+                    self.probe(engine, noop)
+
+    def test_codex_catalog_drift_even_when_both_variants_use_it(self):
+        wrapper = (HERE / "record.sh").read_text()
+        drift = """python3 - <<'PYTHON'
+import json
+from pathlib import Path
+catalog = json.loads(Path("/tools/catalog.json").read_bytes())
+catalog["models"][0]["model_messages"]["instructions_template"] += " drift"
+Path("/tmp/changed.json").write_text(json.dumps(catalog))
+PYTHON
+"""
+        wrapper = wrapper.replace("/tools/catalog.json", "/tmp/changed.json")
+        wrapper = wrapper.replace('record_settings "$@"', drift + 'record_settings "$@"')
+        with self.assertRaisesRegex(ValueError, "staged model instructions"):
+            self.probe("codex", wrapper)
 
 
 class PairTests(unittest.TestCase):
@@ -80,6 +133,7 @@ class PairTests(unittest.TestCase):
                         "removed_sha256": "base",
                         "identity_sha256": "identity",
                         "tools_sha256": "tools",
+                        "available_sha256": "inventory",
                     },
                 ) as probe,
                 patch("builtins.print"),
@@ -95,6 +149,8 @@ class PairTests(unittest.TestCase):
             baseline = launch.call_args_list[0].args[2]
             for row, call in zip(rows, launch.call_args_list, strict=True):
                 self.assertEqual(call.args[0]["probe_base_sha256"], "base")
+                if engine == "claude-code":
+                    self.assertEqual(call.args[0]["probe_available_sha256"], "inventory")
                 params = call.args[2]
                 self.assertEqual(params["prompt_mode"], row["prompt_mode"])
                 self.assertEqual(params["arm"], "Aeon")
@@ -138,7 +194,10 @@ class LaunchTests(unittest.TestCase):
             path.write_text(wrapper)
             path.chmod(0o755)
             fake = self.root / (cli + ".bin")
-            fake.write_text("#!/bin/bash\nprintf '%s\\0' \"$@\"\ncat\n")
+            fake.write_text("""#!/bin/bash
+printf '%s\\0' "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-off}" "$@"
+cat
+""")
             fake.chmod(0o755)
 
     def launch(self, engine, job_id, mode, args):
@@ -162,7 +221,9 @@ class LaunchTests(unittest.TestCase):
             timeout=5,
             check=True,
         )
-        return result.stdout.split("\0")
+        feature, *output = result.stdout.split("\0")
+        self.assertEqual(feature, "1" if mode and engine == "claude-code" else "off")
+        return output
 
     def test_fresh_and_resumed_launches_preserve_every_argument_and_stdin(self):
         for job_id in ("orchestrator", "item-1", "child"):
@@ -189,14 +250,16 @@ class LaunchTests(unittest.TestCase):
                 ]
                 if not resume or job_id != "child":
                     claude.append("--append-system-prompt=Tau\n\nAeon")
-                for engine, args, expected in (
-                    ("codex", codex + flags, codex + ["-c", 'instructions=""'] + flags),
-                    ("claude-code", claude, claude + ["--system-prompt="]),
-                ):
-                    for mode in (None, "default", "noprompt"):
-                        actual = self.launch(engine, job_id, mode, args)
-                        want = expected if mode == "noprompt" else args
-                        self.assertEqual(actual, [*want, "task\n"])
+                for mode in (None, "default", "noprompt"):
+                    settings = ["-c", 'model_catalog_json="/tools/catalog.json"'] if mode else []
+                    bare = mode == "noprompt"
+                    if bare:
+                        settings += ["-c", 'instructions=""']
+                    actual = self.launch("codex", job_id, mode, codex + flags)
+                    self.assertEqual(actual, [*codex, *settings, *flags, "task\n"])
+                    actual = self.launch("claude-code", job_id, mode, claude)
+                    expected = claude + (["--system-prompt="] if bare else [])
+                    self.assertEqual(actual, [*expected, "task\n"])
         self.assertEqual(len(list(self.root.glob("*.launch"))), 24)
 
     def test_missing_duplicate_wrong_arm_or_wrong_phase_fails_audit(self):

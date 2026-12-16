@@ -118,17 +118,18 @@ python3 -m unittest discover -s bench
 ## Opt-in Aeon prompt pair
 
 Run only after the planned changes have merged. Use the same clean builds,
-dataset and dedicated benchmark host as above, plus Bubblewrap with network
-namespaces. Each invocation compares two fresh Aeon trials per task and
+dataset and dedicated benchmark host as above, plus OpenSSL and Bubblewrap
+with network namespaces. Each invocation compares two fresh Aeon trials per task and
 repetition on one engine. Order alternates. The report labels are **Aeon Default**
 (`Aeon` in JSON) and **Aeon Bare** (`Aeon-noprompt` in JSON). Both use the normal
 Aeon adapter, directives, Tau pins, permissions, tools, subscription checks,
 private homes, network containment, spend guard and verifier. This experiment
 cannot take a release baseline or serve as a release reference.
 
-The staged CLI wrapper changes only the vendor base override. All Aeon and
-Tau text stays in its original role and order, including extras on resumes.
-The treatment measures **bundled effects**.
+The two modes differ only in the vendor base override. All Aeon and Tau text
+stays in its original role and order, including extras on resumes. Start
+with fresh homes and repositories without Vision. The treatment measures
+**bundled effects**.
 
 * Claude Code 2.1.346 accepted `--system-prompt=`. The default base included
   denial and confirmation guidance. The separate Git status reminder in the
@@ -139,20 +140,38 @@ The treatment measures **bundled effects**.
   version-specific. The documented file setting rejected a zero-byte file.
   There is no fallback to filler, partial removal or reconstructed guidance.
 
-Before the trial clock starts, one network-isolated probe exercises both
-staged wrapper modes for the selected CLI, model and effort. A loopback
-server rejects requests with HTTP 400. The probe uses a synthetic Git repo,
-project guidance, Tau and Aeon markers, dummy credentials and manual Claude
-or read-only Codex permissions. Claude uses a dummy OAuth token because the
-API key path changes the tool schema. It compares first requests including tools,
-excluding volatile IDs, times, cache keys and Claude's billing header.
-Review `prompt_probe` in `plan.json` and `results.json`. A fallback or
-unrecognized request shape stops the series before spending. Check
-`prompt-probe.log`, namespace support, pinned hashes and the request format.
-Reproduce the difference offline before changing the comparison. Run
-`TEST_PROMPT_PROBE=1 python3 -m unittest discover -s bench` to include the
-two real CLI probes and their no-op controls. These use the synthetic
-`gpt-6.3-astra` label at high effort, unrecognized by Claude. No model runs.
+The staged wrapper applies the same settings to both modes, including
+resumes and helpers. Release arms and native controls are unchanged.
+
+* Claude sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in the fresh
+  home. With the pinned CLI this kept the WebSearch note out of Bare
+  even under the synthetic feature settings. WebSearch remains available.
+  No Claude cache is imported.
+  With the stock endpoint the Default base splits across two text blocks.
+  Removing the base moves the cache boundary from the first fragment to
+  the identity and removes its global scope. The probe checks this change.
+* Codex requires exactly one matching entry with instructions in
+  `~/.codex/models_cache.json`. The runner stages only that model, without
+  access programs or cache metadata, in the temporary read-only tools bundle.
+  Both modes use `model_catalog_json`. The probe requires Default to match
+  the selected instruction template byte for byte. Missing entries or
+  templates that need further rendering stop the series.
+
+Before starting the trial clock or provider proxy, the runner probes a fresh
+and a resumed request per mode in a network namespace. Each mode gets a new
+home, Git repo, dummy subscription credentials and synthetic guidance. The
+probe uses Tau's launch options. A loopback TLS stub rejects requests at
+the stock Claude Messages and ChatGPT Responses WebSocket endpoints. Its
+temporary certificate stays inside the namespace.
+
+The probe compares requests and tools across modes, excluding volatile IDs,
+times, cache keys and Claude's billing header. It verifies the same base and
+tools on resume and runs the stopped-session audit on the fixture journals.
+Review the fingerprints in `prompt_probe` in `plan.json` and `results.json`.
+On failure check `prompt-probe.log`, namespace support, pinned hashes and
+request format before spending. Run
+`TEST_PROMPT_PROBE=1 python3 -m unittest discover -s bench` to exercise both
+default model pins at low effort and the offline rejection controls.
 
 For a paired smoke on each engine, use Bash from the clean merged checkout.
 Keep both builds and settings fixed through the full runs.
@@ -176,11 +195,14 @@ persist. Ordinary trial logs still contain sensitive material.
 * **Codex** requires one rollout per thread, the staged probe's exact base
   digest for Default or zero bytes for Bare, and one matching model and
   effort context per launch. The stored base is session-level evidence.
-  It cannot prove which text reached the provider on each resumed turn.
+  It cannot prove which text or tools reached the provider on each turn.
+  The tool digest covers the offline requests only.
 * **Claude** requires an SDK request for every recorded SDK turn. Each
   request must resolve a shape in that session and match the model, effort,
-  identity and tool schema. The system text must end with the original
-  append, checked by byte count and SHA-256. Claude can reuse the first
+  identity and tool schema. The CLI's permission mode and full list of
+  available tools must also match on every launch, including deferred tools.
+  The system text must end with the original append, checked by byte count
+  and SHA-256. Claude can reuse the first
   shape on resume. Bare requires exactly the identity and the append.
   Default requires the exact separator and the SHA-256 of the entire staged
   base. Claude 2.1.346 can split that base across two text blocks. The audit

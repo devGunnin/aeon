@@ -287,6 +287,7 @@ def run_series(args, run, tools, selected):
             if engine == "claude-code":
                 row["probe_identity_sha256"] = run["prompt_probe"]["identity_sha256"]
                 row["probe_tools_sha256"] = run["prompt_probe"]["tools_sha256"]
+                row["probe_available_sha256"] = run["prompt_probe"]["available_sha256"]
         plan.write_text(json.dumps(run, indent=2))
     start = time.monotonic()
     with provider_proxy(tools):

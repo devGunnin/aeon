@@ -58,6 +58,13 @@ def transcript(path, row):
                 require(session is None, "Multiple Claude initializations")
                 session = event["session_id"]
                 require(event["model"] == row["model"], "Claude initialization model mismatch")
+                require(
+                    event["permissionMode"] == "bypassPermissions", "Claude permission mismatch"
+                )
+                require(
+                    digest(json.dumps(event["tools"]).encode()) == row["probe_available_sha256"],
+                    "Claude available tools differ from the staged probe",
+                )
                 turns += 1
             elif event["type"] == "assistant":
                 check_assistant_model(event, row["model"])

@@ -52,7 +52,17 @@ class SessionTests(unittest.TestCase):
             f"{self.config['prompt_mode']}\n{phase}\n{name}\n"
         )
         if cli == "claude":
-            append(path, {"type": "system", "subtype": "init", "model": MODEL, "session_id": name})
+            append(
+                path,
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "model": MODEL,
+                    "session_id": name,
+                    "permissionMode": "bypassPermissions",
+                    "tools": ["Read", "WebSearch"],
+                },
+            )
             if not resume:
                 data = APPEND.encode()
                 path.with_suffix(".jsonl.append").write_text(
@@ -145,6 +155,9 @@ class SessionTests(unittest.TestCase):
             id="fixture",
             error="",
             arm=arm,
+            probe_available_sha256=hashlib.sha256(
+                json.dumps(["Read", "WebSearch"]).encode()
+            ).hexdigest(),
             probe_tools_sha256=hashlib.sha256(json.dumps([{"name": "Read"}]).encode()).hexdigest(),
             probe_identity_sha256=hashlib.sha256(b"identity").hexdigest(),
             probe_base_sha256=hashlib.sha256(base.encode()).hexdigest(),
@@ -415,6 +428,15 @@ class SessionTests(unittest.TestCase):
         self.claude("orchestrator")
         self.launch("orchestrator", resume=True)
         self.assertIn("turn evidence", self.score("infra")["error"])
+
+    def test_claude_resume_loses_deferred_tool(self):
+        self.claude("orchestrator")
+        self.claude("orchestrator", resume=True)
+        path = self.logs / "claude.orchestrator-resume.jsonl"
+        path.write_text(path.read_text().replace("WebSearch", "private-tool"))
+        result = self.score("infra")
+        self.assertIn("available tools", result["error"])
+        self.assertNotIn("private-tool", json.dumps(result))
 
     def test_claude_tool_drift(self):
         path = self.claude("orchestrator")

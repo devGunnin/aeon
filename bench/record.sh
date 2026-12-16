@@ -5,6 +5,9 @@ logs=${TRIAL_LOG:-/trial/logs}
 if [[ $cli == claude ]]; then
     CLAUDE_CODE_OAUTH_TOKEN=$(< /trial/.claude/bench-token)
     export CLAUDE_CODE_OAUTH_TOKEN
+    if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
+        export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    fi
 fi
 if [[ $1 != exec && $1 != -p ]]; then
     exec "$0.bin" "$@"
@@ -42,7 +45,7 @@ if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
         case "$arg" in
             resume|--resume=*) phase=resume ;;
             --append-system-prompt=*) append=${arg#*=} ;;
-            --system-prompt*|instructions=*|model_instructions_file=*)
+            --system-prompt*|instructions=*|model_instructions_file=*|model_catalog_json=*)
                 echo "Conflicting prompt override" >&2
                 exit 2 ;;
         esac
@@ -55,13 +58,17 @@ if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
         )
     fi
     case "$TRIAL_PROMPT_MODE:$cli" in
-        default:claude|default:codex) ;;
+        default:claude) ;;
         noprompt:claude) set -- "$@" --system-prompt= ;;
-        noprompt:codex)
+        default:codex|noprompt:codex)
+            settings=(-c 'model_catalog_json="/tools/catalog.json"')
+            if [[ $TRIAL_PROMPT_MODE == noprompt ]]; then
+                settings+=(-c 'instructions=""')
+            fi
             if [[ $2 == resume ]]; then
-                set -- exec resume -c 'instructions=""' "${@:3}"
+                set -- exec resume "${settings[@]}" "${@:3}"
             else
-                set -- exec -c 'instructions=""' "${@:2}"
+                set -- exec "${settings[@]}" "${@:2}"
             fi ;;
         *) echo "Invalid prompt pair" >&2; exit 2 ;;
     esac
