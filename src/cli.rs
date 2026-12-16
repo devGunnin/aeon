@@ -101,7 +101,7 @@ enum Command {
     },
     /// Send the operator a message right now
     Notify { text: String },
-    /// Save a memory for later sessions
+    /// Save a fact or decision for later sessions. Rules go in the profile
     Remember {
         text: String,
         /// Id of the memory this one supersedes
@@ -112,12 +112,12 @@ enum Command {
     Forget { id: String },
     /// Print memories in full: by id, by words, or all
     Recall { query: Vec<String> },
-    /// Standing directives: the operator's lasting instructions, in their words
+    /// The operator's temporary instructions, in their words. Lasting rules go in the profile
     Directive {
         #[command(subcommand)]
         action: DirectiveAction,
     },
-    /// Show, edit or suggest an update to the operator profile
+    /// The operator's lasting rules and preferences, global or for one repo
     Profile {
         #[command(subcommand)]
         action: ProfileAction,
@@ -192,14 +192,14 @@ struct QueueArgs {
 
 #[derive(Subcommand)]
 enum DirectiveAction {
-    /// Save a directive
+    /// Save an instruction that ends with the current work or on a date
     Set {
         text: String,
         /// Id of the directive this one replaces
         #[arg(long)]
         replaces: Option<String>,
     },
-    /// Remove a directive
+    /// Remove a directive whose work is over or that the profile now holds
     Clear { id: String },
     /// Print all directives
     List,
@@ -627,7 +627,12 @@ fn directive(store: &Store, action: DirectiveAction) -> Result<()> {
     match action {
         DirectiveAction::Set { text, replaces } => {
             let replaces = replaces.as_deref().map(parse_id).transpose()?;
-            println!("directive d{} set", store.set_directive(&text, replaces)?.id);
+            let id = store.set_directive(&text, replaces)?.id;
+            println!(
+                "directive d{id} set until you clear it. If it should also hold on later, unrelated \
+                 work, it is a rule: `aeon profile suggest` it, then clear d{id} once the profile \
+                 holds it."
+            );
         }
         DirectiveAction::Clear { id } => {
             store.clear_directive(parse_id(&id)?)?;

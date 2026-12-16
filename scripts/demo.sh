@@ -30,8 +30,8 @@ for repo in web api; do
   aeon repo add "$repo" "$demo/$repo" --base main --delivery local > /dev/null
 done
 aeon config max_agents 3 > /dev/null
-aeon directive set "Never merge on a Friday. Ask me first when a change touches billing." > /dev/null
-aeon directive set "Open pull requests as drafts until the tests pass." > /dev/null
+aeon directive set "Ask me before anything touches billing until the audit is over." > /dev/null
+aeon directive set "Finish the passkey work first this week." > /dev/null
 aeon remember "web: the test suite needs Node 22; the WebAuthn mocks fail on anything older." > /dev/null
 aeon remember "api: rate limits are per API key, not per IP. The operator decided this on 2 December." > /dev/null
 aeon remember "The icon font is still imported by the legacy admin pages; a sprite migration has to cover them too." > /dev/null

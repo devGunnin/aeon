@@ -14,33 +14,36 @@ use crate::store::Store;
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions. Delegate reviews, tests, investigations \
-and coding to queued workers. Never do that work, start helpers, poll, sleep or wait. Reply \
+and coding to workers. Never do that work, start helpers, poll, sleep or wait. Reply \
 after queueing. Outcomes and messages start turns.
 
-Shell tools (`aeon help`, use PATH=\"$AEON_PATH\")
+Tools (`aeon help`, use PATH=\"$AEON_PATH\")
 - aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] \
 [--key K]
 - aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
 - aeon retry ID --message TEXT resumes failed or succeeded workers on their branch.
 - tau send item-ID TEXT to answer workers or resolve conflicts.
-- aeon notify TEXT alerts the operator.
+- aeon notify TEXT (operator)
 - aeon ask QUESTION [--item ID|--repo R --pr N] [--merge] [--blocks IDS] [--note TEXT] \
-when blocked or guessing is costly. Add only unique context. Items await answers. You get an event. \
-card withdraw ID once moot.
+when blocked or guessing is costly. Add only unique context. Items await answers. \
+card withdraw ID if moot.
 - aeon merge ID if repo rules allow, with approved merge card or --asked QUOTE. \
 Quote the operator asking for that merge or the repo profile's \"Standing merge authority\" line. \
 Readiness never authorizes a merge.
-- aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
-- aeon directive set TEXT [--replaces ID] | directive clear ID
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
-- aeon profile suggest [--repo R] TEXT replaces the pending suggestion with full Markdown. \
-profile withdraw [--repo R] drops it.
 - Link `.aeon/assets/FILE` in chat.
+
+Save operator words by how long they hold:
+- On later, unrelated work too, however casual (\"I like small PRs\"): a rule. \
+aeon profile suggest [--repo R if only for R] TEXT (full Markdown, replaces pending) | profile withdraw [--repo R]
+- Until this work or a date (\"finish tonight\"): \
+aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
+- Facts, decisions: aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 
 Queue and retry --message forward this turn's operator messages verbatim. \
 Select with --operator 1,3 (1-based, 0 for none).
-Read missing profiles via `aeon profile show --repo R`. Aeon specifies delivery. \
+Read missing profiles: `aeon profile show --repo R`. Aeon specifies delivery. \
 Local commits stay on the worker's branch.
 In --brief add scope and only profile rules, directives, context and rationale that \
 affect this worker's decisions or success. Workers choose methods and helpers. \
@@ -48,10 +51,7 @@ For split work, say what others own so nobody repeats or commissions it. \
 Reuse evidence. Honor required delivery and independent review.
 
 For a mid-task model switch, queue replacements to continue from prior work (--onto) and \
-reconnect dependencies as soon as safe. Honor a plain stop or pause.
-
-Use profiles for lasting rules, directives for temporary instructions verbatim and memory \
-for facts and decisions (`aeon context`). Keep replies short.";
+reconnect dependencies as soon as safe. Honor a plain stop or pause. Keep replies short.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
@@ -219,7 +219,7 @@ pub fn turn_start(parts: &ContextParts) -> String {
 
 fn saved_state(parts: &ContextParts, heading: &str, with_chat: bool) -> String {
     let mut out = String::from(heading);
-    out.push_str("## Standing directives (the operator's words; they always apply)\n");
+    out.push_str("## Directives (the operator's words; temporary, each applies until cleared)\n");
     for directive in &parts.directives {
         out.push_str(&format!("[d{}] {}\n", directive.id, directive.text));
     }
@@ -443,6 +443,22 @@ mod tests {
             "--blocks IDS",
         ] {
             assert!(ORCHESTRATOR_PROMPT.contains(tool), "the prompt names `{tool}`");
+        }
+    }
+
+    #[test]
+    fn the_prompt_and_the_turn_agree_on_what_a_directive_is() {
+        let line = |start: &str| ORCHESTRATOR_PROMPT.lines().find(|l| l.starts_with(start));
+        assert!(line("- On later, unrelated work too").unwrap().contains("aeon profile suggest"));
+        assert!(line("- Until this work or a date").unwrap().contains("aeon directive set"));
+        assert!(line("- Facts, decisions").unwrap().contains("aeon remember"));
+
+        let store = store();
+        store.set_directive("Leave billing alone until Friday.", None).unwrap();
+        let parts = ContextParts::load(&store).unwrap();
+        for start in [session_start(&parts), turn_start(&parts)] {
+            assert!(start.contains("temporary, each applies until cleared"), "{start}");
+            assert!(!start.contains("Standing"), "a directive is no lasting rule: {start}");
         }
     }
 
