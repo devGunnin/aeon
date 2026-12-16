@@ -4,6 +4,8 @@ import { loadShelf, showAssets, state, subscribe } from "./state.js";
 
 const LOCAL = /^(?:\.\/|\/(?!\/).*\/)?\.aeon\/assets\/(.+)$/;
 const PUBLISHED = /^https?:\/\/[^/\\\s?#]+\/(orchestrator|[1-9]\d*)\/([^?#]+)(?:[?#]|$)/i;
+// A shelf's path in Aeon's home names its owner, written with `$AEON_HOME` or as agents see it.
+const HOME = /^(\$AEON_HOME|\/.+?)\/assets\/(orchestrator|[1-9]\d*)\/(.+)$/;
 const indexed = new WeakMap();
 
 function decoded(path) {
@@ -16,6 +18,17 @@ function decoded(path) {
   }
 }
 
+/** A file named by its path in Aeon's home: the path names its shelf, whoever wrote it. */
+function homeReference(target, encoded) {
+  if (encoded && /[?#]/.test(target)) return null;
+  const match = HOME.exec(encoded ? decoded(target) ?? "" : target);
+  if (!match) return null;
+  const owner = match[2] === "orchestrator" ? null : Number(match[2]);
+  if (owner !== null && !Number.isSafeInteger(owner)) return null;
+  // A written-out home must be this Aeon's: findShelf compares it with the listed directory.
+  return { owner, path: match[3], explicit: true, home: match[1] === "$AEON_HOME" ? null : match[1] };
+}
+
 function reference(target, owner, encoded) {
   if (owner !== undefined && !(encoded && /[?#]/.test(target))) {
     const local = LOCAL.exec(target);
@@ -23,6 +36,8 @@ function reference(target, owner, encoded) {
     const path = encoded ? decoded(target) : target;
     if (path && /^[^.\/][^:/\\<>\n]*\.[^./]+$/.test(path)) return { owner, path, explicit: false };
   }
+  const home = homeReference(target, encoded);
+  if (home) return home;
   const published = PUBLISHED.exec(target);
   if (!published || !URL.canParse(target)) return null;
   const url = new URL(target);
@@ -57,6 +72,7 @@ function card(asset, preview, owner, label, watch) {
 
 function findShelf(ref, asked) {
   if (ref.origin && (!state.shelfLink.origin || ref.origin !== new URL(state.shelfLink.origin).origin)) return null;
+  if (ref.home && ref.home + "/assets" !== state.shelfLink.dir) return null;
   const { owner } = ref;
   const shelf = state.shelves.get(owner);
   if (!shelf && ref.explicit && state.shelfLink.more && state.items.has(owner) && !asked.has(owner)) {

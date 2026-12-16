@@ -3328,6 +3328,55 @@
         delete replies["/api/assets?item=88"];
       }
     },
+    async chat_opens_each_items_file_by_its_path_in_aeons_home() {
+      const panel = await openShelf();
+      closeShelf();
+      const other = { ...item, id: 2, title: "Second board" };
+      putItem(other);
+      const of = (owner, path) => asset(path, "image", { id: `${owner}/${path}`, src: `${owner}/${path}?v=1` });
+      const first = shelf(of(1, "before-board.png"), of(1, "after-board.png"));
+      const second = { ...shelf(of(2, "before-board.png"), of(2, "after-board.png")), item_id: 2, title: other.title };
+      const home = async (dir) => {
+        const before = state.shelfLink;
+        replies["/api/assets"] = { origin: assetOrigin, dir, shelves: [first, second], more: false };
+        frame({ type: "hello" });
+        await until(() => state.shelfLink !== before && state.shelfLink.loaded && state.shelves.has(2), "the shelves load again");
+      };
+      await home("/srv/aeon/assets");
+      unmount = mountChat(view);
+      const post = (role, text) => {
+        const id = 1 + Math.max(...state.messages.map((message) => message.id ?? 0));
+        addMessages([{ id, role, at: now, text }], { fresh: true });
+        return view.querySelector("[data-id='" + id + "']");
+      };
+      const worker = post("event", "item-2 says (reply with `tau send item-2 TEXT` while it runs): See .aeon/assets/before-board.png");
+      const reply = post("orchestrator", "#1: `$AEON_HOME/assets/1/before-board.png` and [after](<$AEON_HOME/assets/1/after-board.png>)."
+        + "\n\n#2: [before](/srv/aeon/assets/2/before%2Dboard.png) and /srv/aeon/assets/2/after-board.png."
+        + "\n\nNot these: `/elsewhere/assets/1/before-board.png` `$AEON_HOME/assets/1/../2/before-board.png`"
+        + " `$AEON_HOME/assets/0/before-board.png` `$AEON_HOME/assets/1/before-board.png?v=1` .aeon/assets/before-board.png");
+      try {
+        const opened = (card) => {
+          card.click();
+          const id = panel.querySelector(".asset-view:not([data-leaving])")?.dataset.asset;
+          panel.querySelector('[aria-label="Close assets"]').click();
+          return id;
+        };
+        await until(() => reply.querySelectorAll(".chat-asset").length === 4, "four paths resolve");
+        const cards = [...reply.querySelectorAll(".chat-asset")];
+        const ids = cards.map(opened);
+        assert(ids.join() === "1/before-board.png,1/after-board.png,2/before-board.png,2/after-board.png",
+          `each path opens its own item's file of the same name: ${ids}`);
+        assert(cards.every((card) => card.querySelector(".chat-asset-preview")), "each previews the image inline");
+        assert(reply.querySelectorAll("code").length === 4 && reply.textContent.includes(".aeon/assets/before-board.png"),
+          "a path in another home, a step out of the shelf, no owner, a query or the orchestrator's own empty shelf keep their text");
+        assert(opened(worker.querySelector(".chat-asset")) === "2/before-board.png", "a worker's own shelf path still opens its file");
+        await home("/other/assets");
+        assert(reply.querySelectorAll(".chat-asset").length === 2, "a written-out path resolves only in its own home");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: 2 } });
+        closeShelf();
+      }
+    },
     // Last: these cases change the configured address for asset bytes.
     async an_operators_images_have_their_place_before_they_load() {
       await serveImagesFrom(assetOrigin);

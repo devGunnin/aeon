@@ -547,7 +547,10 @@ that made it. The orchestrator has a shelf too. The directory is a link into Aeo
 - An agent or the orchestrator can name `.aeon/assets/FILE` or write a Markdown link like
   `[Sign-in](.aeon/assets/after/sign-in.png)`. Chat shows the file inline and a click or tap
   opens it in **Assets**. A filename like `sign-in.png` also works for top-level files on
-  the sender's loaded shelf. A file's **Open in a new tab** URL works from any shelf.
+  the sender's loaded shelf. These names are relative to the sender's shelf. To name another
+  shelf's file, such as an item's screenshot in an orchestrator reply, write its path in Aeon's
+  home: `$AEON_HOME/assets/4/after-board.png`, or that path with the home written out.
+  A file's **Open in a new tab** URL also works from any shelf.
 - Images and videos show thumbnails in chat. For a PDF, put a first-page image named
   `FILE.pdf.preview.png` beside `FILE.pdf` to show it in chat. Other files and PDFs without
   a thumbnail show a file chip.

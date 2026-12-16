@@ -65,8 +65,13 @@ impl Owner {
     }
 }
 
+/// Where the shelves are: agents see their own through `.aeon/assets` as `<dir>/<owner>`.
+pub(crate) fn shelves_dir(home: &Path) -> PathBuf {
+    home.join("assets")
+}
+
 fn shelf_dir(home: &Path, owner: Owner) -> PathBuf {
-    home.join("assets").join(owner.name())
+    shelves_dir(home).join(owner.name())
 }
 
 /// Opens a published file. `None` for anything but a listed regular file inside the shelf.
@@ -666,7 +671,7 @@ pub(crate) fn shelf(home: &Path, store: &Store, owner: Owner) -> Result<Shelf> {
 /// Who has a shelf, with or without anything on it.
 pub(crate) fn owners(home: &Path) -> Result<Vec<Owner>> {
     let mut owners = Vec::new();
-    match fs::read_dir(home.join("assets")) {
+    match fs::read_dir(shelves_dir(home)) {
         Ok(entries) => {
             for entry in entries {
                 owners.extend(entry?.file_name().to_str().and_then(Owner::parse));

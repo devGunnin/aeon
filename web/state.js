@@ -27,8 +27,11 @@ export const state = {
   stream: [],
   /** What each item published, by item id; the orchestrator's own shelf is under null. */
   shelves: new Map(),
-  /** How the shelves were last loaded; `origin` is null where agent files are out of reach. */
-  shelfLink: { loaded: false, origin: null, more: false, error: null },
+  /**
+   * How the shelves were last loaded; `origin` is null where agent files are out of reach.
+   * `dir` is where agents find the shelves, `$AEON_HOME/assets`.
+   */
+  shelfLink: { loaded: false, origin: null, dir: null, more: false, error: null },
 };
 
 const TOPICS = ["chat", "items", "agents", "bus", "stream", "calm", "online", "memory", "directive", "log", "profile",
@@ -146,8 +149,9 @@ async function loadShelves() {
   const during = new Set();
   heard = during;
   try {
-    const { origin, shelves, more } = await get("/api/assets");
+    const { origin, dir = null, shelves, more } = await get("/api/assets");
     assert(Array.isArray(shelves) && typeof more === "boolean", "the shelves come as a list");
+    assert(dir === null || (typeof dir === "string" && dir.startsWith("/")), "the shelves' directory is absolute");
     // A later connection has started its own load.
     if (heard !== during) return;
     const listed = new Set(shelves.map((shelf) => shelf.item_id));
@@ -155,7 +159,7 @@ async function loadShelves() {
       if (!more && !listed.has(owner) && !during.has(owner)) state.shelves.delete(owner);
     }
     shelves.filter((shelf) => !during.has(shelf.item_id)).forEach(keepShelf);
-    state.shelfLink = { loaded: true, origin, more, error: null };
+    state.shelfLink = { loaded: true, origin, dir, more, error: null };
   } catch (err) {
     if (heard !== during) return;
     state.shelfLink = { ...state.shelfLink, error: err.message };

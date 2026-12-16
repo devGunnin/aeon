@@ -22,7 +22,8 @@ const INLINE_PATTERNS = [
   "((?<![\\w&])#\\d+\\b)",
 ];
 const INLINE = new RegExp(INLINE_PATTERNS.join("|"), "gi");
-const BARE_SHELF_PATH = "(?:\\./|/[^\\s<>()`\\[\\]]{1,2000}/)?\\.aeon/assets/";
+const BARE_SHELF_PATH = "(?:(?:\\./|/[^\\s<>()`\\[\\]]{1,2000}/)?\\.aeon/assets/"
+  + "|(?:\\$AEON_HOME|/[^\\s<>()`\\[\\]]{1,2000})/assets/(?:orchestrator|[1-9]\\d*)/)";
 const FILE_CHAR = "\\p{L}\\p{M}\\p{N}_\\-";
 const FILE_NAME = `[${FILE_CHAR}][${FILE_CHAR}.]{0,255}\\.[${FILE_CHAR}]{1,32}`;
 const NAME_START = "(?<![^\\s([{<>'\"*])";

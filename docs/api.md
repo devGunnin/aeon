@@ -235,7 +235,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/items/{id}/log?after=ID&limit=N` | `{"log": [Log entry, ...]}` after `ID`, oldest first (`after=0`: from the first entry); without `after`, the latest `N` (default 200, at most 1000). |
 | `GET /api/items/{id}/diff` | A Diff. |
 | `GET /api/agents` | `{"agents": [...]}` |
-| `GET /api/assets?item=ID` | `{"origin": "http://127.0.0.1:17420", "shelves": [Shelf, ...], "more": false}`. Without `item`, the 50 newest shelves that hold anything, the orchestrator's first; `more` says there are others. `origin` is where this client finds [agent files](#agent-files), or `null` when `asset_origin` is not set for a proxied address. |
+| `GET /api/assets?item=ID` | `{"origin": "http://127.0.0.1:17420", "dir": "/home/me/.local/share/aeon/assets", "shelves": [Shelf, ...], "more": false}`. Without `item`, the 50 newest shelves that hold anything, the orchestrator's first; `more` says there are others. `origin` is where this client finds [agent files](#agent-files), or `null` when `asset_origin` is not set for a proxied address. `dir` is where agents find the shelves (`$AEON_HOME/assets`, `<dir>/<item>/FILE`), or `null` if that path is not UTF-8. |
 | `GET /api/memory?q=QUERY` | `{"memories": [{"id", "text", "created_at"}]}`, newest first; `q` is words that must all occur, or an id. |
 | `DELETE /api/memory/{id}` | `{"forgotten": id}` |
 | `GET /api/directives` | `{"directives": [{"id", "text", "created_at"}]}` |
