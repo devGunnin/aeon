@@ -140,23 +140,31 @@ def check_default_base(base, expected):
 
 def check_shape(shape, row, append):
     system = shape["system"]
-    require(len(system) == 2, "Unexpected Claude system blocks")
+    split = len(system) == 3 and row["prompt_mode"] == "default"
+    require(len(system) == 2 or split, "Unexpected Claude system blocks")
     require(
         digest(system[0]["text"].encode()) == row["probe_identity_sha256"],
         "Claude identity differs from the staged probe",
     )
-    text = system[1]["text"].encode()
+    text = system[-1]["text"].encode()
     size, fingerprint = append
     require(
         size > 0 and len(text) >= size and digest(text[-size:]) == fingerprint,
         "Claude system append mismatch",
     )
     base = text[:-size]
+    middle = b""
     if row["prompt_mode"] == "noprompt":
         require(not base, "Claude restored a base in Bare")
     else:
         require(base.endswith(b"\n\n"), "Missing Claude default separator")
         base = base[:-2]
+        if split:
+            # Claude 2.1.346 can split the staged base at a paragraph boundary.
+            require(all(block.get("type") == "text" for block in system), "Non-text Claude block")
+            middle = system[1]["text"].encode()
+            require(middle and base, "Empty Claude base fragment")
+            base = middle + b"\n\n" + base
         check_default_base(base, row["probe_base_sha256"])
     tools = shape["tools"]
     require(
@@ -168,6 +176,7 @@ def check_shape(shape, row, append):
     return {
         "base_bytes": len(base),
         "base_sha256": digest(base),
+        "middle_bytes": len(middle),
         "tools_sha256": tools_hash,
     }
 

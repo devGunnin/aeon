@@ -15,7 +15,8 @@ from usage import Meter
 MODEL = "gpt-6.3-astra"
 BASE = "Private synthetic vendor text"
 MEMORY = "`/trial/.claude/projects/-app/memory/`"
-CLAUDE_BASE = f"{BASE}\nUse {MEMORY}\nHandle a denied call\nAlways confirm first"
+CLAUDE_TAIL = f"Use {MEMORY}\nHandle a denied call\nAlways confirm first"
+CLAUDE_BASE = f"{BASE}\n\n{CLAUDE_TAIL}"
 APPEND = "Synthetic Tau + Aeon guidance π"
 PIN = {"engine": "codex", "model": MODEL, "effort": "high"}
 
@@ -88,7 +89,7 @@ class SessionTests(unittest.TestCase):
         )
         return path
 
-    def claude(self, name, *, resume=False, base="", reference="shape", effort="high"):
+    def claude(self, name, *, resume=False, base="", middle=(), reference="shape", effort="high"):
         self.config["engine"] = "claude-code"
         self.launch(name, resume)
         folder = self.root / ".claude/projects/project"
@@ -97,7 +98,9 @@ class SessionTests(unittest.TestCase):
         append(path, {"type": "user", "promptSource": "sdk", "sessionId": name})
         if not resume:
             shape = {
-                "system": [{"text": "identity"}, {"text": base + APPEND}],
+                "system": [
+                    {"type": "text", "text": text} for text in ("identity", *middle, base + APPEND)
+                ],
                 "tools": [{"name": "Read"}],
             }
             append(
@@ -273,6 +276,46 @@ class SessionTests(unittest.TestCase):
         path = self.claude_default_child(CLAUDE_BASE.replace("-app", "-trial-aeon-not-git"))
         append(path, {"type": "assistant", "message": {"model": MODEL}})
         self.score("pass")
+
+    def test_claude_default_split_base_on_resume(self):
+        self.config["prompt_mode"] = "default"
+        self.claude("orchestrator", middle=(BASE,), base=CLAUDE_TAIL + "\n\n")
+        self.claude("orchestrator", resume=True)
+        (session,) = self.score("pass")["session_evidence"]
+        self.assertEqual(session["requests"], 2)
+        self.assertEqual(session["shape"]["middle_bytes"], len(BASE.encode()))
+        self.assertEqual(
+            session["shape"]["base_sha256"], hashlib.sha256(CLAUDE_BASE.encode()).hexdigest()
+        )
+
+    def test_claude_default_split_cannot_change_on_resume(self):
+        self.config["prompt_mode"] = "default"
+        path = self.claude("orchestrator", middle=(BASE,), base=CLAUDE_TAIL + "\n\n")
+        shape = json.loads(path.read_text().splitlines()[1])
+        system = shape["shape"]["system"]
+        system.pop(1)
+        system[-1]["text"] = CLAUDE_BASE + "\n\n" + APPEND
+        append(path, dict(shape, shapeHash="changed"))
+        self.claude("orchestrator", resume=True, reference="changed")
+        self.assertIn("Mixed Claude request shapes", self.score("infra")["error"])
+
+    def test_claude_default_split_rewrite(self):
+        self.config["prompt_mode"] = "default"
+        self.claude("orchestrator", middle=(BASE.upper(),), base=CLAUDE_TAIL + "\n\n")
+        self.assertIn("Default probe", self.score("infra")["error"])
+
+    def test_claude_default_split_extra_block(self):
+        self.config["prompt_mode"] = "default"
+        self.claude("orchestrator", middle=(BASE, "extra"), base=CLAUDE_TAIL + "\n\n")
+        self.assertIn("Unexpected Claude system blocks", self.score("infra")["error"])
+
+    def test_claude_bare_rejects_middle_block(self):
+        self.claude("orchestrator", middle=(BASE,))
+        self.assertIn("Unexpected Claude system blocks", self.score("infra")["error"])
+
+    def test_claude_bare_rejects_prefix_with_separator(self):
+        self.claude("orchestrator", base="x" * 423 + "\n\n")
+        self.assertIn("restored", self.score("infra")["error"])
 
     def test_claude_default_marker_lines_only(self):
         self.claude_default_child("\n".join(CLAUDE_BASE.splitlines()[-2:]))

@@ -17,6 +17,25 @@ from test_bench import options
 
 @unittest.skipUnless(os.getenv("TEST_PROMPT_PROBE") == "1", "Requires Bubblewrap and native CLIs")
 class ProbeTests(unittest.TestCase):
+    def test_claude_probe_matches_subscription_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp)
+            wrapper = tools / "claude"
+            shutil.copy2(HERE / "record.sh", wrapper)
+            (tools / "claude.bin").symlink_to(executable("claude"))
+            pin = ["claude-code", "gpt-6.3-astra", "high"]
+            staged = run.probe(tools, *pin, tools)
+
+            control = tools / "subscription"
+            control.mkdir()
+            wrapper.write_text(
+                "#!/bin/bash\nset -e\nunset ANTHROPIC_API_KEY\n"
+                "echo synthetic > /trial/.claude/bench-token\n" + wrapper.read_text()
+            )
+            subscription = run.probe(tools, *pin, control)
+            self.assertEqual(staged["removed_sha256"], subscription["removed_sha256"])
+            self.assertEqual(staged["tools_sha256"], subscription["tools_sha256"])
+
     def test_real_cli_first_request_and_noop_rejection(self):
         for engine in ("claude-code", "codex"):
             with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:

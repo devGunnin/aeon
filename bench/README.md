@@ -143,7 +143,8 @@ Before the trial clock starts, one network-isolated probe exercises both
 staged wrapper modes for the selected CLI, model and effort. A loopback
 server rejects requests with HTTP 400. The probe uses a synthetic Git repo,
 project guidance, Tau and Aeon markers, dummy credentials and manual Claude
-or read-only Codex permissions. It compares first requests including tools,
+or read-only Codex permissions. Claude uses a dummy OAuth token because the
+API key path changes the tool schema. It compares first requests including tools,
 excluding volatile IDs, times, cache keys and Claude's billing header.
 Review `prompt_probe` in `plan.json` and `results.json`. A fallback or
 unrecognized request shape stops the series before spending. Check
@@ -180,8 +181,11 @@ persist. Ordinary trial logs still contain sensitive material.
   request must resolve a shape in that session and match the model, effort,
   identity and tool schema. The system text must end with the original
   append, checked by byte count and SHA-256. Claude can reuse the first
-  shape on resume. Bare permits no prefix in that block. Default requires
-  the exact separator and the SHA-256 of the entire staged base. The probe
+  shape on resume. Bare requires exactly the identity and the append.
+  Default requires the exact separator and the SHA-256 of the entire staged
+  base. Claude 2.1.346 can split that base across two text blocks. The audit
+  rejoins those fragments with two newlines before hashing and records the
+  first fragment's byte count to detect layout changes on resume. The probe
   runs in `/app`. For comparison only, the audit maps the single project
   name in the backtick-quoted `/trial/.claude/projects/-app/memory/` path
   back to `-app`. All surrounding bytes must match. The Git reminder

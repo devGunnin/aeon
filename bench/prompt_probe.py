@@ -190,14 +190,15 @@ def fixture(pin):
     assert len(pin) == 3 and pin[0] in ("codex", "claude-code")
     for name in (".claude", ".codex", "logs"):
         (Path.home() / name).mkdir()
-    Path("/trial/.claude/bench-token").touch()
+    # The subscription and API-key paths expose different tool definitions.
+    Path("/trial/.claude/bench-token").write_text("synthetic")
     subprocess.run(["git", "init", "-q"], check=True)
     for name in ("CLAUDE.md", "AGENTS.md"):
         Path(name).write_text(GUIDE + "\n")
     with HTTPServer(("127.0.0.1", 0), Reject) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         os.environ.update(
-            ANTHROPIC_BASE_URL=base, ANTHROPIC_API_KEY="synthetic", OPENAI_API_KEY="synthetic"
+            ANTHROPIC_BASE_URL=base, CLAUDE_CODE_OAUTH_TOKEN="synthetic", OPENAI_API_KEY="synthetic"
         )
         Path("/trial/.codex/config.toml").write_text(
             f'openai_base_url = "{base}/v1"\n[projects."/app"]\ntrust_level = "trusted"\n'
