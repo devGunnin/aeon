@@ -323,20 +323,21 @@ pub(crate) fn worker_brief(
     if caller != Some("orchestrator") || operator == [0] {
         return Ok(brief);
     }
-    let mut text = String::new();
+    let mut words = String::new();
     for (index, request) in store.turn_requests()?.iter().enumerate() {
         if operator.is_empty() || operator.contains(&(index + 1)) {
-            text.push_str("# Operator's words\n\n");
-            text.push_str(request);
-            text.push_str("\n\n");
+            words.push_str("\n\n# Operator's words\n\n");
+            words.push_str(request);
         }
     }
-    if text.is_empty() {
+    if words.is_empty() {
         return Ok(brief);
     }
-    text.push_str("# Orchestrator's brief\n\n");
-    text.push_str(&brief);
-    Ok(text)
+    Ok(format!(
+        "# Orchestrator's brief\n\n{brief}\n\n\
+         Follow the operator's requirements. If the request is split across workers, \
+         do only the part assigned in this brief.{words}"
+    ))
 }
 
 pub const CLAUDE_WORKER_PROMPT: &str = "\

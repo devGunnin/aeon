@@ -8,6 +8,14 @@ use common::{World, git, wait_for};
 const QUEUE: &str = "PATH=/missing; PATH=\"$AEON_PATH\" aeon queue \
                      --engine codex --model m --effort high";
 
+fn expected_brief(scope: &str, task: &str) -> String {
+    format!(
+        "# Orchestrator's brief\n\n{scope}\n\n\
+         Follow the operator's requirements. If the request is split across workers, \
+         do only the part assigned in this brief.\n\n# Operator's words\n\n{task}"
+    )
+}
+
 #[tokio::test]
 async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
     let world = World::new("forward-turn", Delivery::Local);
@@ -26,10 +34,8 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
         .await;
     daemon.stop().await.unwrap();
 
-    let expected = format!(
-        "# Operator's words\n\n{task}\n\n# Operator's words\n\nCheck both files.\n\n\
-         # Orchestrator's brief\n\n{scope}"
-    );
+    let expected =
+        format!("{}\n\n# Operator's words\n\nCheck both files.", expected_brief(scope, task));
     assert_eq!(item.brief, expected);
     let prompt = fs::read_to_string(format!("{}.prompts.log", item.worktree.unwrap())).unwrap();
     assert!(prompt.contains(&format!("system=no\n{expected}\n\nDelivery:")), "{prompt}");
@@ -64,10 +70,7 @@ async fn an_event_cannot_pick_up_a_request_that_arrives_during_its_turn() {
     daemon.stop().await.unwrap();
 
     assert_eq!(first.brief, "independent");
-    assert_eq!(
-        second.brief,
-        "# Operator's words\n\nNext request\n\n# Orchestrator's brief\n\nEdit"
-    );
+    assert_eq!(second.brief, expected_brief("Edit", "Next request"));
     assert_eq!(first.attempt, 1);
     assert_eq!(second.attempt, 1);
 }
@@ -99,6 +102,32 @@ async fn a_review_can_finish_with_just_a_report_in_a_pr_repo() {
 }
 
 #[tokio::test]
+async fn each_worker_sees_its_own_assignment_before_the_shared_request() {
+    let world = World::new("shared-request", Delivery::Local);
+    let store = world.store();
+    let task = "Fix the parser and update the examples.\nKeep both compatible with v1.";
+    store.post_chat("operator", task, false).unwrap();
+    let scopes = ["Handle empty input in the parser.", "Refresh the examples in the guide."];
+    let event = format!(
+        "ready\nRUN: {QUEUE} --repo demo --title Parser --brief '{}'\n\
+         RUN: {QUEUE} --repo demo --title Examples --brief '{}'",
+        scopes[0], scopes[1]
+    );
+    store.post_chat("event", &event, false).unwrap();
+    let daemon = world.start().await;
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    let second = world.wait_item(2, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+
+    for (item, scope) in [first, second].into_iter().zip(scopes) {
+        let log = fs::read_to_string(format!("{}.prompts.log", item.worktree.unwrap())).unwrap();
+        let expected = expected_brief(scope, task);
+        assert_eq!(item.brief, expected);
+        assert!(log.contains(&format!("system=no\n{expected}\n\nDelivery:")), "{log}");
+    }
+}
+
+#[tokio::test]
 async fn split_items_have_distinct_scopes_and_can_omit_unrelated_chat() {
     let world = World::new("split-turn", Delivery::Local);
     let store = world.store();
@@ -120,10 +149,7 @@ async fn split_items_have_distinct_scopes_and_can_omit_unrelated_chat() {
     let daemon = world.start().await;
     for (id, title) in [(1, "Implement"), (2, "Review")] {
         let item = world.wait_item(id, ItemState::Succeeded).await;
-        assert_eq!(
-            item.brief,
-            format!("# Operator's words\n\n{task}\n\n# Orchestrator's brief\n\n{title}")
-        );
+        assert_eq!(item.brief, expected_brief(title, task));
     }
     let docs = world.wait_item(3, ItemState::Succeeded).await;
     assert_eq!(docs.brief, "Check links");
@@ -157,9 +183,7 @@ async fn corrections_reach_both_resumed_sessions_in_the_operators_words() {
         assert_eq!(done.session, original.session);
         assert_eq!(done.brief, original.brief);
         let log = fs::read_to_string(format!("{}.prompts.log", done.worktree.unwrap())).unwrap();
-        let expected = format!(
-            "# Operator's words\n\n{correction}\n\n# Orchestrator's brief\n\nCheck endings"
-        );
+        let expected = expected_brief("Check endings", correction);
         assert!(log.contains(&expected), "{log}");
         assert!(!log.contains("Unrelated message"), "{log}");
     }
