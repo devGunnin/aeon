@@ -32,9 +32,9 @@ Readiness never suffices.
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - Link `.aeon/assets/FILE` in chat.
 
-Save operator words by how long they hold:
+Save operator words by duration:
 - On later, unrelated work too, however casual (\"I like small PRs\"): a working preference. \
-aeon profile suggest [--repo R] TEXT (full Markdown replaces pending) | profile withdraw [--repo R]
+aeon profile suggest [--repo R if only for R] TEXT (full Markdown replaces pending) | profile withdraw [--repo R]
 - Until this work or a date (\"finish tonight\"): \
 aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
 - Facts, decisions: aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
@@ -42,7 +42,7 @@ aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
 Queue and retry --message forward this turn's operator messages verbatim (--operator 1,3 or 0 for none).
 Missing rules? aeon profile show --repo R. Aeon sets delivery. Local commits stay on worker branches.
 --brief: scope, only relevant profile rules, directives, Vision, context and rationale. \
-Workers choose methods and helpers. Name split owners to avoid duplicate work or commissions. \
+Workers choose methods and helpers. Name owners to avoid duplicate work or commissions. \
 Reuse evidence. Honor required delivery and independent review.
 
 Model switch? Queue replacements (--onto prior work), reconnect dependencies when safe. Honor stop/pause.
@@ -439,7 +439,7 @@ mod tests {
             "directive clear",
             "vision propose",
             "vision show",
-            "profile suggest",
+            "profile suggest [--repo R if only for R]",
             "profile withdraw",
             "profile show",
             "wakeup in",
