@@ -106,11 +106,12 @@ Keep durable preferences in **Profile** in the web app, or edit the Markdown fil
 `$AEON_HOME/profile/` by hand. `global.md` lives at a fixed position in the orchestrator's
 system prompt. `repos/<name>.md` comes into the current turn when the operator names that
 repo or references one of its items, or when the queue reports news for it. Other repos
-appear as names in a one-line index. The orchestrator reads the repo's rules before
-queueing and writes the applicable instructions into the worker's brief. The queue
-confirmation repeats the repo rules for the orchestrator. Aeon asks the orchestrator to
-condense profiles above roughly 1500 tokens globally or 1000 per repo. Use directives for
-instructions you expect to clear soon.
+appear as names in a one-line index. Before queueing, the orchestrator reads the applicable
+profiles and briefs each worker with the rules, preferences, directives, architectural
+goals and rationale that affect their decisions or success. The worker chooses how to do
+and verify the work. The queue confirmation repeats the repo rules for the orchestrator.
+Aeon asks it to condense profiles above roughly 1500 tokens globally or 1000 per repo.
+Use directives for instructions you expect to clear soon.
 
 When the orchestrator learns a durable preference, `aeon profile suggest [--repo R] TEXT`
 puts a card with the diff in the [inbox](#the-inbox) at the end of the turn. Approve or reject it
@@ -265,7 +266,7 @@ automatic retries and tells you in chat. The next event or operator message
 wakes the inbox. Aeon flags prior tool use for review. Failed operator requests
 need to be resent. Operator messages can also wake the inbox during backoff.
 
-Only workers start helpers and wait for them. For example, a worker can run
+Workers can start helpers when useful. For example, a worker can run
 
 ```sh
 tau send orchestrator "Please queue a follow-up for the mobile layout"
@@ -314,6 +315,8 @@ Merging stays with the orchestrator.
 Aeon includes the worker's final reply in the outcome. Sending a separate
 completion message can start a second turn. For mid-run requests, workers can use
 `tau send orchestrator TEXT` and wait for a reply with `tau inbox --wait`.
+Workers can use the same channel to explain a counterproductive requirement and propose an
+alternative before deviating.
 Each message starts a turn as
 ``[event] item-ID says (reply with `tau send item-ID TEXT` while it runs): TEXT``.
 `aeon retry --message` is for items that have already failed or succeeded.
@@ -321,6 +324,11 @@ The orchestrator's `tau send item-ID TEXT` reaches a running worker when its cur
 tool call returns. Codex workers need Tau with
 [devGunnin/tau#11](https://github.com/devGunnin/tau/pull/11) for this. Without it,
 they see a message only if they run `tau inbox` themselves.
+
+The orchestrator checks quality and delivery separately. It can assign notifications and
+evidence to other workers, reuse existing evidence, and follow up on the same branch for a
+missing deliverable. The inbox handles operator approval for an exception to a mandatory
+requirement or a change to project vision.
 
 When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head

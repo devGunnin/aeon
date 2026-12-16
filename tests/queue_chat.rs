@@ -13,10 +13,16 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
     let world = World::new("forward-turn", Delivery::Local);
     let store = world.store();
     let task = "Update `demo` with 'quoted' λ and $HOME.\n\nKeep this line.";
-    let scope = "SAY: checked the result";
+    let architecture = "Keep formatting at the CLI boundary so library output stays reusable.";
+    let unrelated = "Use dark mode in UI evidence.";
+    store.set_profile(Some("demo"), &format!("{architecture}\n{unrelated}"), None).unwrap();
+    let scope = format!("{architecture}\nSAY: checked the result");
     store.post_chat("operator", "old request", true).unwrap();
     store.post_chat("operator", task, false).unwrap();
-    let event = format!("ready\nRUN: {QUEUE} --repo demo --title Edit --brief '{scope}'");
+    let event = format!(
+        "ready\nRUN: {QUEUE} --repo demo --title Edit \
+         --brief \"$(printf '%s\\n%s' '{architecture}' 'SAY: checked the result')\""
+    );
     store.post_chat("event", &event, false).unwrap();
     store.post_chat("operator", "Check both files.", false).unwrap();
 
@@ -34,8 +40,11 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
     let prompt = fs::read_to_string(format!("{}.prompts.log", item.worktree.unwrap())).unwrap();
     assert!(prompt.contains(&format!("system=no\n{expected}\n\nDelivery:")), "{prompt}");
     assert_eq!(prompt.matches("Delivery:").count(), 1);
+    assert!(!prompt.contains(unrelated), "{prompt}");
+    assert!(prompt.contains("propose an alternative to the orchestrator before deviating"));
     let turns = world.orchestrator_prompts();
     assert_eq!(turns.len(), 2);
+    assert!(turns[0].contains(&format!("{architecture}\n{unrelated}")));
     assert!(turns[1].contains("Worker report:\n> checked the result"));
     assert!(store.wakeups().unwrap().is_empty());
     assert_eq!(git(&world.repo, &["branch", "--show-current"]), "main");
