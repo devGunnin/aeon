@@ -1,4 +1,4 @@
-//! Long-term memory: memories the orchestrator saves, and the operator's standing
+//! Long-term memory: memories the orchestrator saves, and the operator's temporary
 //! directives. Both are plain rows; `context` turns them into the start of a session.
 
 use anyhow::{Result, ensure};
@@ -77,7 +77,7 @@ impl Store {
         Ok(memories.into_iter().filter(matches).collect())
     }
 
-    /// Saves a standing directive in the operator's words. All directives are shown in
+    /// Saves a directive in the operator's words. All directives are shown in
     /// full at every session start, so together they must fit their budget.
     pub fn set_directive(&self, text: &str, replaces: Option<i64>) -> Result<Directive> {
         let text = self.redactor.redact(text.trim());

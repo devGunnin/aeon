@@ -54,6 +54,24 @@ fn queue_prints_repo_rules_and_the_worker_only_gets_the_authored_brief() {
     assert!(!item.brief.contains("release notes") && !item.brief.contains(global));
 }
 
+#[test]
+fn setting_a_directive_points_a_lasting_rule_to_the_profile() {
+    let world = World::new("directive-receipt", Delivery::Local);
+    let cli = |args: &[&str]| {
+        let output =
+            Command::new(aeon_bin()).arg("--home").arg(&world.home).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let receipt = cli(&["directive", "set", "Use only claude-code on this machine."]);
+    assert!(receipt.starts_with("directive d1 set until you clear it."), "{receipt}");
+    assert!(receipt.contains("`aeon profile suggest` it, then clear d1 once"), "{receipt}");
+    assert_eq!(world.store().directives().unwrap().len(), 1, "the hint never refuses");
+
+    let help = cli(&["directive", "--help"]);
+    assert!(help.contains("temporary instructions") && !help.contains("lasting instructions"));
+}
+
 #[tokio::test]
 async fn profile_http_edits_mode_and_approvals_survive_a_daemon_restart() {
     let world = World::new("profile-web-api", Delivery::Local);

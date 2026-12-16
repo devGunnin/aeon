@@ -239,7 +239,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/memory?q=QUERY` | `{"memories": [{"id", "text", "created_at"}]}`, newest first; `q` is words that must all occur, or an id. |
 | `DELETE /api/memory/{id}` | `{"forgotten": id}` |
 | `GET /api/directives` | `{"directives": [{"id", "text", "created_at"}]}` |
-| `POST /api/directives` `{"text": "..."}` | Adds a standing directive in the operator's words. `{"directive": ...}`; `400` when all directives together would no longer fit the session start. |
+| `POST /api/directives` `{"text": "..."}` | Adds a directive, a temporary instruction in the operator's words. `{"directive": ...}`; `400` when all directives together would no longer fit the session start. |
 | `DELETE /api/directives/{id}` | `{"cleared": id}` |
 | `GET /api/profile` | `{"mode": "ask" or "auto", "repos": [registered names], "suggestions": [{"id", "repo", "diff"}]}`. A suggestion's `repo` is `null` for the global profile. |
 | `GET /api/profile/document?repo=NAME` | `{"text": "Markdown"}`. Omit `repo` for the global document. |

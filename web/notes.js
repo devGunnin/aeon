@@ -94,7 +94,7 @@ function directiveForm(load) {
 export function mountDirectives(root) {
   const list = h("ul.notes");
   root.replaceChildren(h("div.page", {},
-    pageTitle("Directives", null, "Standing instructions the orchestrator reads word for word before each turn."),
+    pageTitle("Directives", null, "Temporary instructions the orchestrator follows until cleared. Lasting rules go in Profile."),
     h("div.directives", {}, directiveForm(load), list)));
 
   let latest = 0;
@@ -105,7 +105,7 @@ export function mountDirectives(root) {
       if (request !== latest || !list.isConnected) return;
       assert(Array.isArray(directives), "directives come as a list");
       const rows = directives.map((entry) => row(entry, "Clear", clear));
-      list.replaceChildren(...(rows.length ? rows : [h("li.muted", {}, "No standing directives.")]));
+      list.replaceChildren(...(rows.length ? rows : [h("li.muted", {}, "No directives.")]));
     } catch (err) {
       if (request === latest) list.replaceChildren(h("li", {}, `Could not load directives: ${err.message}`));
     }

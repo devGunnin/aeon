@@ -81,8 +81,8 @@ shell:
 | `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. `--blocks` names other items that need the answer: those still in the queue wait for it. Open items that depend on the item are found without it. The same open question twice is one card: what the second adds to `--blocks` and `--note` goes on it. |
 | `aeon cards [--all]`, `card show ID`, `card withdraw ID [WHY]` | List the open cards, read one, or take back one that stopped mattering. |
 | `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit. After a Merge on a card it has to go into the branch the card showed; on quoted words a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
-| `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Long-term memory. |
-| `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Standing directives, in the operator's words. |
+| `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Facts and decisions. |
+| `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Temporary instructions, in the operator's words. See [what goes where](#what-goes-where). |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
 | `aeon profile show\|set\|suggest\|withdraw [--repo R]` | Read or update the operator profile. `set` and `suggest` take the full Markdown or `-` for stdin; `withdraw` drops the pending suggestion. |
 | `aeon context` | Print the session start again. |
@@ -109,8 +109,21 @@ repo or references one of its items, or when the queue reports news for it. Othe
 appear as names in a one-line index. The orchestrator reads the repo's rules before
 queueing and writes the applicable instructions into the worker's brief. The queue
 confirmation repeats the repo rules for the orchestrator. Aeon asks the orchestrator to
-condense profiles above roughly 1500 tokens globally or 1000 per repo. Use directives for
-instructions you expect to clear soon.
+condense profiles above roughly 1500 tokens globally or 1000 per repo.
+
+### What goes where
+
+Ask how long the words hold. Phrasing does not decide it: a lasting rule is often said in
+passing, in the middle of other work.
+
+| It holds | Store | Example |
+| --- | --- | --- |
+| On later, unrelated work too | Profile. Global, or the repo's if it is only about that repo | "I want PRs opened with before and after screenshots for UI/UX", "use only claude-code on this machine" |
+| Until this work or a date is over | Directive, cleared afterwards | "Finish this project tonight, I will not be here to answer", "leave billing alone until Friday" |
+| As something true or decided, not an instruction | Memory | "We chose Postgres because several writers need it at once" |
+
+When a directive turns out to be a rule, suggest it for the profile and clear the directive
+once the profile holds it. Until then the directive keeps applying.
 
 When the orchestrator learns a durable preference, `aeon profile suggest [--repo R] TEXT`
 puts a card with the diff in the [inbox](#the-inbox) at the end of the turn. Approve or reject it
@@ -232,7 +245,7 @@ In the web app, `J` and `K` move through the cards, `1` to `9` choose, `Enter` a
 The harness, not the model's context, owns what must last. Every orchestrator turn
 starts with a block built from the database as it is now:
 
-- all standing directives, word for word;
+- all directives, word for word;
 - one line per memory, newest first (`aeon recall` gives the full text);
 - the open items with their state and waiting reason;
 - at the start of a session, the last few chat lines.
@@ -468,7 +481,8 @@ only the API below.
   out everything it waits for and everything that waits for it. An item's page has its brief, dependencies, live log,
   diff, pull request, cost and time, and Cancel and Retry when available.
 - **Assets** shows what the agents produced, as they produce it (see below).
-- **Memory** and **Directives** list what lasts, and let you forget, add and clear.
+- **Memory** lists saved facts and decisions and lets you forget them. **Directives** lists
+  temporary instructions and lets you add and clear them.
 - **Profile** edits global and repo preferences and sets approval mode. Suggested changes
   arrive in the Inbox.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
