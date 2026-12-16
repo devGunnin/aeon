@@ -283,6 +283,7 @@ class SessionTests(unittest.TestCase):
         self.claude("orchestrator", resume=True)
         (session,) = self.score("pass")["session_evidence"]
         self.assertEqual(session["requests"], 2)
+        self.assertNotIn("rejected_shape", session)
         self.assertEqual(session["shape"]["middle_bytes"], len(BASE.encode()))
         self.assertEqual(
             session["shape"]["base_sha256"], hashlib.sha256(CLAUDE_BASE.encode()).hexdigest()
@@ -304,6 +305,26 @@ class SessionTests(unittest.TestCase):
         self.claude("orchestrator", middle=(BASE.upper(),), base=CLAUDE_TAIL + "\n\n")
         self.assertIn("Default probe", self.score("infra")["error"])
 
+    def test_claude_rejected_split_keeps_canonical_base_and_concurrent_tool_drift(self):
+        self.config["prompt_mode"] = "default"
+        middle = BASE + " π"
+        tail = CLAUDE_TAIL.replace("-app", "-private-project")
+        path = self.claude("orchestrator", middle=(middle,), base=tail + "\n\n")
+        path.write_text(path.read_text().replace("Read", "private-tool"))
+        row = self.score("infra")
+        self.assertIn("Default probe", row["error"])
+        self.assertNotIn("private-", json.dumps(row))
+        (session,) = row["session_evidence"]
+        self.assertNotIn("shape", session)
+        rejected = session["rejected_shape"]
+        canonical = (middle + "\n\n" + CLAUDE_TAIL).encode()
+        self.assertEqual(rejected["canonical_bytes"], len(canonical))
+        self.assertEqual(rejected["canonical_sha256"], hashlib.sha256(canonical).hexdigest())
+        self.assertEqual(rejected["middle_bytes"], len(middle.encode()))
+        self.assertEqual(rejected["middle_sha256"], hashlib.sha256(middle.encode()).hexdigest())
+        tools = json.dumps([{"name": "private-tool"}]).encode()
+        self.assertEqual(rejected["tools_sha256"], hashlib.sha256(tools).hexdigest())
+
     def test_claude_default_split_extra_block(self):
         self.config["prompt_mode"] = "default"
         self.claude("orchestrator", middle=(BASE, "extra"), base=CLAUDE_TAIL + "\n\n")
@@ -314,8 +335,19 @@ class SessionTests(unittest.TestCase):
         self.assertIn("Unexpected Claude system blocks", self.score("infra")["error"])
 
     def test_claude_bare_rejects_prefix_with_separator(self):
-        self.claude("orchestrator", base="x" * 423 + "\n\n")
-        self.assertIn("restored", self.score("infra")["error"])
+        prefix = "x" * 423
+        self.claude("orchestrator", base=prefix + "\n\n")
+        row = self.score("infra")
+        self.assertIn("restored", row["error"])
+        self.assertNotIn(prefix, json.dumps(row))
+        rejected = row["session_evidence"][0]["rejected_shape"]
+        self.assertEqual(rejected["prefix_bytes"], 425)
+        self.assertEqual(
+            rejected["prefix_sha256"], hashlib.sha256(b"x" * 423 + b"\n\n").hexdigest()
+        )
+        self.assertEqual(rejected["base_bytes"], 423)
+        self.assertEqual(rejected["base_sha256"], hashlib.sha256(prefix.encode()).hexdigest())
+        self.assertEqual(rejected["tools_sha256"], row["probe_tools_sha256"])
 
     def test_claude_default_marker_lines_only(self):
         self.claude_default_child("\n".join(CLAUDE_BASE.splitlines()[-2:]))
@@ -386,13 +418,25 @@ class SessionTests(unittest.TestCase):
 
     def test_claude_tool_drift(self):
         path = self.claude("orchestrator")
-        path.write_text(path.read_text().replace("Read", "Write"))
-        self.assertIn("tools differ", self.score("infra")["error"])
+        shape = json.loads(path.read_text().splitlines()[1])
+        shape["shape"]["tools"] = [{"name": "Write"}]
+        append(path, dict(shape, shapeHash="changed"))
+        self.claude("orchestrator", resume=True, reference="changed")
+        row = self.score("infra")
+        self.assertIn("tools differ", row["error"])
+        (session,) = row["session_evidence"]
+        self.assertEqual(session["shape"]["tools_sha256"], row["probe_tools_sha256"])
+        tools = json.dumps(shape["shape"]["tools"]).encode()
+        self.assertEqual(
+            session["rejected_shape"]["tools_sha256"], hashlib.sha256(tools).hexdigest()
+        )
 
     def test_claude_incorrect_append(self):
         path = self.claude("orchestrator")
         path.write_text(path.read_text().replace("Synthetic Tau", "Changed Tau"))
-        self.assertIn("append mismatch", self.score("infra")["error"])
+        row = self.score("infra")
+        self.assertIn("append mismatch", row["error"])
+        self.assertNotIn("rejected_shape", row["session_evidence"][0])
 
     def test_claude_contradictory_later_request(self):
         path = self.claude("orchestrator")
