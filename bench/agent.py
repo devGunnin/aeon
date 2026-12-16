@@ -116,6 +116,9 @@ def launch(config, output):
     os.environ["TRIAL_ENGINE"] = config["engine"]
     os.environ["TRIAL_MODEL"] = config["model"]
     os.environ["TRIAL_EFFORT"] = config["effort"]
+    if "prompt_mode" in config:
+        assert arm == "Aeon" and config["prompt_mode"] in ("default", "noprompt")
+        os.environ["TRIAL_PROMPT_MODE"] = config["prompt_mode"]
     model, effort = config["model"], config["effort"]
     if arm == "Aeon":
         return start_aeon(config, output), None

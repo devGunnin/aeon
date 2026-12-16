@@ -1,6 +1,8 @@
 """Read the same Tau journal during monitoring and after log collection."""
 
+import hashlib
 import json
+from collections import Counter
 
 
 def events(journal):
@@ -49,16 +51,31 @@ def audit_settings(row, directory):
     if mismatches.exists():
         issues = mismatches.read_text(encoding="utf-8", errors="backslashreplace").splitlines()
     journal = directory / "bus.jsonl"
-    if row["arm"] in ("Aeon", "Tau"):
+    if row["arm"] in ("Aeon", "Tau", "Aeon-noprompt"):
         runs = []
+        active = {}
         for event in events(journal):
             if event is None:
                 issues.append("Incomplete bus journal")
+                if "prompt_mode" in row:
+                    row["prompt_audit"] = "incomplete journal"
                 break
+            if active and event["type"] == "finished" and event["id"] in active:
+                run = active.pop(event["id"])
+                session = event["done"].get("session")
+                if session:
+                    fingerprint = hashlib.sha256(session.encode()).hexdigest()
+                    if run.setdefault("session_sha256", fingerprint) != fingerprint:
+                        row["prompt_audit"] = "contradictory resume"
             if event["type"] != "register":
                 continue
             job = event["job"]
             runs.append({key: job.get(key) for key in ("id", *fields)})
+            if "prompt_mode" in row:
+                active[job["id"]] = runs[-1]
+                runs[-1]["phase"] = "resume" if job.get("resume") else "fresh"
+                if job.get("resume"):
+                    runs[-1]["session_sha256"] = hashlib.sha256(job["resume"].encode()).hexdigest()
             actual = tuple(job.get(key) for key in fields)
             if actual != expected:
                 settings = " ".join(str(value) for value in actual)
@@ -68,3 +85,40 @@ def audit_settings(row, directory):
         row["agent_runs"] = runs
     if issues:
         row["settings_warning"] = f"Expected {' '.join(expected)}. " + " | ".join(issues)
+
+
+def audit_launches(row, directory):
+    """Match each Tau registration to a wrapped CLI invocation before grading."""
+    mode = row["prompt_mode"]
+    cli = row["engine"].removesuffix("-code")
+    assert mode in ("default", "noprompt") and cli in ("claude", "codex")
+    assert directory.is_dir()
+    if row["prompt_audit"] == "incomplete journal":
+        raise ValueError("Incomplete bus.jsonl. Cannot verify all launches")
+    if row["prompt_audit"] == "contradictory resume":
+        raise ValueError("Bus session changed during resume")
+    expected = Counter()
+    for job in row["agent_runs"]:
+        if any(job[key] != row[key] for key in ("engine", "model", "effort")):
+            raise ValueError(f"Unexpected settings for {job['id']}. Check bus.jsonl")
+        expected[job["id"], job["phase"]] += 1
+    if not expected["orchestrator", "fresh"]:
+        raise ValueError("No fresh orchestrator registration. Check bus.jsonl")
+    launches = []
+    actual = Counter()
+    transcripts = [*directory.glob("codex.*.jsonl"), *directory.glob("claude.*.jsonl")]
+    for path in transcripts:
+        record = path.with_suffix(".jsonl.launch")
+        if not record.is_file():
+            raise ValueError(f"Missing {record.name}. Check TRIAL_PROMPT_MODE inheritance")
+        launch_mode, phase, job_id = record.read_text().splitlines()
+        if launch_mode != mode or not path.name.startswith(cli + "."):
+            raise ValueError(f"Unexpected prompt mode or CLI in {path.name}")
+        launches.append((path, job_id, phase))
+        actual[job_id, phase] += 1
+    if actual != expected:
+        raise ValueError(
+            f"Unverified prompt launches. Compare bus.jsonl and *.launch. "
+            f"Missing {expected - actual}, extra {actual - expected}"
+        )
+    return launches

@@ -22,6 +22,10 @@ record_settings() {
         shift
     done
     if [[ $cli != "${TRIAL_ENGINE%-code}" || $model != "$TRIAL_MODEL" || ${effort//\"/} != "$TRIAL_EFFORT" ]]; then
+        if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
+            echo "Unexpected prompt-pair launch: $cli $model $effort" >&2
+            exit 2
+        fi
         local warning="${TAU_RUN:-native} launched $cli $model $effort"
         # Keep SIGPIPE from a broken stderr fallback inside the subshell.
         (
@@ -32,4 +36,35 @@ record_settings() {
 
 record_settings "$@"
 transcript=$(mktemp "$logs/$cli.XXXXXXXX.jsonl")
+if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
+    phase=fresh
+    for arg in "$@"; do
+        case "$arg" in
+            resume|--resume=*) phase=resume ;;
+            --append-system-prompt=*) append=${arg#*=} ;;
+            --system-prompt*|instructions=*|model_instructions_file=*)
+                echo "Conflicting prompt override" >&2
+                exit 2 ;;
+        esac
+    done
+    if [[ $cli == claude && $phase == fresh ]]; then
+        (
+            export LC_ALL=C
+            hash=$(printf '%s' "${append:?Missing Claude append}" | sha256sum)
+            printf '%s %s\n' "${#append}" "${hash%% *}" > "$transcript.append"
+        )
+    fi
+    case "$TRIAL_PROMPT_MODE:$cli" in
+        default:claude|default:codex) ;;
+        noprompt:claude) set -- "$@" --system-prompt= ;;
+        noprompt:codex)
+            if [[ $2 == resume ]]; then
+                set -- exec resume -c 'instructions=""' "${@:3}"
+            else
+                set -- exec -c 'instructions=""' "${@:2}"
+            fi ;;
+        *) echo "Invalid prompt pair" >&2; exit 2 ;;
+    esac
+    printf '%s\n' "$TRIAL_PROMPT_MODE" "$phase" "${TAU_RUN:?}" > "$transcript.launch"
+fi
 "$0.bin" "$@" | tee "$transcript"
