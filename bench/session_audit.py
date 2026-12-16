@@ -58,6 +58,13 @@ def transcript(path, row):
                 require(session is None, "Multiple Claude initializations")
                 session = event["session_id"]
                 require(event["model"] == row["model"], "Claude initialization model mismatch")
+                require(
+                    event["permissionMode"] == "bypassPermissions", "Claude permission mismatch"
+                )
+                require(
+                    digest(json.dumps(event["tools"]).encode()) == row["probe_available_sha256"],
+                    "Claude available tools differ from the staged probe",
+                )
                 turns += 1
             elif event["type"] == "assistant":
                 check_assistant_model(event, row["model"])
@@ -140,7 +147,74 @@ def check_default_base(base, expected, diagnostic):
     require(fingerprint == expected, "Claude base differs from the staged Default probe")
 
 
-def check_shape(shape, row, append, evidence=None):
+class ToolDiscovery:
+    """Only a linked ToolSearch result can expand this session's ordered schema list."""
+
+    def __init__(self, row):
+        self.initial = row["probe_tools_sha256"]
+        self.catalog = row["probe_tool_catalog"]
+        self.deferred = {t["requires"] for t in self.catalog if t["requires"]}
+        require(self.initial and self.deferred, "Missing Claude discovery catalog")
+        require(len(self.catalog) > len(self.deferred), "Missing initial Claude schemas")
+        self.unlocked = set()
+        self.pending = {}
+
+    def observe(self, event, session):
+        content = event.get("message", {}).get("content")
+        if not isinstance(content, list) or event.get("isSidechain"):
+            return
+        if event.get("isApiErrorMessage") or event.get("is_api_error_message"):
+            return
+        for block in content:
+            if event["type"] == "assistant" and block.get("type") == "tool_use":
+                if block["name"] != "ToolSearch":
+                    continue
+                require(event["sessionId"] == session, "Foreign Claude ToolSearch")
+                key = block["id"]
+                require(
+                    isinstance(key, str) and key and key not in self.pending,
+                    "Invalid Claude ToolSearch ID",
+                )
+                require(event["uuid"], "Missing Claude ToolSearch source")
+                self.pending[key] = (event["uuid"], block["input"].get("query"))
+            elif event["type"] == "user" and block.get("type") == "tool_result":
+                call = self.pending.pop(block["tool_use_id"], None)
+                if call and block.get("is_error", False) is False:
+                    self.unlock(event, block, call, session)
+
+    def unlock(self, event, block, call, session):
+        result = event["toolUseResult"]
+        require(event["sessionId"] == session, "Foreign Claude ToolSearch result")
+        require(
+            isinstance(result["query"], str)
+            and (event["sourceToolAssistantUUID"], result["query"]) == call,
+            "Unlinked Claude ToolSearch result",
+        )
+        matches = result["matches"]
+        require(isinstance(matches, list), "Invalid Claude ToolSearch matches")
+        if not matches:
+            return
+        references = [{"type": "tool_reference", "tool_name": name} for name in matches]
+        require(block["content"] == references, "Contradictory Claude ToolSearch references")
+        self.unlocked.update(self.deferred.intersection(digest(n.encode()) for n in matches))
+
+    def check_request(self, details):
+        # Discoveries only accumulate. An older count means a cached shape omits a required tool.
+        require(details["discovered"] == len(self.unlocked), "Stale Claude tool shape")
+        self.pending.clear()
+
+    def verify(self, tools, fingerprint):
+        if not self.unlocked:
+            require(fingerprint == self.initial, "Claude tools differ from the staged probe")
+            return
+        expected = [
+            t["schema"] for t in self.catalog if not t["requires"] or t["requires"] in self.unlocked
+        ]
+        actual = [digest(json.dumps(t, sort_keys=True).encode()) for t in tools]
+        require(actual == expected, "Claude tools differ from the discovered probe schemas")
+
+
+def check_shape(shape, row, append, evidence, discovery):
     system = shape["system"]
     split = len(system) == 3 and row["prompt_mode"] == "default"
     require(len(system) == 2 or split, "Unexpected Claude system blocks")
@@ -158,8 +232,6 @@ def check_shape(shape, row, append, evidence=None):
     tools = shape["tools"]
     tools_hash = digest(json.dumps(tools, sort_keys=True).encode())
     diagnostic = {"tools_sha256": tools_hash}
-    if evidence is None:
-        evidence = {}
     evidence["rejected_shape"] = diagnostic
     base = text[:-size]
     middle = b""
@@ -188,13 +260,14 @@ def check_shape(shape, row, append, evidence=None):
         tools and all(t["name"] not in ("Task", "Agent") for t in tools),
         "Missing or unexpected Claude tools",
     )
-    require(tools_hash == row["probe_tools_sha256"], "Claude tools differ from the staged probe")
+    discovery.verify(tools, tools_hash)
     del evidence["rejected_shape"]
     return {
         "base_bytes": len(base),
         "base_sha256": digest(base),
         "middle_bytes": len(middle),
         "tools_sha256": tools_hash,
+        "discovered": len(discovery.unlocked),
     }
 
 
@@ -204,6 +277,7 @@ def check_claude(stream, session, row, sessions, counts, evidence):
     path = sessions[session].with_suffix(".jsonl.append")
     require(path.is_file(), "Missing Claude append fingerprint")
     size, fingerprint = path.read_text().split()
+    discovery = ToolDiscovery(row)
     shapes = {}
     turns = requests = 0
     pending = False
@@ -217,13 +291,17 @@ def check_claude(stream, session, row, sessions, counts, evidence):
             turns += 1
             evidence["turns"] = turns
             pending = True
+        elif tag in ("assistant", "user") and requests and not pending:
+            discovery.observe(event, session)
         if tag not in ("api-request-shape", "api-request"):
             continue
         require(event["sessionId"] == session, "Mixed Claude session evidence")
         key = event["shapeHash"]
         require(isinstance(key, str) and key, "Missing Claude shape reference")
         if tag == "api-request-shape":
-            details = check_shape(event["shape"], row, (int(size), fingerprint), evidence)
+            details = check_shape(
+                event["shape"], row, (int(size), fingerprint), evidence, discovery
+            )
             require(
                 shapes.setdefault(key, details) == details, "Conflicting Claude shape definitions"
             )
@@ -236,7 +314,10 @@ def check_claude(stream, session, row, sessions, counts, evidence):
             params["output_config"]["effort"] == row["effort"], "Claude request effort mismatch"
         )
         details = shapes[key]
-        require(not requests or evidence["shape"] == details, "Mixed Claude request shapes")
+        discovery.check_request(details)
+        if requests:
+            for field in ("base_sha256", "middle_bytes"):
+                require(evidence["shape"][field] == details[field], "Mixed Claude request shapes")
         evidence["shape"] = details
         requests += 1
         pending = False
