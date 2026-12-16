@@ -66,6 +66,8 @@ class SessionTests(unittest.TestCase):
                     "session_id": name,
                     "permissionMode": "bypassPermissions",
                     "tools": AVAILABLE,
+                    "skills": [],
+                    "slash_commands": [],
                 },
             )
             if not resume:
@@ -510,6 +512,17 @@ class SessionTests(unittest.TestCase):
             path.read_text().replace(json.dumps(INITIAL), json.dumps([*INITIAL, SEARCH]))
         )
         self.assertIn("tools differ", self.score("infra")["error"])
+
+    def test_claude_resume_rejects_skills_with_unchanged_tools(self):
+        self.claude("orchestrator")
+        self.claude("orchestrator", resume=True)
+        path = self.logs / "claude.orchestrator-resume.jsonl"
+        init = json.loads(path.read_text())
+        init["slash_commands"] = ["private-skill"]
+        path.write_text(json.dumps(init) + "\n")
+        result = self.score("infra")
+        self.assertIn("slash commands", result["error"])
+        self.assertNotIn("private-skill", json.dumps(result))
 
     def test_claude_resume_loses_deferred_tool(self):
         self.claude("orchestrator")

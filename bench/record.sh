@@ -74,8 +74,11 @@ if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
     esac
     printf '%s\n' "$TRIAL_PROMPT_MODE" "$phase" "${TAU_RUN:?}" > "$transcript.launch"
 fi
-# Model-selected subagents can bypass both Tau registration and the trial effort pin.
-if [[ $cli == codex ]]; then
+# Native subagents can bypass Tau registration and the trial model and effort pins.
+if [[ $cli == claude ]]; then
+    # Denying the Skill tool alone still lets a /command change effort or fork another model.
+    set -- "$@" --disallowedTools=Task,Agent,Workflow --disable-slash-commands
+elif [[ $cli == codex ]]; then
     set -- -c agents.enabled=false -c features.multi_agent_v2=false "$@"
 fi
 "$0.bin" "$@" | tee "$transcript"

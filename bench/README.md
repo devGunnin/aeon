@@ -150,8 +150,8 @@ resumes and helpers. Release arms and native controls are unchanged.
   Removing the base moves the cache boundary from the first fragment to
   the identity and removes its global scope. The probe checks this change.
 * Both Claude modes retain normal ToolSearch discovery. The initial
-  Haiku request has 11 schema entries (26,348 bytes of sorted JSON).
-  Discovering WebSearch expands it to 12 (27,275 bytes). The byte counts
+  Haiku request has 9 schema entries (18,732 bytes of sorted JSON).
+  Discovering WebSearch expands it to 10 (19,659 bytes). The byte counts
   describe the audit serialization. Actual cost depends on token usage
   and caching.
 * Codex requires exactly one matching entry with instructions in
@@ -212,7 +212,8 @@ persist. Ordinary trial logs still contain sensitive material.
 * **Claude** requires an SDK request for every recorded SDK turn. Each
   request must resolve a shape in that session and match the model, effort,
   identity and tool schema. The CLI's permission mode and full list of
-  available tools must also match on every launch. Each session starts
+  available tools must also match on every launch. Both the probe and the
+  audit require empty skill and slash command lists. Each session starts
   with the probe's exact initial schemas. A successful ToolSearch result
   must match the call ID, source assistant, query and returned references
   before it can add schemas. Subsequent requests must contain exactly the
@@ -280,12 +281,19 @@ policy. This is a short release comparison, not a leaderboard submission.
   relative to the agent’s working copy and asks for a complete, verified
   solution without clarifying questions. Launch order rotates by task and
   repetition.
-* All measured Codex launches, including the native control and resumes,
-  disable built-in subagents with `agents.enabled=false` and
-  `features.multi_agent_v2=false`. Model-selected native children can change
-  effort outside Tau registration. Aeon and Tau agents can still delegate
-  through `tau run`. The native Codex control runs as a single agent.
-  Earlier results with native collaboration available used a different tool set.
+* The benchmark wrapper limits native delegation on fresh and resumed
+  launches, including helpers and native controls. Claude disallows
+  `Task`, `Agent` and `Workflow`. Codex uses `agents.enabled=false` and
+  `features.multi_agent_v2=false`. Native children can select a different
+  model or effort outside Tau registration, while the spend guard prices
+  usage at the trial rates. Aeon and Tau agents can still use `tau run`.
+* Every measured Claude arm also uses `--disable-slash-commands`. An inline
+  skill can change effort, and a forked skill can launch a different model
+  outside Tau. Denying only `Skill` leaves direct slash invocation available.
+  This excludes bundled and project skills and slash commands from the
+  comparison. Claude still reads `CLAUDE.md` and supports ToolSearch.
+  Earlier runs with these tools enabled used a different tool set. These
+  launch options do not constrain arbitrary commands run through the shell.
 * Aeon sets the orchestrator configuration and a standing directive. Tau
   receives the same delegation rule via `--extra-system`. Both specify the
   exact engine, model and effort for all descendants. The staged `tau run` wrapper
