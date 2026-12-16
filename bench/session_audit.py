@@ -257,7 +257,7 @@ def check_shape(shape, row, append, evidence, discovery):
             base = middle + b"\n\n" + base
         check_default_base(base, row["probe_base_sha256"], diagnostic)
     require(
-        tools and all(t["name"] not in ("Task", "Agent") for t in tools),
+        tools and all(t["name"] not in ("Task", "Agent", "Workflow") for t in tools),
         "Missing or unexpected Claude tools",
     )
     discovery.verify(tools, tools_hash)

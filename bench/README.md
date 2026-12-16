@@ -150,8 +150,8 @@ resumes and helpers. Release arms and native controls are unchanged.
   Removing the base moves the cache boundary from the first fragment to
   the identity and removes its global scope. The probe checks this change.
 * Both Claude modes retain normal ToolSearch discovery. The initial
-  Haiku request has 11 schema entries (26,348 bytes of sorted JSON).
-  Discovering WebSearch expands it to 12 (27,275 bytes). The byte counts
+  Haiku request has 10 schema entries (20,580 bytes of sorted JSON).
+  Discovering WebSearch expands it to 11 (21,507 bytes). The byte counts
   describe the audit serialization. Actual cost depends on token usage
   and caching.
 * Codex requires exactly one matching entry with instructions in
@@ -280,12 +280,14 @@ policy. This is a short release comparison, not a leaderboard submission.
   relative to the agent’s working copy and asks for a complete, verified
   solution without clarifying questions. Launch order rotates by task and
   repetition.
-* All measured Codex launches, including the native control and resumes,
-  disable built-in subagents with `agents.enabled=false` and
-  `features.multi_agent_v2=false`. Model-selected native children can change
-  effort outside Tau registration. Aeon and Tau agents can still delegate
-  through `tau run`. The native Codex control runs as a single agent.
-  Earlier results with native collaboration available used a different tool set.
+* All measured launches, including native controls, helpers and resumes,
+  disable built-in subagents. Claude disallows `Task`, `Agent` and `Workflow`.
+  Codex uses `agents.enabled=false` and `features.multi_agent_v2=false`.
+  Native children can select a different model or effort outside Tau
+  registration, while the spend guard prices their usage at the trial rates.
+  Aeon and Tau agents can still delegate through `tau run`. Native controls
+  run as single agents. Earlier results with native collaboration available
+  used a different tool set.
 * Aeon sets the orchestrator configuration and a standing directive. Tau
   receives the same delegation rule via `--extra-system`. Both specify the
   exact engine, model and effort for all descendants. The staged `tau run` wrapper
