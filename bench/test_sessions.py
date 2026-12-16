@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import trial
+from journal import delegation_rule
 from prompt_probe import tool_catalog
 from usage import Meter
 
@@ -49,7 +50,7 @@ class SessionTests(unittest.TestCase):
             if name == "child":
                 job.update(parent="root", depth=1)
             else:
-                job.update(parent=None, depth=0)
+                job.update(parent=None, depth=0, extra_system=delegation_rule(self.config))
         append(
             self.logs / "bus.jsonl",
             {"type": "register", "job": job},
@@ -105,7 +106,7 @@ class SessionTests(unittest.TestCase):
             {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
             {
                 "type": "turn_context",
-                "payload": {"model": MODEL, "effort": effort, "turn_id": turn},
+                "payload": {"model": self.config["model"], "effort": effort, "turn_id": turn},
             },
             {"type": "event_msg", "payload": {"type": "task_complete"}},
         )
@@ -205,14 +206,80 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result["seconds"], 1)
         return result
 
+    def tau_sol(self, mode):
+        self.config.update(arm="Tau", prompt_mode=mode, model="gpt-6.2-sol", effort="medium")
+        base = BASE if mode == "default" else ""
+        self.codex("root", base=base, effort="medium")
+        self.codex("child", base=base, effort="medium")
+        self.codex("child", resume=True, effort="medium")
+
+    def change_registration(self, name, **changes):
+        path = self.logs / "bus.jsonl"
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        job = next(e["job"] for e in events if e["type"] == "register" and e["job"]["id"] == name)
+        job.update(changes)
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+
     def test_tau_default_grades_working_copy_after_checking_helper_resume(self):
-        self.config.update(arm="Tau", prompt_mode="default")
-        self.codex("root", base=BASE)
-        self.codex("child", base=BASE)
-        self.codex("child", resume=True)
+        self.tau_sol("default")
         row = self.score("pass")
         self.assertEqual(row["work"], "/app")
         self.assertEqual(sum(item["turns"] for item in row["session_evidence"]), 3)
+
+    def test_tau_bare_preserves_registered_guidance_and_ancestry(self):
+        self.tau_sol("noprompt")
+        row = self.score("pass")
+        root, child, resume = row["agent_runs"]
+        for key in ("prompt_sha256", "extra_system_sha256"):
+            self.assertEqual(root[key], row["expected_tau_root"][key])
+        self.assertEqual([child["parent"], resume["parent"]], [root["id"], root["id"]])
+        self.assertEqual(row["launch_evidence"], {"transcripts": 3, "records": 3})
+
+    def test_tau_wrong_task_keeps_evidence_without_grading(self):
+        self.tau_sol("default")
+        self.change_registration("root", prompt="task\n")
+        row = self.score("infra")
+        self.assertIn("root prompt", row["error"])
+        self.assertNotEqual(
+            row["agent_runs"][0]["prompt_sha256"], row["expected_tau_root"]["prompt_sha256"]
+        )
+        self.assertEqual(row["agent_status"], "finished")
+        self.assertGreater(row["tokens"], 0)
+
+    def test_tau_wrong_delegation_keeps_only_fingerprints(self):
+        self.tau_sol("noprompt")
+        self.change_registration("root", extra_system="private altered rule")
+        row = self.score("infra")
+        self.assertIn("extra_system", row["error"])
+        self.assertNotIn("private altered rule", json.dumps(row))
+        self.assertNotEqual(
+            row["agent_runs"][0]["extra_system_sha256"],
+            row["expected_tau_root"]["extra_system_sha256"],
+        )
+
+    def test_tau_unknown_parent(self):
+        self.tau_sol("noprompt")
+        self.change_registration("child", parent="absent")
+        row = self.score("infra")
+        self.assertIn("parent 'absent' for child", row["error"])
+        self.assertEqual(row["agent_runs"][1]["parent"], "absent")
+
+    def test_tau_wrong_child_depth(self):
+        self.tau_sol("default")
+        self.change_registration("child", depth=2)
+        self.assertIn("depth mismatch for child", self.score("infra")["error"])
+
+    def test_tau_orphan_wrong_mode_launch(self):
+        self.tau_sol("noprompt")
+        (self.logs / "codex.extra.jsonl.launch").write_text("default\nfresh\nextra\n")
+        row = self.score("infra")
+        self.assertIn("codex.extra.jsonl.launch", row["error"])
+        self.assertEqual(row["launch_evidence"], {"transcripts": 3, "records": 4})
+
+    def test_aeon_orphan_matching_mode_launch(self):
+        self.codex("orchestrator")
+        (self.logs / "codex.extra.jsonl.launch").write_text("noprompt\nfresh\nextra\n")
+        self.assertIn("Orphan launch", self.score("infra")["error"])
 
     def test_tau_bare_rejects_restored_claude_child_base_before_grading(self):
         self.config["arm"] = "Tau"

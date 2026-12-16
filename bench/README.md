@@ -216,9 +216,17 @@ smoke=(--task session-window-debug --reps 1 --jobs 2)
 Review both arms for subscription, delivery, verifier and usage errors.
 Check `settings_warning`, `agent_runs`, `prompt_audit` and `session_evidence`.
 Before grading, the runner matches every registration, including children
-and resumes, to its launch record and transcript. After the agent clock
-stops, it reads the stopped container's session journals via a temporary
-archive. Only counts, fingerprints and diagnostic labels from this audit
+and resumes, to its launch record and transcript. Either missing file
+invalidates the trial. Compare the two counts in `launch_evidence`.
+
+For direct Tau, the first registration must be the sole fresh root.
+Compare its `agent_runs` fingerprints with `expected_tau_root` for the
+controller's `prompt.txt` and the delegation rule in `extra_system`.
+Every helper must name an earlier parent and have depth one greater.
+These checks establish what Tau registered. They cannot prove provider receipt.
+
+After the agent clock stops, the runner reads the stopped container's
+session journals via a temporary archive. Only counts, fingerprints and diagnostic labels from this audit
 persist. Ordinary trial logs still contain sensitive material.
 
 * **Codex** requires one rollout per thread, the staged probe's exact base

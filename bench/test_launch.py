@@ -184,6 +184,7 @@ class LaunchTests(unittest.TestCase):
             row["arm"] = "Tau-noprompt"
         audit_settings(row, logs)
         if "prompt_mode" in pin:
+            (logs / "prompt.txt").write_text("task")
             row["prompt_audit"] = "unverified"
             self.assertEqual(len(audit_launches(row, logs)), 3)
         self.assertIn("wrong high", row["settings_warning"])

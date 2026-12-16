@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, "/tools")
-from journal import bus_status
+from journal import bus_status, delegation_rule
 from usage import Meter
 
 LOG = Path("/trial/logs")
@@ -63,17 +63,6 @@ def snapshot():
         number = item["id"]
         save(f"item-{number}.json", history(f"items/{number}/log", "log"))
     return chat, items
-
-
-def delegation_rule(config):
-    assert config["engine"] in ("claude-code", "codex")
-    assert config["model"] and config["effort"]
-    return (
-        f"Use exactly engine {config['engine']}, model {config['model']}, "
-        f"effort {config['effort']} for every run, including workers, retries and "
-        "nested sub-agents. Pass these settings explicitly and require every worker "
-        "to use the same settings for any helpers. Never substitute other settings."
-    )
 
 
 def start_aeon(config, output):
