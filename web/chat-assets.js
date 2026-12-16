@@ -29,14 +29,21 @@ function homeReference(target, encoded) {
   return { owner, path: match[3], explicit: true, home: match[1] === "$AEON_HOME" ? null : match[1] };
 }
 
+function senderReference(target, owner, encoded) {
+  if (owner === undefined || (encoded && /[?#]/.test(target))) return null;
+  const local = LOCAL.exec(target);
+  if (local) return { owner, path: encoded ? decoded(local[1]) : local[1], explicit: true };
+  const path = encoded ? decoded(target) : target;
+  if (path && /^[^.\/][^:/\\<>\n]*\.[^./]+$/.test(path)) return { owner, path, explicit: false };
+  return null;
+}
+
 function reference(target, owner, encoded) {
-  if (owner !== undefined && !(encoded && /[?#]/.test(target))) {
-    const local = LOCAL.exec(target);
-    if (local) return { owner, path: encoded ? decoded(local[1]) : local[1], explicit: true };
-    const path = encoded ? decoded(target) : target;
-    if (path && /^[^.\/][^:/\\<>\n]*\.[^./]+$/.test(path)) return { owner, path, explicit: false };
-  }
   const home = homeReference(target, encoded);
+  const sender = senderReference(target, owner, encoded);
+  // A home such as `/home/me/.aeon` also reads as a sender's `.aeon/assets`; the listed directory decides.
+  if (home?.home && sender) return { ...home, otherwise: sender };
+  if (sender) return sender;
   if (home) return home;
   const published = PUBLISHED.exec(target);
   if (!published || !URL.canParse(target)) return null;
@@ -45,6 +52,19 @@ function reference(target, owner, encoded) {
   const itemId = published[1] === "orchestrator" ? null : Number(published[1]);
   if (itemId !== null && !Number.isSafeInteger(itemId)) return null;
   return { owner: itemId, path: decoded(published[2]), explicit: true, origin: url.origin };
+}
+
+/** What a reference names now: a written-out home is a shelf only when it is this Aeon's, even if the file is missing. */
+function named(ref) {
+  assert(!ref.otherwise || ref.home, "only a written-out home has a second reading");
+  if (!ref.home) return ref;
+  if (!state.shelfLink.loaded) return null;
+  if (ref.home + "/assets" === state.shelfLink.dir) return ref;
+  return ref.otherwise ?? null;
+}
+
+function safePath(path) {
+  return Boolean(path) && path.split("/").every((part) => part && part !== "." && part !== "..");
 }
 
 function filesOf(shelf) {
@@ -70,21 +90,20 @@ function card(asset, preview, owner, label, watch) {
   return button;
 }
 
-function findShelf(ref, asked) {
+function findShelf(ref, host, asked) {
   if (ref.origin && (!state.shelfLink.origin || ref.origin !== new URL(state.shelfLink.origin).origin)) return null;
-  if (ref.home && ref.home + "/assets" !== state.shelfLink.dir) return null;
   const { owner } = ref;
   const shelf = state.shelves.get(owner);
   if (!shelf && ref.explicit && state.shelfLink.more && state.items.has(owner) && !asked.has(owner)) {
     asked.add(owner);
-    loadShelf(owner).catch((err) => { if (ref.host.isConnected) ref.host.title = err.message; });
+    loadShelf(owner).catch((err) => { if (host.isConnected) host.title = err.message; });
   }
   return shelf;
 }
 
-function update(ref, shelf, videos) {
+function update(ref, target, shelf, videos) {
   const files = shelf && filesOf(shelf);
-  const asset = files?.get(ref.path);
+  const asset = files?.get(target?.path);
   const page = asset?.kind === "pdf" ? files.get(asset.path + ".preview.png") : null;
   const candidate = page?.kind === "image" ? page : asset;
   const preview = ["image", "video"].includes(candidate?.kind) && assetUrl(candidate) ? candidate : null;
@@ -107,8 +126,10 @@ export function chatAssets() {
 
   function refresh() {
     for (const ref of refs) {
-      if (ref.host.isConnected) update(ref, findShelf(ref, asked), videos);
-      else {
+      if (ref.host.isConnected) {
+        const target = named(ref);
+        update(ref, target, target && findShelf(target, ref.host, asked), videos);
+      } else {
         videos.unwatch(ref.host.querySelector("video"));
         refs.delete(ref);
       }
@@ -119,7 +140,8 @@ export function chatAssets() {
   function options(owner, report = null) {
     return { asset(target, label, fallback, encoded) {
       const ref = reference(target, owner, encoded);
-      if (!ref?.path || ref.path.split("/").some((part) => !part || part === "." || part === "..")) return null;
+      if (ref?.otherwise && !safePath(ref.otherwise.path)) delete ref.otherwise;
+      if (!safePath(ref?.path)) return null;
       ref.fallback = report ? null : fallback;
       ref.host = h("span.chat-asset-ref", { hidden: Boolean(report) }, ref.fallback);
       ref.label = label;

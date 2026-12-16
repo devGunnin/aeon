@@ -3377,6 +3377,55 @@
         closeShelf();
       }
     },
+    async chat_keeps_a_path_in_a_dot_aeon_home_on_its_item_when_the_file_is_missing() {
+      const panel = await openShelf();
+      closeShelf();
+      putItem({ ...item, id: 2, title: "Second board" });
+      const of = (owner, path) => asset(path, "image", { id: `${owner}/${path}`, src: `${owner}/${path}?v=1` });
+      const own = (path) => of("orchestrator", path);
+      const orchestrator = { ...shelf(own("1/before-board.png"), own("1/after-board.png")), item_id: null };
+      const first = (...paths) => shelf(...paths.map((path) => of(1, path)));
+      const second = { ...shelf(of(2, "before-board.png"), of(2, "after-board.png")), item_id: 2, title: "Second board" };
+      const before = state.shelfLink;
+      replies["/api/assets"] = { origin: assetOrigin, dir: "/home/me/.aeon/assets",
+        shelves: [orchestrator, first("before-board.png"), second], more: false };
+      frame({ type: "hello" });
+      await until(() => state.shelfLink !== before && state.shelfLink.loaded && state.shelves.has(2), "the shelves load again");
+      unmount = mountChat(view);
+      const post = (role, text) => {
+        const id = 1 + Math.max(...state.messages.map((message) => message.id ?? 0));
+        addMessages([{ id, role, at: now, text }], { fresh: true });
+        return view.querySelector("[data-id='" + id + "']");
+      };
+      const worker = post("event", "item-1 says (reply with `tau send item-1 TEXT` while it runs): "
+        + "See .aeon/assets/before-board.png and /home/me/.aeon/assets/2/after-board.png");
+      const reply = post("orchestrator", "#1: `/home/me/.aeon/assets/1/before-board.png` and [after](/home/me/.aeon/assets/1/after-board.png)."
+        + "\n\n#2: /home/me/.aeon/assets/2/before-board.png"
+        + "\n\nMine: .aeon/assets/1/after-board.png and /work/.aeon/assets/1/before-board.png");
+      const opened = (card) => {
+        card.click();
+        const id = panel.querySelector(".asset-view:not([data-leaving])")?.dataset.asset;
+        panel.querySelector('[aria-label="Close assets"]').click();
+        return id;
+      };
+      try {
+        await until(() => reply.querySelectorAll(".chat-asset").length === 4, "the reply's files resolve");
+        const ids = [...reply.querySelectorAll(".chat-asset")].map(opened);
+        assert(ids.join() === "1/before-board.png,2/before-board.png,orchestrator/1/after-board.png,orchestrator/1/before-board.png",
+          `a path in this Aeon's home names its item, and the sender's own paths stay its own: ${ids}`);
+        assert(reply.textContent.includes("[after](/home/me/.aeon/assets/1/after-board.png)"),
+          "a missing item capture keeps its link instead of opening the orchestrator's file of the same name");
+        const shown = [...worker.querySelectorAll(".chat-asset")].map(opened);
+        assert(shown.join() === "1/before-board.png,2/after-board.png", `a worker's own and another item's paths open their files: ${shown}`);
+        frame({ type: "assets", shelf: first("before-board.png", "after-board.png") });
+        await until(() => reply.querySelectorAll(".chat-asset").length === 5, "the capture appears once it arrives");
+        assert(opened(reply.querySelectorAll(".chat-asset")[1]) === "1/after-board.png", "the arrived capture opens on its item");
+      } finally {
+        frame({ type: "assets", shelf: { ...shelf(), item_id: null } });
+        frame({ type: "assets", shelf: { ...shelf(), item_id: 2 } });
+        closeShelf();
+      }
+    },
     // Last: these cases change the configured address for asset bytes.
     async an_operators_images_have_their_place_before_they_load() {
       await serveImagesFrom(assetOrigin);
