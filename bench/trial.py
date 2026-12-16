@@ -189,7 +189,9 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
 
 def trial(row, spec, config, tools, root):
     if "prompt_mode" in config:
-        assert config["arm"] == "Aeon" and row["prompt_mode"] == config["prompt_mode"]
+        assert config["arm"] in ("Aeon", "Tau") and row["prompt_mode"] == config["prompt_mode"]
+        suffix = {"default": "", "noprompt": "-noprompt"}[row["prompt_mode"]]
+        assert row["arm"] == config["arm"] + suffix
         row["prompt_audit"] = "unverified"
     else:
         assert row["arm"] == config["arm"]

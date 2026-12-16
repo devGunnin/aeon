@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -141,11 +142,21 @@ PYTHON
 
 class PairTests(unittest.TestCase):
     def test_paired_schedule_changes_only_mode_and_alternates_order(self):
-        for engine in ("claude-code", "codex"):
-            args = options("--engine", engine, "--prompt-pair", "--jobs", "1")
+        for engine, arm in product(("claude-code", "codex"), ("Aeon", "Tau")):
+            flags = ["--engine", engine, "--jobs", "1", "--prompt-pair"]
+            if arm == "Tau":
+                flags.append("tau")
+            if engine == "codex":
+                flags += ["--codex-model", "gpt-6.2-sol", "--effort", "medium"]
+                flags += ["--codex-rates", "0.1", "0.5", "0.01", "0.2"]
+            args = options(*flags)
             selected = {"fixture": ({}, "unchanged")}
             config = run.settings(args, selected)
+            self.assertEqual(config["pair_arm"], arm)
             rows = run.matrix(config)
+            self.assertEqual(
+                [r["arm"] for r in rows], [arm, arm + "-noprompt", arm + "-noprompt", arm]
+            )
             self.assertEqual(run.previous(args, config), [])
             self.assertEqual(
                 [r["prompt_mode"] for r in rows], ["default", "noprompt", "noprompt", "default"]
@@ -172,7 +183,7 @@ class PairTests(unittest.TestCase):
                 series = {"config": config, "trials": rows}
                 run.run_series(args, series, None, selected)
                 probe.assert_called_once_with(
-                    None, engine, config["models"][engine], "low", args.out
+                    None, engine, config["models"][engine], args.effort, args.out
                 )
                 self.assertIn("prompt_probe", json.loads((args.out / "plan.json").read_text()))
             self.assertEqual(launch.call_count, 4)
@@ -184,7 +195,7 @@ class PairTests(unittest.TestCase):
                     self.assertEqual(call.args[0]["probe_tool_catalog"], ["schema"])
                 params = call.args[2]
                 self.assertEqual(params["prompt_mode"], row["prompt_mode"])
-                self.assertEqual(params["arm"], "Aeon")
+                self.assertEqual(params["arm"], arm)
                 self.assertEqual(params["engine"], engine)
                 self.assertEqual(params, dict(baseline, prompt_mode=row["prompt_mode"]))
 
@@ -206,10 +217,11 @@ class PairTests(unittest.TestCase):
 
     def test_release_series_cannot_mix_in_prompt_pairs(self):
         with patch("sys.stderr"):
-            for flags in (("--baseline", "fixture"), ("--reference",)):
-                with self.assertRaises(SystemExit) as error:
-                    options("--prompt-pair", *flags)
-                self.assertEqual(error.exception.code, 2)
+            for wrapper in ([], ["tau"]):
+                for flags in (("--baseline", "fixture"), ("--reference",)):
+                    with self.assertRaises(SystemExit) as error:
+                        options("--prompt-pair", *wrapper, *flags)
+                    self.assertEqual(error.exception.code, 2)
 
 
 CLAUDE_LIMITS = ["--disallowedTools=Task,Agent,Workflow", "--disable-slash-commands"]

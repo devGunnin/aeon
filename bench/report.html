@@ -394,7 +394,7 @@ function displayOverview(run, summary, hasBaseline) {
   const overview = get("overview");
   const config = run.config ?? {};
   if (config.prompt_pair) {
-    document.title = "Aeon Default vs Aeon Bare";
+    document.title = `${pairLabels.default} vs ${pairLabels.noprompt}`;
     document.querySelector("h1").textContent = document.title;
     get("subtitle").textContent = [config.dataset, config.engine, config.models[config.engine],
       `${config.effort} effort`].join("  ·  ");
@@ -666,7 +666,8 @@ function trialSelector(all) {
 }
 
 const run = JSON.parse(get("report-data").textContent);
-const pairLabels = { default: "Aeon Default", noprompt: "Aeon Bare" };
+const pairArm = run.config?.pair_arm ?? "Aeon";
+const pairLabels = { default: `${pairArm} Default`, noprompt: `${pairArm} Bare` };
 const trials = run.config?.prompt_pair
   ? run.trials.map(t => ({ ...t, arm: pairLabels[t.prompt_mode] ?? t.arm }))
   : run.trials;

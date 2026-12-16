@@ -5,7 +5,18 @@ import json
 from collections import Counter
 
 
-def events(journal):
+def delegation_rule(config):
+    assert config["engine"] in ("claude-code", "codex")
+    assert config["model"] and config["effort"]
+    return (
+        f"Use exactly engine {config['engine']}, model {config['model']}, "
+        f"effort {config['effort']} for every run, including workers, retries and "
+        "nested sub-agents. Pass these settings explicitly and require every worker "
+        "to use the same settings for any helpers. Never substitute other settings."
+    )
+
+
+def events(journal, *, skip_reservation=True):
     if not journal.exists():
         return
     with journal.open("rb") as stream:
@@ -14,7 +25,7 @@ def events(journal):
                 yield None  # A writer may still be appending the last event.
                 return
             event = json.loads(line)
-            if event["type"] == "register":
+            if skip_reservation and event["type"] == "register":
                 job = event["job"]
                 # Aeon reserves the inbox with an expired placeholder before any turn.
                 if (
@@ -41,6 +52,19 @@ def bus_status(journal):
     return bool(active), failures
 
 
+def tau_registration(job):
+    parent = job.get("parent")
+    depth = job.get("depth")
+    root = "parent" in job and parent is None and depth == 0
+    evidence = {"parent": parent, "depth": depth, "root": root}
+    if root:
+        for key in ("prompt", "extra_system"):
+            text = job.get(key)
+            if isinstance(text, str):
+                evidence[key + "_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+    return evidence
+
+
 def audit_settings(row, directory):
     fields = ("engine", "model", "effort")
     expected = tuple(row[key] for key in fields)
@@ -51,10 +75,11 @@ def audit_settings(row, directory):
     if mismatches.exists():
         issues = mismatches.read_text(encoding="utf-8", errors="backslashreplace").splitlines()
     journal = directory / "bus.jsonl"
-    if row["arm"] in ("Aeon", "Tau", "Aeon-noprompt"):
+    tau = row["arm"] in ("Tau", "Tau-noprompt")
+    if tau or row["arm"] in ("Aeon", "Aeon-noprompt"):
         runs = []
         active = {}
-        for event in events(journal):
+        for event in events(journal, skip_reservation=not (tau and "prompt_mode" in row)):
             if event is None:
                 issues.append("Incomplete bus journal")
                 if "prompt_mode" in row:
@@ -70,12 +95,15 @@ def audit_settings(row, directory):
             if event["type"] != "register":
                 continue
             job = event["job"]
-            runs.append({key: job.get(key) for key in ("id", *fields)})
+            run = {key: job.get(key) for key in ("id", *fields)}
+            runs.append(run)
             if "prompt_mode" in row:
-                active[job["id"]] = runs[-1]
-                runs[-1]["phase"] = "resume" if job.get("resume") else "fresh"
+                if tau:
+                    run.update(tau_registration(job))
+                active[job["id"]] = run
+                run["phase"] = "resume" if job.get("resume") else "fresh"
                 if job.get("resume"):
-                    runs[-1]["session_sha256"] = hashlib.sha256(job["resume"].encode()).hexdigest()
+                    run["session_sha256"] = hashlib.sha256(job["resume"].encode()).hexdigest()
             actual = tuple(job.get(key) for key in fields)
             if actual != expected:
                 settings = " ".join(str(value) for value in actual)
@@ -85,6 +113,41 @@ def audit_settings(row, directory):
         row["agent_runs"] = runs
     if issues:
         row["settings_warning"] = f"Expected {' '.join(expected)}. " + " | ".join(issues)
+
+
+def audit_tau(row, directory):
+    runs = row["agent_runs"]
+    if not runs or not runs[0]["root"] or runs[0]["phase"] != "fresh":
+        raise ValueError("Expected one fresh Tau root registration first. Check bus.jsonl")
+    if any(job["root"] for job in runs[1:]):
+        raise ValueError("Expected one fresh Tau root. Multiple roots in bus.jsonl")
+    root = runs[0]
+    expected = {
+        "prompt_sha256": hashlib.sha256((directory / "prompt.txt").read_bytes()).hexdigest(),
+        "extra_system_sha256": hashlib.sha256(delegation_rule(row).encode()).hexdigest(),
+    }
+    row["expected_tau_root"] = expected
+    if root.get("prompt_sha256") != expected["prompt_sha256"]:
+        raise ValueError("Tau root prompt mismatch. Compare bus.jsonl with prompt.txt")
+    if root.get("extra_system_sha256") != expected["extra_system_sha256"]:
+        raise ValueError("Tau root extra_system mismatch. Check the delegation rule in bus.jsonl")
+
+    # Tau resolves a parent to the latest earlier registration of that ID.
+    depths = {}
+    for job in runs:
+        name, parent, depth = job["id"], job["parent"], job["depth"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Missing Tau run ID in bus.jsonl")
+        if type(depth) is not int or depth < 0:
+            raise ValueError(f"Invalid Tau depth for {name} in bus.jsonl")
+        if not job["root"]:
+            if not isinstance(parent, str) or parent == name or parent not in depths:
+                raise ValueError(
+                    f"Unknown or invalid Tau parent {parent!r} for {name} in bus.jsonl"
+                )
+            if depth != depths[parent] + 1:
+                raise ValueError(f"Tau depth mismatch for {name} under {parent} in bus.jsonl")
+        depths[name] = depth
 
 
 def audit_launches(row, directory):
@@ -102,16 +165,26 @@ def audit_launches(row, directory):
         if any(job[key] != row[key] for key in ("engine", "model", "effort")):
             raise ValueError(f"Unexpected settings for {job['id']}. Check bus.jsonl")
         expected[job["id"], job["phase"]] += 1
-    if not expected["orchestrator", "fresh"]:
+    if row["arm"] in ("Tau", "Tau-noprompt"):
+        audit_tau(row, directory)
+    elif not expected["orchestrator", "fresh"]:
         raise ValueError("No fresh orchestrator registration. Check bus.jsonl")
     launches = []
     actual = Counter()
     transcripts = [*directory.glob("codex.*.jsonl"), *directory.glob("claude.*.jsonl")]
+    records = set(directory.glob("*.jsonl.launch"))
+    row["launch_evidence"] = {"transcripts": len(transcripts), "records": len(records)}
+    orphans = records.difference(path.with_suffix(".jsonl.launch") for path in transcripts)
+    if orphans:
+        raise ValueError(f"Orphan launch record {min(orphans).name}. Missing CLI transcript")
     for path in transcripts:
         record = path.with_suffix(".jsonl.launch")
         if not record.is_file():
             raise ValueError(f"Missing {record.name}. Check TRIAL_PROMPT_MODE inheritance")
-        launch_mode, phase, job_id = record.read_text().splitlines()
+        fields = record.read_text().splitlines()
+        if len(fields) != 3:
+            raise ValueError(f"Malformed {record.name}. Expected mode, phase and job ID")
+        launch_mode, phase, job_id = fields
         if launch_mode != mode or not path.name.startswith(cli + "."):
             raise ValueError(f"Unexpected prompt mode or CLI in {path.name}")
         launches.append((path, job_id, phase))

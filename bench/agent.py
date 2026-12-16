@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, "/tools")
-from journal import bus_status
+from journal import bus_status, delegation_rule
 from usage import Meter
 
 LOG = Path("/trial/logs")
@@ -65,17 +65,6 @@ def snapshot():
     return chat, items
 
 
-def delegation_rule(config):
-    assert config["engine"] in ("claude-code", "codex")
-    assert config["model"] and config["effort"]
-    return (
-        f"Use exactly engine {config['engine']}, model {config['model']}, "
-        f"effort {config['effort']} for every run, including workers, retries and "
-        "nested sub-agents. Pass these settings explicitly and require every worker "
-        "to use the same settings for any helpers. Never substitute other settings."
-    )
-
-
 def start_aeon(config, output):
     execute("aeon", "repo", "add", "task", "/app", "--base", "main", "--delivery", "local")
     for key in ("model", "engine", "effort"):
@@ -117,7 +106,7 @@ def launch(config, output):
     os.environ["TRIAL_MODEL"] = config["model"]
     os.environ["TRIAL_EFFORT"] = config["effort"]
     if "prompt_mode" in config:
-        assert arm == "Aeon" and config["prompt_mode"] in ("default", "noprompt")
+        assert arm in ("Aeon", "Tau") and config["prompt_mode"] in ("default", "noprompt")
         os.environ["TRIAL_PROMPT_MODE"] = config["prompt_mode"]
     model, effort = config["model"], config["effort"]
     if arm == "Aeon":
