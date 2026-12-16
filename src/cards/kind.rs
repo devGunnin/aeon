@@ -14,6 +14,7 @@ pub enum Kind {
     Merge,
     /// Approving it applies a suggested profile.
     Profile,
+    Vision,
 }
 
 /// What an answer does.
@@ -51,8 +52,14 @@ const APPLIES: &[Fixed] = &[
     fixed("Reject", "the profile stays as it is", Effect::Reject),
 ];
 
+const VISION: &[Fixed] = &[
+    fixed("Approve", "adopt this exact revision for this repository", Effect::Approve),
+    fixed("Reject", "keep the current Vision", Effect::Reject),
+];
+
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Direction, Kind::Question, Kind::Merge, Kind::Profile];
+    const ALL: [Kind; 5] =
+        [Kind::Direction, Kind::Question, Kind::Merge, Kind::Profile, Kind::Vision];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -60,6 +67,7 @@ impl Kind {
             Kind::Question => "question",
             Kind::Merge => "merge",
             Kind::Profile => "profile",
+            Kind::Vision => "vision",
         }
     }
 
@@ -72,6 +80,7 @@ impl Kind {
             Kind::Direction | Kind::Question => GOES_ELSEWHERE,
             Kind::Merge => MERGES,
             Kind::Profile => APPLIES,
+            Kind::Vision => VISION,
         }
     }
 
@@ -80,7 +89,7 @@ impl Kind {
         match self {
             Kind::Direction | Kind::Question => 6,
             Kind::Merge => 4,
-            Kind::Profile => 0,
+            Kind::Profile | Kind::Vision => 0,
         }
     }
 
@@ -88,7 +97,7 @@ impl Kind {
     pub(super) fn own_first(self) -> bool {
         match self {
             Kind::Direction | Kind::Question => true,
-            Kind::Merge | Kind::Profile => false,
+            Kind::Merge | Kind::Profile | Kind::Vision => false,
         }
     }
 
@@ -97,7 +106,7 @@ impl Kind {
     pub(super) fn words(self) -> Effect {
         match self {
             Kind::Direction | Kind::Question | Kind::Merge => Effect::Answer,
-            Kind::Profile => Effect::Reject,
+            Kind::Profile | Kind::Vision => Effect::Reject,
         }
     }
 
@@ -106,7 +115,7 @@ impl Kind {
     pub(super) fn holds_item(self) -> bool {
         match self {
             Kind::Direction => true,
-            Kind::Question | Kind::Merge | Kind::Profile => false,
+            Kind::Question | Kind::Merge | Kind::Profile | Kind::Vision => false,
         }
     }
 
@@ -114,7 +123,7 @@ impl Kind {
     pub(super) fn tells_item(self) -> bool {
         match self {
             Kind::Direction | Kind::Question => true,
-            Kind::Merge | Kind::Profile => false,
+            Kind::Merge | Kind::Profile | Kind::Vision => false,
         }
     }
 }

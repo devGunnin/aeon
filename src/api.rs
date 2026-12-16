@@ -100,6 +100,8 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/memory/{id}", delete(memory_forget))
         .route("/api/directives", get(directives).post(directive_set))
         .route("/api/directives/{id}", delete(directive_clear))
+        .route("/api/vision/{repo}", get(vision).post(vision_propose))
+        .route("/api/cards/{id}/vision", get(vision_change))
         .route("/api/profile", get(profile_index))
         .route("/api/profile/document", get(profile_document).put(profile_set))
         .route("/api/profile/mode", put(profile_mode))
@@ -470,6 +472,22 @@ async fn directive_set(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
 async fn directive_clear(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     ctx.store.clear_directive(id)?;
     Ok(Json(json!({ "cleared": id })))
+}
+
+async fn vision(State(ctx): Shared, Path(repo): Path<String>) -> Reply {
+    Ok(Json(json!(ctx.store.vision(&repo, true)?)))
+}
+
+async fn vision_change(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
+    Ok(Json(json!(ctx.store.vision_change(id)?)))
+}
+
+async fn vision_propose(
+    State(ctx): Shared,
+    Path(repo): Path<String>,
+    Json(draft): Json<cards::vision::Draft>,
+) -> Reply {
+    Ok(Json(json!({ "card": ctx.store.propose_vision(&repo, draft, "operator")? })))
 }
 
 async fn profile_index(State(ctx): Shared) -> Reply {

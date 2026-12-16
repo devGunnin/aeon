@@ -8,11 +8,12 @@ import { assert, cost, EASE, h, icon, nowSecs, present, signal, still, tokens } 
 import { evidencePane } from "./evidence.js";
 import { facetStrip, isOwn } from "./facets.js";
 import { loadShelf, putCard, state, subscribe } from "./state.js";
+import { visionReview } from "./vision.js";
 import { span } from "./usage.js";
 
 const KINDS = {
   direction: ["Direction", "direction"], question: ["Question", "chat"],
-  merge: ["Merge", "merge"], profile: ["Profile", "profile"],
+  merge: ["Merge", "merge"], profile: ["Profile", "profile"], vision: ["Vision", "direction"],
 };
 /** Opens the whole change, where no facet stands for it. No facet has this key. */
 const CHANGE = ":change";
@@ -46,8 +47,8 @@ function consequence(card) {
     merge: card.taken_back_by
       ? [`You had authorized merging ${commit}. `, h("a.inline", { href: `#/inbox/${card.taken_back_by}` }, "A later answer"), " took that back."]
       : `You authorized merging ${commit}. The orchestrator merges it.`,
-    approve: "The profile is changed.",
-    reject: "The profile stays as it is.",
+    approve: card.kind === "vision" ? "The approved revision is in Vision history." : "The profile is changed.",
+    reject: card.kind === "vision" ? "Vision stays as it is." : "The profile stays as it is.",
     defer: "The orchestrator will decide.",
     answer: card.kind === "merge"
       ? "Nothing is merged. This answer also revokes earlier approval."
@@ -204,7 +205,7 @@ function gapOf(card) {
 
 /** Whether there is a change that no facet on the card leads to. */
 function hidesChange(card) {
-  return card.has_diff && card.kind !== "profile" && card.facets.every(isOwn);
+  return card.has_diff && card.kind !== "profile" && card.kind !== "vision" && card.facets.every(isOwn);
 }
 
 /** The size of the change, where no facet stands for it: a click shows the change itself. */
@@ -244,7 +245,13 @@ export function cardView(id, { back, next }) {
   /** The key of the facet whose evidence is open, or `CHANGE`. */
   let opened = null;
 
-  const resolve = async (body) => putCard((await post(`/api/cards/${id}/resolve`, body)).card);
+  const resolve = async (body) => {
+    if (review && body.choice) {
+      assert(review.dataset.base && !answers.inert, "read the Vision diff before deciding");
+      body = { vision: { ...body.choice, repo: card.repo, base: Number(review.dataset.base) } };
+    }
+    putCard((await post(`/api/cards/${id}/resolve`, body)).card);
+  };
   const recheck = async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -259,6 +266,7 @@ export function cardView(id, { back, next }) {
   const assets = chatAssets();
   const referencesOf = ({ repo, item_id }) => ({ repo, ...assets.options(item_id) });
   const answers = h("div.card-answers");
+  const review = card.kind === "vision" && visionReview(card, answers);
   const talk = cardTalk(card, { answer: (words) => resolve({ words }), references: referencesOf(card), answers });
   const evidence = evidencePane(id, { onClose: () => pick(null) });
   const toggle = (key) => look(opened === key ? null : key);
@@ -280,7 +288,7 @@ export function cardView(id, { back, next }) {
   const parts = [head, notices, strip, canvas, gap, changeOpener, arrivals];
   const spent = h("p.card-spent.muted");
   const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, h("div.card-column", {}, back,
-    h("div.card-read", {}, head.el, notices.el, canvas.el, shelfProblem, gap.el, change),
+    h("div.card-read", {}, head.el, notices.el, review, canvas.el, shelfProblem, gap.el, change),
     h("div.card-act", {}, answers, talk.el, spent)));
 
   /** What can be opened: the facets from the weightiest down, then the change. */

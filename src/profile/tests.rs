@@ -261,3 +261,41 @@ fn global_profile_uses_a_fixed_system_position_across_repo_turns() {
     assert_eq!(&updated[..profile_offset], &system[..profile_offset]);
     assert_eq!(&updated[profile_offset..], "New global preference.");
 }
+
+#[test]
+fn turns_index_only_approved_vision_revisions_without_repeating_text() {
+    use crate::cards::{Answer, vision::Draft};
+
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "web");
+    add_repo(&store, "api");
+    let inbox = [message("operator", "Work on web")];
+    let context = || turn_repo_profiles(&store, &inbox).unwrap();
+    assert_eq!(context(), "");
+    let mut index = String::new();
+    for base in [0, 1] {
+        let draft = Draft {
+            base,
+            path: "/some/repo".into(),
+            text: Some(format!("Long-term architecture {base}")),
+            restore: None,
+            rationale: "Make offline work possible".into(),
+            tradeoffs: "Larger installs".into(),
+        };
+        let card = store.propose_vision("web", draft, "orchestrator").unwrap();
+        assert_eq!(context(), index);
+        let approval = Answer::Vision {
+            label: "Approve".into(),
+            repo: "web".into(),
+            base,
+            revision: card.revision,
+        };
+        store.resolve_card(card.id, &approval).unwrap();
+        index = format!("\nVision: web@{}/c{}.\n", base + 1, card.id);
+        assert_eq!(context(), index);
+        let unrelated = [message("operator", "Work on api")];
+        assert_eq!(turn_repo_profiles(&store, &unrelated).unwrap(), index);
+        assert_eq!(store.vision("api", false).unwrap().text, "");
+    }
+}

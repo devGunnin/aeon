@@ -26,7 +26,7 @@ function composer(card, { ask, answer, changed, discussion }) {
   const field = h("textarea", { rows: 1, name: "message", "aria-label": "Discuss with the card agent or write an answer",
     placeholder: "Ask the card agent…", autocomplete: "off" });
   const send = h("button.button.primary", { type: "submit" }, "Ask", icon("up", 15));
-  const words = { profile: "Reject with this note", merge: "Answer without merging" }[card.kind] ?? "Answer with this";
+  const words = { vision: "Reject with this note", profile: "Reject with this note", merge: "Answer without merging" }[card.kind] ?? "Answer with this";
   const settle = h("button.button", { type: "button", onclick: () => submit(answer) }, words);
   const problem = h("p.problem", { role: "alert", hidden: true });
   const form = h("form.card-composer", { onsubmit: (event) => {

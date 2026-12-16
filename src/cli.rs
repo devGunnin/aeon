@@ -117,6 +117,11 @@ enum Command {
         #[command(subcommand)]
         action: DirectiveAction,
     },
+    /// Read approved project direction or propose a lasting change in the Inbox
+    Vision {
+        #[command(subcommand)]
+        action: VisionAction,
+    },
     /// The operator's lasting rules and preferences, global or for one repo
     Profile {
         #[command(subcommand)]
@@ -237,6 +242,29 @@ enum RepoAction {
 }
 
 #[derive(Subcommand)]
+enum VisionAction {
+    /// Read the current approved Markdown and its version
+    Show {
+        #[arg(long)]
+        repo: String,
+    },
+    /// Orchestrator only. Propose full Markdown (or - for stdin) for explicit approval
+    Propose {
+        #[arg(long)]
+        repo: String,
+        /// Current version, or 0 for creation
+        #[arg(long)]
+        base: i64,
+        #[arg(long)]
+        rationale: String,
+        /// Costs, alternatives and long-term effects
+        #[arg(long)]
+        tradeoffs: String,
+        text: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ProfileAction {
     Show {
         #[arg(long)]
@@ -319,6 +347,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
             Command::Show { .. }
                 | Command::List { .. }
                 | Command::Recall { .. }
+                | Command::Vision { action: VisionAction::Show { .. } }
                 | Command::Status
                 | Command::Card { action: card::CardAction::Write | card::CardAction::Show { .. } }
         );
@@ -368,6 +397,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         }
         Command::Recall { query } => recall(&store, &query.join(" "))?,
         Command::Directive { action } => directive(&store, action)?,
+        Command::Vision { action } => vision(&store, action, caller.as_deref())?,
         Command::Profile { action } => profile(&store, action, caller.as_deref())?,
         Command::Wakeup { action } => wakeup(&store, action)?,
         Command::Context => print!("{}", session_start(&ContextParts::load(&store)?)),
@@ -570,6 +600,33 @@ fn print_repo_profile(store: &Store, repo: &str) {
         Ok(_) => {}
         Err(err) => eprintln!("Could not print the {repo} profile: {err:#}"),
     }
+}
+
+fn vision(store: &Store, action: VisionAction, caller: Option<&str>) -> Result<()> {
+    match action {
+        VisionAction::Show { repo } => {
+            let document = store.vision(&repo, false)?;
+            println!("{} Vision v{}", document.repo, document.version);
+            print!("{}", document.text);
+        }
+        VisionAction::Propose { repo, base, text, rationale, tradeoffs } => {
+            ensure!(
+                caller == Some("orchestrator"),
+                "only the orchestrator proposes Vision via CLI"
+            );
+            let draft = crate::cards::vision::Draft {
+                path: store.repo(&repo)?.path,
+                base,
+                text: Some(argument_text(&text, "Vision")?),
+                restore: None,
+                rationale,
+                tradeoffs,
+            };
+            let card = store.propose_vision(&repo, draft, "orchestrator")?;
+            println!("Vision for {repo} awaits approval in the Inbox on c{}", card.id);
+        }
+    }
+    Ok(())
 }
 
 fn profile(store: &Store, action: ProfileAction, caller: Option<&str>) -> Result<()> {
