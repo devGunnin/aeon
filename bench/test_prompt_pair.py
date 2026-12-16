@@ -85,9 +85,11 @@ class ProbeTests(unittest.TestCase):
                 self.assertGreater(result["tool_count"], 0)
                 if engine == "claude-code":
                     self.assertGreater(result["git_context_chars_removed"], 0)
-                    self.assertEqual(result["available_count"], 19)
+                    self.assertEqual(result["available_count"], 20)
                     self.assertEqual(result["tool_count"], 9)
-                    self.assertEqual(len(result["tool_catalog"]), 20)
+                    self.assertEqual(len(result["tool_catalog"]), 21)
+                    deferred = [entry["requires"] for entry in result["tool_catalog"]]
+                    self.assertIn(hashlib.sha256(b"WebFetch").hexdigest(), deferred)
                     self.assertNotIn("WebSearch", json.dumps(result))
                     self.assertGreater(result["tools_bytes"], 0)
                 else:

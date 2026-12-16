@@ -168,8 +168,10 @@ uses Tau's launch options. A loopback TLS stub handles the stock Claude
 Messages and ChatGPT Responses WebSocket endpoints. Its temporary
 certificate stays inside the namespace.
 
-The stub rejects requests except for one synthetic ToolSearch call per
-Claude mode. On the first resume it asks the CLI for every available tool
+The stub returns empty restrictions for Claude's `policy_limits` lookup.
+A 404 makes Claude 2.1.346 omit WebFetch. The stub rejects model requests
+except for one synthetic ToolSearch call per Claude mode.
+On the first resume it asks the CLI for every available tool
 missing from the initial request. The CLI returns references and sends
 the expanded list. A second resume must retain that list. Both modes must
 agree on the full ordered catalog, including the initial placeholder.
