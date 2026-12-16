@@ -145,11 +145,17 @@ resumes and helpers. Release arms and native controls are unchanged.
 
 * Claude sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in the fresh
   home. With the pinned CLI this kept the WebSearch note out of Bare
-  even under the synthetic feature settings. WebSearch remains available.
-  No Claude cache is imported.
+  even under the synthetic feature settings. No Claude cache is imported.
   With the stock endpoint the Default base splits across two text blocks.
   Removing the base moves the cache boundary from the first fragment to
   the identity and removes its global scope. The probe checks this change.
+* Both Claude modes set `ENABLE_TOOL_SEARCH=false`. ToolSearch is absent.
+  All 20 substantive tools, including WebSearch, have schemas from the
+  first request. This keeps discovery from changing the list on later
+  requests and resumes. At the Haiku pin, the initial schema list grew
+  from 26,348 to 61,536 bytes in the sorted JSON used for the audit hash
+  (`prompt_probe.tools_bytes`). Both modes carry the extra input. Token
+  usage and cache behavior determine the actual cost.
 * Codex requires exactly one matching entry with instructions in
   `~/.codex/models_cache.json`. The runner stages only that model, without
   access programs or cache metadata, in the temporary read-only tools bundle.
@@ -200,7 +206,7 @@ persist. Ordinary trial logs still contain sensitive material.
 * **Claude** requires an SDK request for every recorded SDK turn. Each
   request must resolve a shape in that session and match the model, effort,
   identity and tool schema. The CLI's permission mode and full list of
-  available tools must also match on every launch, including deferred tools.
+  available tools must also match on every launch.
   The system text must end with the original append, checked by byte count
   and SHA-256. Claude can reuse the first
   shape on resume. Bare requires exactly the identity and the append.

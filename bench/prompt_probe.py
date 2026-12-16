@@ -148,6 +148,9 @@ def request(server, pin, mode, resume=None):
     assert body["model"] == model, "Model changed"
     assert body.get("reasoning", body.get("output_config"))["effort"] == effort, "Effort changed"
     session, available = launch_info(engine, result.stdout)
+    if engine == "claude-code":
+        names = [tool["name"] for tool in body["tools"]]
+        assert sorted(names) == sorted(available), "Claude deferred or omitted tool schemas"
     assert session and (not resume or session == resume)
     return body, session, available
 
@@ -156,7 +159,8 @@ def launch_info(engine, output):
     events = [json.loads(line) for line in output.splitlines()]
     if engine == "claude-code":
         (init,) = [e for e in events if e.get("subtype") == "init"]
-        assert "WebSearch" in init["tools"] and init["permissionMode"] == "bypassPermissions"
+        assert init["permissionMode"] == "bypassPermissions"
+        assert "WebSearch" in init["tools"] and "ToolSearch" not in init["tools"]
         return init["session_id"], init["tools"]
     assert engine == "codex"
     (session,) = [e["thread_id"] for e in events if e["type"] == "thread.started"]
@@ -247,6 +251,7 @@ def compare(pin, default, empty, *, resume=False):
         changed = [k for k in default.keys() | empty.keys() if default.get(k) != empty.get(k)]
         raise ValueError(f"Vendor fallback or unexpected request differences in {changed}")
     assert removed and tools
+    schemas = json.dumps(tools, sort_keys=True).encode()
     result = {
         "pin": pin,
         "removed_chars": len(removed),
@@ -254,10 +259,11 @@ def compare(pin, default, empty, *, resume=False):
         "tool_count": len(tools),
         "git_context_chars_removed": git_chars,
         "removed_sha256": hashlib.sha256(removed.encode()).hexdigest(),
-        "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
+        "tools_sha256": hashlib.sha256(schemas).hexdigest(),
         "scope": "Synthetic request comparison and local session checks only. Provider processing unverified.",
     }
     if pin[0] == "claude-code":
+        result["tools_bytes"] = len(schemas)
         identity = empty["system"][0]["text"]
         result["identity_sha256"] = hashlib.sha256(identity.encode()).hexdigest()
     return result

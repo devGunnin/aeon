@@ -85,7 +85,9 @@ class ProbeTests(unittest.TestCase):
                 self.assertGreater(result["tool_count"], 0)
                 if engine == "claude-code":
                     self.assertGreater(result["git_context_chars_removed"], 0)
-                    self.assertGreaterEqual(result["available_count"], result["tool_count"])
+                    self.assertEqual(result["available_count"], 20)
+                    self.assertEqual(result["tool_count"], result["available_count"])
+                    self.assertGreater(result["tools_bytes"], 0)
                 else:
                     self.assertEqual(len(result["catalog_sha256"]), 64)
                 noop = wrapper.replace('set -- "$@" --system-prompt=', ":").replace(
@@ -93,6 +95,12 @@ class ProbeTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, "Unverified prompt pair"):
                     self.probe(engine, noop)
+
+    def test_claude_rejects_deferred_tools_even_when_both_variants_agree(self):
+        wrapper = (HERE / "record.sh").read_text()
+        deferred = wrapper.replace("ENABLE_TOOL_SEARCH=false", "ENABLE_TOOL_SEARCH=true")
+        with self.assertRaisesRegex(ValueError, "Unverified prompt pair"):
+            self.probe("claude-code", deferred)
 
     def test_codex_catalog_drift_even_when_both_variants_use_it(self):
         wrapper = (HERE / "record.sh").read_text()
@@ -195,7 +203,7 @@ class LaunchTests(unittest.TestCase):
             path.chmod(0o755)
             fake = self.root / (cli + ".bin")
             fake.write_text("""#!/bin/bash
-printf '%s\\0' "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-off}" "$@"
+printf '%s\\0' "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-off}" "${ENABLE_TOOL_SEARCH-unset}" "$@"
 cat
 """)
             fake.chmod(0o755)
@@ -221,8 +229,10 @@ cat
             timeout=5,
             check=True,
         )
-        feature, *output = result.stdout.split("\0")
-        self.assertEqual(feature, "1" if mode and engine == "claude-code" else "off")
+        feature, search, *output = result.stdout.split("\0")
+        paired_claude = mode and engine == "claude-code"
+        self.assertEqual(feature, "1" if paired_claude else "off")
+        self.assertEqual(search, "false" if paired_claude else "unset")
         return output
 
     def test_fresh_and_resumed_launches_preserve_every_argument_and_stdin(self):
