@@ -364,11 +364,11 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
         "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
          Only the orchestrator merges. If tools are missing, prefix commands with `PATH=\"$AEON_PATH\"`. \
          Aeon forwards your final reply. For mid-run messages use `tau send orchestrator TEXT` \
-         and `tau inbox --wait`. If a requirement appears counterproductive, explain why and \
-         propose an alternative to the orchestrator before deviating from it. \
-         Own the deliverables assigned in your brief. If ownership is unclear, ask the orchestrator \
-         before doing or delegating that deliverable. Choose your own checks and use `tau run` for \
-         helpers within your assignment when worthwhile."
+         and `tau inbox --wait`. The operator's words describe the whole request. When the \
+         orchestrator splits work, use its brief to determine your deliverables. Leave other \
+         deliverables to their assigned workers and choose your own checks. If ownership is \
+         unclear, ask the orchestrator before acting. If a requirement appears counterproductive, \
+         explain why and propose an alternative to the orchestrator before deviating from it."
     )
 }
 

@@ -42,7 +42,7 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
     assert_eq!(prompt.matches("Delivery:").count(), 1);
     assert!(!prompt.contains(unrelated), "{prompt}");
     assert!(prompt.contains("propose an alternative to the orchestrator before deviating"));
-    assert!(prompt.contains("ask the orchestrator before doing or delegating that deliverable"));
+    assert!(prompt.contains("use its brief to determine your deliverables"));
     let turns = world.orchestrator_prompts();
     assert_eq!(turns.len(), 2);
     assert!(turns[0].contains(&format!("{architecture}\n{unrelated}")));
