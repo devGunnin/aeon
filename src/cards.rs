@@ -401,6 +401,14 @@ impl Store {
         Ok((card, Raised::Added { blocks: added, note: note.is_some() }))
     }
 
+    pub(crate) fn direction_repo(&self, id: i64) -> Result<Option<String>> {
+        self.read(|conn| {
+            let sql = "SELECT repo FROM cards WHERE id = ?1 AND kind = 'direction'
+                       AND state = 'resolved' AND repo IS NOT NULL";
+            Ok(conn.query_row(sql, [id], |row| row.get(0)).optional()?)
+        })
+    }
+
     pub fn card(&self, id: i64) -> Result<Card> {
         self.read(|conn| self.card_in(conn, id))
     }

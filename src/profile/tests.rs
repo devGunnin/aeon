@@ -219,13 +219,16 @@ fn the_turn_loads_one_or_three_touched_repos_and_indexes_the_rest() {
         ..NewItem::default()
     };
     let (item, _) = store.queue_item(&new).unwrap();
-    let one = turn_repo_profiles(&store, &[message("operator", "Queue a change in web.")]).unwrap();
+    let mut delivered = Default::default();
+    let mut context =
+        |messages: &[ChatMessage]| turn_repo_profiles(&store, messages, &mut delivered).unwrap();
+    let one = context(&[message("operator", "Queue a change in web.")]);
     let inbox = [
         message("operator", "Queue changes in web and api."),
         message("event", &format!("#{} docs update finished", item.id)),
     ];
-    let three = turn_repo_profiles(&store, &inbox).unwrap();
-    let other = turn_repo_profiles(&store, &[message("operator", "Anything else?")]).unwrap();
+    let three = context(&inbox);
+    let other = context(&[message("operator", "Anything else?")]);
 
     assert!(one.contains("web rule contents"));
     assert_eq!(one.matches("rule contents").count(), 1);
@@ -253,7 +256,8 @@ fn global_profile_uses_a_fixed_system_position_across_repo_turns() {
     let profile_offset = ORCHESTRATOR_PROMPT.len() + "\n\n# Global operator profile\n".len();
     assert_eq!(&system[..ORCHESTRATOR_PROMPT.len()], ORCHESTRATOR_PROMPT);
     assert_eq!(&system[profile_offset..], global);
-    let turn = turn_repo_profiles(&store, &[message("operator", "Queue for demo")]).unwrap();
+    let inbox = [message("operator", "Queue for demo")];
+    let turn = turn_repo_profiles(&store, &inbox, &mut Default::default()).unwrap();
     assert!(turn.contains("Only demo gets this.") && !turn.contains(&global));
     assert_eq!(system_prompt(&profile_for_prompt(&store, None)), system);
     store.set_profile(None, "New global preference.", None).unwrap();
@@ -263,7 +267,7 @@ fn global_profile_uses_a_fixed_system_position_across_repo_turns() {
 }
 
 #[test]
-fn turns_index_only_approved_vision_revisions_without_repeating_text() {
+fn only_relevant_approved_vision_is_delivered_once_per_revision() {
     use crate::cards::{Answer, vision::Draft};
 
     let home = Home::new();
@@ -271,8 +275,10 @@ fn turns_index_only_approved_vision_revisions_without_repeating_text() {
     add_repo(&store, "web");
     add_repo(&store, "api");
     let inbox = [message("operator", "Work on web")];
-    let context = || turn_repo_profiles(&store, &inbox).unwrap();
-    assert_eq!(context(), "");
+    let mut delivered = Default::default();
+    let mut context =
+        |messages: &[ChatMessage]| turn_repo_profiles(&store, messages, &mut delivered).unwrap();
+    assert_eq!(context(&inbox), "");
     let mut index = String::new();
     for base in [0, 1] {
         let draft = Draft {
@@ -284,7 +290,7 @@ fn turns_index_only_approved_vision_revisions_without_repeating_text() {
             tradeoffs: "Larger installs".into(),
         };
         let card = store.propose_vision("web", draft, "orchestrator").unwrap();
-        assert_eq!(context(), index);
+        assert_eq!(context(&inbox), index);
         let approval = Answer::Vision {
             label: "Approve".into(),
             repo: "web".into(),
@@ -293,9 +299,80 @@ fn turns_index_only_approved_vision_revisions_without_repeating_text() {
         };
         store.resolve_card(card.id, &approval).unwrap();
         index = format!("\nVision: web@{}/c{}.\n", base + 1, card.id);
-        assert_eq!(context(), index);
         let unrelated = [message("operator", "Work on api")];
-        assert_eq!(turn_repo_profiles(&store, &unrelated).unwrap(), index);
+        assert_eq!(context(&unrelated), index);
+        let first = context(&inbox);
+        assert!(first.starts_with(&index));
+        assert_eq!(first.matches(&format!("Long-term architecture {base}")).count(), 1);
+        assert_eq!(first.matches("Long-term architecture").count(), 1);
+        assert!(!first.contains("Larger installs"));
+        assert!(crate::context::estimate_tokens(&first) < 180);
+        assert_eq!(context(&inbox), index);
         assert_eq!(store.vision("api", false).unwrap().text, "");
     }
+}
+
+fn add_approved_vision(store: &Store, repo: &str, text: String) {
+    use crate::cards::{Answer, vision::Draft};
+
+    add_repo(store, repo);
+    let draft = Draft {
+        base: 0,
+        path: "/some/repo".into(),
+        text: Some(text),
+        restore: None,
+        rationale: "Offline access".into(),
+        tradeoffs: "Larger installs".into(),
+    };
+    let card = store.propose_vision(repo, draft, "operator").unwrap();
+    let approval = Answer::Vision {
+        label: "Approve".into(),
+        repo: repo.into(),
+        base: 0,
+        revision: card.revision,
+    };
+    store.resolve_card(card.id, &approval).unwrap();
+}
+
+#[test]
+fn vision_conflict_rules_reach_the_orchestrator_without_inline_text() {
+    let home = Home::new();
+    let store = home.open();
+    add_approved_vision(&store, "api", "Use local data. ".repeat(1100));
+    let turn = |request| {
+        let inbox = [message("operator", request)];
+        turn_repo_profiles(&store, &inbox, &mut Default::default()).unwrap()
+    };
+    let oversized = turn("Change api.");
+    assert!(oversized.contains("aeon vision show --repo api"));
+    assert!(!oversized.contains("Use local data."));
+    let unnamed = turn("Choose the right repository.");
+    assert_eq!(unnamed, "\nVision: api@1/c1.\n");
+
+    let system = system_prompt("");
+    assert!(system.contains("aeon vision show --repo R"));
+    assert!(system.contains("aeon ask for a task-only exception"));
+    assert!(system.contains("explicitly granted for that scope"));
+    assert!(system.contains("Leave Vision intact") && system.contains("Continue other work"));
+}
+
+#[test]
+fn a_multi_repo_turn_defers_whole_documents_that_do_not_fit() {
+    let home = Home::new();
+    let store = home.open();
+    for repo in ["api", "web", "web-old"] {
+        let text = format!("# {repo}\n{}\nEnd of {repo}.", "Use local data. ".repeat(600));
+        add_approved_vision(&store, repo, text);
+    }
+
+    let inbox = [message("operator", "Compare api and web.")];
+    let mut delivered = Default::default();
+    let mut turn = || turn_repo_profiles(&store, &inbox, &mut delivered).unwrap();
+    let first = turn();
+    assert!(first.contains("End of api.") && !first.contains("# web"));
+    assert!(first.contains("aeon vision show --repo web\n"));
+    let next = turn();
+    assert!(next.contains("End of web.") && !next.contains("# api"));
+    assert!(!next.contains("# web-old"));
+    assert_eq!(turn(), "\nVision: api@1/c1, web@1/c2, web-old@1/c3.\n");
 }

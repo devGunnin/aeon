@@ -159,11 +159,17 @@ selected text against the current version. Approval adds a new revision. If anot
 change lands first, **Revise draft** lets you recover the older proposal and review
 a new diff. Unsent edits stay in this page session across scope and tab changes.
 
-The orchestrator sees an index such as `atlas@2/c7` (version 2, approved on card c7)
-and reads Vision on first use or when the entry changes. Each worker gets the relevant
-constraints and reasons alongside the request. Reviewers can read Vision on demand.
-For a conflict with an essential constraint, the orchestrator asks in the Inbox for an
-exception limited to that task. Other work continues and Vision stays unchanged.
+The orchestrator sees an index such as `atlas@2/c7` (version 2, approved on card c7).
+When you name a repository or item, or an item event or direction answer identifies
+one, Aeon includes its approved text on first use in that session and again after a
+revision or checkout change. For documents that exceed the turn’s Vision budget,
+the orchestrator gets a command to read the full text. It passes workers only the
+relevant constraints and reasons. Reviewers can read Vision on demand.
+
+A narrow request alone doesn’t waive an essential constraint. You can explicitly
+authorize an exception in chat or the Inbox. If the conflict is unresolved, the
+orchestrator asks in the Inbox before proceeding with that part. Other work continues.
+The exception applies only within the scope you authorized. Vision stays unchanged.
 
 ## The inbox
 
