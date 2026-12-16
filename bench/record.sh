@@ -74,4 +74,8 @@ if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
     esac
     printf '%s\n' "$TRIAL_PROMPT_MODE" "$phase" "${TAU_RUN:?}" > "$transcript.launch"
 fi
+# Model-selected subagents can bypass both Tau registration and the trial effort pin.
+if [[ $cli == codex ]]; then
+    set -- -c agents.enabled=false -c features.multi_agent_v2=false "$@"
+fi
 "$0.bin" "$@" | tee "$transcript"

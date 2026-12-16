@@ -278,8 +278,14 @@ policy. This is a short release comparison, not a leaderboard submission.
   resource limits. The harness uses the exact same operator text for all four
   arms. It removes the upstream eight-hour allowance, makes repository paths
   relative to the agent’s working copy and asks for a complete, verified
-  solution without clarifying questions. Native system prompts and the agents'
-  own orchestration remain intact. Launch order rotates by task and repetition.
+  solution without clarifying questions. Launch order rotates by task and
+  repetition.
+* All measured Codex launches, including the native control and resumes,
+  disable built-in subagents with `agents.enabled=false` and
+  `features.multi_agent_v2=false`. Model-selected native children can change
+  effort outside Tau registration. Aeon and Tau agents can still delegate
+  through `tau run`. The native Codex control runs as a single agent.
+  Earlier results with native collaboration available used a different tool set.
 * Aeon sets the orchestrator configuration and a standing directive. Tau
   receives the same delegation rule via `--extra-system`. Both specify the
   exact engine, model and effort for all descendants. The staged `tau run` wrapper
