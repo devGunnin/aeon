@@ -18,6 +18,7 @@ import tomllib
 from bundle import HERE, executable, fingerprint, output, stage
 from egress import provider_proxy
 from gate import require_signal, summarize
+from prompt_probe import probe
 from report import render
 from trial import LOGINS, trial
 
@@ -25,6 +26,7 @@ TASKS = HERE / "tasks.json"
 BASELINE = HERE / "release.json"
 DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
 ARMS = ("Aeon", "Tau", "Claude", "Codex")
+PROMPT_PAIR = {"Aeon": "default", "Aeon-noprompt": "noprompt"}
 # Keep the historical tasks selectable. See tasks.md for the untouched controls.
 EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
 
@@ -65,19 +67,27 @@ def arguments():
     parser.add_argument("--reps", type=int, default=2)
     names = list(json.loads(TASKS.read_text()))
     parser.add_argument("--task", action="append", choices=names)
-    parser.add_argument("--baseline", type=Path)
-    parser.add_argument("--reference", action="store_true", help="Explicitly start a new series")
+    series = parser.add_mutually_exclusive_group()
+    series.add_argument("--baseline", type=Path)
+    series.add_argument("--reference", action="store_true", help="Explicitly start a new series")
+    series.add_argument(
+        "--prompt-pair",
+        action="store_true",
+        help="Separate Aeon experiment with and without the vendor base on --engine",
+    )
     parser.add_argument(
         "--plan", action="store_true", help="Check tasks and forecast without running"
     )
+    return validate_args(parser, names)
+
+
+def validate_args(parser, names):
     args = parser.parse_args()
     if min(args.reps, args.jobs) < 1 or not math.isfinite(args.spend) or args.spend <= 0:
         parser.error("Spend, jobs and reps must be positive and finite")
     for rates in (args.claude_rates, args.codex_rates):
         if rates and not all(math.isfinite(n) and n > 0 for n in rates):
             parser.error("Token prices must be positive and finite")
-    if args.baseline and args.reference:
-        parser.error("Choose either --baseline or --reference")
     if args.task and len(set(args.task)) != len(args.task):
         parser.error("Task selection contains duplicates")
     if not args.task:
@@ -128,6 +138,7 @@ def settings(args, selected):
     assert selected and all(models.values())
     assert args.engine in models
     return {
+        **({"prompt_pair": True} if args.prompt_pair else {}),
         "dataset": "Terminal-Bench 4.1.0",
         "tasks": list(selected),
         "engine": args.engine,
@@ -147,11 +158,12 @@ def settings(args, selected):
 
 def matrix(config):
     assert config["reps"] >= 1 and config["tasks"]
+    arms = tuple(PROMPT_PAIR) if config.get("prompt_pair") else ARMS
     rows = []
     for rep in range(1, config["reps"] + 1):
         for index, task in enumerate(config["tasks"]):
-            shift = (index + rep - 1) % len(ARMS)
-            for arm in ARMS[shift:] + ARMS[:shift]:
+            shift = (index + rep - 1) % len(arms)
+            for arm in arms[shift:] + arms[:shift]:
                 engine = {"Claude": "claude-code", "Codex": "codex"}.get(arm, config["engine"])
                 rows.append(
                     {
@@ -169,12 +181,14 @@ def matrix(config):
                         "error": "Trial did not complete",
                     }
                 )
+                if config.get("prompt_pair"):
+                    rows[-1]["prompt_mode"] = PROMPT_PAIR[arm]
     assert len({r["id"] for r in rows}) == len(rows)
     return rows
 
 
 def previous(args, config):
-    if args.reference:
+    if args.reference or args.prompt_pair:
         return []
     if not args.baseline and not BASELINE.is_file():
         raise ValueError(
@@ -211,19 +225,22 @@ def schedule(rows, selected, config, tools, root):
         "email": output("git", "config", "user.email"),
     }
     assert common["name"] and common["email"]
-    assert len(rows) == len(selected) * config["reps"] * len(ARMS)
+    arms = PROMPT_PAIR if config.get("prompt_pair") else ARMS
+    assert len(rows) == len(selected) * config["reps"] * len(arms)
     with ThreadPoolExecutor(config["jobs"]) as pool:
         pending = {}
         for index, row in enumerate(rows):
             spec, prompt = selected[row["task"]]
             params = dict(
                 common,
-                arm=row["arm"],
+                arm="Aeon" if config.get("prompt_pair") else row["arm"],
                 engine=row["engine"],
                 model=row["model"],
                 effort=row["effort"],
                 prompt=prompt,
             )
+            if config.get("prompt_pair"):
+                params["prompt_mode"] = PROMPT_PAIR[row["arm"]]
             future = pool.submit(trial, row.copy(), spec, params, tools, root)
             pending[future] = index
         for number, future in enumerate(as_completed(pending), 1):
@@ -254,6 +271,24 @@ def forecast(rows, config):
     )
 
 
+def run_series(args, run, tools, selected):
+    config = run["config"]
+    assert run["trials"] and selected
+    assert args.prompt_pair == config.get("prompt_pair", False)
+    plan = args.out / "plan.json"
+    plan.write_text(json.dumps(run, indent=2))
+    if args.prompt_pair:
+        engine = config["engine"]
+        run["prompt_probe"] = probe(
+            tools, engine, config["models"][engine], config["effort"], args.out
+        )
+        plan.write_text(json.dumps(run, indent=2))
+    start = time.monotonic()
+    with provider_proxy(tools):
+        schedule(run["trials"], selected, config, tools, args.out)
+    run["seconds"] = round(time.monotonic() - start, 2)
+
+
 def main():
     args = arguments()
     event = os.environ.get("GITHUB_EVENT_NAME", "")
@@ -262,6 +297,8 @@ def main():
     selected = tasks(args)
     config = settings(args, selected)
     rows = matrix(config)
+    if args.prompt_pair:
+        print(f"Exploratory Aeon default vs noprompt ({args.engine}). Live prompts unverified.")
     forecast(rows, config)
     if args.plan:
         if args.baseline:
@@ -286,12 +323,10 @@ def main():
         versions["task manifest SHA256"] = fingerprint(TASKS)
         versions["started UTC"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run = {"config": config, "versions": versions, "trials": rows, "baseline": baseline}
-        (args.out / "plan.json").write_text(json.dumps(run, indent=2))
-        start = time.monotonic()
-        with provider_proxy(tools):
-            schedule(rows, selected, config, tools, args.out)
-        run["seconds"] = round(time.monotonic() - start, 2)
+        run_series(args, run, tools, selected)
     run["summary"], code = summarize(run)
+    if args.prompt_pair:
+        run["summary"] = run["prompt_probe"]["scope"] + "\n" + run["summary"]
     (args.out / "results.json").write_text(
         json.dumps({k: v for k, v in run.items() if k != "baseline"}, indent=2) + "\n"
     )

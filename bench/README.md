@@ -115,6 +115,79 @@ python3 bench/run.py --dataset "$dataset" --reference --engine codex \
 python3 -m unittest discover -s bench
 ```
 
+## Opt-in Aeon prompt pair
+
+Run only after the planned changes have merged. Use the same clean builds,
+dataset and dedicated benchmark host as above, plus Bubblewrap with network
+namespaces. Each invocation compares two fresh Aeon trials per task and
+repetition on one engine. Order alternates. The labels are `Aeon` (unchanged)
+and `Aeon-noprompt`. Both use the normal Aeon adapter, directives, Tau pins,
+permissions, tools, subscription checks, private homes, network containment,
+spend guard and verifier. This experiment cannot take a release baseline or
+serve as a release reference.
+
+The staged CLI wrapper changes only the vendor base override. All Aeon and
+Tau text stays in its original role and order, including extras on resumes.
+The treatment measures **bundled effects**.
+
+* Claude Code 2.1.346 accepted `--system-prompt=`. The default base included
+  denial and confirmation guidance. The separate Git status reminder in the
+  user message also disappeared. Identity and billing text remained.
+* Codex CLI 0.178.0 accepted `-c 'instructions=""'` and removed one developer
+  message including guidance on authorization, external messages and irreversible
+  actions. Separate permissions text remained. This use is undocumented and
+  version-specific. The documented file setting rejected a zero-byte file.
+  There is no fallback to filler, partial removal or reconstructed guidance.
+
+Before the trial clock starts, one network-isolated probe exercises both
+staged wrapper modes for the selected CLI, model and effort. A loopback
+server rejects requests with HTTP 400. The probe uses a synthetic Git repo,
+project guidance, Tau and Aeon markers, dummy credentials and manual Claude
+or read-only Codex permissions. It compares first requests including tools,
+excluding volatile IDs, times, cache keys and Claude's billing header.
+Review `prompt_probe` in `plan.json` and `results.json`. A fallback or
+unrecognized request shape stops the series before spending. Check
+`prompt-probe.log`, namespace support, pinned hashes and the request format.
+Reproduce the difference offline before changing the comparison. Run
+`TEST_PROMPT_PROBE=1 python3 -m unittest discover -s bench` to include the
+two real CLI probes and their no-op controls. These use the synthetic
+`gpt-6.3-astra` label at high effort, unrecognized by Claude. No model runs.
+
+For a paired smoke on each engine, use Bash from the clean merged checkout.
+Keep both builds and settings fixed through the full runs.
+
+```bash
+pair=(python3 bench/run.py --prompt-pair --dataset "$dataset"
+      --aeon target/release/aeon --aeon-revision "$(git rev-parse HEAD)"
+      --tau ../tau/target/release/tau --tau-revision "$(git -C ../tau rev-parse HEAD)")
+"${pair[@]}" --engine claude-code --task session-window-debug --reps 1 --jobs 2
+"${pair[@]}" --engine codex --task session-window-debug --reps 1 --jobs 2
+```
+
+Check the subscription, delivery, verifier, usage and spend evidence in
+both arms. Review `settings_warning`, `agent_runs` and `prompt_audit`.
+Each wrapped invocation writes a small `.launch` file next to its transcript.
+Before grading, the runner matches IDs, counts, fresh/resume state, engine
+and mode to the trial and bus journal. Missing or inconsistent evidence
+leaves an infrastructure result with logs. Keep these runs private.
+
+**Live request content remains unverified.** Matching launch arguments
+cannot establish what an authenticated provider used, including on resume,
+after compaction or in native children. Claude may reuse the initial prompt.
+Never move a session between arms. Check available provider diagnostics for
+fallback or changed tools and permissions. Hold the affected comparison
+if there is unexpected drift, required protection depends on removed prose,
+or live proof is required and unavailable.
+
+After reviewing smoke results, run the fixed full panel in fresh directories
+(48 trials per engine). Pair by engine, task and repetition. Exclude smoke
+from the comparison, retain failures and report incomplete pairs.
+
+```bash
+"${pair[@]}" --engine claude-code
+"${pair[@]}" --engine codex
+```
+
 ## What is measured
 
 We use the [Terminal-Bench 4.1.0 release](https://github.com/harbor-framework/terminal-bench/releases/tag/v4.1.0)

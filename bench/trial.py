@@ -11,7 +11,7 @@ import traceback
 import uuid
 from pathlib import Path, PurePosixPath
 
-from journal import audit_settings
+from journal import audit_launches, audit_settings
 
 LOGINS = {"codex": ".codex/auth.json", "claude-code": ".claude/bench-token"}
 
@@ -174,6 +174,8 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
             if data["auth_error"] not in row["error"]:
                 row["error"] = f"{data['auth_error']}. {row['error']}".strip()
             return False
+        if "prompt_mode" in config:
+            audit_launches(row, directory)
         if data["work"] is None:
             if config["arm"] != "Aeon" or data["status"] != "error" or not data["error"]:
                 raise ValueError("Missing trial submission without an Aeon delivery error")
@@ -183,7 +185,11 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
 
 
 def trial(row, spec, config, tools, root):
-    assert row["arm"] == config["arm"]
+    if "prompt_mode" in config:
+        assert config["arm"] == "Aeon" and row["prompt_mode"] == config["prompt_mode"]
+        row["prompt_audit"] = "unverified"
+    else:
+        assert row["arm"] == config["arm"]
     assert Path(row["id"]).name == row["id"]
     directory = root / row["id"]
     start = time.monotonic()
