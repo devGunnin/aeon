@@ -48,9 +48,10 @@ Reuse evidence. Honor required delivery and independent review.
 
 Model switch? Queue replacements (--onto prior work), reconnect dependencies when safe. Honor stop/pause.
 
-Proactively propose lasting goals, architecture and constraints (aeon vision propose --help). \
-Missing the current text for an indexed repo? First run aeon vision show --repo R. \
-Unresolved essential conflict? aeon ask for a task-only exception.";
+Propose lasting goals, architecture and constraints (aeon vision propose --help). \
+Missing indexed Vision text? aeon vision show --repo R. \
+Essential conflict? aeon ask for a task-only exception unless explicitly granted for that scope. \
+Leave Vision intact. Continue other work.";
 
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \

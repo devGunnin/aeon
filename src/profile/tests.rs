@@ -312,30 +312,57 @@ fn only_relevant_approved_vision_is_delivered_once_per_revision() {
     }
 }
 
-#[test]
-fn a_multi_repo_turn_defers_whole_documents_that_do_not_fit() {
+fn add_approved_vision(store: &Store, repo: &str, text: String) {
     use crate::cards::{Answer, vision::Draft};
 
+    add_repo(store, repo);
+    let draft = Draft {
+        base: 0,
+        path: "/some/repo".into(),
+        text: Some(text),
+        restore: None,
+        rationale: "Offline access".into(),
+        tradeoffs: "Larger installs".into(),
+    };
+    let card = store.propose_vision(repo, draft, "operator").unwrap();
+    let approval = Answer::Vision {
+        label: "Approve".into(),
+        repo: repo.into(),
+        base: 0,
+        revision: card.revision,
+    };
+    store.resolve_card(card.id, &approval).unwrap();
+}
+
+#[test]
+fn vision_conflict_rules_reach_the_orchestrator_without_inline_text() {
+    let home = Home::new();
+    let store = home.open();
+    add_approved_vision(&store, "api", "Use local data. ".repeat(1100));
+    let turn = |request| {
+        let inbox = [message("operator", request)];
+        turn_repo_profiles(&store, &inbox, &mut Default::default()).unwrap()
+    };
+    let oversized = turn("Change api.");
+    assert!(oversized.contains("aeon vision show --repo api"));
+    assert!(!oversized.contains("Use local data."));
+    let unnamed = turn("Choose the right repository.");
+    assert_eq!(unnamed, "\nVision: api@1/c1.\n");
+
+    let system = system_prompt("");
+    assert!(system.contains("aeon vision show --repo R"));
+    assert!(system.contains("aeon ask for a task-only exception"));
+    assert!(system.contains("explicitly granted for that scope"));
+    assert!(system.contains("Leave Vision intact") && system.contains("Continue other work"));
+}
+
+#[test]
+fn a_multi_repo_turn_defers_whole_documents_that_do_not_fit() {
     let home = Home::new();
     let store = home.open();
     for repo in ["api", "web", "web-old"] {
-        add_repo(&store, repo);
-        let draft = Draft {
-            base: 0,
-            path: "/some/repo".into(),
-            text: Some(format!("# {repo}\n{}\nEnd of {repo}.", "Use local data. ".repeat(600))),
-            restore: None,
-            rationale: "Offline access".into(),
-            tradeoffs: "Larger installs".into(),
-        };
-        let card = store.propose_vision(repo, draft, "operator").unwrap();
-        let approval = Answer::Vision {
-            label: "Approve".into(),
-            repo: repo.into(),
-            base: 0,
-            revision: card.revision,
-        };
-        store.resolve_card(card.id, &approval).unwrap();
+        let text = format!("# {repo}\n{}\nEnd of {repo}.", "Use local data. ".repeat(600));
+        add_approved_vision(&store, repo, text);
     }
 
     let inbox = [message("operator", "Compare api and web.")];
