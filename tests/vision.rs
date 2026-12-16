@@ -256,3 +256,64 @@ async fn invalid_or_stale_input_creates_no_card_and_never_changes_history() {
     assert!(world.store().cards(false).unwrap().is_empty());
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn resumed_turns_distinguish_checkouts_with_opposite_vision_at_version_one() {
+    let world = World::new("vision-switch", Delivery::Local);
+    git(&world.root, &["clone", "-q", "remote.git", "second"]);
+    let store = world.store();
+    let a = store.repo("demo").unwrap();
+    let b = Repo { path: world.root.join("second").display().to_string(), ..a.clone() };
+    let daemon = world.start().await;
+    let mut indexes = Vec::new();
+    for (turn, repo) in [&a, &b, &a, &b, &b].into_iter().enumerate() {
+        store.add_repo(repo).unwrap();
+        let text = if repo.path == a.path { "Never sync." } else { "Always sync." };
+        if turn < 2 {
+            let card = propose(daemon.addr, 0, json!({"text":text})).await;
+            decide(daemon.addr, card, approve(0), 200).await;
+        } else {
+            store.post_chat("operator", "Review demo", false).unwrap();
+        }
+        common::wait_for("Vision turn", || {
+            store.undelivered_chat().unwrap().is_empty().then_some(())
+        })
+        .await;
+        let doc = get(daemon.addr, URL).await;
+        assert_eq!(doc["version"], 1);
+        assert_eq!(doc["text"], text);
+        let prompt = &world.orchestrator_prompts()[turn];
+        assert_eq!(prompt.contains("resumed=yes"), turn > 0);
+        assert!(!prompt.contains("sync.") && !prompt.contains(&repo.path));
+        let index = prompt.lines().find(|line| line.starts_with("Vision: ")).unwrap();
+        indexes.push(index.to_owned());
+    }
+    daemon.stop().await.unwrap();
+    assert_ne!(indexes[2], indexes[3], "{indexes:?}");
+    assert_eq!(indexes[0], indexes[2]);
+    assert_eq!(indexes[1], indexes[3]);
+    assert_eq!(indexes[3], indexes[4]);
+}
+
+#[tokio::test]
+async fn cli_history_distinguishes_approval_from_a_rejection_note_saying_approve() {
+    let world = World::new("vision-history", Delivery::Local);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let approved = propose(addr, 0, json!({"text":FIRST})).await;
+    decide(addr, approved, approve(0), 200).await;
+    let rejected = propose(addr, 1, json!({"text":SECOND})).await;
+    decide(addr, rejected, json!({"words":"Approve"}), 200).await;
+    assert_eq!(get(addr, URL).await["text"], FIRST);
+    daemon.stop().await.unwrap();
+
+    let (ok, history) = world.aeon(&["cards", "--all"]);
+    assert!(ok, "{history}");
+    for (card, outcome) in [(rejected, r#"Rejected | note "Approve""#), (approved, "Approved")] {
+        let (ok, details) = world.aeon(&["card", "show", &card.to_string()]);
+        assert!(ok, "{details}");
+        let summary = details.lines().next().unwrap();
+        assert!(history.lines().any(|line| line == summary), "{history}");
+        assert!(summary.ends_with(outcome), "{summary}");
+    }
+}

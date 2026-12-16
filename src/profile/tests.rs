@@ -292,7 +292,7 @@ fn turns_index_only_approved_vision_revisions_without_repeating_text() {
             revision: card.revision,
         };
         store.resolve_card(card.id, &approval).unwrap();
-        index = format!("\nVision: web@{}.\n", base + 1);
+        index = format!("\nVision: web@{}/c{}.\n", base + 1, card.id);
         assert_eq!(context(), index);
         let unrelated = [message("operator", "Work on api")];
         assert_eq!(turn_repo_profiles(&store, &unrelated).unwrap(), index);

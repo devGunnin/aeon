@@ -159,11 +159,11 @@ selected text against the current version. Approval adds a new revision. If anot
 change lands first, **Revise draft** lets you recover the older proposal and review
 a new diff. Unsent edits stay in this page session across scope and tab changes.
 
-The orchestrator sees an index such as `atlas@2` and reads Vision on first use or
-revision change. It gives each worker the relevant constraints and reasons alongside
-the request. Reviewers can read Vision on demand. For a conflict with an essential
-constraint, the orchestrator asks in the Inbox for an exception limited to that task.
-Other work continues and Vision stays unchanged.
+The orchestrator sees an index such as `atlas@2/c7` (version 2, approved on card c7)
+and reads Vision on first use or when the entry changes. Each worker gets the relevant
+constraints and reasons alongside the request. Reviewers can read Vision on demand.
+For a conflict with an essential constraint, the orchestrator asks in the Inbox for an
+exception limited to that task. Other work continues and Vision stays unchanged.
 
 ## The inbox
 

@@ -79,13 +79,18 @@ fn snapshot(conn: &Connection, repo: &str, path: &str, number: i64) -> Result<St
 impl Store {
     pub(crate) fn vision_index(&self) -> Result<Vec<String>> {
         self.read(|conn| {
-            let sql = "SELECT v.repo, MAX(v.approved) FROM vision_proposals v
-                       JOIN repos r ON r.name = v.repo AND r.path = v.path
-                       WHERE v.approved IS NOT NULL GROUP BY v.repo ORDER BY v.repo";
+            // Version numbers are local to a checkout. The approving card identifies the snapshot
+            // even when a repository name moves between two checkouts at the same version.
+            let sql = "SELECT r.name, v.approved, v.card_id FROM repos r
+                       JOIN vision_proposals v ON v.card_id = (
+                           SELECT card_id FROM vision_proposals
+                           WHERE repo = r.name AND path = r.path AND approved IS NOT NULL
+                           ORDER BY approved DESC LIMIT 1
+                       ) ORDER BY r.name";
             let mut query = conn.prepare(sql)?;
             let rows = query.query_map([], |r| {
-                let (repo, version): (String, i64) = (r.get(0)?, r.get(1)?);
-                Ok(format!("{repo}@{version}"))
+                let (repo, version, card): (String, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                Ok(format!("{repo}@{version}/c{card}"))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })

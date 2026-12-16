@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 
 use super::{argument_text, parse_id};
-use crate::cards::{self, Card, Raised, Referent};
+use crate::cards::{self, Card, Effect, Raised, Referent, Resolution};
 use crate::shell::Shell;
 use crate::ship;
 use crate::store::Store;
@@ -144,9 +144,16 @@ fn line(card: &Card) -> String {
         let blocks: Vec<_> = card.blocks.iter().map(|id| format!("#{id}")).collect();
         text.push_str(&format!(" | blocks {}", blocks.join(", ")));
     }
-    let answer = card.resolution.as_ref().and_then(|r| r.label.as_ref().or(r.words.as_ref()));
-    for note in [answer, card.stale.as_ref(), card.settled_why.as_ref()].into_iter().flatten() {
+    let answer = card.resolution.as_ref().and_then(|r| match r.effect {
+        Effect::Approve => Some("Approved"),
+        Effect::Reject => Some("Rejected"),
+        _ => r.label.as_deref().or(r.words.as_deref()),
+    });
+    for note in [answer, card.stale.as_deref(), card.settled_why.as_deref()].into_iter().flatten() {
         text.push_str(&format!(" | {}", crate::items::clip(note, 160)));
+    }
+    if let Some(Resolution { effect: Effect::Reject, words: Some(note), .. }) = &card.resolution {
+        text.push_str(&format!(" | note {:?}", crate::items::clip(note, 160)));
     }
     text
 }
