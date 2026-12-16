@@ -83,6 +83,19 @@ class Reject(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if (
+            self.server.host == "api.anthropic.com"
+            and self.path == "/api/claude_code/policy_limits"
+        ):
+            assert isinstance(self.connection, ssl.SSLSocket)
+            assert self.headers.get("Authorization") == "Bearer synthetic"
+            assert "x-api-key" not in self.headers
+            # Claude 2.1.346 omits WebFetch when this lookup returns 404.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"restrictions":{}}')
+            return
+        if (
             self.path != "/backend-api/codex/responses"
             or self.headers.get("Upgrade") != "websocket"
         ):
