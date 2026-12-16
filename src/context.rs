@@ -368,9 +368,10 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     };
     format!(
         "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
-         Only the orchestrator merges. If tools are missing, prefix commands with `PATH=\"$AEON_PATH\"`. \
-         Aeon forwards your final reply. For mid-run messages use `tau send orchestrator TEXT` \
-         and `tau inbox --wait`."
+         Only the orchestrator merges. Missing tools? Prefix commands with `PATH=\"$AEON_PATH\"`. \
+         Aeon forwards your final reply. Mid-run, use `tau send orchestrator TEXT` \
+         (`tau inbox --wait` if needed). If a requirement appears counterproductive, explain why \
+         and propose an alternative to the orchestrator before deviating from it."
     )
 }
 

@@ -174,6 +174,8 @@ async fn corrections_reach_both_resumed_sessions_in_the_operators_words() {
                  RUN: aeon retry 2 --message 'Check endings' --operator 2";
     store.post_chat("event", event, false).unwrap();
     let daemon = world.start().await;
+    let guidance = "If a requirement appears counterproductive, explain why and propose an \
+                    alternative to the orchestrator before deviating from it.";
     for original in [review, edit] {
         let done = wait_for("resumed worker", || {
             let item = store.item(original.id).unwrap();
@@ -183,8 +185,11 @@ async fn corrections_reach_both_resumed_sessions_in_the_operators_words() {
         assert_eq!(done.session, original.session);
         assert_eq!(done.brief, original.brief);
         let log = fs::read_to_string(format!("{}.prompts.log", done.worktree.unwrap())).unwrap();
+        let (fresh, resumed) = log.split_once("\n=== session=").unwrap();
+        assert_eq!(fresh.matches(guidance).count(), 1, "{fresh}");
+        assert!(!resumed.contains(guidance), "{resumed}");
         let expected = expected_brief("Check endings", correction);
-        assert!(log.contains(&expected), "{log}");
+        assert!(resumed.contains(&expected), "{resumed}");
         assert!(!log.contains("Unrelated message"), "{log}");
     }
     daemon.stop().await.unwrap();
