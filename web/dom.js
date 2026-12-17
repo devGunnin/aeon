@@ -195,6 +195,7 @@ const paths = {
   auto: "M3 4h18v13H3zM8 21h8m-4-4v4",
   next: "m9 5 7 7-7 7", back: "m14 6-6 6 6 6",
   up: "M12 20V4m-7 7 7-7 7 7",
+  mic: "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0Zm-3 6a6 6 0 0 0 12 0m-6 6v4m-3 0h6",
   search: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6",
   list: "M4 5h.5M4 12h.5M4 19h.5M9 5h11M9 12h11M9 19h11",
   board: "M3 5h4v14H3zM10 5h4v9h-4zM17 5h4v11h-4z",

@@ -19,6 +19,7 @@ use crate::asset_site::{self, Site};
 use crate::assets::{self, Owner, Scan};
 use crate::bus::{self, Bus};
 use crate::cards;
+use crate::dictation::{Dictation, Needs};
 use crate::items::Outcome;
 use crate::log::LastOutput;
 use crate::model::{AgentView, Item, ItemState};
@@ -79,6 +80,8 @@ pub struct Ctx {
     pub worktrees: tokio::sync::Mutex<()>,
     pub(crate) stopped: watch::Receiver<bool>,
     pub(crate) live: broadcast::Sender<LiveFrame>,
+    /// Optional voice input for the chat boxes; idle until the operator sets it up and speaks.
+    pub(crate) dictation: Arc<Dictation>,
 }
 
 #[derive(Clone)]
@@ -233,6 +236,7 @@ impl Daemon {
         let mut shell = Shell::with_path_prefix(&config.path_prefix)?;
         shell.redactor = store.redactor.clone();
         let (stop, stopped) = watch::channel(false);
+        let dictation = Dictation::new(&config.home, shell.path.clone(), Needs::here());
         let ctx = Arc::new(Ctx {
             store,
             home: config.home.clone(),
@@ -248,6 +252,7 @@ impl Daemon {
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,
             stopped: stopped.clone(),
+            dictation: Arc::new(dictation),
         });
         let (stop_bus, stopping) = tokio::sync::oneshot::channel();
         bus::wait_for_journal(&ctx.home).await?;
@@ -283,6 +288,7 @@ impl Daemon {
     /// Stops the agents, puts their items back in the queue and ends the tasks.
     pub async fn stop(self) -> Result<()> {
         self.stop.send_replace(true);
+        self.ctx.dictation.stop();
         let queue = self.queue.await;
         let _ = self.stop_bus.send(());
         self.bus.await.context("the bus task panicked")??;

@@ -11,6 +11,7 @@ mod chat_images;
 pub mod cli;
 pub mod context;
 pub mod daemon;
+mod dictation;
 pub mod diff;
 mod engines;
 pub mod items;

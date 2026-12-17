@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
+use axum::body::Body;
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
@@ -13,6 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use http_body_util::LengthLimitError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -26,7 +28,7 @@ use crate::orchestrator::{self, stream_message};
 use crate::origin::{self, is_loopback_host};
 use crate::profile::MODE;
 use crate::store::{SETTINGS, SettingsWrite, setting};
-use crate::{assets, cards, chat, diff, quota, web};
+use crate::{assets, cards, chat, dictation, diff, quota, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -82,6 +84,9 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/status", get(status))
         .route("/api/chat", get(chat_list).post(chat_post))
         .route("/api/chat/images", post(chat_show).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
+        .route("/api/dictation", get(dictation_standing))
+        .route("/api/dictation/setup", post(dictation_start).delete(dictation_stop))
+        .route("/api/dictation/transcribe", post(dictation_transcribe))
         .route("/api/items", get(items))
         .route("/api/items/{id}", get(item))
         .route("/api/items/{id}/cancel", post(item_cancel))
@@ -116,6 +121,57 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .layer(middleware::from_fn_with_state(ctx.clone(), check_caller))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
         .with_state(ctx)
+}
+
+async fn dictation_standing(State(ctx): Shared) -> Json<dictation::Standing> {
+    Json(ctx.dictation.standing())
+}
+
+async fn dictation_start(State(ctx): Shared) -> Json<dictation::Standing> {
+    ctx.dictation.start();
+    Json(ctx.dictation.standing())
+}
+
+async fn dictation_stop(State(ctx): Shared) -> Json<dictation::Standing> {
+    ctx.dictation.stop();
+    Json(ctx.dictation.standing())
+}
+
+/// One recording in, its words out. One that says it is too long is refused before any of it is
+/// read, and one that turns out longer than it said is refused once it passes the limit.
+async fn dictation_transcribe(
+    State(ctx): Shared,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let raw =
+        headers.get(header::CONTENT_TYPE).is_some_and(|kind| kind == "application/octet-stream");
+    if !raw {
+        let wanted = "send the recording as application/octet-stream: 16 kHz mono 16-bit samples";
+        return Err(anyhow::anyhow!(wanted).into());
+    }
+    let too_long = || {
+        let error = "a recording may be up to two minutes long";
+        (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": error }))).into_response()
+    };
+    let stated = headers.get(header::CONTENT_LENGTH).and_then(|length| length.to_str().ok());
+    if stated
+        .and_then(|length| length.parse::<u64>().ok())
+        .is_some_and(|length| length > dictation::LONGEST as u64)
+    {
+        return Ok(too_long());
+    }
+    let sound = match axum::body::to_bytes(body, dictation::LONGEST).await {
+        Ok(sound) => sound,
+        Err(err) => {
+            let err = err.into_inner();
+            if err.is::<LengthLimitError>() {
+                return Ok(too_long());
+            }
+            return Err(anyhow::anyhow!("the recording could not be read: {err}").into());
+        }
+    };
+    Ok(Json(json!({ "text": ctx.dictation.transcribe(&sound).await? })).into_response())
 }
 
 /// Check Host against DNS rebinding and Origin against requests initiated by other sites.

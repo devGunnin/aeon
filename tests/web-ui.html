@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="../web/shelf.css">
 <link rel="stylesheet" href="../web/orchestrator.css">
 <link rel="stylesheet" href="../web/inbox.css">
+<link rel="stylesheet" href="../web/dictation.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -349,6 +350,93 @@
 
   // Lists are drawn once a frame, and a dumped page draws hardly any.
   window.requestAnimationFrame = (draw) => window.setTimeout(draw, 0);
+
+  // Dictation: the microphone, the audio thread and the daemon's dictation routes, stood in for.
+  const dictationParts = (program = 0, model = 0) => [
+    { what: "Whisper, the program that listens", from: "https://github.com/ggml-org/whisper.cpp", bytes: 10_413_708, have: program },
+    { what: "Its English speech model", from: "https://huggingface.co/ggerganov/whisper.cpp", bytes: 59_721_011, have: model },
+  ];
+  const dictationStanding = (more = {}) => ({
+    ready: false, unsupported: null, parts: dictationParts(), job: { status: "idle" }, host: "aeon-host", ...more,
+  });
+  const dictationQuiet = (count) => Array(count).fill(0.001);
+  const dictationVoice = (count) => Array(count).fill(0.1);
+  const dictationSheet = () => document.querySelector(".dictation-sheet");
+  function dictationKey(on) {
+    on.dispatchEvent(new KeyboardEvent("keydown", { key: "m", code: "KeyM", ctrlKey: true, bubbles: true, cancelable: true }));
+  }
+  /** Hands the listening control blocks of sound at these levels, as the worklet would. */
+  function speak(fake, ...levels) {
+    for (const level of levels) {
+      fake.node.port.onmessage({ data: { samples: new Int16Array(640).fill(Math.round(level * 32767)), level } });
+    }
+  }
+  /** `ready`: set up and agreed to, as after a first use. */
+  function fakeDictation(ready = false) {
+    const fake = {
+      opened: 0, tracks: [], node: null, refuse: null, sent: [], setups: 0,
+      standing: ready ? dictationStanding({ ready: true, parts: dictationParts(10_413_708, 59_721_011) }) : dictationStanding(),
+      answer: () => Response.json({ text: "the release notes" }),
+    };
+    if (ready) window.localStorage.setItem("aeon.dictation.consent", "1");
+    const saved = { fetch: window.fetch, AudioContext: window.AudioContext, AudioWorkletNode: window.AudioWorkletNode, cancel: window.cancelAnimationFrame };
+    class Track extends EventTarget {
+      label = "Test microphone";
+      muted = false;
+      readyState = "live";
+      stop() { this.readyState = "ended"; }
+    }
+    navigator.mediaDevices.getUserMedia = async () => {
+      // `waiting`: the browser is still asking the operator.
+      await fake.waiting;
+      if (fake.refuse) throw fake.refuse;
+      fake.opened += 1;
+      const track = new Track();
+      fake.tracks.push(track);
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
+    };
+    window.AudioContext = class {
+      audioWorklet = { addModule: async () => {} };
+      createMediaStreamSource() { return { connect() {} }; }
+      async resume() {}
+      async close() {}
+    };
+    window.AudioWorkletNode = class extends EventTarget {
+      port = { onmessage: null };
+      constructor() {
+        super();
+        fake.node = this;
+      }
+    };
+    // The page's frames are timeouts here.
+    window.cancelAnimationFrame = (id) => window.clearTimeout(id);
+    window.fetch = async (path, options = {}) => {
+      if (!path.startsWith("/api/dictation")) return saved.fetch(path, options);
+      if (path === "/api/dictation/transcribe") {
+        assert(options.method === "POST" && options.body instanceof Blob, "a recording is posted as it is");
+        fake.sent.push({ type: options.body.type, bytes: options.body.size });
+        return fake.answer();
+      }
+      if (path === "/api/dictation/setup" && options.method === "POST") fake.setups += 1;
+      return Response.json(fake.standing);
+    };
+    /** Keeps the browser's question about the microphone open; what it returns answers it. */
+    fake.prompt = () => {
+      let answered;
+      fake.waiting = new Promise((resolve) => { answered = resolve; });
+      return (fake.answerPrompt = () => {
+        fake.waiting = undefined;
+        answered();
+      });
+    };
+    fake.restore = () => {
+      fake.answerPrompt?.();
+      delete navigator.mediaDevices.getUserMedia;
+      Object.assign(window, saved);
+      document.querySelector(".dictation-sheet")?.hidePopover?.();
+    };
+    return fake;
+  }
 
   const cases = {
     async orchestrator_control_offers_suggestions_but_sends_what_is_typed() {
@@ -3494,6 +3582,258 @@
         frame({ type: "assets", shelf: { ...shelf(), item_id: null } });
         for (const id of [2, 7]) frame({ type: "assets", shelf: { ...shelf(), item_id: id } });
         closeShelf();
+      }
+    },
+    async dictation_waits_in_the_composer_without_loading_or_asking_anything() {
+      const loaded = () => performance.getEntriesByType("resource").map(({ name }) => name)
+        .filter((name) => /dictation-(session|setup|mic|worklet)/.test(name));
+      const asked = [];
+      const fetchBefore = window.fetch;
+      window.fetch = (path, options) => {
+        asked.push(path);
+        return fetchBefore(path, options);
+      };
+      try {
+        unmount = mountChat(view);
+        const control = view.querySelector(".composer-tools .dictation");
+        const button = control.querySelector(".dictation-button");
+        const field = view.querySelector(".composer textarea");
+        assert(control.dataset.phase === "idle" && button.getAttribute("aria-label") === "Dictate", "a microphone waits among the tools");
+        assert(button.title === "Dictate (Ctrl+M)" && button.getAttribute("aria-keyshortcuts") === "Control+M", `it names its key: ${button.title}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert(loaded().length === 0, `nothing of dictation loads before it is used: ${loaded()}`);
+        assert(!asked.some((path) => path.startsWith("/api/dictation")), `the daemon is not asked: ${asked}`);
+        field.focus();
+        for (const key of [{ key: "m" }, { key: " ", code: "Space" }, { key: "M", ctrlKey: true, shiftKey: true }, { key: "Control", ctrlKey: true }]) {
+          const typed = new KeyboardEvent("keydown", { code: "KeyM", ...key, bubbles: true, cancelable: true });
+          field.dispatchEvent(typed);
+          assert(!typed.defaultPrevented, `typing ${JSON.stringify(key)} stays typing`);
+        }
+        assert(control.dataset.phase === "idle" && loaded().length === 0, "and does not start dictation");
+      } finally {
+        window.fetch = fetchBefore;
+      }
+    },
+    async dictation_puts_words_where_they_were_said_with_spaces_only_where_needed() {
+      const { insertWords, isDictationKey } = await import("../web/dictation.js");
+      const box = document.createElement("textarea");
+      view.replaceChildren(box);
+      const put = (value, words, at = value.length, end = at) => {
+        box.value = value;
+        insertWords(box, words, { value, start: at, end });
+        return box.value;
+      };
+      assert(put("", "Hello there.") === "Hello there.", "an empty box takes the words as they are");
+      assert(put("Hi", "there") === "Hi there" && put("Hi ", "there") === "Hi there", "a space only where they would touch");
+      assert(put("Say (", "this") === "Say (this", "not after an opening bracket");
+      assert(put("Hello world", "big", 5) === "Hello big world", "at the caret, between two words");
+      assert(put("Hello.", "there", 5) === "Hello there.", "and before a full stop");
+      assert(put("Hello friend", "dear", 6, 12) === "Hello dear", "over what was selected");
+      box.value = "Typed later";
+      insertWords(box, "words", { value: "Typed", start: 0, end: 0 });
+      assert(box.value === "Typed later words", `a box that changed meanwhile gets them at its end: ${box.value}`);
+      const key = (more) => isDictationKey({ key: "m", code: "KeyM", ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, ...more });
+      assert(key({}) && key({ key: "M" }) && key({ key: "ь" }), "Ctrl+M, also where the layout has no Latin M");
+      assert(!key({ shiftKey: true }) && !key({ altKey: true }) && !key({ metaKey: true }) && !key({ ctrlKey: false }), "and only that");
+      const session = await import("../web/dictation-session.js");
+      const block = (level) => new Int16Array(session.BLOCK).fill(Math.round(level * 32767));
+      const heard = (levels) => [levels.map(block), levels];
+      const quiet = (count) => Array(count).fill(0.0005);
+      const voiced = (count) => Array(count).fill(0.1);
+      assert(session.speech(...heard(quiet(200))) === null, "a quiet room is no speech");
+      assert(session.speech(...heard([...quiet(40), ...voiced(5), ...quiet(40)])) === null, "nor is a knock");
+      assert(session.speech(...heard(Array(200).fill(0.05))) === null, "nor a fan that keeps going");
+      const spoken = session.speech(...heard([...quiet(50), ...voiced(30), ...quiet(50)]));
+      assert(spoken.length === (12 + 30 + 8) * session.BLOCK, `speech is kept with a soft start and end: ${spoken.length}`);
+      assert(session.speech(...heard(voiced(10))).length === 10 * session.BLOCK, "a short word that fills the recording is kept");
+      assert(session.height(0.0001) === 0 && session.height(0.5) === 1 && session.height(0.02) > 0.3, "bars grow with loudness as it is heard");
+      assert(session.loopback("127.0.0.1") && session.loopback("localhost") && session.loopback("[::1]") && session.loopback("aeon.localhost"),
+        "loopback addresses are told apart");
+      assert(!session.loopback("aeon.tail1234.ts.net") && !session.loopback("10.0.0.2") && !session.loopback("127.0.0.1.example.com"),
+        "from addresses of other computers");
+    },
+    async dictation_says_what_to_do_where_aeon_cannot_set_it_up() {
+      const fake = fakeDictation();
+      window.localStorage.removeItem("aeon.dictation.consent");
+      fake.standing = dictationStanding({
+        unsupported: "Whisper is not published ready-made for a Mac. On the Aeon host, run `brew install whisper-cpp`, then open this again.",
+        parts: dictationParts(59_721_011).slice(1),
+      });
+      try {
+        unmount = mountChat(view);
+        const field = view.querySelector(".composer textarea");
+        field.focus();
+        view.querySelector(".dictation-button").click();
+        await eventually(() => dictationSheet()?.matches(":popover-open"), "the panel opens");
+        const sheet = dictationSheet();
+        assert(sheet.querySelector(".dictation-refused code")?.textContent === "brew install whisper-cpp", "the command to run is set as code");
+        const buttons = [...sheet.querySelectorAll(".dictation-actions button:not([hidden])")].map((choice) => choice.textContent);
+        assert(buttons.join() === "Close", `nothing is offered that cannot work: ${buttons}`);
+        press("Escape", document.activeElement);
+        assert(!sheet.matches(":popover-open") && document.activeElement === field, "Escape closes it, back to the box");
+        assert(fake.opened === 0 && fake.setups === 0, "and nothing was started");
+        view.querySelector(".dictation-button").click();
+        await eventually(() => sheet.matches(":popover-open"), "it opens again");
+        unmount();
+        unmount = undefined;
+        assert(!sheet.matches(":popover-open"), "and leaving the chat closes it");
+      } finally {
+        fake.restore();
+      }
+    },
+    async dictation_is_set_up_once_then_writes_what_was_said_into_the_box() {
+      const fake = fakeDictation();
+      window.localStorage.removeItem("aeon.dictation.consent");
+      const before = mutations.length;
+      try {
+        unmount = mountChat(view);
+        const form = view.querySelector(".composer");
+        const field = form.querySelector("textarea");
+        const control = form.querySelector(".dictation");
+        const button = control.querySelector(".dictation-button");
+        field.focus();
+        field.value = "Please check";
+        field.dispatchEvent(new Event("input"));
+        field.setSelectionRange(12, 12);
+        dictationKey(field);
+        await eventually(() => dictationSheet()?.matches(":popover-open"), "the first press opens the setup panel");
+        const sheet = dictationSheet();
+        const go = () => sheet.querySelector(".dictation-actions button:last-child");
+        assert(sheet.textContent.includes("aeon-host") && sheet.textContent.includes("over the network") && sheet.textContent.includes("not kept"),
+          `it says which computer hears the voice, that it goes over the network and is not kept: ${sheet.textContent}`);
+        assert(go().textContent === "Install, 70 MB" && fake.opened === 0, `it offers what is missing and has not touched the microphone: ${go().textContent}`);
+        assert(sheet.querySelectorAll(".dictation-parts li").length === 2 && sheet.querySelector('.dictation-parts a[href^="https://github.com/"]'),
+          "each part says what it is, and where it comes from");
+        fake.standing = dictationStanding({ job: { status: "downloading" }, parts: dictationParts(10_413_708, 20_000_000) });
+        go().click();
+        await eventually(() => go().textContent === "Stop", "installing can be stopped");
+        assert(fake.setups === 1 && sheet.querySelector(".dictation-far").textContent === "30 of 70 MB", "it shows how far it has come");
+        fake.standing = dictationStanding({ ready: true, parts: dictationParts(10_413_708, 59_721_011) });
+        await eventually(() => go().textContent === "Start dictation", "once it is installed, it offers to start");
+        const agree = sheet.querySelector(".dictation-agree input");
+        assert(go().disabled && !agree.closest("label").hidden && fake.opened === 0, "a page from another computer needs a yes before the microphone");
+        agree.click();
+        assert(!go().disabled, "the yes lets it start");
+        go().click();
+        await eventually(() => control.dataset.phase === "listening", "it listens");
+        assert(!sheet.matches(":popover-open") && document.activeElement === field, "the panel closes and the caret is back in the box");
+        assert(button.getAttribute("aria-pressed") === "true" && button.getAttribute("aria-label") === "Stop and add what you said", "the control says how to stop");
+        assert(window.localStorage.getItem("aeon.dictation.consent") === "1", "the yes is kept in this browser");
+        speak(fake, ...dictationQuiet(10), ...dictationVoice(20), ...dictationQuiet(10));
+        dictationKey(field);
+        await eventually(() => field.value === "Please check the release notes", `the words go in at the caret: ${field.value}`);
+        assert(fake.sent.length === 1 && fake.sent[0].type === "application/octet-stream" && fake.sent[0].bytes === 38 * 1280,
+          `only the part with speech is sent: ${JSON.stringify(fake.sent)}`);
+        assert(fake.tracks[0].readyState === "ended" && control.dataset.phase === "idle", "the microphone is closed");
+        assert(field.selectionStart === field.value.length && !form.querySelector(".send").disabled, "the caret follows the words, and the box can be sent");
+        assert(mutations.length === before, "but nothing was sent");
+      } finally {
+        fake.restore();
+      }
+    },
+    async dictation_holds_to_talk_and_drops_what_is_not_wanted() {
+      const fake = fakeDictation(true);
+      const realNow = performance.now.bind(performance);
+      let later = 0;
+      performance.now = () => realNow() + later;
+      try {
+        unmount = mountChat(view);
+        const form = view.querySelector(".composer");
+        const field = form.querySelector("textarea");
+        const control = form.querySelector(".dictation");
+        const note = form.querySelector(".dictation-note");
+        const listening = () => control.dataset.phase === "listening";
+        field.focus();
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+        dictationKey(field);
+        await eventually(listening, "a press of the key listens at once once it was set up");
+        assert(!dictationSheet()?.matches(":popover-open"), "without the panel");
+        speak(fake, ...dictationVoice(20));
+        press("Escape", field);
+        assert(control.dataset.phase === "idle" && fake.tracks.at(-1).readyState === "ended" && fake.sent.length === 0,
+          "Escape drops the recording: nothing is sent");
+        assert(field.value === "" && control.querySelector(".dictation-said").textContent === "Recording discarded", "and nothing is added");
+
+        dictationKey(field);
+        await eventually(listening, "it listens again");
+        speak(fake, ...dictationQuiet(5), ...dictationVoice(10), ...dictationQuiet(3));
+        later += 1000;
+        field.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true }));
+        await eventually(() => field.value === "the release notes", `held down, the key talks until it is let go: ${field.value}`);
+
+        dictationKey(field);
+        await eventually(listening, "a tap of the key");
+        field.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true }));
+        assert(listening(), "keeps listening after it is let go");
+        speak(fake, ...dictationQuiet(30));
+        control.querySelector(".dictation-button").click();
+        await eventually(() => control.dataset.phase === "idle", "a click stops it");
+        assert(fake.sent.length === 1 && note.textContent.includes("No speech was heard") && !note.hidden,
+          `a quiet room is not sent, and that is said: ${note.textContent}`);
+
+        fake.answer = () => Response.json({ error: "Whisper stopped before it finished" }, { status: 400 });
+        control.querySelector(".dictation-button").click();
+        await eventually(listening, "a click listens");
+        speak(fake, ...dictationVoice(10));
+        form.requestSubmit();
+        await eventually(() => note.querySelector("button"), "Enter while listening ends the recording, and a failure says so");
+        assert(note.textContent.includes("Whisper stopped before it finished") && field.value === "the release notes",
+          `with what went wrong, and the box as it was: ${note.textContent}`);
+        fake.answer = () => Response.json({ text: "Again." });
+        [...note.querySelectorAll("button")].find((choice) => choice.textContent === "Try again").click();
+        await eventually(() => field.value === "the release notes Again.", `the same recording can be tried again: ${field.value}`);
+        assert(fake.sent.length === 3 && fake.sent[1].bytes === fake.sent[2].bytes, "it is the same sound");
+
+        const answer = fake.prompt();
+        const given = fake.tracks.length;
+        control.querySelector(".dictation-button").click();
+        await eventually(() => note.textContent.includes("is asking"), "a browser that asks for the microphone is pointed out");
+        assert(control.dataset.phase === "starting", "while it starts");
+        control.querySelector(".dictation-button").click();
+        await eventually(() => control.dataset.phase === "idle", "a press while it starts calls it off");
+        assert(note.hidden && control.querySelector(".dictation-said").textContent === "Dictation cancelled",
+          `and says so, without the question: ${note.textContent}`);
+        answer();
+        await eventually(() => fake.tracks.length === given + 1 && fake.tracks.at(-1).readyState === "ended",
+          "a microphone given after that is closed at once");
+        assert(control.dataset.phase === "idle" && note.hidden, "and nothing listens");
+
+        fake.refuse = new DOMException("Permission denied", "NotAllowedError");
+        dictationKey(field);
+        await eventually(() => note.textContent.includes("did not give Aeon the microphone"), "a microphone that was refused is explained");
+        assert(control.dataset.phase === "idle", "and nothing listens");
+      } finally {
+        delete performance.now;
+        fake.restore();
+      }
+    },
+    async a_card_composer_dictates_too_and_enter_only_ends_the_recording() {
+      settleAll();
+      const fake = fakeDictation(true);
+      try {
+        const inbox = openInbox(view, [card(197)], 197);
+        const form = inbox.querySelector(".card-composer");
+        const field = form.querySelector("textarea");
+        const control = form.querySelector(".composer-line .dictation");
+        assert(control, "the microphone is beside the box");
+        field.focus();
+        dictationKey(field);
+        await eventually(() => control.dataset.phase === "listening", "the key is for the box it is pressed in");
+        speak(fake, ...dictationQuiet(4), ...dictationVoice(12), ...dictationQuiet(4));
+        press("Enter", field);
+        await eventually(() => field.value === "the release notes", "Enter ends the recording and the words are put in");
+        assert(!mutations.some(({ path }) => path === "/api/cards/197/messages") && form.hasAttribute("data-writing"),
+          "nothing was sent: the words wait to be read");
+        dictationKey(field);
+        await eventually(() => control.dataset.phase === "listening", "it listens again");
+        unmount();
+        unmount = undefined;
+        assert(fake.tracks.at(-1).readyState === "ended", "leaving the card closes the microphone");
+        unmount = mountInbox(view, 197);
+        assert(view.querySelector(".card-composer textarea").value === "the release notes", "and keeps the draft");
+      } finally {
+        fake.restore();
       }
     },
     // Last: these cases change the configured address for asset bytes.

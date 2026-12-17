@@ -537,7 +537,7 @@ only the API below.
 - **Chat** with the orchestrator is the main view. Messages and tool calls appear
   as the turn unfolds. Type `/` for commands
   (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`). Paste, drop or pick
-  images to show the orchestrator something (see below).
+  images to show the orchestrator something, or dictate with **Ctrl+M** (see below).
 - **Live work** beside Chat shows active workers, their running subagents and the reasons
   other items are waiting. Open a worker to see its item, or open **Agents** for one line
   per agent with its subagents below it. Click an agent for its activity, model, usage
@@ -576,6 +576,41 @@ time this was tried, but the choice is the model's. Other engines are not verifi
 
 Images are kept in `chat/` in Aeon's home and stay with the conversation. If one is deleted there,
 its place in the chat says so and the orchestrator is told that it is missing.
+
+### Voice dictation
+
+![Dictating into the chat](docs/screenshots/dictation/after/listening-1440-light.webp)
+
+Press **Ctrl+M** (**⌃M** on a Mac) or tap the microphone beside **Commands**, in the chat or in a
+card's reply box, and speak. Press or tap again to stop, or hold Ctrl+M while you speak and let
+go when you are done. The words go where the cursor was, or at the end if you typed meanwhile, and
+you can edit them before you send. **Esc** throws the recording away. Enter or **Send** only ends
+the recording, so you see the words before anything is sent.
+
+The first time in a browser, a panel says where your voice goes. If the Aeon host cannot write it
+down yet, the panel offers to set up Whisper there: the whisper.cpp program from GitHub and its
+English model from Hugging Face, about 70 MB to download and 85 MB on disk, each checked against
+the SHA-256 it was pinned to.
+Nothing downloads until you choose **Install**, and **Stop** keeps what has arrived for the next
+try. Aeon installs both by itself on Linux (x86_64 and arm64). On a Mac, run
+`brew install whisper-cpp` on the Aeon host first; elsewhere, put a `whisper-cli` on Aeon's PATH.
+Everything is kept in `voice/` in Aeon's home; delete it to remove dictation.
+
+What you say is written down on the computer that runs Aeon, not in the browser and not by anyone
+else. No recording is kept: the sound goes from the page to Whisper and is gone once the words
+are back. When you open Aeon from another device, or through a tunnel such as an SSH port forward
+to `127.0.0.1`, your voice travels to that computer. Browsers allow the microphone only on HTTPS
+or a loopback address; over HTTPS the panel names the host and asks you to agree before the
+browser asks for the microphone. That choice is remembered by the browser for that address.
+
+- English only, up to two minutes a recording. The words appear when you stop, and a minute
+  without speech stops the recording.
+- Until you use it, dictation loads only its button and asks the daemon nothing. Each recording
+  runs one Whisper process at low priority on at most half of the processor (2 to 4 threads), and
+  none runs otherwise. On a 12-core host, 11 seconds of speech were written down in half a second,
+  and two minutes in four seconds.
+- Agents cannot set dictation up or send it recordings.
+- The Linux arm64 build has not been tried on arm64 hardware yet.
 
 ### Assets
 

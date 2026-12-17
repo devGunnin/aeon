@@ -1,6 +1,7 @@
 // The talk under a card. The card agent answers it; the orchestrator hears none of it.
 
 import { get, post } from "./api.js";
+import { dictation } from "./dictation.js";
 import { assert, clock, h, icon, signal, still } from "./dom.js";
 import { markdown } from "./markdown.js";
 import { subscribe } from "./state.js";
@@ -29,10 +30,12 @@ function composer(card, { ask, answer, changed, discussion }) {
   const words = { vision: "Reject with this note", profile: "Reject with this note", merge: "Answer without merging" }[card.kind] ?? "Answer with this";
   const settle = h("button.button", { type: "button", onclick: () => submit(answer) }, words);
   const problem = h("p.problem", { role: "alert", hidden: true });
+  const voice = dictation(field);
   const form = h("form.card-composer", { onsubmit: (event) => {
     event.preventDefault();
     submit(ask);
-  } }, h("div.composer-line", {}, discussion, field), h("div.inline", {}, settle, send), problem);
+  } }, h("div.composer-line", {}, discussion, field, voice.control),
+  h("div.inline", {}, settle, send), voice.note, problem);
   let sending = false;
   let closed = false;
 
@@ -54,6 +57,11 @@ function composer(card, { ask, answer, changed, discussion }) {
   }
 
   async function submit(deliver) {
+    // Enter while dictating ends the recording: its words go into the box, to be read first.
+    if (voice.busy()) {
+      voice.finish();
+      return;
+    }
     const text = field.value.trim();
     if (text === "" || sending || closed) return;
     sending = true;
@@ -83,9 +91,11 @@ function composer(card, { ask, answer, changed, discussion }) {
   });
   return {
     el: form, field, paint,
+    forgetDictation: voice.forget,
     sending: () => sending,
     close() {
       closed = true;
+      voice.close();
       paint();
     },
     // Taken away mid-word, the rest of the words would be read as keys of the inbox.
@@ -211,6 +221,7 @@ export function cardTalk(card, { answer, references, answers }) {
     },
     leave() {
       live = false;
+      field.forgetDictation();
       visible.disconnect();
       latest.disconnect();
       stop();
