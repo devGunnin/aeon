@@ -201,6 +201,19 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(self.collect()["selected"], 3)
         self.assertEqual(self.files["answer"], b"three")
 
+    def test_fresh_retry_at_new_base_does_not_claim_inherited_files(self):
+        work = self.worker()
+        self.git("worktree", "remove", work)
+        (self.app / "answer").write_text("interim")
+        start = self.items[0]["start_sha"] = self.commit(self.app)
+        self.git("worktree", "add", "-qB", "job-1", work, start)
+        submission.worker_start(work, self.roots)
+        (self.app / "answer").write_text("final")
+        report = self.collect()
+        self.assertEqual(report["writers"], {})
+        self.assertEqual(report["selected"], "source")
+        self.assertEqual(self.files["answer"], b"final")
+
     def test_resumed_worker_and_stack_survive_missing_git(self):
         first = self.worker()
         (first / "answer").write_text("one")
@@ -324,7 +337,7 @@ class SubmissionTests(unittest.TestCase):
 
     def test_missing_start_evidence_keeps_root_and_worker_diff(self):
         (self.worker() / "answer").write_text("worker")
-        (self.case / "start-1.json").unlink()
+        (self.case / f"start-1-{self.base}.json").unlink()
         (self.logs / "snapshot-warnings.txt").write_text("item-1 start snapshot failed")
         report = self.collect()
         self.assertEqual(report["selected"], "source")

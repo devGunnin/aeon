@@ -78,8 +78,9 @@ data or write there. The collector sees final files, without inferring who
 wrote them.
 
 * Save the actual declared input bytes from `/app` before launch. Fingerprint
-  each worker's files and executable bits before its first CLI launch. Resumes
-  reuse that baseline. This avoids treating Git line-ending conversion as an
+  each worker's files and executable bits by item and starting commit. A fresh
+  retry at a new base records its own checkout. Resumes reuse the original
+  baseline. This avoids treating Git line-ending conversion as an
   edit. Snapshot worker outputs on CLI exit before cleanup. At settlement use
   a retained checkout if present, otherwise the snapshot, then the recorded
   tip if cleanup left only a commit. Ignored, new, staged, dirty and deleted

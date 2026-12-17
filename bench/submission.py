@@ -67,8 +67,9 @@ def files(work, roots):
 
 
 def worker_start(work, roots):
-    # Resumes in this item must retain the original comparison, including dirty edits.
-    path = TRIAL / f"start-{work.name}.json"
+    # Fresh retries can reuse the item and path at a different starting commit.
+    start = git("-C", work, "rev-parse", "HEAD").decode().strip()
+    path = TRIAL / f"start-{work.name}-{start}.json"
     if not path.exists():
         with path.open("x") as out:
             json.dump(files(work, roots), out)
@@ -117,7 +118,7 @@ def select(items, initial, roots, logs):
                 checkout = TRIAL / f"clean-{number}"
                 git("worktree", "add", "--detach", checkout, tip)
                 capture(checkout, work, roots)
-            before = json.loads((TRIAL / f"start-{number}.json").read_text())
+            before = json.loads((TRIAL / f"start-{number}-{start}.json").read_text())
             final = files(work, roots)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             report.setdefault("unavailable", {})[number] = str(exc)

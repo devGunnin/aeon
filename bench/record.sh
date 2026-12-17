@@ -13,10 +13,12 @@ if [[ $1 != exec && $1 != -p ]]; then
     exec "$0.bin" "$@"
 fi
 
+phase=fresh
 record_settings() {
     local model="" effort=""
     while (( $# )); do
         case "$1" in
+            resume|--resume=*) phase=resume ;;
             -m|--model) model=$2; shift ;;
             --model=*) model=${1#*=} ;;
             --effort) effort=$2; shift ;;
@@ -40,10 +42,8 @@ record_settings() {
 record_settings "$@"
 transcript=$(mktemp "$logs/$cli.XXXXXXXX.jsonl")
 if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
-    phase=fresh
     for arg in "$@"; do
         case "$arg" in
-            resume|--resume=*) phase=resume ;;
             --append-system-prompt=*) append=${arg#*=} ;;
             --system-prompt*|instructions=*|model_instructions_file=*|model_catalog_json=*)
                 echo "Conflicting prompt override" >&2
@@ -87,7 +87,7 @@ if [[ $PWD =~ ^/trial/aeon/worktrees/task/([0-9]+)$ && ${TAU_RUN:-} == item-${BA
             echo "$TAU_RUN $1 snapshot failed" >> "$logs/snapshot-warnings.txt" || echo "Worker snapshot failed" >&2
         ) || true
     }
-    if [[ ! -e /trial/start-${BASH_REMATCH[1]}.json ]]; then
+    if [[ $phase == fresh ]]; then
         record_snapshot start
     fi
     trap 'record_snapshot finish' EXIT
