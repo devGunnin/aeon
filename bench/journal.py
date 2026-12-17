@@ -76,7 +76,7 @@ def audit_settings(row, directory):
         issues = mismatches.read_text(encoding="utf-8", errors="backslashreplace").splitlines()
     journal = directory / "bus.jsonl"
     tau = row["arm"] in ("Tau", "Tau-noprompt")
-    if tau or row["arm"] in ("Aeon", "Aeon-noprompt"):
+    if tau or row["arm"] in ("Aeon", "Aeon-noprompt", "Shipped"):
         runs = []
         active = {}
         for event in events(journal, skip_reservation=not (tau and "prompt_mode" in row)):

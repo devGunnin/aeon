@@ -33,8 +33,10 @@ def solution(dataset):
 
 
 def queue(model, effort):
+    # Aeon v0.1.0 requires a brief.
+    item = ["--repo", "task", "--title", "Rehearsal", "--brief", "Rehearsal"]
     settings = ["--engine", "claude-code", "--model", model, "--effort", effort]
-    return shlex.join(["aeon", "queue", "--repo", "task", "--title", "Rehearsal", *settings])
+    return shlex.join(["aeon", "queue", *item, *settings])
 
 
 def texts(content):

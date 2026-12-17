@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+SHIPPED = "aeon-shipped"
 
 
 def executable(command):
@@ -53,9 +54,10 @@ def portable_copy(source, directory, name):
     )
 
 
-def stage(directory, aeon, tau, engines=("claude-code", "codex")):
+def stage(directory, aeon, tau, engines=("claude-code", "codex"), shipped=None):
     programs = {
         "aeon": aeon,
+        **({SHIPPED: shipped} if shipped else {}),
         "tau": tau,
         "git": "git",
         **{name: name for name in (e.removesuffix("-code") for e in engines)},

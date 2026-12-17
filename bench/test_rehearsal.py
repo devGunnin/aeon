@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import rehearsal
 import run
 import trial
-from gate import compare_arms
+from gate import compare_arms, release_bar, standings
 from test_bench import options, settings
 
 TOOLS = [{"name": "Bash"}]
@@ -30,7 +30,8 @@ def body(text, *, system="You are Claude Code.", tools=TOOLS):
 
 def scored(arm, task, passed, checks, status=None):
     status = status or ("pass" if passed else "fail")
-    return {"arm": arm, "task": task, "rep": 1, "status": status, "checks_passed": checks}
+    row = {"arm": arm, "task": task, "rep": 1, "status": status}
+    return {**row, "checks_passed": checks, "checks_total": 5}
 
 
 class ScriptTests(unittest.TestCase):
@@ -158,6 +159,75 @@ class ArmTests(unittest.TestCase):
         text = compare_arms(rows, "Aeon", "Claude")
         self.assertIn("1 unscored pairs", text)
         self.assertIn("no detectable difference", text)
+
+
+class ShippedTests(unittest.TestCase):
+    def test_shipped_binary_adds_an_arm_next_to_the_selected_ones(self):
+        args = options("--shipped", "old", "--arm", "Claude", "--arm", "Aeon", "--reps", "1")
+        config = settings(args, ["cad-model"])
+        self.assertEqual(config["arms"], ["Aeon", "Claude", "Shipped"])
+        self.assertEqual(list(config["models"]), ["claude-code"])
+        rows = run.matrix(config)
+        self.assertEqual({row["engine"] for row in rows}, {"claude-code"})
+        self.assertEqual(settings(options("--shipped", "old"), ["x"])["arms"][-1], "Shipped")
+        self.assertEqual(
+            len(run.matrix(settings(options("--rehearse", "--shipped", "old"), ["x"]))),
+            4,
+        )
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            options("--shipped", "old", "--prompt-pair")
+
+    def test_only_the_shipped_trial_swaps_the_aeon_binary(self):
+        for arm in ("Aeon", "Shipped"):
+            container = contextlib.nullcontext(("id", [], "image"))
+            with (
+                self.subTest(arm=arm),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(trial, "container", return_value=container),
+                patch.object(trial.subprocess, "run", return_value=Mock(returncode=1)) as launch,
+                patch.object(trial, "logs"),
+                patch.object(trial, "audit_settings"),
+            ):
+                config = {"arm": "Aeon", "engine": "claude-code", "prompt": "task"}
+                row = {**config, "arm": arm, "id": "t", "error": ""}
+                trial.trial(row, {"environment": {}}, config, Path("/bundle"), Path(tmp))
+                swapped = "/bundle/aeon-shipped:/tools/aeon:ro" in launch.call_args.args[0]
+                self.assertEqual(swapped, arm == "Shipped")
+
+    def test_release_bar_blocks_a_clear_loss_and_never_calls_noise_a_pass(self):
+        def panel(losses, gains=0):
+            rows = []
+            for n in range(12):
+                now = 2 if n < losses else 4 if n < losses + gains else 3
+                rows.append(scored("Aeon", f"t{n}", False, now))
+                rows.append(scored("Shipped", f"t{n}", False, 3))
+            return rows
+
+        for losses, gains, verdict, regressed in (
+            (0, 0, "| MET", False),
+            (1, 1, "| MET", False),
+            (5, 0, "| NOT SHOWN, lower on checks", False),
+            (6, 0, "| NOT MET, clearly worse on checks", True),
+        ):
+            with self.subTest(losses=losses, gains=gains):
+                text, failed = release_bar(panel(losses, gains))
+                self.assertIn(verdict, text)
+                self.assertEqual(failed, regressed)
+        rows = panel(0)
+        rows[0]["status"] = "infra"
+        self.assertTrue(release_bar(rows)[0].endswith("provisional, 1 unscored pairs"))
+        self.assertIn("no slots scored", release_bar(rows[:2])[0])
+
+    def test_standings_count_only_slots_scored_in_every_arm(self):
+        rows = [scored("Aeon", "a", True, 5), scored("Shipped", "a", False, 2)]
+        rows += [
+            scored("Aeon", "b", True, 5),
+            {**scored("Shipped", "b", False, 0), "status": "infra"},
+        ]
+        text = standings(rows)
+        self.assertTrue(text.startswith("1/2 slots"))
+        self.assertIn("Aeon 1/1 passes, 5/5 checks | Shipped 0/1 passes, 2/5 checks", text)
+        self.assertEqual(standings(rows[2:]), "")
 
 
 if __name__ == "__main__":

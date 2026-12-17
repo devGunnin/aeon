@@ -141,8 +141,14 @@ def _two_sided_p(better, worse):
     return min(Fraction(1), Fraction(2 * tail, 2**total))
 
 
-def compare_arms(trials, arm, control):
-    """Compare two arms of one run on the same model. Each task has one vote per metric."""
+METRICS = {
+    "full passes": lambda row: int(row["status"] == "pass"),
+    "checks": _check_score,
+}
+
+
+def _paired(trials, arm, control):
+    """Return the slots scored in both arms by task, and the number scored in fewer."""
     index = _trial_index(trials)
     pairs = defaultdict(list)
     unscored = 0
@@ -154,21 +160,26 @@ def compare_arms(trials, arm, control):
             unscored += 1
         else:
             pairs[task].append((row, other))
-    metrics = {
-        "full passes": lambda row: row["status"] == "pass",
-        "checks": _check_score,
-    }
+    return pairs, unscored
+
+
+def _votes(pairs, score):
+    """Count the tasks where the first arm did better and worse."""
+    deltas = [sum(score(row) - score(other) for row, other in rows) for rows in pairs.values()]
+    return sum(delta > 0 for delta in deltas), sum(delta < 0 for delta in deltas)
+
+
+def compare_arms(trials, arm, control):
+    """Compare two arms of one run on the same model. Each task has one vote per metric."""
+    pairs, unscored = _paired(trials, arm, control)
     parts = []
     verdicts = set()
-    for label, score in metrics.items():
-        signs = Counter()
-        for rows in pairs.values():
-            delta = sum(score(row) - score(other) for row, other in rows)
-            signs[(delta > 0) - (delta < 0)] += 1
-        better, worse = signs[1], signs[-1]
-        p_value = min(Fraction(1), len(metrics) * _two_sided_p(better, worse))
+    for label, score in METRICS.items():
+        better, worse = _votes(pairs, score)
+        p_value = min(Fraction(1), len(METRICS) * _two_sided_p(better, worse))
+        tied = len(pairs) - better - worse
         parts.append(
-            f"{label} {better} better, {worse} worse, {signs[0]} tied (adjusted p={float(p_value):.3g})"
+            f"{label} {better} better, {worse} worse, {tied} tied (adjusted p={float(p_value):.3g})"
         )
         if p_value <= ALPHA:
             verdicts.add("helps" if better > worse else "hurts")
@@ -176,6 +187,61 @@ def compare_arms(trials, arm, control):
     return (
         f"{arm} vs {control} on the same model, by task: {' | '.join(parts)}"
         f" | {unscored} unscored pairs | {verdict}"
+    )
+
+
+def standings(trials):
+    """Totals per arm over the slots already scored in every arm. Empty before the first."""
+    slots = defaultdict(list)
+    for row in trials:
+        slots[row["task"], row["rep"]].append(row)
+    matched = [
+        rows for rows in slots.values() if not {row["status"] for row in rows} & {"error", "infra"}
+    ]
+    if not matched:
+        return ""
+    totals = defaultdict(Counter)
+    for row in (row for rows in matched for row in rows):
+        totals[row["arm"]].update(
+            passes=int(row["status"] == "pass"),
+            checks=_check_score(row),
+            total=row["checks_total"],
+        )
+    arms = [
+        f"{arm} {n['passes']}/{len(matched)} passes, {n['checks']}/{n['total']} checks"
+        for arm, n in sorted(totals.items())
+    ]
+    return f"{len(matched)}/{len(slots)} slots scored in every arm | " + " | ".join(arms)
+
+
+def release_bar(trials):
+    """Is Aeon at least as good as the shipped build? Also return whether it clearly regressed."""
+    pairs, unscored = _paired(trials, "Aeon", "Shipped")
+    if not pairs:
+        return "Release bar: no slots scored in both Aeon and Shipped", False
+    parts = []
+    lower = []
+    regressed = []
+    for label, score in METRICS.items():
+        now = sum(score(row) for rows in pairs.values() for row, _ in rows)
+        old = sum(score(other) for rows in pairs.values() for _, other in rows)
+        better, worse = _votes(pairs, score)
+        p_value = _adjusted_p(worse, better, len(METRICS))
+        parts.append(f"{label} {now} vs {old} (worse on {worse} tasks, better on {better})")
+        if now < old:
+            lower.append(label)
+        if p_value <= ALPHA:
+            regressed.append(label)
+    if regressed:
+        verdict = f"NOT MET, clearly worse on {' and '.join(regressed)}"
+    elif lower:
+        verdict = f"NOT SHOWN, lower on {' and '.join(lower)} by too little to rule out noise"
+    else:
+        verdict = "MET, not lower on either measure"
+    missing = f" | provisional, {unscored} unscored pairs" if unscored else ""
+    return (
+        f"Release bar, Aeon vs Shipped: {' | '.join(parts)} | {verdict}{missing}",
+        bool(regressed),
     )
 
 

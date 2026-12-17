@@ -16,9 +16,9 @@ from pathlib import Path
 
 import rehearsal
 import tomllib
-from bundle import HERE, executable, fingerprint, output, stage
+from bundle import HERE, SHIPPED, executable, fingerprint, output, stage
 from egress import Connect, provider_proxy
-from gate import compare_arms, require_signal, summarize
+from gate import compare_arms, release_bar, require_signal, standings, summarize
 from prompt_probe import probe
 from report import render
 from trial import LOGINS, trial
@@ -43,6 +43,8 @@ def arguments():
     parser.add_argument("--aeon", default="target/release/aeon")
     parser.add_argument("--aeon-revision", help="Source revision of the supplied Aeon binary")
     parser.add_argument("--tau-revision", help="Source revision of the supplied Tau binary")
+    parser.add_argument("--shipped", help="Released Aeon binary, run as the extra arm Shipped")
+    parser.add_argument("--shipped-revision", help="Source revision of the released binary")
     parser.add_argument(
         "--engine",
         choices=DEFAULT_MODELS,
@@ -104,6 +106,8 @@ def validate_args(parser, names):
         parser.error("Task selection contains duplicates")
     if args.arm and (args.prompt_pair or len(set(args.arm)) != len(args.arm)):
         parser.error("Select each arm once, and no arms with --prompt-pair")
+    if args.shipped and args.prompt_pair:
+        parser.error("A prompt pair has no Shipped arm")
     if args.rehearse:
         args.arm = args.arm or ["Aeon", "Tau", "Claude"]
         if args.engine != "claude-code" or "Codex" in args.arm or args.task:
@@ -145,8 +149,11 @@ def tasks(args):
 
 def settings(args, selected):
     models = {"claude-code": args.claude_model, "codex": args.codex_model}
+    arms = [arm for arm in ARMS if not args.arm or arm in args.arm]
+    if args.shipped:
+        arms.append("Shipped")
     if args.arm:
-        used = {NATIVE.get(arm, args.engine) for arm in args.arm}
+        used = {NATIVE.get(arm, args.engine) for arm in arms}
         models = {engine: model for engine, model in models.items() if engine in used}
     prices = {}
     for engine, model in models.items():
@@ -159,7 +166,7 @@ def settings(args, selected):
             raise ValueError(f"Supply --{engine.removesuffix('-code')}-rates for {model}")
     assert selected and all(models.values())
     return {
-        **({"arms": [arm for arm in ARMS if arm in args.arm]} if args.arm else {}),
+        **({"arms": arms} if args.arm or args.shipped else {}),
         **({"rehearsal": True} if args.rehearse else {}),
         **({"prompt_pair": True, "pair_arm": args.prompt_pair.title()} if args.prompt_pair else {}),
         "dataset": "Terminal-Bench 4.1.0",
@@ -257,7 +264,7 @@ def schedule(rows, selected, config, tools, root, token=None):
             spec, prompt = selected[row["task"]]
             params = dict(
                 common,
-                arm=config.get("pair_arm", row["arm"]),
+                arm=config.get("pair_arm", "Aeon" if row["arm"] == "Shipped" else row["arm"]),
                 engine=row["engine"],
                 model=row["model"],
                 effort=row["effort"],
@@ -267,6 +274,7 @@ def schedule(rows, selected, config, tools, root, token=None):
                 params["prompt_mode"] = row["prompt_mode"]
             future = pool.submit(trial, row.copy(), spec, params, tools, root, token)
             pending[future] = index
+        standing = ""
         for number, future in enumerate(as_completed(pending), 1):
             row = rows[pending[future]] = future.result()
             print(
@@ -274,6 +282,10 @@ def schedule(rows, selected, config, tools, root, token=None):
                 f"{row['error']}",
                 flush=True,
             )
+            latest = standings(rows)
+            if latest != standing:
+                standing = latest
+                print(f"  so far: {standing}", flush=True)
 
 
 def forecast(rows, config):
@@ -380,14 +392,18 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tools = Path(tmp) / "tools"
         tools.mkdir()
-        versions = stage(tools, args.aeon, args.tau, config["models"])
+        versions = stage(tools, args.aeon, args.tau, config["models"], args.shipped)
         login = script = None
         if token:
             login = Path(tmp) / "claude-token"
             login.write_text(token)  # The umask above keeps it private. Removed with tmp.
         if args.rehearse:
             script = start_rehearsal(args, tools, token)
-        for name, revision in (("aeon", args.aeon_revision), ("tau", args.tau_revision)):
+        for name, revision in (
+            ("aeon", args.aeon_revision),
+            (SHIPPED, args.shipped_revision),
+            ("tau", args.tau_revision),
+        ):
             if revision:
                 versions[name + " revision"] = revision
         versions["task manifest SHA256"] = fingerprint(TASKS)
@@ -403,6 +419,10 @@ def main():
         for arm in ("Aeon", "Tau"):
             if {arm, control} <= {row["arm"] for row in rows}:
                 run["summary"] += "\n" + compare_arms(run["trials"], arm, control)
+        if args.shipped and "Aeon" in config["arms"]:
+            text, regressed = release_bar(run["trials"])
+            run["summary"] += "\n" + text
+            code = code or int(regressed)
     if args.prompt_pair:
         run["summary"] = run["prompt_probe"]["scope"] + "\n" + run["summary"]
     (args.out / "results.json").write_text(

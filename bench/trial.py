@@ -11,6 +11,7 @@ import traceback
 import uuid
 from pathlib import Path, PurePosixPath
 
+from bundle import SHIPPED
 from journal import audit_launches, audit_settings
 from session_audit import audit_sessions
 
@@ -141,11 +142,14 @@ def agent(row, config, tools, spec, directory, submission, token=None) -> bool:
     assert submission.tell() == 0
     login = LOGINS[config["engine"]]
     source = token if token and config["engine"] == "claude-code" else Path.home() / login
+    # The shipped arm is the Aeon arm with only its binary replaced.
+    swap = ["-v", f"{tools / SHIPPED}:/tools/aeon:ro"] if row["arm"] == "Shipped" else []
     with container(spec["environment"]) as (name, command, image):
         args = [
             *command,
             "-v",
             f"{tools}:/tools:ro",
+            *swap,
             "-v",
             f"{source}:/login:ro",
             "-w",
@@ -195,7 +199,7 @@ def trial(row, spec, config, tools, root, token=None):
         assert row["arm"] == config["arm"] + suffix
         row["prompt_audit"] = "unverified"
     else:
-        assert row["arm"] == config["arm"]
+        assert config["arm"] == ("Aeon" if row["arm"] == "Shipped" else row["arm"])
     assert Path(row["id"]).name == row["id"]
     directory = root / row["id"]
     start = time.monotonic()

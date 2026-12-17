@@ -66,28 +66,49 @@ set. Codex is not needed. From a clean checkout of the commit to score, run
 export CLAUDE_CODE_OAUTH_TOKEN=...   # printed by `claude setup-token`
 bench/terminal-bench.sh --check      # build and rehearse, no model usage
 bench/terminal-bench.sh              # the same, then the scored panel
+bench/terminal-bench.sh --shipped v0.1.2   # compare with another release
 ```
 
 The token is the only credential. It comes from a Claude subscription. The
 runner refuses an API key there and never passes `ANTHROPIC_API_KEY` to a
 trial. Without the variable it falls back to `~/.claude/bench-token`.
 
-The script builds this checkout and a pinned Tau, downloads the dataset to
-`~/.cache/aeon-bench` (`AEON_BENCH_CACHE` overrides it) and rehearses. It then
-runs the 12-task panel twice in the Aeon and Claude arms, 48 trials. Extra
-arguments go to the scored run, for example `--arm Tau` or `--jobs 4`.
-Task images stay in Docker afterwards.
+The script builds this checkout and the release to compare with, v0.1.0 unless
+`--shipped` names another tag or commit. Both run with the Tau version in this
+checkout's `install.sh`. It downloads the dataset to `~/.cache/aeon-bench`
+(`AEON_BENCH_CACHE` overrides it) and rehearses. It then runs the 12-task panel
+twice in three arms, 72 trials: **Aeon** (this checkout), **Shipped** (the
+release) and **Claude** (native Claude Code). After each matched slot it prints
+the totals so far. Further arguments go to the scored run, for example
+`--arm Tau` or `--jobs 4`. Task images stay in Docker afterwards.
 
-**The rehearsal** runs one task in the Aeon, Tau and Claude arms with the real
-images, binaries, CLI, token handling, delivery and official verifier. Only the
+Earlier Haiku runs reported $0.17 to $0.33 per Aeon trial and $0.10 to $0.17
+per Claude trial at list prices, so expect $11 to $20 for the panel. The
+runner's own forecast prints far less. Spend stops add up to $36.
+
+**The rehearsal** runs one task in those arms and Tau with the real images, binaries, CLI, token handling, delivery and official verifier. Only the
 provider is replaced. A local server checks the token, has the orchestrator
 queue one item and has the worker apply the task's reference solution. Every
 arm must pass or the script stops. Its results are never a score. It cannot
 show that Anthropic accepts the token or how a model behaves.
 
-**The verdict** is the last line of the summary. It compares Aeon with native
-Claude Code on the same model, tasks and limits, with one vote per task. Full
-passes and checks each get a two-sided sign test, adjusted for two metrics.
+**The release bar** is the last line of the summary. It asks whether this
+checkout is at least as good as the release on the slots scored in both.
+
+* `MET`: neither full passes nor checks are lower in total.
+* `NOT SHOWN`: a total is lower, by too little to rule out noise. Two identical
+  builds land here about 63% of the time, so it is not evidence of a regression.
+* `NOT MET`: clearly worse by task on either measure (one-sided sign test at 5%,
+  adjusted for two measures). At least six tasks must be worse. The run exits 1.
+
+These rates come from resampling 70 stored Haiku trials of three early Aeon
+builds. A simulated build that loses 5% of its checks gets `MET` 6% of the time,
+and one that loses 10% gets it 1% of the time. The 10% loss is called `NOT MET`
+in 41% of runs, or 56% with `--reps 5`. The panel can miss small drops.
+
+**The line before it** compares Aeon with native Claude Code on the same model,
+tasks and limits, with one vote per task. Full passes and checks each get a
+two-sided sign test, adjusted for two metrics.
 *Helps* or *hurts* needs at least seven tasks on one side and none on the
 other, or a similarly lopsided split. *No detectable difference* does not show
 that the arms are equal. Pairs with an agent or infrastructure error are
@@ -105,10 +126,15 @@ trials per task. The panel column sums the 12 tasks used here.
 | Haiku 5.5 | 40.0% ± 3.6 | not found |
 
 Sources: the [4.1 leaderboard](https://www.tbench.ai/leaderboard/terminal-bench/4.1)
-as copied on 2026-11-19 in this [dataset](https://github.com/turbo998/benchmark-harness-engineering/tree/main/data/reported/terminal-bench-4-1).
+as copied on 2026-11-19 in this third-party [dataset](https://github.com/turbo998/benchmark-harness-engineering/tree/main/data/reported/terminal-bench-4-1),
+the only source we found for per-task counts.
 **Do not subtract these from our scores.** This harness runs at low effort by
-default, blocks web access and native subagents, stops on spend and changes the
-prompt. The Claude arm of the same run is the control.
+default, blocks direct network access and native subagents, stops on spend and
+changes the prompt. The Claude arm of the same run is the control.
+
+v0.1.0's own [release benchmark](evidence/v0.1.0-try-2/README.md) scored
+207/288 checks and 4/24 full passes with Haiku at low effort. It used older
+Tau, Claude Code and harness versions, so the Shipped arm reruns it.
 
 To use a stronger model, pass its [list prices](https://platform.claude.com/docs/en/about-claude/pricing)
 and a higher guard:
