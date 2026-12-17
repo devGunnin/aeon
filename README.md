@@ -355,8 +355,9 @@ A worker starts with its item brief as the user message in Tau, followed by one
 delivery line for the repo. A review or investigation can finish with a report alone.
 For requested repository changes, the worker commits to the item's branch, pushes it
 (`push`, `pr`) and opens or updates its pull request with `gh` (`pr`, and any item on a pull request).
-The line says plainly what to skip: a `local` worker only commits, a `push` worker
-opens no pull request. Orchestrator briefs leave delivery to this line.
+A `local` worker delivers requested files, including new outputs, with a commit
+on the item's branch. Explicit draft and no-commit requests still apply. A `push`
+worker opens no pull request. Orchestrator briefs leave delivery to workers.
 Merging stays with the orchestrator.
 Aeon includes the worker's final reply in the outcome. Sending a separate
 completion message can start a second turn. For mid-run requests, workers can use
@@ -375,6 +376,11 @@ mode asks for: the branch on `origin` (`push`) or an open pull request at that h
 any missing delivery steps and the number of uncommitted files. The worker's
 report follows under “Worker report”. A follow-up with no new commit keeps
 the previous `commit_sha`.
+
+Uncommitted local edits stay in the item's worktree, outside the branch tip.
+The completion notice points to `aeon show ID` for the saved path. If the changes
+need a commit and the worker has a saved session, the orchestrator can ask the
+same worker to finish delivery with `aeon retry ID --message TEXT`.
 
 When a review leaves a generated branch unchanged, a stacked item starts at
 the review's recorded SHA and targets the review's base branch. Reviews on an

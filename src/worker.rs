@@ -528,8 +528,18 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let branch = item.branch.as_deref().context("the item has no branch")?;
     let left = shipped.uncommitted();
     let clean = shipped.can_clean_up();
-    let summary = shipped.summary(branch);
+    let mut summary = shipped.summary(branch);
     let result = shipped.report(&summary, &report, dir);
+    if left > 0 && ship::delivery(repo, &item) == Delivery::Local {
+        summary.push_str(&format!(
+            " Edits are kept in the worktree outside the branch tip. Inspect with `aeon show {id}`."
+        ));
+        if item.session.as_deref().is_some_and(|id| !id.trim().is_empty()) {
+            summary.push_str(&format!(
+                " If a commit is needed, use `aeon retry {id} --message TEXT` to ask the same worker."
+            ));
+        }
+    }
     let outcome = Outcome {
         commit_sha: shipped.commit,
         pr_url: shipped.pr_url,
