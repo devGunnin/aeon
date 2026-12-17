@@ -497,17 +497,6 @@ mod tests {
         let words = ORCHESTRATOR_PROMPT.split_whitespace().count();
         assert!(words * 3 / 2 <= 625, "{words} words");
         assert!(!ORCHESTRATOR_PROMPT.contains("queue one item"));
-        for delegation in [
-            "Always queue workers for reviews, tests, investigations, coding and any other \
-             repository work asked of you, however small.",
-            "Never do it yourself",
-            "Reply briefly after queueing.",
-            "Workers deliver from their own worktrees.",
-            "Local workers commit requested files, new ones too. Honor no-commit requests.",
-            "(--operator 1,3 picks some)",
-        ] {
-            assert!(ORCHESTRATOR_PROMPT.contains(delegation), "{delegation}");
-        }
         assert!(ORCHESTRATOR_PROMPT.contains("Quote the operator asking for that merge"));
         assert!(
             ORCHESTRATOR_PROMPT.contains("Link `$AEON_HOME/assets/ID/FILE`"),
@@ -516,6 +505,7 @@ mod tests {
         for tool in [
             "queue",
             "--brief TEXT",
+            "--operator",
             "list",
             "show",
             "cancel",

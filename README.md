@@ -67,9 +67,9 @@ restarting. Aeon keeps worktrees containing ignored files on macOS.
 
 ## The orchestrator and its tools
 
-The orchestrator is one agent in one conversation. Its base system prompt is under 625 tokens
-(`ORCHESTRATOR_PROMPT` in `src/context.rs`); its tools are the `aeon` command in its own
-shell:
+The orchestrator is one agent in one conversation. Aeon budgets 625 estimated tokens for
+its base system prompt (`ORCHESTRATOR_PROMPT` in `src/context.rs`). The orchestrator runs
+the `aeon` command in its own shell.
 
 | Command | What it does |
 | --- | --- |
