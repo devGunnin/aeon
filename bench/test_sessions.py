@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import trial
+from agent import meter_stop
 from journal import delegation_rule
 from prompt_probe import tool_catalog
 from usage import Meter
@@ -47,7 +48,9 @@ class SessionTests(unittest.TestCase):
     def launch(self, name, resume=False):
         job = dict(self.config, id=name, resume=name if resume else None)
         if self.config["arm"] == "Tau":
-            if name == "child":
+            if name == "grandchild":
+                job.update(parent="child", depth=2)
+            elif name == "child":
                 job.update(parent="root", depth=1)
             else:
                 job.update(parent=None, depth=0, extra_system=delegation_rule(self.config))
@@ -161,14 +164,14 @@ class SessionTests(unittest.TestCase):
             with path.open("rb") as stream:
                 yield path.relative_to(folder), None, stream
 
-    def score(self, expected):
+    def score(self, expected, *, case="fixture"):
         arm = self.config["arm"]
         if self.config["prompt_mode"] == "noprompt":
             arm += "-noprompt"
         base = CLAUDE_BASE if self.config["engine"] == "claude-code" else BASE
         row = dict(
             self.config,
-            id="fixture",
+            id=case,
             error="",
             arm=arm,
             probe_available_sha256=hashlib.sha256(json.dumps(AVAILABLE).encode()).hexdigest(),
@@ -385,6 +388,249 @@ class SessionTests(unittest.TestCase):
         self.claude("child", resume=True)
         evidence = self.score("pass")["session_evidence"]
         self.assertEqual(sum(item["requests"] for item in evidence), 3)
+
+    def claude_notification_resume(self, *, effort="high"):
+        self.config["arm"] = "Tau"
+        self.claude("root")
+        self.claude("child")
+        self.claude("grandchild")
+        for name in ("root", "child", "grandchild"):
+            append(
+                self.logs / f"claude.{name}-fresh.jsonl",
+                {
+                    "type": "result",
+                    "session_id": name,
+                    "num_turns": 1,
+                    "usage": {"input_tokens": 1, "output_tokens": 0},
+                    "total_cost_usd": 0,
+                },
+            )
+        self.claude("grandchild", resume=True, effort=effort)
+        path = self.logs / "claude.grandchild-resume.jsonl"
+        init = json.loads(path.read_text())
+        session = {"session_id": "grandchild"}
+        events = [
+            dict(session, type="system", subtype="task_notification", summary="synthetic notice"),
+            dict(init, uuid="first-init", written_at="first-time"),
+            dict(
+                session,
+                type="result",
+                subtype="success",
+                origin={"kind": "task-notification"},
+                num_turns=0,
+                is_error=False,
+                duration_api_ms=0,
+                usage={"input_tokens": 0, "output_tokens": 0},
+                modelUsage={MODEL: {"inputTokens": 800, "outputTokens": 1}},
+                model_usage_since_last_result={},
+                total_cost_usd=0.08,
+            ),
+            dict(init, uuid="second-init", written_at="second-time"),
+            dict(
+                session,
+                type="result",
+                subtype="success",
+                num_turns=1,
+                usage={"input_tokens": 7, "output_tokens": 3},
+                total_cost_usd=0.001,
+            ),
+        ]
+        return path, events
+
+    def test_claude_notification_resume_counts_one_launch_and_one_sdk_turn(self):
+        path, events = self.claude_notification_resume()
+        path.write_text("".join(json.dumps(event) + "\n" for event in events[:2]))
+        meter = Meter([1] * 4)
+        prior = meter.sample(self.root, final=True)
+        append(path, *events[2:4])
+        self.assertEqual(meter.sample(self.root, final=True), prior)
+        work = events[-1]
+        append(path, dict(work, parent_tool_use_id="synthetic-helper"), work)
+        self.assertEqual(meter.sample(self.root, final=True)["tokens"], 13)
+        row = self.score("pass")
+        self.assertEqual(row["launch_evidence"], {"transcripts": 4, "records": 4})
+        session = next(e for e in row["session_evidence"] if e["turns"] == 2)
+        self.assertEqual(session["requests"], 2)
+        self.assertEqual(row["tokens"], 13)
+        self.assertEqual(row["cost"], 0.001)
+
+    def test_claude_notification_resume_rejects_contradictory_transcripts(self):
+        path, events = self.claude_notification_resume()
+        notice, init, notification, replay, work = events
+        cases = {
+            "foreign-notice": (
+                [dict(notice, session_id="synthetic-secret"), *events[1:]],
+                "pre-init notification session mismatch at line 2",
+            ),
+            "foreign-result": (
+                [notice, init, dict(notification, session_id="synthetic-secret"), replay, work],
+                "notification result session mismatch at line 3",
+            ),
+            "real-usage": (
+                [notice, init, dict(notification, usage={"input_tokens": 1}), replay, work],
+                "Expected zero-turn Claude notification result at line 3",
+            ),
+            "changed-init": (
+                [notice, init, notification, dict(replay, tools=["synthetic-secret"]), work],
+                "init changed after notification result at line 4",
+            ),
+            "foreign-init": (
+                [notice, init, notification, dict(replay, session_id="synthetic-secret"), work],
+                "init changed after notification result at line 4",
+            ),
+            "bare-duplicate": ([init, replay, work], "Multiple Claude initializations"),
+            "no-work": (events[:-1], "Missing Claude work result after notification replay"),
+            "marked-work": (
+                [*events[:-1], dict(work, origin=notification["origin"])],
+                "Invalid Claude work result after notification replay",
+            ),
+            "wrong-descendant-model": (
+                [
+                    *events,
+                    {
+                        "type": "assistant",
+                        "parent_tool_use_id": "synthetic-parent",
+                        "message": {"model": "synthetic-secret"},
+                    },
+                ],
+                "assistant response model mismatch",
+            ),
+        }
+        for case, (replacement, reason) in cases.items():
+            with self.subTest(case=case):
+                path.write_text("".join(json.dumps(event) + "\n" for event in replacement))
+                row = self.score("infra", case=case)
+                self.assertIn(reason, row["error"])
+                self.assertIn(hashlib.sha256(path.name.encode()).hexdigest(), row["error"])
+                self.assertNotIn(path.name, row["error"])
+                self.assertNotIn("synthetic-secret", json.dumps(row))
+                self.assertNotIn("synthetic notice", json.dumps(row))
+
+    def test_claude_notification_resume_rejects_ambiguous_work_results(self):
+        path, events = self.claude_notification_resume()
+        work = events[-1]
+        no_session = dict(work)
+        del no_session["session_id"]
+        no_turns = dict(work)
+        del no_turns["num_turns"]
+        for case, duplicate in (
+            ("duplicate-work", work),
+            ("duplicate-without-session", no_session),
+            ("duplicate-without-turns", no_turns),
+            ("duplicate-notification", events[2]),
+        ):
+            with self.subTest(case=case):
+                path.write_text("".join(json.dumps(event) + "\n" for event in events))
+                meter = Meter([1] * 4)
+                original = meter.sample(self.root, final=True)
+                append(path, duplicate)
+                self.assertEqual(meter.sample(self.root, final=True), original)
+                row = self.score("infra", case=case)
+                self.assertIn(
+                    "Extra Claude primary result after notification replay at line 6", row["error"]
+                )
+                self.assertEqual(row["tokens"], 13)
+                self.assertEqual(row["cost"], 0.001)
+
+        for case, replacement, reason in (
+            ("before-notice", [no_session, *events[:-1]], "primary result before init at line 1"),
+            (
+                "before-init",
+                [events[0], no_session, *events[1:-1]],
+                "primary result before init at line 2",
+            ),
+            ("missing-session", [*events[:-1], no_session], "work result session mismatch"),
+            ("missing-turns", [*events[:-1], no_turns], "Invalid Claude work result"),
+        ):
+            with self.subTest(case=case):
+                path.write_text("".join(json.dumps(event) + "\n" for event in replacement))
+                row = self.score("infra", case=case)
+                self.assertIn(reason, row["error"])
+                self.assertIsNone(row["tokens"])
+                self.assertEqual(row["observed_tokens"], 3)
+
+    def test_claude_meter_keeps_streaming_usage_after_a_rejected_replay(self):
+        path, events = self.claude_notification_resume()
+        notice, init, notification, replay, work = events
+        path.write_text("")
+        append(path, notice, init, notification)
+        meter = Meter([1] * 4)
+        live = Mock(sample=lambda: meter.sample(self.root))
+        self.assertIsNone(meter_stop(live, 0.50))
+
+        def assistant(identifier):
+            return {
+                "type": "assistant",
+                "session_id": work["session_id"],
+                "message": {"id": identifier, "model": MODEL, "usage": {"input_tokens": 300001}},
+            }
+
+        append(path, dict(replay, cwd="/synthetic/changed"), assistant("first"))
+        self.assertIsNone(meter_stop(live, 0.50))
+        append(path, assistant("second"), assistant("second"))
+        self.assertEqual(meter_stop(live, 0.50)[0], "spend")
+        self.assertEqual(live.sample()["tokens"], 600005)
+
+        # A later matching init cannot repair the rejected sequence or authorize its result.
+        append(path, replay, work)
+        final = meter.sample(self.root, final=True)
+        self.assertEqual(final, Meter([1] * 4).sample(self.root, final=True))
+        self.assertIsNone(final["tokens"])
+        self.assertEqual(final["observed_tokens"], 600005)
+        self.assertEqual(final["estimated_usd"], 0.600005)
+        row = self.score("infra")
+        self.assertIn("Claude init changed after notification result at line 4", row["error"])
+        self.assertEqual(row["observed_tokens"], 600005)
+
+    def test_claude_meter_waits_for_stream_output_before_checking_launch_record(self):
+        path, events = self.claude_notification_resume()
+        launch = path.with_suffix(".jsonl.launch")
+        record = launch.read_bytes()
+        launch.unlink()
+        path.write_text("")
+        meter = Meter([1] * 4)
+        prior = meter.sample(self.root, final=True)
+        self.assertEqual(prior["observed_tokens"], 3)
+
+        launch.write_bytes(record)
+        sessionless = dict(events[-1])
+        del sessionless["session_id"]
+        append(path, sessionless, *events[:-1])
+        self.assertEqual(meter.sample(self.root)["tokens"], 3)
+        self.assertEqual(meter.sample(self.root, final=True), prior)
+        self.assertEqual(Meter([1] * 4).sample(self.root, final=True), prior)
+        row = self.score("infra")
+        self.assertIn("Claude primary result before init at line 1", row["error"])
+        self.assertEqual(row["observed_tokens"], 3)
+
+    def test_claude_notification_resume_does_not_consume_a_result_with_invalid_usage(self):
+        path, events = self.claude_notification_resume()
+        invalid = dict(events[-1], usage={"input_tokens": -1, "output_tokens": 3})
+        path.write_text("".join(json.dumps(event) + "\n" for event in [*events[:-1], invalid]))
+        meter = Meter([1] * 4)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "Invalid CLI token counts"):
+                meter.sample(self.root, final=True)
+
+    def test_claude_notification_resume_keeps_descendant_effort_check(self):
+        path, events = self.claude_notification_resume(effort="low")
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.assertIn("request effort mismatch", self.score("infra")["error"])
+
+    def test_claude_notification_resume_still_needs_a_journal_request(self):
+        path, events = self.claude_notification_resume()
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        journal = self.root / ".claude/projects/project/grandchild.jsonl"
+        journal.write_bytes(b"".join(journal.read_bytes().splitlines(keepends=True)[:-1]))
+        self.assertIn("Missing or extra Claude SDK turn evidence", self.score("infra")["error"])
+
+    def test_claude_notification_resume_cannot_cover_an_extra_launch(self):
+        path, events = self.claude_notification_resume()
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        extra = self.logs / "claude.extra.jsonl"
+        shutil.copyfile(path, extra)
+        shutil.copyfile(path.with_suffix(".jsonl.launch"), extra.with_suffix(".jsonl.launch"))
+        self.assertIn("Unverified prompt launches", self.score("infra")["error"])
 
     def claude_default_child(self, base):
         self.config["prompt_mode"] = "default"

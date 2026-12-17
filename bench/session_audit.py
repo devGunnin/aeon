@@ -5,6 +5,8 @@ import json
 import re
 from collections import Counter
 
+from claude_stream import ClaudeReplay, ClaudeReplayError
+
 BLOCKED_CLAUDE_TOOLS = frozenset({"Task", "Agent", "Workflow", "Skill"})
 
 
@@ -26,8 +28,8 @@ def records(stream):
         require(line.endswith(b"\n"), f"Truncated session record at line {number}")
         try:
             event = json.loads(line)
-        except (ValueError, RecursionError) as exc:
-            raise EvidenceError(f"Malformed session record at line {number}") from exc
+        except (ValueError, RecursionError):
+            raise EvidenceError(f"Malformed session record at line {number}") from None
         require(
             isinstance(event, dict) and isinstance(event.get("type"), str),
             f"Invalid session record at line {number}",
@@ -53,32 +55,47 @@ def check_claude_init(event):
     )
 
 
-def transcript(path, row):
+def transcript(path, row, phase):
     session = None
-    turns = 0
-    with path.open("rb") as stream:
-        for event in records(stream):
-            if row["engine"] == "codex":
-                if event["type"] == "thread.started":
-                    require(session is None, "Multiple thread starts in one launch")
-                    session = event["thread_id"]
-                if event["type"] == "turn.started":
-                    require(session, "Codex turn without thread start")
+    turns = line = 0
+    replay = None
+    if row["engine"] == "claude-code":
+        replay = ClaudeReplay(require_init=True, allow_replay=phase == "resume")
+    try:
+        with path.open("rb") as stream:
+            for line, event in enumerate(records(stream), 1):
+                tag = event["type"]
+                if replay is None:
+                    if tag == "thread.started":
+                        require(session is None, "Multiple thread starts in one launch")
+                        session = event["thread_id"]
+                    if tag == "turn.started":
+                        require(session, "Codex turn without thread start")
+                        turns += 1
+                elif not replay.accept(event):
+                    continue
+                elif tag == "system" and event.get("subtype") == "init":
+                    require(session is None, "Multiple Claude initializations")
+                    session = event["session_id"]
+                    require(event["model"] == row["model"], "Claude initialization model mismatch")
+                    check_claude_init(event)
+                    require(
+                        digest(json.dumps(event["tools"]).encode())
+                        == row["probe_available_sha256"],
+                        "Claude available tools differ from the staged probe",
+                    )
                     turns += 1
-            elif event["type"] == "system" and event.get("subtype") == "init":
-                require(session is None, "Multiple Claude initializations")
-                session = event["session_id"]
-                require(event["model"] == row["model"], "Claude initialization model mismatch")
-                check_claude_init(event)
-                require(
-                    digest(json.dumps(event["tools"]).encode()) == row["probe_available_sha256"],
-                    "Claude available tools differ from the staged probe",
-                )
-                turns += 1
-            elif event["type"] == "assistant":
-                check_assistant_model(event, row["model"])
-            if event.get("session_id") and not event.get("parent_tool_use_id"):
-                require(event["session_id"] == session, "Mixed transcript session IDs")
+                elif tag == "assistant":
+                    check_assistant_model(event, row["model"])
+                if event.get("session_id") and not event.get("parent_tool_use_id"):
+                    require(
+                        event["session_id"] == session,
+                        f"Mixed transcript session IDs at line {line}",
+                    )
+        if replay is not None:
+            replay.finish()
+    except ClaudeReplayError as exc:
+        raise EvidenceError(f"{exc} at line {line}") from None
     require(isinstance(session, str) and session and turns == 1, "Missing or mixed launch turn")
     return session
 
@@ -88,7 +105,11 @@ def index_launches(row, launches):
     observed = Counter()
     counts = Counter()
     for path, job, phase in launches:
-        session = transcript(path, row)
+        try:
+            session = transcript(path, row, phase)
+        except EvidenceError as exc:
+            fingerprint = digest(path.name.encode())
+            raise EvidenceError(f"{exc} ({phase} transcript name SHA-256 {fingerprint})") from None
         observed[job, phase, digest(session.encode())] += 1
         counts[session] += 1
         if phase == "fresh":
