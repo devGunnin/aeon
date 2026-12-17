@@ -334,6 +334,8 @@ def run(config):
     execute("git", "commit", "-qm", "Task input", "--allow-empty")
     base = execute("git", "rev-parse", "HEAD")
     roots = task_root(config["artifacts"], config["arm"])
+    if config["arm"] == "Aeon":
+        initial = submission.committed(base, roots)
     meter = Meter(config["rates"])
     start = time.monotonic()
     with (LOG / "stdout.jsonl").open("w") as output:
@@ -353,18 +355,28 @@ def run(config):
         usage["cost"] = None
     work = APP
     if config["arm"] == "Aeon":
-        report = submission.select(items, base, roots, LOG)
+        report = submission.select(items, base, initial, roots, LOG)
         work = AEON.parent / "delivered"
         usage["submission"] = report
-        workers = registered_workers(LOG / "bus.jsonl")
-        usage["delegated"] = bool(workers)
-        usage["delivery"] = submission.delivery(items, workers, roots, LOG)
+        try:
+            workers = registered_workers(LOG / "bus.jsonl")
+            usage["delegated"] = bool(workers)
+            usage["delivery"] = submission.delivery(items, workers, roots, LOG)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            usage["delivery"] = "unknown"
+            report.setdefault("diagnostic_errors", []).append(str(exc))
     else:
         try:
             execute("git", "add", "-A", cwd=work)
             with (LOG / "final.diff").open("wb") as diff:
-                subprocess.run(["git", "diff", "--binary", base], cwd=work, stdout=diff, check=True)
-        except subprocess.SubprocessError as exc:
+                subprocess.run(
+                    ["git", "diff", "--no-ext-diff", "--binary", base],
+                    cwd=work,
+                    stdout=diff,
+                    timeout=30,
+                    check=True,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
             error += f" Diagnostic diff unavailable: {exc}"
     save(
         "agent.json",

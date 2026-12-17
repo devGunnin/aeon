@@ -198,7 +198,10 @@ def summarize(run) -> tuple[str, int]:
     lines.extend(panels(trials))
     for row in trials:
         submission = row.get("submission", {})
-        if submission.get("ambiguous_workers") or submission.get("source_conflicts"):
+        if any(
+            submission.get(k)
+            for k in ("ambiguous_workers", "source_conflicts", "unavailable", "diagnostic_errors")
+        ):
             lines.append(f"Review {row['id']} submission: {submission}")
     for row in run.get("prior_attempts", []):
         cost = "unknown" if row["cost"] is None else f"${row['cost']:.6f}"

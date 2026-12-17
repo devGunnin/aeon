@@ -40,6 +40,7 @@ class SubmissionTests(unittest.TestCase):
         (self.app / ".gitignore").write_text("extra\n")
         self.base = self.commit(self.app)
         self.items = []
+        self.initial = submission.committed(self.base, self.roots)
 
     def git(self, *args, cwd=None):
         return subprocess.check_output(["git", *args], cwd=cwd or self.app, text=True).strip()
@@ -66,7 +67,7 @@ class SubmissionTests(unittest.TestCase):
         return work
 
     def collect(self):
-        report = submission.select(self.items, self.base, self.roots, self.logs)
+        report = submission.select(self.items, self.base, self.initial, self.roots, self.logs)
         stream = io.BytesIO()
 
         def docker_cp(args, stdout, **kwargs):
@@ -87,6 +88,23 @@ class SubmissionTests(unittest.TestCase):
         (self.app / "secret").write_text("private")
         self.assertEqual(self.collect()["selected"], "source")
         self.assertEqual(self.files, {"answer": b"new"})
+
+    def test_missing_git_with_read_only_worker_preserves_root(self):
+        self.worker()
+        (self.app / "answer").write_text("root")
+        (self.app / ".git").rename(self.app / ".saved")
+        self.assertTrue(self.collect()["diagnostic_errors"])
+        self.assertEqual(self.files["answer"], b"root")
+
+    def test_git_diagnostic_failure_preserves_worker_output(self):
+        work = self.worker()
+        (work / "answer").write_text("worker")
+        self.items[0]["commit_sha"] = self.commit(work)
+        with patch.object(submission, "diff", side_effect=subprocess.TimeoutExpired("git", 30)):
+            self.assertTrue(self.collect()["diagnostic_errors"])
+            observed = submission.delivery(self.items, {"item-1"}, self.roots, self.logs)
+        self.assertEqual(observed, "unknown")
+        self.assertEqual(self.files["answer"], b"worker")
 
     def test_a_deletion_alone_can_own_the_submission(self):
         (self.worker() / "obsolete").unlink()
@@ -140,6 +158,14 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(self.collect()["selected"], 3)
         self.assertEqual(self.files, {"answer": b"part"})
 
+    def test_a_revert_does_not_make_the_parent_a_descendant(self):
+        work = self.worker()
+        (work / "answer").write_text("draft")
+        tip = self.items[0]["commit_sha"] = self.commit(work)
+        (self.worker(tip) / "answer").unlink()
+        self.assertEqual(self.collect()["selected"], 2)
+        self.assertNotIn("answer", self.files)
+
     def test_independent_workers_and_uninherited_dirty_edits_are_ambiguous(self):
         work = self.worker()
         (work / "answer").write_text("part")
@@ -155,6 +181,7 @@ class SubmissionTests(unittest.TestCase):
 
     def test_broad_directory_needs_review_and_excludes_asset_shelf(self):
         self.roots = [Path(".")]
+        self.initial = submission.committed(self.base, self.roots)
         shelf = self.app / ".aeon"
         shelf.mkdir()
         (shelf / "assets").symlink_to(self.case)

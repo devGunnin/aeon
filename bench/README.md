@@ -80,8 +80,11 @@ wrote them.
 * Default to `/app`. Snapshot worker outputs on CLI exit before cleanup. At
   settlement use the retained checkout when present, otherwise the snapshot,
   or the recorded tip if cleanup left only a commit. Ignored, untracked,
-  staged, dirty and deleted files all count. A private Git index compares
-  declared outputs with each item's start. An unchanged review cannot take over.
+  staged, dirty and deleted files all count. Compare file contents and executable
+  bits against the recorded start. An unchanged review cannot take over.
+  The input file identities are saved before launch. Git diagnostics are
+  best effort. If a stack base or cleaned worker cannot be recovered,
+  flag the ambiguity and submit the root.
 * A sole writer supplies its entire working copy within the declared paths.
   A later writer can supersede a snapshot it inherited in full. If root and
   worker changed disjoint paths, keep the root so unrelated scratch files
