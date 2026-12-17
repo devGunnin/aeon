@@ -82,10 +82,16 @@ elif [[ $cli == codex ]]; then
     set -- -c agents.enabled=false -c features.multi_agent_v2=false "$@"
 fi
 if [[ $PWD =~ ^/trial/aeon/worktrees/task/([0-9]+)$ && ${TAU_RUN:-} == item-${BASH_REMATCH[1]} ]]; then
+    failed_start="$logs/$TAU_RUN.start-failed"
     record_snapshot() {
-        python3 -I /tools/submission.py "$1" || (
-            echo "$TAU_RUN $1 snapshot failed" >> "$logs/snapshot-warnings.txt" || echo "Worker snapshot failed" >&2
-        ) || true
+        if python3 -I /tools/submission.py "$1"; then
+            [[ $1 == finish ]] || rm -f "$failed_start" || true
+        else
+            (
+                [[ $1 == finish ]] || : > "$failed_start"
+                echo "$TAU_RUN $1 snapshot failed" >> "$logs/snapshot-warnings.txt" || echo "Worker snapshot failed" >&2
+            ) || true
+        fi
     }
     record_snapshot "$phase"
     trap 'record_snapshot finish' EXIT

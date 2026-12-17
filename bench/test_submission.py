@@ -285,6 +285,60 @@ class SubmissionTests(unittest.TestCase):
         self.assertIn("checkout", report["unlaunched"][2])
         self.assertTrue((self.logs / "worker-2.diff").exists())
 
+    def test_failed_launch_record_does_not_make_a_competing_worker_unlaunched(self):
+        (self.worker() / "answer").write_text("verified")
+        retry = self.worker()
+        self.git("worktree", "remove", retry)
+        self.git("worktree", "add", "-q", retry, "job-2")
+        self.items[1].update(attempt=2, state="cancelled")
+        self.db.execute("UPDATE items SET attempt = 2 WHERE id = 2")
+        (self.app / "answer").write_text("root")
+
+        # Fail before the recorder can clear attempt 1. Restore the input for
+        # exit capture from inside the CLI, even when the tests run as root.
+        (self.case / "roots.json").rename(self.case / "saved")
+        recorder = self.case / "submission.py"
+        recorder.write_text(
+            Path(submission.__file__).read_text().replace('"/trial"', repr(str(self.case)))
+        )
+        wrapper = self.case / "codex"
+        wrapper.write_text(
+            Path(__file__)
+            .with_name("record.sh")
+            .read_text()
+            .replace("/trial", str(self.case))
+            .replace("/tools/submission.py", str(recorder))
+        )
+        wrapper.chmod(0o755)
+        stub = self.case / "codex.bin"
+        stub.write_text(
+            '#!/bin/sh\nmv "$HOME/saved" "$HOME/roots.json"\necho competing >answer\nexit 7\n'
+        )
+        stub.chmod(0o755)
+        result = subprocess.run(
+            [wrapper, "exec", "-m", "fixture", "--effort=low"],
+            cwd=retry,
+            env={
+                "HOME": str(self.case),
+                "TAU_RUN": "item-2",
+                "TRIAL_ENGINE": "codex",
+                "TRIAL_MODEL": "fixture",
+                "TRIAL_EFFORT": "low",
+            },
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual((self.case / "attempt-2").read_text(), "1")
+        self.assertEqual((self.case / "output-2/answer").read_text(), "competing\n")
+        report = self.collect()
+        self.assertEqual(self.files["answer"], b"root")
+        self.assertNotIn("unlaunched", report)
+        self.assertIn(2, report["unavailable"])
+        self.assertTrue(report["diagnostic_errors"])
+        self.assertIn("+competing", (self.logs / "worker-2.diff").read_text())
+
     def test_stale_exit_cannot_veto_a_saved_writer(self):
         for number, answer in enumerate(("verified", "stale"), 1):
             work = self.worker()
