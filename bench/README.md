@@ -132,13 +132,20 @@ Register `repo/` as `task` with local delivery. Use the normal parent directory,
 * Also exercise `draft` with an explicit no-commit request and `report` with a
   read-only question. Keep those cases for inspection outside the denominator.
 
+Before launching the daemon, stage the intended user edits, leave any
+additional unstaged changes in place and run
+`python3 bench/delivery.py prepare CASE...`. This records the complete staged
+diff against HEAD in each case's `staged` file, including modes and deletions.
+It does not alter the repository or overwrite earlier evidence.
+
 After each chat and queue settle, stop that daemon. Run
 `python3 bench/delivery.py smoke CASE...` with all case directories. It reads
 the local database, journal and Git history. Check each case's delegation
 and recorded commits. Success requires the expected changes together at
-a recorded worker branch tip and the saved user edits intact. This small
-smoke checks file bytes, leaving staging state and draft content for manual
-inspection. It has no effect on Terminal-Bench.
+a recorded worker branch tip, identical saved working bytes and unchanged
+staged edits. Missing staged evidence leaves otherwise successful delivery
+unknown. Inspect draft content separately. This smoke has no effect on
+Terminal-Bench.
 
 ## Run
 
