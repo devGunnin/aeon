@@ -135,18 +135,19 @@ def grade(spec, submission, directory):
     return float(reward)
 
 
-def agent(row, config, tools, spec, directory, submission) -> bool:
+def agent(row, config, tools, spec, directory, submission, token=None) -> bool:
     """Record the adapter result and return whether there is a submission to grade."""
     assert directory.is_dir()
     assert submission.tell() == 0
     login = LOGINS[config["engine"]]
+    source = token if token and config["engine"] == "claude-code" else Path.home() / login
     with container(spec["environment"]) as (name, command, image):
         args = [
             *command,
             "-v",
             f"{tools}:/tools:ro",
             "-v",
-            f"{Path.home() / login}:/login:ro",
+            f"{source}:/login:ro",
             "-w",
             "/app",
             image,
@@ -187,7 +188,7 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
         return True
 
 
-def trial(row, spec, config, tools, root):
+def trial(row, spec, config, tools, root, token=None):
     if "prompt_mode" in config:
         assert config["arm"] in ("Aeon", "Tau") and row["prompt_mode"] == config["prompt_mode"]
         suffix = {"default": "", "noprompt": "-noprompt"}[row["prompt_mode"]]
@@ -206,7 +207,7 @@ def trial(row, spec, config, tools, root):
     try:
         (directory / "prompt.txt").write_text(config["prompt"])
         with tempfile.TemporaryFile() as submission:
-            submitted = agent(row, config, tools, spec, directory, submission)
+            submitted = agent(row, config, tools, spec, directory, submission, token)
             if submitted:
                 row["reward"] = grade(spec, submission, directory)
                 row.update(verifier_checks(directory))

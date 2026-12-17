@@ -14,10 +14,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import rehearsal
 import tomllib
 from bundle import HERE, executable, fingerprint, output, stage
-from egress import provider_proxy
-from gate import require_signal, summarize
+from egress import Connect, provider_proxy
+from gate import compare_arms, require_signal, summarize
 from prompt_probe import probe
 from report import render
 from trial import LOGINS, trial
@@ -26,6 +27,8 @@ TASKS = HERE / "tasks.json"
 BASELINE = HERE / "release.json"
 DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
 ARMS = ("Aeon", "Tau", "Claude", "Codex")
+NATIVE = {"Claude": "claude-code", "Codex": "codex"}
+TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 # Keep the historical tasks selectable. See tasks.md for the untouched controls.
 EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
 
@@ -66,6 +69,9 @@ def arguments():
     parser.add_argument("--reps", type=int, default=2)
     names = list(json.loads(TASKS.read_text()))
     parser.add_argument("--task", action="append", choices=names)
+    parser.add_argument(
+        "--arm", action="append", choices=ARMS, help="Run only these arms (default all four)"
+    )
     series = parser.add_mutually_exclusive_group()
     series.add_argument("--baseline", type=Path)
     series.add_argument("--reference", action="store_true", help="Explicitly start a new series")
@@ -75,6 +81,11 @@ def arguments():
         choices=("aeon", "tau"),
         const="aeon",
         help="Compare a wrapper with and without the vendor base (default wrapper: aeon)",
+    )
+    series.add_argument(
+        "--rehearse",
+        action="store_true",
+        help="Check the whole path on one task with a scripted model. No provider access",
     )
     parser.add_argument(
         "--plan", action="store_true", help="Check tasks and forecast without running"
@@ -91,6 +102,13 @@ def validate_args(parser, names):
             parser.error("Token prices must be positive and finite")
     if args.task and len(set(args.task)) != len(args.task):
         parser.error("Task selection contains duplicates")
+    if args.arm and (args.prompt_pair or len(set(args.arm)) != len(args.arm)):
+        parser.error("Select each arm once, and no arms with --prompt-pair")
+    if args.rehearse:
+        args.arm = args.arm or ["Aeon", "Tau", "Claude"]
+        if args.engine != "claude-code" or "Codex" in args.arm or args.task:
+            parser.error("A rehearsal covers the Claude engine on its own fixed task")
+        args.task, args.reps = [rehearsal.TASK], 1
     if not args.task:
         args.task = [name for name in names if name not in EXPLORATORY]
     return args
@@ -127,6 +145,9 @@ def tasks(args):
 
 def settings(args, selected):
     models = {"claude-code": args.claude_model, "codex": args.codex_model}
+    if args.arm:
+        used = {NATIVE.get(arm, args.engine) for arm in args.arm}
+        models = {engine: model for engine, model in models.items() if engine in used}
     prices = {}
     for engine, model in models.items():
         rates = args.claude_rates if engine == "claude-code" else args.codex_rates
@@ -137,8 +158,9 @@ def settings(args, selected):
         else:
             raise ValueError(f"Supply --{engine.removesuffix('-code')}-rates for {model}")
     assert selected and all(models.values())
-    assert args.engine in models
     return {
+        **({"arms": [arm for arm in ARMS if arm in args.arm]} if args.arm else {}),
+        **({"rehearsal": True} if args.rehearse else {}),
         **({"prompt_pair": True, "pair_arm": args.prompt_pair.title()} if args.prompt_pair else {}),
         "dataset": "Terminal-Bench 4.1.0",
         "tasks": list(selected),
@@ -160,13 +182,13 @@ def settings(args, selected):
 def matrix(config):
     assert config["reps"] >= 1 and config["tasks"]
     pair = config.get("pair_arm")
-    arms = (pair, f"{pair}-noprompt") if pair else ARMS
+    arms = [pair, f"{pair}-noprompt"] if pair else list(config.get("arms", ARMS))
     rows = []
     for rep in range(1, config["reps"] + 1):
         for index, task in enumerate(config["tasks"]):
             shift = (index + rep - 1) % len(arms)
             for arm in arms[shift:] + arms[:shift]:
-                engine = {"Claude": "claude-code", "Codex": "codex"}.get(arm, config["engine"])
+                engine = NATIVE.get(arm, config["engine"])
                 rows.append(
                     {
                         "id": f"{task}-{arm.lower()}-{rep}",
@@ -190,7 +212,7 @@ def matrix(config):
 
 
 def previous(args, config):
-    if args.reference or args.prompt_pair:
+    if args.reference or args.prompt_pair or args.rehearse:
         return []
     if not args.baseline and not BASELINE.is_file():
         raise ValueError(
@@ -212,14 +234,14 @@ def previous(args, config):
     summary, code = summarize(dict(stored, baseline=[]))
     if code:
         raise ValueError(f"Invalid baseline: {summary}")
-    require_signal(stored["trials"], ARMS)
-    for name in ("claude", "codex", "git"):
+    require_signal(stored["trials"], config.get("arms", ARMS))
+    for name in (*(engine.removesuffix("-code") for engine in config["models"]), "git"):
         if stored["versions"].get(name + " SHA256") != fingerprint(executable(name)):
             raise ValueError(f"Baseline {name} binary differs. Start a new reference series")
     return stored["trials"]
 
 
-def schedule(rows, selected, config, tools, root):
+def schedule(rows, selected, config, tools, root, token=None):
     common = {
         "spend": config["spend"],
         "rates": config["spend_rates"],
@@ -227,7 +249,7 @@ def schedule(rows, selected, config, tools, root):
         "email": output("git", "config", "user.email"),
     }
     assert common["name"] and common["email"]
-    arm_count = 2 if config.get("prompt_pair") else len(ARMS)
+    arm_count = 2 if config.get("prompt_pair") else len(config.get("arms", ARMS))
     assert len(rows) == len(selected) * config["reps"] * arm_count
     with ThreadPoolExecutor(config["jobs"]) as pool:
         pending = {}
@@ -243,7 +265,7 @@ def schedule(rows, selected, config, tools, root):
             )
             if config.get("prompt_pair"):
                 params["prompt_mode"] = row["prompt_mode"]
-            future = pool.submit(trial, row.copy(), spec, params, tools, root)
+            future = pool.submit(trial, row.copy(), spec, params, tools, root, token)
             pending[future] = index
         for number, future in enumerate(as_completed(pending), 1):
             row = rows[pending[future]] = future.result()
@@ -273,7 +295,7 @@ def forecast(rows, config):
     )
 
 
-def run_series(args, run, tools, selected):
+def run_series(args, run, tools, selected, token=None, handler=Connect):
     config = run["config"]
     assert run["trials"] and selected
     assert bool(args.prompt_pair) == config.get("prompt_pair", False)
@@ -294,9 +316,41 @@ def run_series(args, run, tools, selected):
                 row["probe_tool_catalog"] = run["prompt_probe"]["tool_catalog"]
         plan.write_text(json.dumps(run, indent=2))
     start = time.monotonic()
-    with provider_proxy(tools):
-        schedule(run["trials"], selected, config, tools, args.out)
+    with provider_proxy(tools, handler):
+        schedule(run["trials"], selected, config, tools, args.out, token)
     run["seconds"] = round(time.monotonic() - start, 2)
+
+
+def environment_token(engines):
+    """Return the subscription token the caller exported, or None to use the login file."""
+    token = os.environ.get(TOKEN)
+    if token is None or "claude-code" not in engines:
+        return None
+    if not token or token != token.strip() or token.startswith("sk-ant-api"):
+        raise ValueError(f"{TOKEN} must hold the token from claude setup-token, not an API key")
+    return token
+
+
+def check_logins(engines, token):
+    for engine in engines:
+        if engine == "claude-code" and token:
+            continue
+        login = Path.home() / LOGINS[engine]
+        if not login.is_file() or not login.stat().st_size:
+            hint = f" (export {TOKEN} from claude setup-token)" if engine == "claude-code" else ""
+            raise FileNotFoundError(f"Missing or empty subscription login {login}{hint}")
+
+
+def start_rehearsal(args, tools, token):
+    """Trust the scripted provider inside this bundle only."""
+    token = token or (Path.home() / LOGINS["claude-code"]).read_text().strip()
+    script = rehearsal.Script(tools.parent, token, rehearsal.solution(args.dataset))
+    trusted = tools / "ca.pem"
+    bundle = trusted.read_text() + "\n" + script.certificate.read_text()
+    trusted.unlink()  # The copied system bundle is read-only.
+    trusted.write_text(bundle)
+    trusted.chmod(0o644)
+    return script
 
 
 def main():
@@ -318,26 +372,37 @@ def main():
             previous(args, config)
         return 0
     baseline = previous(args, config)
-    for engine in {row["engine"] for row in rows}:
-        login = Path.home() / LOGINS[engine]
-        if not login.is_file() or not login.stat().st_size:
-            hint = " (use claude setup-token)" if engine == "claude-code" else ""
-            raise FileNotFoundError(f"Missing or empty subscription login {login}{hint}")
+    token = environment_token(config["models"])
+    check_logins({row["engine"] for row in rows}, token)
     subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
     os.umask(0o077)
     args.out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         tools = Path(tmp) / "tools"
         tools.mkdir()
-        versions = stage(tools, args.aeon, args.tau)
+        versions = stage(tools, args.aeon, args.tau, config["models"])
+        login = script = None
+        if token:
+            login = Path(tmp) / "claude-token"
+            login.write_text(token)  # The umask above keeps it private. Removed with tmp.
+        if args.rehearse:
+            script = start_rehearsal(args, tools, token)
         for name, revision in (("aeon", args.aeon_revision), ("tau", args.tau_revision)):
             if revision:
                 versions[name + " revision"] = revision
         versions["task manifest SHA256"] = fingerprint(TASKS)
         versions["started UTC"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run = {"config": config, "versions": versions, "trials": rows, "baseline": baseline}
-        run_series(args, run, tools, selected)
+        run_series(args, run, tools, selected, login, script.handler() if script else Connect)
     run["summary"], code = summarize(run)
+    if script:
+        run["summary"], failed = rehearsal.verdict(run["trials"], script)
+        code = 2 if failed else 0
+    elif not args.prompt_pair:
+        control = next(arm for arm, engine in NATIVE.items() if engine == config["engine"])
+        for arm in ("Aeon", "Tau"):
+            if {arm, control} <= {row["arm"] for row in rows}:
+                run["summary"] += "\n" + compare_arms(run["trials"], arm, control)
     if args.prompt_pair:
         run["summary"] = run["prompt_probe"]["scope"] + "\n" + run["summary"]
     (args.out / "results.json").write_text(

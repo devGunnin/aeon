@@ -135,6 +135,50 @@ def _compare(current, baseline, arms):
     return regressions, comparisons
 
 
+def _two_sided_p(better, worse):
+    total = better + worse
+    tail = sum(comb(total, k) for k in range(min(better, worse) + 1))
+    return min(Fraction(1), Fraction(2 * tail, 2**total))
+
+
+def compare_arms(trials, arm, control):
+    """Compare two arms of one run on the same model. Each task has one vote per metric."""
+    index = _trial_index(trials)
+    pairs = defaultdict(list)
+    unscored = 0
+    for (name, task, rep), row in index.items():
+        other = index.get((control, task, rep))
+        if name != arm or other is None:
+            continue
+        if {row["status"], other["status"]} & {"error", "infra"}:
+            unscored += 1
+        else:
+            pairs[task].append((row, other))
+    metrics = {
+        "full passes": lambda row: row["status"] == "pass",
+        "checks": _check_score,
+    }
+    parts = []
+    verdicts = set()
+    for label, score in metrics.items():
+        signs = Counter()
+        for rows in pairs.values():
+            delta = sum(score(row) - score(other) for row, other in rows)
+            signs[(delta > 0) - (delta < 0)] += 1
+        better, worse = signs[1], signs[-1]
+        p_value = min(Fraction(1), len(metrics) * _two_sided_p(better, worse))
+        parts.append(
+            f"{label} {better} better, {worse} worse, {signs[0]} tied (adjusted p={float(p_value):.3g})"
+        )
+        if p_value <= ALPHA:
+            verdicts.add("helps" if better > worse else "hurts")
+    verdict = "/".join(sorted(verdicts)) or "no detectable difference"
+    return (
+        f"{arm} vs {control} on the same model, by task: {' | '.join(parts)}"
+        f" | {unscored} unscored pairs | {verdict}"
+    )
+
+
 def _check_issues(trials):
     sizes = {}
     for row in trials:

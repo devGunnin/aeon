@@ -55,9 +55,9 @@ class Forward(socketserver.BaseRequestHandler):
 
 
 @contextlib.contextmanager
-def provider_proxy(directory):
+def provider_proxy(directory, handler=Connect):
     path = directory / "https.sock"
-    with socketserver.ThreadingUnixStreamServer(str(path), Connect) as server:
+    with socketserver.ThreadingUnixStreamServer(str(path), handler) as server:
         path.chmod(0o666)  # Only traversable from the private bundle or its container mount.
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

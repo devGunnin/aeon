@@ -53,13 +53,12 @@ def portable_copy(source, directory, name):
     )
 
 
-def stage(directory, aeon, tau):
+def stage(directory, aeon, tau, engines=("claude-code", "codex")):
     programs = {
         "aeon": aeon,
         "tau": tau,
         "git": "git",
-        "claude": "claude",
-        "codex": "codex",
+        **{name: name for name in (e.removesuffix("-code") for e in engines)},
     }
     versions = {}
     for name, command in programs.items():

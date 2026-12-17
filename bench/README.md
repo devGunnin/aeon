@@ -56,6 +56,68 @@ and preserve recorded trial IDs, binary metadata and measurements.
 See [earlier review evidence](evidence/README.md)
 for the regression controls.
 
+## Score a checkout with one command
+
+Use a Linux x86_64 host with Docker Engine, Rust, uv, Python 3.11+, patchelf,
+OpenSSL and the native Claude Code executable, with Git's user name and email
+set. Codex is not needed. From a clean checkout of the commit to score, run
+
+```sh
+export CLAUDE_CODE_OAUTH_TOKEN=...   # printed by `claude setup-token`
+bench/terminal-bench.sh --check      # build and rehearse, no model usage
+bench/terminal-bench.sh              # the same, then the scored panel
+```
+
+The token is the only credential. It comes from a Claude subscription. The
+runner refuses an API key there and never passes `ANTHROPIC_API_KEY` to a
+trial. Without the variable it falls back to `~/.claude/bench-token`.
+
+The script builds this checkout and a pinned Tau, downloads the dataset to
+`~/.cache/aeon-bench` (`AEON_BENCH_CACHE` overrides it) and rehearses. It then
+runs the 12-task panel twice in the Aeon and Claude arms, 48 trials. Extra
+arguments go to the scored run, for example `--arm Tau` or `--jobs 4`.
+Task images stay in Docker afterwards.
+
+**The rehearsal** runs one task in the Aeon, Tau and Claude arms with the real
+images, binaries, CLI, token handling, delivery and official verifier. Only the
+provider is replaced. A local server checks the token, has the orchestrator
+queue one item and has the worker apply the task's reference solution. Every
+arm must pass or the script stops. Its results are never a score. It cannot
+show that Anthropic accepts the token or how a model behaves.
+
+**The verdict** is the last line of the summary. It compares Aeon with native
+Claude Code on the same model, tasks and limits, with one vote per task. Full
+passes and checks each get a two-sided sign test, adjusted for two metrics.
+*Helps* or *hurts* needs at least seven tasks on one side and none on the
+other, or a similarly lopsided split. *No detectable difference* does not show
+that the arms are equal. Pairs with an agent or infrastructure error are
+counted as unscored and the run exits 2. Read those first.
+
+### Published scores for context
+
+Terminal-Bench publishes these Claude Code results at maximum effort, five
+trials per task. The panel column sums the 12 tasks used here.
+
+| Model | All 66 tasks | This panel |
+| --- | ---: | ---: |
+| Opus 5.5 | 65.8% ± 3.1 | 47/60 (78%) |
+| Sonnet 5.5 | 63.9% ± 3.0 | 46/60 (77%) |
+| Haiku 5.5 | 40.0% ± 3.6 | not found |
+
+Sources: the [4.1 leaderboard](https://www.tbench.ai/leaderboard/terminal-bench/4.1)
+as copied on 2026-11-19 in this [dataset](https://github.com/turbo998/benchmark-harness-engineering/tree/main/data/reported/terminal-bench-4-1).
+**Do not subtract these from our scores.** This harness runs at low effort by
+default, blocks web access and native subagents, stops on spend and changes the
+prompt. The Claude arm of the same run is the control.
+
+To use a stronger model, pass its [list prices](https://platform.claude.com/docs/en/about-claude/pricing)
+and a higher guard:
+
+```sh
+bench/terminal-bench.sh --claude-model claude-sonnet-5-5 --claude-rates 2 10 0.1 4 \
+  --effort medium --spend 5
+```
+
 ## Run
 
 Use Python 3.11+, Docker Engine, Git, patchelf, Rust, uv and the native Linux
