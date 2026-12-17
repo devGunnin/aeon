@@ -15,7 +15,7 @@ use crate::store::Store;
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions. Queue workers for repo changes, \
-reviews, tests and investigations. Workers deliver from their own worktrees, not the source checkout, committing requested files \
+reviews, tests and investigations. Workers deliver from their own worktrees, committing requested files \
 (new files too) unless told not to. Never do their work, start helpers, poll, sleep or wait. Reply briefly. \
 Events start turns.
 
@@ -375,6 +375,13 @@ pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMess
     assert!(!inbox.is_empty(), "a turn needs at least one message");
     assert!(saved_state.starts_with("# "), "every turn starts from the saved state");
     let mut prompt = format!("{saved_state}\n");
+    if inbox.iter().any(|m| m.role == "operator") {
+        prompt.push_str(
+            "For repo changes, run `aeon queue --repo NAME ...` from this orchestrator directory. \
+             Workers implement in their own worktrees, not here or in the source checkouts \
+             listed by `aeon repos`.\n\n",
+        );
+    }
     for message in inbox {
         prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
         prompt.push_str(&chat_images::prompt_lines(home, &message.images));
@@ -499,10 +506,7 @@ mod tests {
         assert!(!ORCHESTRATOR_PROMPT.contains("queue one item"));
         assert!(ORCHESTRATOR_PROMPT.contains("Queue workers for repo changes"));
         assert!(ORCHESTRATOR_PROMPT.contains("Never do their work"));
-        assert!(
-            ORCHESTRATOR_PROMPT
-                .contains("deliver from their own worktrees, not the source checkout,")
-        );
+        assert!(ORCHESTRATOR_PROMPT.contains("deliver from their own worktrees"));
         assert!(
             ORCHESTRATOR_PROMPT
                 .contains("committing requested files (new files too) unless told not to")
@@ -681,9 +685,13 @@ mod tests {
         assert!(later.ends_with("\n\n[operator] ship it\n[event] #3 \"x\" failed: boom\n"));
         assert!(session_start(&parts).contains("operator: an earlier message"));
         let fresh = turn_prompt(Path::new("/"), "# Session start\n", true, &inbox[..1]);
+        let (heading, request) = fresh.split_once("[operator] ").unwrap();
+        assert!(heading.starts_with("# Session start\n\n"));
+        assert!(heading.contains("from this orchestrator directory"));
+        assert!(heading.contains("source checkouts listed by `aeon repos`"));
         assert_eq!(
-            fresh,
-            "# Session start\n\n[operator] ship it\n\
+            request,
+            "ship it\n\
              [calm mode: reply with only one line per outcome, blocker or decision. \
              For queue updates, start with the first item outcome (e.g. #1 succeeded: ...) and list each separately. \
              Skip queue summaries and absent activity.]\n"
