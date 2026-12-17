@@ -115,6 +115,7 @@ class SubmissionTests(unittest.TestCase):
 
     def test_a_deletion_alone_can_own_the_submission(self):
         (self.worker() / "obsolete").unlink()
+        (self.app / "obsolete").write_text("root edit")
         self.assertEqual(self.collect()["selected"], 1)
         self.assertEqual(self.files, {})
 
@@ -257,6 +258,58 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(self.collect()["selected"], "source")
         self.assertEqual(self.files, {"answer": b"absolute"})
         self.assertIn("+scratch", (self.logs / "worker-1.diff").read_text())
+
+    def test_reverted_exact_file_does_not_displace_root_answer(self):
+        self.roots = [Path("answer"), Path("docs")]
+        self.baseline()
+        first = self.worker()
+        (first / "answer").write_text("temporary")
+        tip = self.items[0]["commit_sha"] = self.commit(first)
+        final = self.worker(tip)
+        (final / "answer").unlink()
+        (final / "docs").mkdir()
+        (final / "docs/notes").write_text("scratch")
+        self.items[1]["commit_sha"] = self.commit(final)
+        (self.app / "answer").write_text("final")
+        report = self.collect()
+        self.assertEqual(self.files, {"answer": b"final"})
+        self.assertEqual(report["selected"], "source")
+        self.assertNotIn("ambiguous_source", report)
+        self.assertIn("+scratch", (self.logs / "worker-2.diff").read_text())
+
+    def test_inherited_exact_edit_retains_priority_through_review(self):
+        self.roots = [Path("answer"), Path("docs")]
+        self.baseline()
+        first = self.worker()
+        (first / "answer").write_text("inherited")
+        tip = self.items[0]["commit_sha"] = self.commit(first)
+        review = self.worker(tip)
+        (review / "notes").write_text("review")
+        tip = self.items[1]["commit_sha"] = self.commit(review)
+        final = self.worker(tip)
+        (final / "docs").mkdir()
+        (final / "docs/notes").write_text("last")
+        (self.app / "answer").write_text("root")
+        self.items.reverse()
+        self.assertEqual(self.collect()["selected"], 3)
+        self.assertEqual(self.files, {"answer": b"inherited", "docs/notes": b"last"})
+
+    def test_worker_priority_uses_original_checkout_bytes_across_resumes(self):
+        self.roots = [Path("obsolete"), Path("docs")]
+        (self.app / ".gitattributes").write_text("obsolete text eol=lf\n")
+        (self.app / "obsolete").write_bytes(b"old\r\n")
+        self.base = self.commit(self.app)
+        self.baseline()
+        work = self.worker()
+        self.assertEqual((work / "obsolete").read_bytes(), b"old\n")
+        (work / "obsolete").write_text("temporary")
+        submission.worker_start(work, self.roots)
+        (work / "obsolete").write_bytes(b"old\n")
+        (work / "docs").mkdir()
+        (work / "docs/notes").write_text("scratch")
+        (self.app / "obsolete").write_text("root")
+        self.assertEqual(self.collect()["selected"], "source")
+        self.assertEqual(self.files, {"obsolete": b"root"})
 
     def test_exact_worker_file_wins_over_broad_root_scratch(self):
         self.roots = [Path("answer"), Path("docs")]

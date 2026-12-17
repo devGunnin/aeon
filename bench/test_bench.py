@@ -665,12 +665,12 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(result["reward"], 1)
             self.assertIn("helper requested codex sol high", result["settings_warning"])
 
-    def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
+    def test_invalid_work_path_reports_infra_and_keeps_agent_evidence(self):
         config = {"arm": "Aeon", "engine": "claude-code", "prompt": "test"}
         row = {**config, "id": "test", "model": "haiku", "effort": "low", "error": ""}
         data = {
             "status": "error",
-            "error": "Independent deliveries",
+            "error": "Agent process exited with code 1",
             "work": None,
             "seconds": 40,
             "estimated_usd": 0.08,
@@ -682,18 +682,20 @@ class BoundaryTests(unittest.TestCase):
             patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
             patch.object(trial, "logs") as logs,
             patch.object(trial, "audit_settings"),
-            patch.object(trial, "transfer") as transfer,
             patch.object(trial, "grade") as grade,
         ):
             logs.side_effect = lambda _, __, dest: (dest / "agent.json").write_text(
                 json.dumps(data)
             )
-            result = trial.trial(row, {"environment": {}}, config, None, Path(tmp))
-            self.assertEqual(result["status"], "error")
+            spec = {"environment": {}, "artifacts": ["/app"]}
+            result = trial.trial(row, spec, config, None, Path(tmp))
+            self.assertEqual(result["status"], "infra")
+            self.assertEqual(result["agent_status"], "error")
+            self.assertIn(data["error"], result["error"])
+            self.assertIn("Invalid worktree None", result["error"])
             self.assertEqual(result["estimated_usd"], 0.08)
             self.assertEqual(result["seconds"], 40)
             self.assertNotIn("reward", result)
-            transfer.assert_not_called()
             grade.assert_not_called()
 
     def test_check_counts_match_verifier_records(self):

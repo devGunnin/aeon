@@ -127,28 +127,38 @@ def select(items, initial, roots, logs):
         paths = changes(before, final)
         if paths:
             report["writers"][number] = paths
-            writers[number] = (work, final, tip)
+            writers[number] = (work, final, tip, start)
             inherited[start] = before
         elif tip:
             reviews[tip] = start
 
     # Follow actual starts through reviews that left the declared bytes alone.
     # A predecessor with additional dirty edits is still an independent draft.
+    parents = reviews.copy()
     for start, before in list(inherited.items()):
         while start in reviews:
             start = reviews.pop(start)
             inherited[start] = before
-    candidates = [n for n, (_, final, tip) in writers.items() if inherited.get(tip) != final]
+    candidates = []
+    for number, (_, final, tip, start) in writers.items():
+        if inherited.get(tip) == final:
+            parents[tip] = start
+        else:
+            candidates.append(number)
     chosen, work = "source", source
     if len(candidates) == 1 and not report.get("unavailable"):
         number = candidates[0]
-        worker, output, _ = writers[number]
+        worker, output, _, start = writers[number]
+        # Compare the final files to the first checkout in this verified stack.
+        while start in parents:
+            start = parents.pop(start)
+        baseline = inherited[start]
         if source_paths:
             report["source_conflicts"] = changes(original, output)
         # Only explicit file declarations distinguish an answer from directory scratch.
         exact = set(map(str, roots))
         root_file = bool(exact.intersection(source_paths))
-        worker_file = any(exact.intersection(paths) for paths in report["writers"].values())
+        worker_file = any(baseline.get(path) != output.get(path) for path in exact)
         if report.get("source_conflicts") and root_file == worker_file:
             report["ambiguous_source"] = number
         if worker_file or not root_file:

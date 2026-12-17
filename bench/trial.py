@@ -179,10 +179,6 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
             launches = audit_launches(row, directory)
             folder = ".codex/sessions" if row["engine"] == "codex" else ".claude/projects"
             audit_sessions(row, launches, archive(name, f"/trial/{folder}"))
-        if data["work"] is None:
-            if config["arm"] != "Aeon" or data["status"] != "error" or not data["error"]:
-                raise ValueError("Missing trial submission without an Aeon delivery error")
-            return False
         transfer(name, data["work"], spec["artifacts"], submission)
         return True
 

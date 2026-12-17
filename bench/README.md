@@ -89,10 +89,13 @@ wrote them.
   A later writer supersedes only the complete output it inherited. With no
   writer, competing workers, uninherited drafts or missing start evidence,
   submit the root. Flag ambiguous handoffs. No merging or trying extra grades.
-* With one remaining writer, prefer an explicitly declared file if only one
-  side changed one. Otherwise submit the whole worker snapshot. If a changed
-  root disagrees and neither side has stronger evidence, `ambiguous_source`
-  identifies the worker. This includes disjoint edits inside broad directories.
+* With one remaining writer, compare its final snapshot with the first checkout
+  in its verified stack. Inherited edits and net deletions count. Restored
+  files have no net change. If just one side has a net change to an explicitly
+  declared file, prefer that side. Otherwise submit the whole worker snapshot.
+  If a changed root disagrees and neither side has stronger evidence,
+  `ambiguous_source` identifies the worker. This includes disjoint edits
+  inside broad directories.
   A worker's scratch file can displace a real absolute-path answer. Review
   flagged trials before drawing conclusions. Renaming scratch files has no
   role in breaking ties.
