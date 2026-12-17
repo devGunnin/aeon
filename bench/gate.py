@@ -2,6 +2,8 @@ from collections import Counter, defaultdict
 from fractions import Fraction
 from math import comb, fsum, isfinite
 
+from delivery import panels
+
 STATUSES = ("pass", "fail", "timeout", "spend", "error", "infra")
 ALPHA = Fraction(1, 20)
 
@@ -187,7 +189,17 @@ def summarize(run) -> tuple[str, int]:
     assert by_arm.keys() == {arm for arm, _, _ in current_index}
     arms = sorted(by_arm)
     lines = [f"Benchmark wall time: {seconds:.2f}s"]
-    lines.extend(_arm_summary(arm, by_arm[arm]) for arm in arms)
+    for arm in arms:
+        groups = defaultdict(list)
+        for row in by_arm[arm]:
+            groups[row.get("panel")].append(row)
+        for panel, rows in groups.items():
+            lines.append((f"{panel} | " if panel else "") + _arm_summary(arm, rows))
+    lines.extend(panels(trials))
+    for row in trials:
+        submission = row.get("submission", {})
+        if submission.get("ambiguous_workers") or submission.get("source_conflicts"):
+            lines.append(f"Review {row['id']} submission: {submission}")
     for row in run.get("prior_attempts", []):
         cost = "unknown" if row["cost"] is None else f"${row['cost']:.6f}"
         tokens = "unknown" if row["tokens"] is None else f"{row['tokens']:,}"

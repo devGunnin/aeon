@@ -141,6 +141,7 @@ def settings(args, selected):
     return {
         **({"prompt_pair": True, "pair_arm": args.prompt_pair.title()} if args.prompt_pair else {}),
         "dataset": "Terminal-Bench 4.1.0",
+        "submission": "working-copy-v2",
         "tasks": list(selected),
         "engine": args.engine,
         "models": models,
@@ -171,6 +172,7 @@ def matrix(config):
                     {
                         "id": f"{task}-{arm.lower()}-{rep}",
                         "task": task,
+                        "panel": "exploratory" if task in EXPLORATORY else "scored",
                         "arm": arm,
                         "rep": rep,
                         "engine": engine,

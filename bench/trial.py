@@ -156,7 +156,7 @@ def agent(row, config, tools, spec, directory, submission) -> bool:
         with (directory / "process.log").open("wb") as output:
             result = subprocess.run(
                 args,
-                input=json.dumps(config).encode(),
+                input=json.dumps(dict(config, artifacts=spec.get("artifacts"))).encode(),
                 stdout=output,
                 stderr=subprocess.STDOUT,
                 check=False,

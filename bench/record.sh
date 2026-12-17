@@ -81,4 +81,7 @@ if [[ $cli == claude ]]; then
 elif [[ $cli == codex ]]; then
     set -- -c agents.enabled=false -c features.multi_agent_v2=false "$@"
 fi
+if [[ $PWD =~ ^/trial/aeon/worktrees/task/([0-9]+)$ && ${TAU_RUN:-} == item-${BASH_REMATCH[1]} ]]; then
+    trap 'python3 -I /tools/submission.py || echo "Worker snapshot failed" >&2' EXIT
+fi
 "$0.bin" "$@" | tee "$transcript"

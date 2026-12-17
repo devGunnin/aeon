@@ -36,6 +36,14 @@ def events(journal, *, skip_reservation=True):
             yield event
 
 
+def registered_workers(journal):
+    return {
+        event["job"]["id"]
+        for event in events(journal)
+        if event and event["type"] == "register" and event["job"]["id"].startswith("item-")
+    }
+
+
 def bus_status(journal):
     active = set()
     failures = []
