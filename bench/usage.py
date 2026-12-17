@@ -258,24 +258,27 @@ class Meter:
     def read_claude(self, logs):
         for path in logs.glob("claude.*.jsonl"):
             run = self.claude.setdefault(path, ClaudeRun())
-            if path not in self.claude_streams:
-                # Measured wrappers write a launch record before any stream output.
-                self.claude_streams[path] = ClaudeReplay(
-                    require_init=path.with_suffix(".jsonl.launch").is_file()
-                )
-            replay = self.claude_streams[path]
             for event in updates(path, self.offsets):
-                had_work_result = replay.work_result
-                try:
-                    include = replay.accept(event) and not notification_result(event)
-                except ClaudeReplayError:
-                    # The offline audit reports the rejected record with its line and transcript hash.
-                    include = False
-                if include:
-                    new_result = event["type"] == "result" and not event.get("parent_tool_use_id")
-                    streaming = (
-                        event["type"] == "assistant" or event.get("subtype") == "thinking_tokens"
+                if path not in self.claude_streams:
+                    # The wrapper can create an empty transcript before writing its launch record.
+                    self.claude_streams[path] = ClaudeReplay(
+                        require_init=path.with_suffix(".jsonl.launch").is_file()
                     )
+                replay = self.claude_streams[path]
+                tag = event["type"]
+                streaming = tag == "assistant" or (
+                    tag == "system" and event.get("subtype") == "thinking_tokens"
+                )
+                include = streaming
+                if replay is not None:
+                    had_work_result = replay.work_result
+                    try:
+                        include = replay.accept(event) and not notification_result(event)
+                    except ClaudeReplayError:
+                        # Keep streaming usage available to the spend guard after a sequence failure.
+                        self.claude_streams[path] = None
+                if include:
+                    new_result = tag == "result" and not event.get("parent_tool_use_id")
                     if run.finished and (new_result or (run.lifetime and streaming)):
                         self.snapshots.append((path, run))
                         run = self.claude[path] = ClaudeRun(session=run.session)
@@ -283,9 +286,10 @@ class Meter:
                         run.accept(event)
                     except (AttributeError, KeyError, TypeError, ValueError):
                         # The stream offset remains at this record if usage parsing fails.
-                        replay.work_result = had_work_result
+                        if replay is not None:
+                            replay.work_result = had_work_result
                         raise
-                if event["type"] != "result" or not event.get("is_error"):
+                if tag != "result" or not event.get("is_error"):
                     continue
                 if (
                     event.get("api_error_status") == 401

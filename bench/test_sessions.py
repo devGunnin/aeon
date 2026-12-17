@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import trial
+from agent import meter_stop
 from journal import delegation_rule
 from prompt_probe import tool_catalog
 from usage import Meter
@@ -547,6 +548,60 @@ class SessionTests(unittest.TestCase):
                 self.assertIn(reason, row["error"])
                 self.assertIsNone(row["tokens"])
                 self.assertEqual(row["observed_tokens"], 3)
+
+    def test_claude_meter_keeps_streaming_usage_after_a_rejected_replay(self):
+        path, events = self.claude_notification_resume()
+        notice, init, notification, replay, work = events
+        path.write_text("")
+        append(path, notice, init, notification)
+        meter = Meter([1] * 4)
+        live = Mock(sample=lambda: meter.sample(self.root))
+        self.assertIsNone(meter_stop(live, 0.50))
+
+        def assistant(identifier):
+            return {
+                "type": "assistant",
+                "session_id": work["session_id"],
+                "message": {"id": identifier, "model": MODEL, "usage": {"input_tokens": 300001}},
+            }
+
+        append(path, dict(replay, cwd="/synthetic/changed"), assistant("first"))
+        self.assertIsNone(meter_stop(live, 0.50))
+        append(path, assistant("second"), assistant("second"))
+        self.assertEqual(meter_stop(live, 0.50)[0], "spend")
+        self.assertEqual(live.sample()["tokens"], 600005)
+
+        # A later matching init cannot repair the rejected sequence or authorize its result.
+        append(path, replay, work)
+        final = meter.sample(self.root, final=True)
+        self.assertEqual(final, Meter([1] * 4).sample(self.root, final=True))
+        self.assertIsNone(final["tokens"])
+        self.assertEqual(final["observed_tokens"], 600005)
+        self.assertEqual(final["estimated_usd"], 0.600005)
+        row = self.score("infra")
+        self.assertIn("Claude init changed after notification result at line 4", row["error"])
+        self.assertEqual(row["observed_tokens"], 600005)
+
+    def test_claude_meter_waits_for_stream_output_before_checking_launch_record(self):
+        path, events = self.claude_notification_resume()
+        launch = path.with_suffix(".jsonl.launch")
+        record = launch.read_bytes()
+        launch.unlink()
+        path.write_text("")
+        meter = Meter([1] * 4)
+        prior = meter.sample(self.root, final=True)
+        self.assertEqual(prior["observed_tokens"], 3)
+
+        launch.write_bytes(record)
+        sessionless = dict(events[-1])
+        del sessionless["session_id"]
+        append(path, sessionless, *events[:-1])
+        self.assertEqual(meter.sample(self.root)["tokens"], 3)
+        self.assertEqual(meter.sample(self.root, final=True), prior)
+        self.assertEqual(Meter([1] * 4).sample(self.root, final=True), prior)
+        row = self.score("infra")
+        self.assertIn("Claude primary result before init at line 1", row["error"])
+        self.assertEqual(row["observed_tokens"], 3)
 
     def test_claude_notification_resume_does_not_consume_a_result_with_invalid_usage(self):
         path, events = self.claude_notification_resume()
