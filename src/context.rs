@@ -16,7 +16,7 @@ use crate::store::Store;
 pub const ORCHESTRATOR_PROMPT: &str = "\
 You are Aeon's orchestrator. Answer simple questions. Queue workers for repo changes, \
 reviews, tests and investigations. Workers deliver from their own worktrees, not the source checkout, committing requested files \
-(new files too) unless told not to. Never start helpers, poll, sleep or wait. Reply briefly after queueing. \
+(new files too) unless told not to. Never do their work, start helpers, poll, sleep or wait. Reply briefly. \
 Events start turns.
 
 Tools (aeon help, PATH=\"$AEON_PATH\")
@@ -498,6 +498,7 @@ mod tests {
         assert!(words * 3 / 2 <= 600, "{words} words");
         assert!(!ORCHESTRATOR_PROMPT.contains("queue one item"));
         assert!(ORCHESTRATOR_PROMPT.contains("Queue workers for repo changes"));
+        assert!(ORCHESTRATOR_PROMPT.contains("Never do their work"));
         assert!(
             ORCHESTRATOR_PROMPT
                 .contains("deliver from their own worktrees, not the source checkout,")
