@@ -10,7 +10,7 @@ use crate::cards::{MergeVerdict, Shown};
 use crate::context::repo_words;
 use crate::items::{clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
-use crate::profile::authority::MergeAuthority;
+use crate::profile::authority::{GRANT, MergeAuthority};
 use crate::shell::Shell;
 use crate::store::Store;
 
@@ -537,8 +537,10 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     };
     let standing_refusal = refused.as_ref().filter(|no| no.this_commit);
     // Words older than the item's own request, or already answered by a merge before it
-    // existed, are not about this item. A directive counts only with words said in chat.
-    let recent = store.operator_words_about(id, refused.as_ref().map_or(0, |no| no.after))?;
+    // existed, are not about this item.
+    let mut recent = store.operator_words_about(id, refused.as_ref().map_or(0, |no| no.after))?;
+    let repos = store.repos()?;
+    recent.retain(|text| !speaks_for_others(text, item, &repos));
     let quote = |asked: &str| Consent { quote: asked.to_string(), shown: None };
     if let Some(asked) = asked.filter(|asked| operator_said(asked, id, &recent)) {
         return Ok(quote(asked));
@@ -551,12 +553,6 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
             no.said
         );
     }
-    if let Some(asked) = asked
-        && directed(store, item, asked)?
-    {
-        return Ok(quote(asked));
-    }
-    let repo = &item.repo;
     let no_standing = match standing_authority(store, item)? {
         Ok(authority) => return Ok(quote(&authority)),
         Err(why) => why,
@@ -564,10 +560,9 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     match asked {
         Some(_) => bail!(
             "merge refused: --asked must quote the operator asking for this merge, word for \
-             word, from a chat message no older than the request item #{id} came from, or from \
-             words of theirs that stand as a directive that names {repo}; words that name other \
-             items do not count. No quote is needed under standing merge authority, but \
-             {no_standing}"
+             word, from a chat message no older than the request item #{id} came from; words \
+             that name other items or repos do not count, nor does a directive. No quote is \
+             needed under standing merge authority, but {no_standing}"
         ),
         None => bail!(
             "merge refused: no merge card for the recorded commit of item #{id} was approved, and \
@@ -577,42 +572,38 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     }
 }
 
-/// Whether `asked` quotes a directive, in words the operator said, that names the item or its repo.
-fn directed(store: &Store, item: &Item, asked: &str) -> Result<bool> {
-    let names_it = |text: &String| {
-        named_items(text).contains(&item.id)
-            || repo_words(text).any(|word| word.eq_ignore_ascii_case(&item.repo))
+/// Whether a message is about other repositories: it names one and not this item. Naming this
+/// repo too changes nothing, as it may say that this one is left out.
+fn speaks_for_others(text: &str, item: &Item, repos: &[Repo]) -> bool {
+    let other = |word: &str| {
+        repos.iter().any(|repo| repo.name != item.repo && word.eq_ignore_ascii_case(&repo.name))
     };
-    let directives = store.directives()?.into_iter().map(|directive| directive.text);
-    let directives: Vec<String> = directives.filter(names_it).collect();
-    Ok(operator_said(asked, item.id, &directives)
-        && operator_said(asked, item.id, &store.operator_words()?))
+    repo_words(text).any(other) && !named_items(text).contains(&item.id)
 }
 
 /// What in the repo's profile authorizes the merge of any of its items, or why nothing does.
 fn standing_authority(store: &Store, item: &Item) -> Result<Result<String, String>> {
     let repo = &item.repo;
-    Ok(match store.merge_authority(repo)? {
-        MergeAuthority::Approved(text) => {
-            let named = named_items(&text);
-            if named.is_empty() || named.contains(&item.id) {
-                Ok(format!(
-                    "the approved \"Standing merge authority\" section of the {repo} profile"
-                ))
-            } else {
-                Err(format!(
-                    "the \"Standing merge authority\" section of the {repo} profile names other items"
-                ))
-            }
+    let section = format!("\"Standing merge authority\" section of the {repo} profile");
+    Ok(match store.merge_authority(item)? {
+        MergeAuthority::Approved(text) if named_items(&text).is_empty() => {
+            Ok(format!("the approved {section}"))
+        }
+        MergeAuthority::Approved(_) => {
+            Err(format!("the {section} names items, and it can only cover all of the repo or none"))
+        }
+        MergeAuthority::Elsewhere => {
+            Err(format!("item #{} is older than the checkout that {repo} now stands for", item.id))
         }
         MergeAuthority::Unapproved => Err(format!(
-            "the operator has not approved the \"Standing merge authority\" section of the {repo} \
-             profile as it reads now (put it to them with `aeon profile show --repo {repo} | aeon \
-             profile suggest --repo {repo} -`)"
+            "the operator has not approved the {section} as it reads now, for the checkout {repo} \
+             stands for (put it to them with `aeon profile show --repo {repo} | aeon profile \
+             suggest --repo {repo} -`)"
         )),
         MergeAuthority::Absent => Err(format!(
-            "the {repo} profile grants no standing merge authority (a suggested one counts once \
-             the operator approves it)"
+            "the {repo} profile grants no standing merge authority: that takes one heading \
+             \"Standing merge authority\" with the line `{GRANT}` first under it, approved by the \
+             operator"
         )),
     })
 }

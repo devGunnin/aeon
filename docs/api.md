@@ -79,7 +79,7 @@ the card agent composed to show this decision.
 ```json
 {"id": 5, "kind": "merge", "state": "open", "question": "Merge the audit log export?",
  "repo": "api", "item_id": 1, "pr_url": null, "commit_sha": "4f2a9c1...", "has_diff": true,
- "lands": {"into": "main", "commits": 3, "earlier": 2, "with": [4]},
+ "lands": {"into": "main", "commits": 3, "earlier": 2, "with": [4]}, "grants": null,
  "change": "6 files, 81 lines", "title": "Merge the audit log export?",
  "canvas": [{"kind": "text", "text": "Admins get a button that downloads the whole audit log."},
             {"kind": "facets"},
@@ -111,6 +111,7 @@ the card agent composed to show this decision.
 | `question` | The orchestrator's words. Show them while `title` is `null`: the card agent has not written the card yet, or `problem` says why it could not. |
 | `commit_sha`, `pr_url` | The item's when the card was raised. A merge card authorizes no other commit, and no branch but `lands.into`. |
 | `lands` | For a merge card, what reaches the branch `into`: `commits` in all, of which `earlier` were there before the item started, because it builds on other work; `with` lists the unmerged items these belong to. Otherwise `null`. |
+| `grants` | For an open Profile card, the whole "Standing merge authority" section that approving gives force, if the suggested text has one that grants. Show it word for word: the diff may leave it out. Otherwise `null`. |
 | `change` | The size of the change behind the card, in words, or `null`. |
 | `canvas` | What the card agent composed, top to bottom: a list of blocks, described below. Can be empty. |
 | `backed` | Whether the canvas has something the operator can see for themselves: a file, a comparison, a measurement, a quote, a diff or facets read from one. A view has to say when it does not. |

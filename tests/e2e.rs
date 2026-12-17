@@ -1094,9 +1094,10 @@ async fn a_standing_merge_authority_in_the_repo_profile_allows_the_merge() {
     let mut other = store.repo("demo").unwrap();
     other.name = "other".into();
     store.add_repo(&other).unwrap();
-    let elsewhere = "Standing merge authority (operator): merge anything in this scope.\n";
-    store.set_profile(None, elsewhere, None).unwrap();
-    store.set_profile(Some("other"), elsewhere, None).unwrap();
+    let standing = "## Standing merge authority\n\nMerge without asking: yes\n\n\
+        Merge once an agent review says merge-ready.\n\n";
+    store.set_profile(None, standing, None).unwrap();
+    store.set_profile(Some("other"), standing, None).unwrap();
     let daemon = world.start().await;
     world.wait_item(item.id, ItemState::Succeeded).await;
 
@@ -1104,19 +1105,16 @@ async fn a_standing_merge_authority_in_the_repo_profile_allows_the_merge() {
     assert!(!ok && refusal.contains("merge refused"), "another rule grants nothing: {refusal}");
     assert!(!world.gh_log().contains("pr merge"), "nothing was merged");
 
-    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", "merge anything in this scope"]);
+    let (ok, refusal) = world.aeon(&["merge", "1", "--asked", "Merge without asking: yes"]);
     assert!(!ok && refusal.contains("merge refused"), "other profiles grant nothing: {refusal}");
 
-    let narrow = "- Standing merge authority (operator): merge item #7 when it is green.\n";
-    store.set_profile(Some("demo"), narrow, None).unwrap();
+    let narrow = standing.replace("Merge once", "Except item #1, merge once");
+    store.set_profile(Some("demo"), &narrow, None).unwrap();
     let (ok, refusal) = world.aeon(&["merge", "1"]);
-    assert!(!ok && refusal.contains("demo profile names other items"), "{refusal}");
+    assert!(!ok && refusal.contains("demo profile names items"), "{refusal}");
 
-    let standing = "- Standing merge authority (operator): the orchestrator merges once an agent \
-        review says merge-ready.\n";
-    store.set_profile(Some("demo"), &format!("{standing}{rules}"), None).unwrap();
-    let asked = "the orchestrator merges once an agent review says merge-ready";
-    let (ok, merged) = world.aeon(&["merge", "1", "--asked", asked]);
+    store.set_profile(Some("demo"), &format!("{rules}\n{standing}"), None).unwrap();
+    let (ok, merged) = world.aeon(&["merge", "1"]);
     assert!(ok, "{merged}");
     assert_eq!(merged, format!("merged {PR_URL}"));
     assert!(world.store().item(1).unwrap().merged_at.is_some());

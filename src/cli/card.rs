@@ -168,6 +168,9 @@ fn show(store: &Store, id: i64) -> Result<()> {
             change.rationale, change.tradeoffs, change.diff
         );
     }
+    if let (Some(repo), Some(grants)) = (&card.repo, &card.grants) {
+        println!("Approving lets the orchestrator merge in {repo} without asking:\n{grants}");
+    }
     for choice in &card.options {
         println!("[{}] {}", choice.label, choice.detail);
     }

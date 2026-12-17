@@ -81,9 +81,8 @@ enum Command {
     /// Merge a shipped item. Only when the operator asked for it or granted standing authority
     Merge {
         id: i64,
-        /// Quoted from the chat, or from a directive that names the repo. Not needed once the
-        /// operator answered the item's merge card, or while they approve the "Standing merge
-        /// authority" section of the repo's profile
+        /// Quoted from the chat. Not needed once the operator answered the item's merge card, or
+        /// while they approve the "Standing merge authority" section of the repo's profile
         #[arg(long)]
         asked: Option<String>,
     },

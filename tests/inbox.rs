@@ -758,7 +758,7 @@ async fn a_refusal_outweighs_every_permission_given_before_it() {
     let early = "Merge item 1 when it is green";
     says(early);
     world.store().set_directive(early, None).unwrap();
-    let standing = "Standing merge authority: merge when green.\n";
+    let standing = "# Standing merge authority\nMerge without asking: yes\n";
     world.store().set_profile(Some("demo"), standing, None).unwrap();
     ask_to_merge(&world, "1");
     choose(addr, 1, "Merge").await;

@@ -278,6 +278,7 @@ impl Record {
                 || self.kind == Kind::Vision,
             change: self.reach.map(|reach| reach.value),
             lands: self.evidence.and_then(|shown| shown.lands),
+            grants: None,
             revision: self.revision,
             work,
             problem: self.problem,

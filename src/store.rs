@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use crate::engines;
 use crate::model::{ChatImage, ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
-use crate::profile::authority;
 use crate::redact::Redactor;
 
 const SCHEMA: &str = "
@@ -25,6 +24,7 @@ CREATE TABLE IF NOT EXISTS profile_suggestions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT, base TEXT NOT NULL, text TEXT NOT NULL,
   announcement INTEGER);
 CREATE TABLE IF NOT EXISTS merge_authority (repo TEXT PRIMARY KEY, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS repo_moves (repo TEXT PRIMARY KEY, last_item INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE,
   repo TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
@@ -283,6 +283,10 @@ impl Store {
         );
         ensure!(Path::new(&repo.path).is_absolute(), "the repo path must be absolute");
         self.write(|tx| {
+            let sql = "SELECT EXISTS(SELECT 1 FROM repos WHERE name = ?1 AND path <> ?2)";
+            if tx.query_row(sql, [&repo.name, &repo.path], |row| row.get(0))? {
+                self.void_merge_authority(tx, &repo.name)?;
+            }
             let sql = "INSERT INTO repos (name, path, base, delivery) VALUES (?1, ?2, ?3, ?4)
                        ON CONFLICT(name) DO UPDATE SET path = excluded.path,
                          base = excluded.base, delivery = excluded.delivery";
@@ -296,7 +300,7 @@ impl Store {
         self.write(|tx| {
             let removed = tx.execute("DELETE FROM repos WHERE name = ?1", [name])?;
             self.retire_vision_cards(tx, name, None)?;
-            authority::withdraw(tx, name)?;
+            self.void_merge_authority(tx, name)?;
             append_event(tx, "repo", None, json!({ "what": "removed", "name": name }))?;
             Ok(removed == 1)
         })
@@ -578,19 +582,6 @@ impl Store {
         self.read(|conn| {
             let mut query = conn.prepare(sql)?;
             let rows = query.query_map([item, after], |row| row.get(0))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
-        })
-    }
-
-    /// Everything the operator ever said in chat, commands aside.
-    pub fn operator_words(&self) -> Result<Vec<String>> {
-        self.read(|conn| {
-            let sql = "SELECT json_extract(data, '$.text') AS text FROM events
-                       WHERE kind = 'chat' AND json_extract(data, '$.role') = 'operator'
-                         AND json_extract(data, '$.command') IS NOT TRUE AND text NOT LIKE '/%'
-                       ORDER BY id";
-            let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
         })
     }

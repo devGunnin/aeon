@@ -57,7 +57,11 @@ impl Store {
                 expected.is_none_or(|expected| expected == base),
                 "profile changed; reload it before saving"
             );
-            authority::approve(tx, repo, &text)?;
+            // A grant that was in the file already may be one the operator did not notice.
+            let grant = authority::granted(&text);
+            if grant.is_none() || grant != authority::granted(&base) {
+                authority::approve(tx, repo, &text)?;
+            }
             if text != base {
                 self.save_profile(tx, repo, &text)?;
             }
@@ -72,8 +76,9 @@ impl Store {
             let mut query = conn.prepare(sql)?;
             let drafts = query.query_map([], draft)?.collect::<rusqlite::Result<Vec<_>>>()?;
             let show = |Draft { id, repo, base, text }| {
-                let base = authority::reviewed_base(conn, repo.as_deref(), base, &text)?;
-                let diff = files::diff(repo.as_deref(), &base, &text);
+                // The same text is put up only for its approval, so all of it is news.
+                let base = if base == text { "" } else { &base };
+                let diff = files::diff(repo.as_deref(), base, &text);
                 Ok(Suggestion { id, repo, diff })
             };
             drafts.into_iter().map(show).collect()
@@ -173,6 +178,13 @@ impl Store {
     pub fn resolve_profile(&self, id: i64, approve: bool) -> Result<()> {
         self.write(|tx| self.decide_profile(tx, id, approve))?;
         Ok(())
+    }
+
+    /// The merge authority a pending suggestion carries, in full.
+    pub(crate) fn suggested_authority(&self, conn: &Connection, id: i64) -> Result<Option<String>> {
+        let sql = "SELECT text FROM profile_suggestions WHERE id = ?1 AND repo IS NOT NULL";
+        let text: Option<String> = conn.query_row(sql, [id], |row| row.get(0)).optional()?;
+        Ok(text.as_deref().and_then(authority::granted))
     }
 
     /// Whether the profile is no longer what the suggestion was written for.
