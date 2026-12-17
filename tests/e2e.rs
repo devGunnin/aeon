@@ -173,6 +173,8 @@ fn chat_texts(world: &World, role: &str) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     let world = World::new("ships", Delivery::Pr);
+    let draft = world.repo.join("greeting.txt");
+    fs::write(&draft, "my draft\n").unwrap();
     world.delay_worktree_removal();
     let daemon = world.start().await;
     let url = format!("ws://{}/api/ws", daemon.addr);
@@ -194,7 +196,8 @@ async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     assert!(gh.contains(&format!("pr list --repo {} ", world.remote.display())), "{gh}");
     let worktree = Path::new(item.worktree.as_deref().unwrap());
     wait_for("the worktree to be removed", || (!worktree.exists()).then_some(())).await;
-    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "", "the checkout is untouched");
+    assert_eq!(git(&world.repo, &["status", "--porcelain"]), "?? greeting.txt");
+    assert_eq!(fs::read_to_string(draft).unwrap(), "my draft\n");
     assert_eq!(git(&world.repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
 
     // The orchestrator hears of the outcome and answers it in a second turn.
@@ -203,6 +206,10 @@ async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     })
     .await;
     let prompts = world.orchestrator_prompts();
+    let route = "aeon queue --repo NAME";
+    assert!(prompts[0].contains(route));
+    assert!(!prompts[1].contains(route));
+    assert!(!item.brief.contains(route));
     assert!(prompts[1].contains("[event] #1 \"Add a greeting\" succeeded: "), "{}", prompts[1]);
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
     assert_eq!(prompts[1].matches(PR_URL).count(), 1);
@@ -510,6 +517,7 @@ async fn calm_and_status_are_answered_by_the_harness() {
     })
     .await;
     assert!(!prompts[1].contains(CALM_LINE));
+    assert!(world.store().items(true).unwrap().is_empty());
     let (_, status) = http(daemon.addr, "GET", "/api/status", None).await;
     assert_eq!(status["calm"], false);
     daemon.stop().await.unwrap();
