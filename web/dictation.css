@@ -1,0 +1,161 @@
+/* Voice dictation: a microphone among a composer's tools that opens into the voice it hears, a
+   line under the tools when something needs saying, and the panel of its first use. */
+.dictation {position: relative; display: inline-flex; align-items: center; flex: none}
+.dictation-button {
+  height: 32px;
+  padding: 0 7px;
+  gap: 0;
+  border-radius: 9px;
+  color: var(--muted);
+  transition: background-color 180ms, color 180ms, padding 280ms var(--ease), transform 150ms var(--ease);
+}
+.dictation-button:hover:enabled {background: var(--soft); color: var(--ink)}
+.dictation-button[aria-expanded="true"] {background: var(--soft); color: var(--ink)}
+
+/* Each face is a column that closes to nothing as the other opens. */
+.dictation-rest, .dictation-live {display: grid; transition: grid-template-columns 280ms var(--ease), opacity 180ms}
+.dictation-rest {grid-template-columns: 1fr}
+.dictation-live {grid-template-columns: 0fr; opacity: 0}
+.dictation-rest > span, .dictation-live > span {display: flex; align-items: center; overflow: hidden}
+.dictation-live > span {gap: 8px; white-space: nowrap; font-size: 12.5px; font-weight: 560; letter-spacing: -.005em}
+.dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-button {
+  padding: 0 11px 0 10px;
+  background: var(--tint);
+  color: var(--accent-ink);
+}
+.dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-button:hover:enabled {
+  background: color-mix(in oklab, var(--tint), var(--accent) 12%);
+  color: var(--accent-ink);
+}
+.dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-rest {grid-template-columns: 0fr; opacity: 0}
+.dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-live {grid-template-columns: 1fr; opacity: 1}
+/* Nothing in the face shrinks: while the pill opens, its end stays hidden, not drawn over the word. */
+.dictation-wave {flex: none; width: 40px; height: 18px; color: var(--accent)}
+.dictation-word {flex: none; font-variant-numeric: tabular-nums}
+.dictation-stop {flex: none; width: 9px; height: 9px; border-radius: 2px; background: currentColor}
+.dictation-live .signal {display: none}
+.dictation[data-phase="writing"] .dictation-live .signal {display: inline-flex}
+.dictation[data-phase="writing"] :is(.dictation-wave, .dictation-stop) {display: none}
+
+/* Waiting for the microphone: the press is seen at once, and a wait that lasts gently pulses. */
+.dictation[data-phase="starting"] .dictation-button {background: var(--tint); color: var(--accent-ink)}
+.dictation[data-phase="starting"] .dictation-rest svg {animation: dictation-wait 900ms 240ms ease-in-out infinite alternate}
+@keyframes dictation-wait {to {opacity: .3}}
+
+.dictation .dictation-discard {
+  width: 0;
+  height: 28px;
+  margin-left: 0;
+  border-radius: 8px;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  transition: width 280ms var(--ease), margin 280ms var(--ease), opacity 160ms, visibility 0s 280ms, background-color 150ms, color 150ms;
+}
+.dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-discard {
+  width: 28px;
+  margin-left: 4px;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.dictation-said {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap}
+
+/* The words have arrived: the box they went to glows for a moment. */
+:is(.composer, .card-composer)[data-heard] {
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--edge));
+  box-shadow: var(--shadow), 0 0 0 3px var(--tint);
+}
+
+.dictation-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  animation: rise 180ms var(--ease);
+}
+.dictation-note[data-tone="error"] {color: var(--accent-ink)}
+.dictation-note button {
+  color: var(--ink);
+  font-weight: 560;
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 3px;
+}
+.dictation-note button:hover {text-decoration-color: currentColor}
+.composer .dictation-note {margin: 8px 0 2px}
+.card-composer .dictation-note {padding: 0 16px 12px 48px}
+
+/* The panel of first use, above the control. */
+.dictation-sheet {
+  position: fixed;
+  inset: auto;
+  z-index: 30;
+  width: min(384px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: 0;
+  padding: 18px 18px 16px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--shadow), 0 18px 48px #0000001f;
+  animation: rise 200ms var(--ease);
+}
+.dictation-sheet[data-side="below"] {animation-name: appear}
+.dictation-sheet:is(:popover-open, :not([popover])) {display: grid; gap: 14px}
+.dictation-head {display: flex; align-items: center; gap: 10px}
+.dictation-badge {display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 9px; background: var(--tint); color: var(--accent-ink)}
+.dictation-sheet h2 {font-size: 15.5px; outline: none}
+.dictation-where {font-size: 13px; line-height: 1.55; color: var(--muted)}
+.dictation-where strong {color: var(--ink); font-weight: 560}
+.dictation-parts {display: grid; gap: 10px; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--line); list-style: none}
+.dictation-parts li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; font-size: 13px}
+.dictation-what {font-weight: 520}
+.dictation-size {color: var(--muted); font-variant-numeric: tabular-nums}
+.dictation-parts li[data-here="true"] .dictation-size {color: var(--accent-ink)}
+.dictation-parts a {
+  grid-column: 1 / -1;
+  justify-self: start;
+  font-size: 12px;
+  color: var(--muted);
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+}
+.dictation-parts a:is(:hover, :focus-visible) {text-decoration-color: currentColor}
+.dictation-bar {height: 3px; border-radius: 2px; background: var(--line); overflow: hidden}
+.dictation-bar i {display: block; height: 100%; border-radius: inherit; background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform 500ms linear}
+.dictation-far {margin-top: -8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums}
+.dictation-refused, .dictation-problem {font-size: 13px; line-height: 1.55}
+.dictation-problem {color: var(--accent-ink)}
+.dictation-refused code {font: 12px var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--soft)}
+.dictation-agree {display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--soft); font-size: 13px; line-height: 1.45; cursor: pointer}
+.dictation-agree input {flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent)}
+.dictation-keys, .dictation-touch {font-size: 12px; line-height: 1.7; color: var(--muted)}
+.dictation-keys kbd {padding: 1px 5px; border: 1px solid var(--edge); border-radius: 5px; color: var(--ink); font: 11px var(--mono); white-space: nowrap}
+.dictation-touch {display: none}
+.dictation-actions {display: flex; justify-content: flex-end; gap: 8px}
+
+/* Beside the first line of a card's box, centred on it. */
+.card-composer .dictation {margin-top: 4px}
+
+/* Where the composer is narrow, the waves say it without the word. */
+@media (max-width: 600px) {
+  .dictation-word {display: none}
+}
+@container card (width < 620px) or (width >= 1080px) {
+  .card-composer .dictation-word {display: none}
+}
+@media (pointer: coarse) {
+  .dictation-keys {display: none}
+  .dictation-touch {display: block}
+  /* As big as the composer's other buttons, so that the row keeps its height. */
+  .dictation-button {min-width: 34px; height: 34px}
+  .card-composer .dictation {margin-top: 0}
+  .dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-discard {width: 34px; height: 34px}
+}

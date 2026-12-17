@@ -223,6 +223,10 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |
+| `GET /api/dictation` | How [dictation](#dictation) stands on the Aeon host: `{"ready", "unsupported", "parts": [{"what", "from", "bytes", "have"}], "job": {"status", "error"}, "host"}`. `ready` says a recording can be written down. `unsupported` says why Aeon cannot set it up by itself and what the operator can do, else `null`. `parts` are the downloads with what of each has arrived (`from` is a page about it), `job.status` is `idle`, `downloading`, `checking` or `failed` (with `error`), and `host` is the name of the computer that hears recordings. |
+| `POST /api/dictation/setup` | Starts setting dictation up in the background, unless it is ready or a setup runs, and returns the `GET` body. Poll that for progress. |
+| `DELETE /api/dictation/setup` | Stops a setup and returns the `GET` body. What has arrived stays, and the next setup goes on from there. |
+| `POST /api/dictation/transcribe` | A recording as `application/octet-stream`: 16 kHz mono signed 16-bit little-endian samples, up to two minutes (3,840,000 bytes). `{"text": "..."}`, empty when no words were heard. `400` when dictation is not set up or the body is not whole samples, `413` for a longer recording, refused by its `Content-Length` before it is read. |
 | `GET /api/cards?all=true` | `{"cards": [...]}`: the open cards, longest wait first, and with `all` the last 100 settled ones. |
 | `GET /api/cards/{id}` | `{"card": ..., "messages": [Card message, ...]}` |
 | `GET /api/cards/{id}/evidence` | The Diff the card's facets were read from, kept when it was written. For Profile or Vision, the proposed change. Empty when the card is about no change. |
@@ -303,6 +307,24 @@ Agents write these files, so a page among them must never act for the operator:
   an agent without file tools cannot. Other engines get the same text; that they open the file
   is not verified. For a missing file the turn says so.
 - Chat commands take no images.
+
+### Dictation
+
+- Nothing of it runs or downloads until the operator asks. On Linux x86_64 and arm64, setup
+  downloads whisper.cpp's release b5907 from GitHub and its `base.en` model (quantized `q5_1`)
+  from a pinned Hugging Face commit with `curl` over HTTPS, with none of the operator's curl
+  settings. A download that stops goes on from where it was. Each file is checked against its
+  SHA-256, unpacked and run once on a second of silence where it arrived, and only then put in
+  `voice/` in Aeon's home. Elsewhere setup downloads the model and uses a `whisper-cli` found on
+  Aeon's PATH, `/opt/homebrew/bin` or `/usr/local/bin`.
+- A recording is written down by one `whisper-cli` at `nice` 10 with half of the processor's
+  threads (2 to 4), one recording at a time, for at most a minute. The sound reaches it on stdin
+  and the words come back on stdout: neither is written to disk or logged. It gets only `HOME`,
+  `TMPDIR` and `LANG` of the daemon's environment.
+- Under a tenth of a second is no speech and gets `""` without running Whisper. What Whisper
+  writes about sounds, such as `[BLANK_AUDIO]`, or a lone `(keyboard clicking)` or `*explosion*`,
+  is left out.
+- Agents may read `GET /api/dictation`; setup and recordings are the operator's (`403`).
 
 ### Chat commands
 

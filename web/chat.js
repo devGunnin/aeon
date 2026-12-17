@@ -298,6 +298,7 @@ export function mountChat(root) {
     stopLive,
     picker.destroy,
     dialogue.leave,
+    composer.cancelDictation,
     () => document.removeEventListener("paste", composer.onPaste),
     assets.destroy,
   ];

@@ -1,5 +1,6 @@
 import { attachButton, createAttachments } from "./attach.js";
 import { suggestions } from "./commands.js";
+import { dictation } from "./dictation.js";
 import { assert, h, icon } from "./dom.js";
 
 const MAX_FIELD_PX = 180;
@@ -119,8 +120,10 @@ export function createComposer(send) {
   const commands = createSuggestions(field, shortcut);
   const button = h("button.send", { type: "submit", "aria-label": "Send message", disabled: true }, icon("up", 19));
   const attachments = createAttachments(field, () => updateButton());
-  const tools = h("div.composer-tools", {}, attachButton((files) => attachments.add(files)), shortcut);
-  const form = h("form.composer", {}, commands.list, attachments.refusals, attachments.tray, field, h("div.between", {}, tools, button));
+  const voice = dictation(field);
+  const tools = h("div.composer-tools", {}, attachButton((files) => attachments.add(files)), shortcut, voice.control);
+  const form = h("form.composer", {}, commands.list, attachments.refusals, attachments.tray, field,
+    h("div.between", {}, tools, button), voice.note);
   assert(field.form === form && button.form === form, "composer controls belong to the same form");
   let pending = false;
 
@@ -140,6 +143,11 @@ export function createComposer(send) {
   async function submit(event) {
     event.preventDefault();
     assert(event.currentTarget === form, "the send came from this composer");
+    // Enter while dictating ends the recording: its words go into the box, to be read first.
+    if (voice.busy()) {
+      voice.finish();
+      return;
+    }
     const text = field.value.trim();
     if (pending || (!text && attachments.isEmpty())) return;
     pending = true;
@@ -170,6 +178,7 @@ export function createComposer(send) {
   form.addEventListener("submit", submit);
   return {
     form, field, refresh: updateField,
+    cancelDictation: voice.cancel,
     onPaste: attachments.onPaste,
     acceptDrops: (area) => attachments.acceptDrops(area, form),
   };
