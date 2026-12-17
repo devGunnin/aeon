@@ -5,7 +5,7 @@ import json
 import re
 from collections import Counter
 
-from claude_stream import notification_origin, notification_result
+from claude_stream import ClaudeReplay, ClaudeReplayError
 
 BLOCKED_CLAUDE_TOOLS = frozenset({"Task", "Agent", "Workflow", "Skill"})
 
@@ -57,85 +57,46 @@ def check_claude_init(event):
 
 def transcript(path, row, phase):
     session = None
-    turns = 0
-    notification_session = None
-    work_results = 0
-    with path.open("rb") as stream:
-        events = enumerate(records(stream), 1)
-        for line, event in events:
-            tag = event["type"]
-            subtype = event.get("subtype")
-            claimed_session = event.get("session_id")
-            primary = not event.get("parent_tool_use_id")
-            if row["engine"] == "codex":
-                if tag == "thread.started":
-                    require(session is None, "Multiple thread starts in one launch")
-                    session = event["thread_id"]
-                if tag == "turn.started":
-                    require(session, "Codex turn without thread start")
+    turns = line = 0
+    replay = None
+    if row["engine"] == "claude-code":
+        replay = ClaudeReplay(require_init=True, allow_replay=phase == "resume")
+    try:
+        with path.open("rb") as stream:
+            for line, event in enumerate(records(stream), 1):
+                tag = event["type"]
+                if replay is None:
+                    if tag == "thread.started":
+                        require(session is None, "Multiple thread starts in one launch")
+                        session = event["thread_id"]
+                    if tag == "turn.started":
+                        require(session, "Codex turn without thread start")
+                        turns += 1
+                elif not replay.accept(event):
+                    continue
+                elif tag == "system" and event.get("subtype") == "init":
+                    require(session is None, "Multiple Claude initializations")
+                    session = event["session_id"]
+                    require(event["model"] == row["model"], "Claude initialization model mismatch")
+                    check_claude_init(event)
+                    require(
+                        digest(json.dumps(event["tools"]).encode())
+                        == row["probe_available_sha256"],
+                        "Claude available tools differ from the staged probe",
+                    )
                     turns += 1
-            elif session is None and tag == "system" and subtype == "task_notification" and primary:
-                require(phase == "resume", f"Claude notification before fresh init at line {line}")
-                require(
-                    isinstance(claimed_session, str)
-                    and claimed_session
-                    and notification_session in (None, claimed_session),
-                    f"Invalid Claude pre-init notification session at line {line}",
-                )
-                notification_session = claimed_session
-                continue
-            elif tag == "system" and subtype == "init":
-                require(session is None, "Multiple Claude initializations")
-                session = event["session_id"]
-                require(event["model"] == row["model"], "Claude initialization model mismatch")
-                check_claude_init(event)
-                require(
-                    digest(json.dumps(event["tools"]).encode()) == row["probe_available_sha256"],
-                    "Claude available tools differ from the staged probe",
-                )
-                turns += 1
-                if notification_session is not None:
+                elif tag == "assistant":
+                    check_assistant_model(event, row["model"])
+                if event.get("session_id") and not event.get("parent_tool_use_id"):
                     require(
-                        notification_session == session,
-                        f"Claude pre-init notification session mismatch at line {line}",
+                        event["session_id"] == session,
+                        f"Mixed transcript session IDs at line {line}",
                     )
-                    number, result = next(events, (line + 1, {}))
-                    require(
-                        notification_result(result),
-                        f"Expected zero-turn Claude notification result at line {number}",
-                    )
-                    require(
-                        result["session_id"] == session,
-                        f"Claude notification result session mismatch at line {number}",
-                    )
-                    number, replay = next(events, (number + 1, {}))
-                    metadata = {"uuid", "written_at"}
-                    require(
-                        json.dumps(
-                            {k: v for k, v in event.items() if k not in metadata}, sort_keys=True
-                        )
-                        == json.dumps(
-                            {k: v for k, v in replay.items() if k not in metadata}, sort_keys=True
-                        ),
-                        f"Claude init changed after notification result at line {number}",
-                    )
-            elif tag == "assistant":
-                check_assistant_model(event, row["model"])
-            elif tag == "result" and primary and claimed_session == session:
-                if (
-                    not notification_origin(event)
-                    and type(event.get("num_turns")) is int
-                    and event["num_turns"] > 0
-                ):
-                    work_results += 1
-            if claimed_session and primary:
-                require(claimed_session == session, f"Mixed transcript session IDs at line {line}")
+        if replay is not None:
+            replay.finish()
+    except ClaudeReplayError as exc:
+        raise EvidenceError(f"{exc} at line {line}") from None
     require(isinstance(session, str) and session and turns == 1, "Missing or mixed launch turn")
-    if notification_session is not None:
-        require(
-            work_results == 1,
-            f"Claude notification resume has {work_results} work results, expected one",
-        )
     return session
 
 

@@ -8,7 +8,7 @@ from itertools import chain
 from operator import add, sub
 from pathlib import Path
 
-from claude_stream import CLAUDE, notification_result
+from claude_stream import CLAUDE, ClaudeReplay, ClaudeReplayError, notification_result
 
 ZERO = (0, 0, 0, 0)
 
@@ -205,6 +205,7 @@ class Meter:
         self.rates = tuple(rates)
         self.offsets = {}
         self.claude = {}
+        self.claude_streams = {}
         self.snapshots = []
         self.auth_error = None
         self.sessions = {}
@@ -257,17 +258,33 @@ class Meter:
     def read_claude(self, logs):
         for path in logs.glob("claude.*.jsonl"):
             run = self.claude.setdefault(path, ClaudeRun())
-            for event in updates(path, self.offsets):
-                if notification_result(event):
-                    continue
-                new_result = event["type"] == "result" and not event.get("parent_tool_use_id")
-                streaming = (
-                    event["type"] == "assistant" or event.get("subtype") == "thinking_tokens"
+            if path not in self.claude_streams:
+                # Measured wrappers write a launch record before any stream output.
+                self.claude_streams[path] = ClaudeReplay(
+                    require_init=path.with_suffix(".jsonl.launch").is_file()
                 )
-                if run.finished and (new_result or (run.lifetime and streaming)):
-                    self.snapshots.append((path, run))
-                    run = self.claude[path] = ClaudeRun(session=run.session)
-                run.accept(event)
+            replay = self.claude_streams[path]
+            for event in updates(path, self.offsets):
+                had_work_result = replay.work_result
+                try:
+                    include = replay.accept(event) and not notification_result(event)
+                except ClaudeReplayError:
+                    # The offline audit reports the rejected record with its line and transcript hash.
+                    include = False
+                if include:
+                    new_result = event["type"] == "result" and not event.get("parent_tool_use_id")
+                    streaming = (
+                        event["type"] == "assistant" or event.get("subtype") == "thinking_tokens"
+                    )
+                    if run.finished and (new_result or (run.lifetime and streaming)):
+                        self.snapshots.append((path, run))
+                        run = self.claude[path] = ClaudeRun(session=run.session)
+                    try:
+                        run.accept(event)
+                    except (AttributeError, KeyError, TypeError, ValueError):
+                        # The stream offset remains at this record if usage parsing fails.
+                        replay.work_result = had_work_result
+                        raise
                 if event["type"] != "result" or not event.get("is_error"):
                     continue
                 if (

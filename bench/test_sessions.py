@@ -438,7 +438,14 @@ class SessionTests(unittest.TestCase):
 
     def test_claude_notification_resume_counts_one_launch_and_one_sdk_turn(self):
         path, events = self.claude_notification_resume()
-        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        path.write_text("".join(json.dumps(event) + "\n" for event in events[:2]))
+        meter = Meter([1] * 4)
+        prior = meter.sample(self.root, final=True)
+        append(path, *events[2:4])
+        self.assertEqual(meter.sample(self.root, final=True), prior)
+        work = events[-1]
+        append(path, dict(work, parent_tool_use_id="synthetic-helper"), work)
+        self.assertEqual(meter.sample(self.root, final=True)["tokens"], 13)
         row = self.score("pass")
         self.assertEqual(row["launch_evidence"], {"transcripts": 4, "records": 4})
         session = next(e for e in row["session_evidence"] if e["turns"] == 2)
@@ -471,10 +478,10 @@ class SessionTests(unittest.TestCase):
                 "init changed after notification result at line 4",
             ),
             "bare-duplicate": ([init, replay, work], "Multiple Claude initializations"),
-            "no-work": (events[:-1], "0 work results"),
+            "no-work": (events[:-1], "Missing Claude work result after notification replay"),
             "marked-work": (
                 [*events[:-1], dict(work, origin=notification["origin"])],
-                "0 work results",
+                "Invalid Claude work result after notification replay",
             ),
             "wrong-descendant-model": (
                 [
@@ -497,6 +504,58 @@ class SessionTests(unittest.TestCase):
                 self.assertNotIn(path.name, row["error"])
                 self.assertNotIn("synthetic-secret", json.dumps(row))
                 self.assertNotIn("synthetic notice", json.dumps(row))
+
+    def test_claude_notification_resume_rejects_ambiguous_work_results(self):
+        path, events = self.claude_notification_resume()
+        work = events[-1]
+        no_session = dict(work)
+        del no_session["session_id"]
+        no_turns = dict(work)
+        del no_turns["num_turns"]
+        for case, duplicate in (
+            ("duplicate-work", work),
+            ("duplicate-without-session", no_session),
+            ("duplicate-without-turns", no_turns),
+            ("duplicate-notification", events[2]),
+        ):
+            with self.subTest(case=case):
+                path.write_text("".join(json.dumps(event) + "\n" for event in events))
+                meter = Meter([1] * 4)
+                original = meter.sample(self.root, final=True)
+                append(path, duplicate)
+                self.assertEqual(meter.sample(self.root, final=True), original)
+                row = self.score("infra", case=case)
+                self.assertIn(
+                    "Extra Claude primary result after notification replay at line 6", row["error"]
+                )
+                self.assertEqual(row["tokens"], 13)
+                self.assertEqual(row["cost"], 0.001)
+
+        for case, replacement, reason in (
+            ("before-notice", [no_session, *events[:-1]], "primary result before init at line 1"),
+            (
+                "before-init",
+                [events[0], no_session, *events[1:-1]],
+                "primary result before init at line 2",
+            ),
+            ("missing-session", [*events[:-1], no_session], "work result session mismatch"),
+            ("missing-turns", [*events[:-1], no_turns], "Invalid Claude work result"),
+        ):
+            with self.subTest(case=case):
+                path.write_text("".join(json.dumps(event) + "\n" for event in replacement))
+                row = self.score("infra", case=case)
+                self.assertIn(reason, row["error"])
+                self.assertIsNone(row["tokens"])
+                self.assertEqual(row["observed_tokens"], 3)
+
+    def test_claude_notification_resume_does_not_consume_a_result_with_invalid_usage(self):
+        path, events = self.claude_notification_resume()
+        invalid = dict(events[-1], usage={"input_tokens": -1, "output_tokens": 3})
+        path.write_text("".join(json.dumps(event) + "\n" for event in [*events[:-1], invalid]))
+        meter = Meter([1] * 4)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "Invalid CLI token counts"):
+                meter.sample(self.root, final=True)
 
     def test_claude_notification_resume_keeps_descendant_effort_check(self):
         path, events = self.claude_notification_resume(effort="low")
