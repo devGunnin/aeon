@@ -95,9 +95,12 @@ show that Anthropic accepts the token or how a model behaves.
 **The release bar** is the last line of the summary. It asks whether this
 checkout is at least as good as the release on the slots scored in both.
 
-* `MET`: neither full passes nor checks are lower in total.
+* `MET`: neither full passes nor checks are lower in total, on a complete run
+  where the shipped build earned credit on enough tasks to be a bar.
+  `MET` and `NOT SHOWN` carry the detection rates on the line itself.
 * `NOT SHOWN`: a total is lower, by too little to rule out noise. Two identical
   builds land here about 63% of the time, so it is not evidence of a regression.
+* `INCOMPLETE`: some pairs were unscored or a task has no pair. No verdict.
 * `NOT MET`: clearly worse by task on either measure (one-sided sign test at 5%,
   adjusted for two measures). At least six tasks must be worse. The run exits 1.
 

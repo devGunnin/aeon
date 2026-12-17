@@ -141,6 +141,10 @@ def _two_sided_p(better, worse):
     return min(Fraction(1), Fraction(2 * tail, 2**total))
 
 
+CAVEAT = (
+    "12 tasks: a 10% check loss is flagged in ~41% of runs, identical builds"
+    " land on NOT SHOWN ~63%, so this is no clearance"
+)
 METRICS = {
     "full passes": lambda row: int(row["status"] == "pass"),
     "checks": _check_score,
@@ -232,13 +236,25 @@ def release_bar(trials):
             lower.append(label)
         if p_value <= ALPHA:
             regressed.append(label)
+    tasks = {row["task"] for row in trials if row["arm"] == "Aeon"}
+    try:
+        require_signal(trials, ["Shipped"])
+        shipped_scores = True
+    except ValueError:
+        shipped_scores = False
     if regressed:
         verdict = f"NOT MET, clearly worse on {' and '.join(regressed)}"
+    elif unscored or len(pairs) < len(tasks):
+        verdict = f"INCOMPLETE, {unscored} unscored pairs and no verdict, rerun them"
+    elif not shipped_scores:
+        verdict = "NOT SHOWN, the shipped build earned too few checks to be a bar"
     elif lower:
         verdict = f"NOT SHOWN, lower on {' and '.join(lower)} by too little to rule out noise"
     else:
         verdict = "MET, not lower on either measure"
-    missing = f" | provisional, {unscored} unscored pairs" if unscored else ""
+    if verdict.startswith(("MET", "NOT SHOWN")):
+        verdict += f" | {CAVEAT}"
+    missing = f" | provisional, {unscored} unscored pairs" if unscored and regressed else ""
     return (
         f"Release bar, Aeon vs Shipped: {' | '.join(parts)} | {verdict}{missing}",
         bool(regressed),

@@ -212,10 +212,20 @@ class ShippedTests(unittest.TestCase):
             with self.subTest(losses=losses, gains=gains):
                 text, failed = release_bar(panel(losses, gains))
                 self.assertIn(verdict, text)
+                self.assertEqual("~41%" in text, verdict.startswith(("| MET", "| NOT SHOWN")))
                 self.assertEqual(failed, regressed)
         rows = panel(0)
         rows[0]["status"] = "infra"
-        self.assertTrue(release_bar(rows)[0].endswith("provisional, 1 unscored pairs"))
+        self.assertIn("INCOMPLETE, 1 unscored pairs", release_bar(rows)[0])
+        self.assertNotIn("| MET", release_bar(rows)[0])
+        mostly = panel(0)
+        for row in mostly[2:]:
+            row["status"] = "infra"
+        self.assertNotIn("| MET", release_bar(mostly)[0])
+        dead = [scored(arm, f"t{n}", False, 0) for n in range(12) for arm in ("Aeon", "Shipped")]
+        text = release_bar(dead)[0]
+        self.assertNotIn("| MET", text)
+        self.assertIn("NOT SHOWN, the shipped build earned too few", text)
         self.assertIn("no slots scored", release_bar(rows[:2])[0])
 
     def test_standings_count_only_slots_scored_in_every_arm(self):
