@@ -1,5 +1,6 @@
 //! Operator Markdown and the approval flow shared by chat, CLI and the web app.
 
+pub(crate) mod authority;
 mod files;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ impl Store {
         })
     }
 
+    /// Saves what the operator wrote. Agents suggest instead: see [`Store::suggest_profile`].
     pub fn set_profile(
         &self,
         repo: Option<&str>,
@@ -55,6 +57,7 @@ impl Store {
                 expected.is_none_or(|expected| expected == base),
                 "profile changed; reload it before saving"
             );
+            authority::approve(tx, repo, &text)?;
             if text != base {
                 self.save_profile(tx, repo, &text)?;
             }
@@ -67,12 +70,13 @@ impl Store {
             let sql = "SELECT id, repo, base, text FROM profile_suggestions
                        WHERE announcement IS NOT NULL ORDER BY id";
             let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([], |row| {
-                let Draft { id, repo, base, text } = draft(row)?;
+            let drafts = query.query_map([], draft)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let show = |Draft { id, repo, base, text }| {
+                let base = authority::reviewed_base(conn, repo.as_deref(), base, &text)?;
                 let diff = files::diff(repo.as_deref(), &base, &text);
                 Ok(Suggestion { id, repo, diff })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            };
+            drafts.into_iter().map(show).collect()
         })
     }
 
@@ -87,10 +91,11 @@ impl Store {
             registered(tx, repo)?;
             self.drop_pending(tx, repo)?;
             let base = self.read_profile_file(repo)?;
-            if base == text {
+            let grants_merges = authority::needs_approval(tx, repo, &base, &text)?;
+            if base == text && !grants_merges {
                 return Ok("Profile already up to date.".into());
             }
-            if setting(tx, MODE)? == "auto" {
+            if setting(tx, MODE)? == "auto" && !grants_merges {
                 self.save_profile(tx, repo, &text)?;
                 let note = format!("Updated {}.", name(repo));
                 self.insert_chat(tx, "system", &note, true)?;
@@ -205,6 +210,7 @@ impl Store {
             if current != text {
                 self.write_profile_file(repo, &text)?;
             }
+            authority::approve(tx, repo, &text)?;
             format!("Updated {}.", name(repo))
         } else {
             format!("Rejected profile suggestion #{id} for {}.", name(repo))

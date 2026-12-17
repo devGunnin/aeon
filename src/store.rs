@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::engines;
 use crate::model::{ChatImage, ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
+use crate::profile::authority;
 use crate::redact::Redactor;
 
 const SCHEMA: &str = "
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS repos (
 CREATE TABLE IF NOT EXISTS profile_suggestions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT, base TEXT NOT NULL, text TEXT NOT NULL,
   announcement INTEGER);
+CREATE TABLE IF NOT EXISTS merge_authority (repo TEXT PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE,
   repo TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
@@ -294,6 +296,7 @@ impl Store {
         self.write(|tx| {
             let removed = tx.execute("DELETE FROM repos WHERE name = ?1", [name])?;
             self.retire_vision_cards(tx, name, None)?;
+            authority::withdraw(tx, name)?;
             append_event(tx, "repo", None, json!({ "what": "removed", "name": name }))?;
             Ok(removed == 1)
         })

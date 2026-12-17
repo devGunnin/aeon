@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::cards::{MergeVerdict, Refusal, Shown};
+use crate::cards::{MergeVerdict, Shown};
+use crate::context::repo_words;
 use crate::items::{clip, named_items};
 use crate::model::{Delivery, Item, ItemState, PullRequestTarget, Repo};
+use crate::profile::authority::MergeAuthority;
 use crate::shell::Shell;
 use crate::store::Store;
 
@@ -521,8 +523,8 @@ impl Consent {
     }
 }
 
-/// The operator's answer to a card about this very commit, else words in `asked` that they said or
-/// that stand in the profile. The last answered card wins over everything said before it.
+/// The operator's answer to a card about this very commit, else words in `asked` that they said,
+/// else the repo's standing authority. The last answered card wins over everything before it.
 fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
     let id = item.id;
     let refused = match store.merge_verdict(item)? {
@@ -533,51 +535,86 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
         Some(MergeVerdict::Refused(refusal)) => Some(refusal),
         None => None,
     };
-    let overrule = |no: &Refusal| {
-        format!(
-            "merge refused: card c{} asked about this commit and was answered \"{}\"; only words \
-             the operator said since, or a new card (`aeon ask --merge --item {id}`), overrule it",
-            no.card, no.said
-        )
-    };
     let standing_refusal = refused.as_ref().filter(|no| no.this_commit);
-    let asked = asked.with_context(|| match standing_refusal {
-        Some(no) => overrule(no),
-        None => format!(
-            "merge refused: no merge card for the recorded commit of item #{id} was approved; \
-             quote the operator with --asked, or ask with `aeon ask --merge --item {id}`"
-        ),
-    })?;
     // Words older than the item's own request, or already answered by a merge before it
     // existed, are not about this item. A directive counts only with words said in chat.
     let recent = store.operator_words_about(id, refused.as_ref().map_or(0, |no| no.after))?;
-    let said_for_this = operator_said(asked, id, &recent);
-    if let Some(no) = standing_refusal.filter(|_| !said_for_this) {
-        bail!(overrule(no));
+    let quote = |asked: &str| Consent { quote: asked.to_string(), shown: None };
+    if let Some(asked) = asked.filter(|asked| operator_said(asked, id, &recent)) {
+        return Ok(quote(asked));
     }
-    let standing: Vec<String> = store.directives()?.into_iter().map(|d| d.text).collect();
-    let standing_ok = || -> Result<bool> {
-        let ever = store.operator_words()?;
-        Ok(operator_said(asked, id, &standing) && operator_said(asked, id, &ever))
+    if let Some(no) = standing_refusal {
+        bail!(
+            "merge refused: card c{} asked about this commit and was answered \"{}\"; only words \
+             the operator said since, or a new card (`aeon ask --merge --item {id}`), overrule it",
+            no.card,
+            no.said
+        );
+    }
+    if let Some(asked) = asked
+        && directed(store, item, asked)?
+    {
+        return Ok(quote(asked));
+    }
+    let repo = &item.repo;
+    let no_standing = match standing_authority(store, item)? {
+        Ok(authority) => return Ok(quote(&authority)),
+        Err(why) => why,
     };
-    let granted = || -> Result<bool> {
-        let profile = store.profile(Some(&item.repo))?;
-        let grants: Vec<String> = profile
-            .lines()
-            .filter(|line| normalized(line).contains("standing merge authority"))
-            .map(str::to_owned)
-            .collect();
-        Ok(operator_said(asked, id, &grants))
+    match asked {
+        Some(_) => bail!(
+            "merge refused: --asked must quote the operator asking for this merge, word for \
+             word, from a chat message no older than the request item #{id} came from, or from \
+             words of theirs that stand as a directive that names {repo}; words that name other \
+             items do not count. No quote is needed under standing merge authority, but \
+             {no_standing}"
+        ),
+        None => bail!(
+            "merge refused: no merge card for the recorded commit of item #{id} was approved, and \
+             {no_standing}; quote the operator with --asked, or ask with \
+             `aeon ask --merge --item {id}`"
+        ),
+    }
+}
+
+/// Whether `asked` quotes a directive, in words the operator said, that names the item or its repo.
+fn directed(store: &Store, item: &Item, asked: &str) -> Result<bool> {
+    let names_it = |text: &String| {
+        named_items(text).contains(&item.id)
+            || repo_words(text).any(|word| word.eq_ignore_ascii_case(&item.repo))
     };
-    ensure!(
-        said_for_this || standing_ok()? || granted()?,
-        "merge refused: --asked must quote the operator asking for this merge, word for \
-         word, from a chat message no older than the request item #{id} came from, from \
-         words of theirs that stand as a directive, or from the \"Standing merge authority\" \
-         line of the {} profile; words that name other items do not count",
-        item.repo
-    );
-    Ok(Consent { quote: asked.to_string(), shown: None })
+    let directives = store.directives()?.into_iter().map(|directive| directive.text);
+    let directives: Vec<String> = directives.filter(names_it).collect();
+    Ok(operator_said(asked, item.id, &directives)
+        && operator_said(asked, item.id, &store.operator_words()?))
+}
+
+/// What in the repo's profile authorizes the merge of any of its items, or why nothing does.
+fn standing_authority(store: &Store, item: &Item) -> Result<Result<String, String>> {
+    let repo = &item.repo;
+    Ok(match store.merge_authority(repo)? {
+        MergeAuthority::Approved(text) => {
+            let named = named_items(&text);
+            if named.is_empty() || named.contains(&item.id) {
+                Ok(format!(
+                    "the approved \"Standing merge authority\" section of the {repo} profile"
+                ))
+            } else {
+                Err(format!(
+                    "the \"Standing merge authority\" section of the {repo} profile names other items"
+                ))
+            }
+        }
+        MergeAuthority::Unapproved => Err(format!(
+            "the operator has not approved the \"Standing merge authority\" section of the {repo} \
+             profile as it reads now (put it to them with `aeon profile show --repo {repo} | aeon \
+             profile suggest --repo {repo} -`)"
+        )),
+        MergeAuthority::Absent => Err(format!(
+            "the {repo} profile grants no standing merge authority (a suggested one counts once \
+             the operator approves it)"
+        )),
+    })
 }
 
 async fn merge_pr(
