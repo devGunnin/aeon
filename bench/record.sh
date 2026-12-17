@@ -85,10 +85,14 @@ if [[ $PWD =~ ^/trial/aeon/worktrees/task/([0-9]+)$ && ${TAU_RUN:-} == item-${BA
     failed_start="$logs/$TAU_RUN.start-failed"
     record_snapshot() {
         if python3 -I /tools/submission.py "$1"; then
-            [[ $1 == finish ]] || rm -f "$failed_start" || true
+            [[ $1 == finish ]] || rm -f "$failed_start" "$failed_start.checkout" || true
         else
             (
-                [[ $1 == finish ]] || : > "$failed_start"
+                if [[ $1 != finish ]]; then
+                    : > "$failed_start"
+                    rm -f "$failed_start.checkout"
+                    ln .git "$failed_start.checkout"
+                fi
                 echo "$TAU_RUN $1 snapshot failed" >> "$logs/snapshot-warnings.txt" || echo "Worker snapshot failed" >&2
             ) || true
         fi

@@ -75,6 +75,12 @@ def worker_start(work, roots, resume=False):
     output = TRIAL / f"output-{number}"
     if output.exists():
         shutil.rmtree(output)
+    # Once a launch missed the baseline, these bytes may already be an answer.
+    # Only a fresh launch on a demonstrably different checkout can start over.
+    logs = Path(os.environ.get("TRIAL_LOG", TRIAL / "logs"))
+    failed = logs / f"item-{number}.start-failed"
+    if failed.exists() and (resume or Path(f"{failed}.checkout").samefile(work / ".git")):
+        raise ValueError("Missing original checkout baseline")
     # Pin the linked worktree's .git file so recreation cannot reuse its inode.
     checkout = TRIAL / f"checkout-{number}"
     if not checkout.exists() or not checkout.samefile(work / ".git"):
@@ -107,6 +113,16 @@ def changes(left, right):
     return sorted(p for p in left.keys() | right.keys() if left.get(p) != right.get(p))
 
 
+def commit_diff(out, start, tip, roots):
+    subprocess.run(
+        ["git", "diff", "--no-ext-diff", "--binary", start, tip, "--", *roots],
+        cwd=APP,
+        stdout=out,
+        timeout=30,
+        check=True,
+    )
+
+
 def select(items, initial, roots, logs):
     """Choose a whole snapshot before collecting diagnostic diffs or delivery evidence."""
     source = TRIAL / "source"
@@ -118,6 +134,16 @@ def select(items, initial, roots, logs):
         report["diagnostic_errors"] = ["See snapshot-warnings.txt"]
     writers, reviews, inherited = {}, {}, {}
     diagnostics = {}
+    commits = {}
+
+    def keep_evidence(number, work, start, tip):
+        name = f"worker-{number}"
+        if work.exists():
+            diagnostics[name] = work
+            name += "-commit"
+        if tip:
+            commits[name] = (start, tip)
+
     for item in items:
         number, start, tip = item["id"], item["start_sha"], item["commit_sha"]
         if not start or item["repo"] != "task":
@@ -141,8 +167,7 @@ def select(items, initial, roots, logs):
                 # checkout can still have edits from that earlier attempt.
                 if 0 < recorded < attempt and (has_pointer or not live.is_dir()):
                     report.setdefault("unlaunched", {})[number] = reason
-                    if work.exists():
-                        diagnostics[f"worker-{number}"] = work
+                    keep_evidence(number, work, start, tip)
                     continue
                 if has_pointer or recorded <= 0 or recorded != attempt:
                     raise ValueError(reason)
@@ -154,8 +179,7 @@ def select(items, initial, roots, logs):
             final = files(work, roots)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             report.setdefault("unavailable", {})[number] = str(exc)
-            if work.exists():
-                diagnostics[f"worker-{number}"] = work
+            keep_evidence(number, work, start, tip)
             continue
         paths = changes(before, final)
         if paths:
@@ -209,6 +233,12 @@ def select(items, initial, roots, logs):
             diff(logs / f"{name}.diff", directory)
         except (OSError, subprocess.SubprocessError) as exc:
             report.setdefault("diagnostic_errors", []).append(str(exc))
+    for name, (start, tip) in commits.items():
+        try:
+            with (logs / f"{name}.diff").open("wb") as out:
+                commit_diff(out, start, tip, roots)
+        except (OSError, subprocess.SubprocessError) as exc:
+            report.setdefault("diagnostic_errors", []).append(str(exc))
     work.rename(TRIAL / "delivered")
     return report
 
@@ -252,13 +282,7 @@ def delivery(items, workers, roots, logs):
                 if head != tip:
                     out.write(f"Recorded {tip}\nCurrent {head}\n".encode())
                     out.flush()
-                subprocess.run(
-                    ["git", "diff", "--no-ext-diff", "--binary", start, head, "--", *roots],
-                    cwd=APP,
-                    stdout=out,
-                    timeout=30,
-                    check=True,
-                )
+                commit_diff(out, start, head, roots)
             paths.intersection_update(changes(initial, current))
             if not paths:
                 continue

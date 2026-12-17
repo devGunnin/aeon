@@ -86,9 +86,11 @@ wrote them.
   even if a retry reuses its path and commit and is cancelled before launch.
   Explicit resumes associate the new checkout with the original baseline.
   If the pointer is gone, match the attempt number read from Aeon's database
-  at launch. The wrapper logs a failed start separately for that worker and
-  still runs the CLI. Only a successful start recording clears the failure
-  marker. A failed start, missing evidence or conflicting records appear in
+  at launch. If recording fails, the wrapper still runs the CLI and pins
+  the affected checkout in the logs. Its edits cannot become the starting
+  bytes on a later retry. Uncertainty follows a resume even after cleanup.
+  Only a fresh launch on a verified replacement can establish a new baseline.
+  A failed start, missing evidence or conflicting records appear in
   `submission.unavailable` and send the root to grading. Otherwise, an older
   attempt record with a replaced or removed checkout identifies a retry
   that never launched. Its reason appears in `submission.unlaunched` and its
@@ -114,9 +116,11 @@ wrote them.
   flagged trials before drawing conclusions. Renaming scratch files has no
   role in breaking ties.
 * Inspect `submission` and `final.diff`. Displaced changes are in `source.diff`
-  or `worker-ID.diff`. These best-effort diagnostics compare captured bytes
-  directly and work without repository metadata. If only a commit survives
-  a failed snapshot, ignored files removed during cleanup cannot be recovered.
+  or `worker-ID.diff`. Snapshot diffs compare captured bytes directly. For
+  skipped or uncertain workers, preserve the recorded commit's changes from
+  its start in `worker-ID.diff` if no snapshot survives, or separately in
+  `worker-ID-commit.diff` if both exist. These diagnostics are best effort.
+  Git cannot recover uncommitted files lost at cleanup.
 
 The text summary reports verifier checks and full passes independently of
 Aeon delegation and branch delivery. Delivery counts each completed agent

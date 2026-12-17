@@ -285,17 +285,16 @@ class SubmissionTests(unittest.TestCase):
         self.assertIn("checkout", report["unlaunched"][2])
         self.assertTrue((self.logs / "worker-2.diff").exists())
 
-    def test_failed_launch_record_does_not_make_a_competing_worker_unlaunched(self):
-        (self.worker() / "answer").write_text("verified")
+    def failing_recorder(self):
+        writer = self.worker()
+        (writer / "answer").write_text("verified")
+        self.items[0]["commit_sha"] = self.commit(writer)
         retry = self.worker()
         self.git("worktree", "remove", retry)
         self.git("worktree", "add", "-q", retry, "job-2")
-        self.items[1].update(attempt=2, state="cancelled")
-        self.db.execute("UPDATE items SET attempt = 2 WHERE id = 2")
         (self.app / "answer").write_text("root")
 
-        # Fail before the recorder can clear attempt 1. Restore the input for
-        # exit capture from inside the CLI, even when the tests run as root.
+        # Fail before the recorder can clear attempt 1, even when running as root.
         (self.case / "roots.json").rename(self.case / "saved")
         recorder = self.case / "submission.py"
         recorder.write_text(
@@ -311,33 +310,90 @@ class SubmissionTests(unittest.TestCase):
         )
         wrapper.chmod(0o755)
         stub = self.case / "codex.bin"
-        stub.write_text(
-            '#!/bin/sh\nmv "$HOME/saved" "$HOME/roots.json"\necho competing >answer\nexit 7\n'
-        )
-        stub.chmod(0o755)
-        result = subprocess.run(
-            [wrapper, "exec", "-m", "fixture", "--effort=low"],
-            cwd=retry,
-            env={
-                "HOME": str(self.case),
-                "TAU_RUN": "item-2",
-                "TRIAL_ENGINE": "codex",
-                "TRIAL_MODEL": "fixture",
-                "TRIAL_EFFORT": "low",
-            },
-            capture_output=True,
-            check=False,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 7)
+        stub.touch(mode=0o755)
+
+        def launch(body, *, resume=False, code=0):
+            self.items[1]["attempt"] += 1
+            self.db.execute("UPDATE items SET attempt = attempt + 1 WHERE id = 2")
+            stub.write_text("#!/bin/sh\nset -e\n" + body + "\n")
+            args = ["exec", *(["resume"] if resume else []), "-m", "fixture", "--effort=low"]
+            result = subprocess.run(
+                [wrapper, *args],
+                cwd=retry,
+                env={
+                    "HOME": str(self.case),
+                    "TAU_RUN": "item-2",
+                    "TRIAL_ENGINE": "codex",
+                    "TRIAL_MODEL": "fixture",
+                    "TRIAL_EFFORT": "low",
+                },
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, code, result.stderr)
+
+        return retry, launch
+
+    def retained_after_failure(self):
+        retry, launch = self.failing_recorder()
+        launch('mv "$HOME/saved" "$HOME/roots.json"\necho competing >answer\nexit 7', code=7)
         self.assertEqual((self.case / "attempt-2").read_text(), "1")
         self.assertEqual((self.case / "output-2/answer").read_text(), "competing\n")
+        return retry, launch
+
+    def check_uncertain_worker(self):
         report = self.collect()
         self.assertEqual(self.files["answer"], b"root")
         self.assertNotIn("unlaunched", report)
         self.assertIn(2, report["unavailable"])
         self.assertTrue(report["diagnostic_errors"])
         self.assertIn("+competing", (self.logs / "worker-2.diff").read_text())
+
+    def test_failed_launch_record_does_not_make_a_competing_worker_unlaunched(self):
+        self.retained_after_failure()
+        self.check_uncertain_worker()
+
+    def test_new_session_cannot_adopt_an_earlier_edit_as_input(self):
+        retry, launch = self.retained_after_failure()
+        launch("echo ran >notes")
+        self.assertEqual((retry / "notes").read_text(), "ran\n")
+        self.check_uncertain_worker()
+
+    def test_resume_after_cleanup_keeps_missing_baseline_uncertain(self):
+        retry, launch = self.retained_after_failure()
+        self.items[1]["commit_sha"] = self.commit(retry)
+        self.git("worktree", "remove", retry)
+        self.git("worktree", "add", "-q", retry, "job-2")
+        launch("echo resumed >extra", resume=True)
+        launch("exit 0")
+        self.check_uncertain_worker()
+        self.assertIn("+resumed", (self.logs / "worker-2.diff").read_text())
+
+    def test_fresh_replacement_recovers_after_missing_baseline(self):
+        retry, launch = self.retained_after_failure()
+        self.git("worktree", "remove", "--force", retry)
+        self.git("worktree", "add", "-q", retry, "job-2")
+        launch("exit 0")
+        report = self.collect()
+        self.assertNotIn("unavailable", report)
+        self.assertEqual(self.files["answer"], b"verified")
+
+    def test_uncertain_commit_keeps_diff_after_both_snapshots_failed(self):
+        retry, launch = self.failing_recorder()
+        launch("echo competing >answer\ngit add answer\ngit commit -qm competing")
+        self.items[1]["commit_sha"] = self.git("rev-parse", "HEAD", cwd=retry)
+        self.git("worktree", "remove", retry)
+        self.assertFalse((self.case / "output-2").exists())
+        self.check_uncertain_worker()
+
+    def test_uncertain_worker_keeps_both_committed_and_dirty_evidence(self):
+        retry, _ = self.retained_after_failure()
+        self.items[1]["commit_sha"] = self.commit(retry)
+        (retry / "answer").write_text("dirty")
+        self.assertEqual(self.collect()["selected"], "source")
+        self.assertIn("+dirty", (self.logs / "worker-2.diff").read_text())
+        self.assertIn("+competing", (self.logs / "worker-2-commit.diff").read_text())
 
     def test_stale_exit_cannot_veto_a_saved_writer(self):
         for number, answer in enumerate(("verified", "stale"), 1):
