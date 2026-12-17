@@ -28,8 +28,8 @@ Tools (aeon help, PATH=\"$AEON_PATH\")
 - aeon notify TEXT (operator)
 - aeon ask QUESTION [--item ID|--repo R [--pr N]] [--merge] [--blocks IDS] [--note TEXT] \
 if blocked or guessing is costly. Add unique context. card withdraw ID if moot.
-- aeon merge ID if repo allows, with approved merge card or --asked QUOTE. \
-Quote the operator asking for that merge or repo profile's \"Standing merge authority\" line. \
+- aeon merge ID if repo allows, with approved merge card, profile's approved \
+\"Standing merge authority\" or --asked QUOTE. Quote the operator asking for that merge. \
 Readiness never suffices.
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - Link `$AEON_HOME/assets/ID/FILE`.
@@ -214,7 +214,7 @@ fn touched_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String
     Ok(repos)
 }
 
-fn repo_words(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn repo_words(text: &str) -> impl Iterator<Item = &str> {
     let separator = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     text.split(separator)
         .filter(|word| !word.is_empty())

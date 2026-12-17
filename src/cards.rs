@@ -162,6 +162,8 @@ pub struct Card {
     pub change: Option<String>,
     /// Set for a merge card once Aeon has read what the merge brings.
     pub lands: Option<Lands>,
+    /// The standing merge authority that approving an open profile card gives, word for word.
+    pub grants: Option<String>,
     pub title: Option<String>,
     /// Every answer it takes now.
     pub options: Vec<Choice>,
@@ -860,9 +862,13 @@ impl Store {
                     .then(|| "the profile changed since this was suggested".into()),
                 None => record.item_moved(conn)?.or_else(|| record.pull_ended()),
             };
+            let grants = match record.suggestion_id {
+                Some(id) => self.suggested_authority(conn, id)?,
+                None => None,
+            };
             let (work, blocks) = (work(conn, &record)?, waiting.on(&record));
             let withheld = record.withheld(conn)?;
-            Ok(record.view(work, blocks, Vec::new(), stale, withheld))
+            Ok(Card { grants, ..record.view(work, blocks, Vec::new(), stale, withheld) })
         };
         records.into_iter().map(view).collect()
     }

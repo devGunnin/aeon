@@ -1,5 +1,6 @@
 //! Operator Markdown and the approval flow shared by chat, CLI and the web app.
 
+pub(crate) mod authority;
 mod files;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ impl Store {
         })
     }
 
+    /// Saves what the operator wrote. Agents suggest instead: see [`Store::suggest_profile`].
     pub fn set_profile(
         &self,
         repo: Option<&str>,
@@ -55,6 +57,11 @@ impl Store {
                 expected.is_none_or(|expected| expected == base),
                 "profile changed; reload it before saving"
             );
+            // A grant that was in the file already may be one the operator did not notice.
+            let grant = authority::granted(&text);
+            if grant.is_none() || grant != authority::granted(&base) {
+                authority::approve(tx, repo, &text)?;
+            }
             if text != base {
                 self.save_profile(tx, repo, &text)?;
             }
@@ -67,12 +74,14 @@ impl Store {
             let sql = "SELECT id, repo, base, text FROM profile_suggestions
                        WHERE announcement IS NOT NULL ORDER BY id";
             let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([], |row| {
-                let Draft { id, repo, base, text } = draft(row)?;
-                let diff = files::diff(repo.as_deref(), &base, &text);
+            let drafts = query.query_map([], draft)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let show = |Draft { id, repo, base, text }| {
+                // The same text is put up only for its approval, so all of it is news.
+                let base = if base == text { "" } else { &base };
+                let diff = files::diff(repo.as_deref(), base, &text);
                 Ok(Suggestion { id, repo, diff })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            };
+            drafts.into_iter().map(show).collect()
         })
     }
 
@@ -87,10 +96,11 @@ impl Store {
             registered(tx, repo)?;
             self.drop_pending(tx, repo)?;
             let base = self.read_profile_file(repo)?;
-            if base == text {
+            let grants_merges = authority::needs_approval(tx, repo, &base, &text)?;
+            if base == text && !grants_merges {
                 return Ok("Profile already up to date.".into());
             }
-            if setting(tx, MODE)? == "auto" {
+            if setting(tx, MODE)? == "auto" && !grants_merges {
                 self.save_profile(tx, repo, &text)?;
                 let note = format!("Updated {}.", name(repo));
                 self.insert_chat(tx, "system", &note, true)?;
@@ -170,6 +180,13 @@ impl Store {
         Ok(())
     }
 
+    /// The merge authority a pending suggestion carries, in full.
+    pub(crate) fn suggested_authority(&self, conn: &Connection, id: i64) -> Result<Option<String>> {
+        let sql = "SELECT text FROM profile_suggestions WHERE id = ?1 AND repo IS NOT NULL";
+        let text: Option<String> = conn.query_row(sql, [id], |row| row.get(0)).optional()?;
+        Ok(text.as_deref().and_then(authority::granted))
+    }
+
     /// Whether the profile is no longer what the suggestion was written for.
     pub(crate) fn suggested_profile_moved(&self, conn: &Connection, id: i64) -> Result<bool> {
         let sql = "SELECT id, repo, base, text FROM profile_suggestions WHERE id = ?1";
@@ -205,6 +222,7 @@ impl Store {
             if current != text {
                 self.write_profile_file(repo, &text)?;
             }
+            authority::approve(tx, repo, &text)?;
             format!("Updated {}.", name(repo))
         } else {
             format!("Rejected profile suggestion #{id} for {}.", name(repo))

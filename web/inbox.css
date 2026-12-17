@@ -69,6 +69,9 @@ kbd {font: 11px/18px var(--mono)}
 .card-notice {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; padding: 10px 10px 10px 16px; border-radius: 12px; background: var(--tint)}
 .card-notice > span {flex: 1 1 24ch}
 .card-notice .button {background: var(--paper); flex: none}
+.card-grant {margin-top: 20px; padding: 14px 16px 16px; border-radius: 12px; background: var(--tint)}
+.card-grant strong {font-weight: 560}
+.card-grant pre {margin: 10px 0 0; padding: 12px 14px; border-radius: 9px; background: var(--paper); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere}
 .card-working {display: flex; align-items: center; gap: 10px; color: var(--muted); min-height: 24px}
 .card-working:empty {display: none}
 .problem {color: var(--accent-ink); font-size: 13px}

@@ -80,7 +80,7 @@ shell:
 | `aeon notify TEXT` | Message the operator now. |
 | `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. `--blocks` names other items that need the answer: those still in the queue wait for it. Open items that depend on the item are found without it. The same open question twice is one card: what the second adds to `--blocks` and `--note` goes on it. |
 | `aeon cards [--all]`, `card show ID`, `card withdraw ID [WHY]` | List the open cards, read one, or take back one that stopped mattering. |
-| `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from, chat words of theirs that stand as a directive, or words from a line of the repo's profile that says "Standing merge authority"; a message that names items (`#3`, `item 3`) speaks for those only, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit. After a Merge on a card it has to go into the branch the card showed; on quoted words a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
+| `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit, or while the repo's profile holds a [standing merge authority](#standing-merge-authority) they approved. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from. A directive authorizes no merge. A message that names items (`#3`, `item 3`) speaks for those only, one that names another registered repo counts only if it names the item, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit. After a Merge on a card it has to go into the branch the card showed; on quoted words a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Facts and decisions. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Temporary instructions, in the operator's words. See [what goes where](#what-goes-where). |
 | `aeon wakeup in 30m NOTE`, `wakeup at 14:00 NOTE`, `wakeup every 1h NOTE`, `wakeup list`, `wakeup cancel ID` | Wake the orchestrator later. When one is due and no turn is running, Aeon posts `Wakeup wN: NOTE` as an event, which starts a turn. A wakeup that comes due during a turn fires once that turn ends. A recurring wakeup that misses runs fires once, then keeps its schedule. Spans are `s`, `m`, `h` or `d`; `at` is the next local `HH:MM`. Wakeups are kept in `aeon.db` across restarts. |
@@ -140,6 +140,34 @@ or with `aeon profile set`. Profiles, approval mode and pending suggestions surv
 Write repo rules in plain language, such as “Never merge this repo” or “Run `make test`
 before pushing.” The orchestrator follows these rules when deciding what work to do and
 what to ask of a worker.
+
+### Standing merge authority
+
+This section in a repo's profile lets the orchestrator merge any item of that repo without a
+card or a quote, whenever it was queued:
+
+```markdown
+## Standing merge authority
+
+Merge without asking: yes
+
+Merge when you think it is ready, after one independent review.
+```
+
+The heading and the line under it have to read exactly so. Aeon does not interpret prose: without
+that line, with two such headings or answers, or with item numbers in it, the section grants
+nothing. Nor does it check the conditions you add; the orchestrator follows them.
+
+The section counts only while it reads exactly as you last approved it: on its card, which shows
+all of it, or by adding it to the profile yourself, in the web app or with `aeon profile set` in
+your own terminal. Anyone can write the file, so a section that got there otherwise needs its card,
+and `profile_updates auto` still asks about it. Changes elsewhere in the profile leave the approval
+alone. The global profile and other repos' profiles grant nothing, and “Not yet” on an item's merge
+card outweighs it.
+
+The approval is for the checkout the repo's name stands for. `aeon repo add` with another path, or
+`repo remove`, voids it, and a new one does not cover items from before. To end the authority,
+delete the section in the web app.
 
 ## Repository Vision
 
@@ -482,7 +510,7 @@ Only these, and nothing else is policed:
   an access token before it enters Aeon's chat or logs.
 - **Merge only on the operator's word.** `aeon merge` needs their Merge on the item's card,
   their quoted words, recent enough to be about that item, or the standing merge authority
-  they put in the repo's profile, and merges only the recorded head. Answering a card through
+  they approved in the repo's profile, and merges only the recorded head. Answering a card through
   the API records the authorization; no request merges.
 - **Isolation.** Each item works in its own worktree and branch; your checkout is only
   fetched into.

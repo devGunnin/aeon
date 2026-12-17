@@ -106,6 +106,14 @@ function notice(card, recheck) {
   return [h("p.card-notice", {}, h("span", {}, said), h("button.button", { type: "button", onclick: recheck }, card.problem ? "Try again" : "Check again"))];
 }
 
+/** What approving gives away, in Aeon's words: neither the diff nor the card agent has to say it. */
+function grantNotice({ repo, grants }) {
+  return h("section.card-grant", {},
+    h("p", {}, h("strong", {}, `Approving lets the orchestrator merge in ${repo} without asking you.`),
+      " This is the authority it gets, in full:"),
+    h("pre", {}, grants));
+}
+
 function optionRow(option, index, { suggested, earlier }) {
   return h("label.option", {},
     h("input", { type: "radio", name: "answer", value: option.label }),
@@ -275,6 +283,7 @@ export function cardView(id, { back, next }) {
     [kind, item_id, repo, pr_url, commit_sha, lands, title, question, blocks, status,
       state.items.get(item_id)?.state, [item_id, ...blocks, ...lands?.with ?? []].map((each) => state.items.get(each)?.title)], heading);
   const notices = part("div.card-notices", ({ state: now, work, problem, stale, withheld, title }) => [now, work === "composing", problem, stale, withheld, title === null], (now) => notice(now, recheck));
+  const grant = part("div", ({ repo, grants }) => [repo, grants], (now) => (now.grants ? [grantNotice(now)] : []));
   const strip = part("div", ({ facets }) => facets, ({ facets }) => [facetStrip(facets, toggle)]);
   const facets = h("div.card-facets", {}, strip.el);
   const canvas = canvasView(facets, referencesOf);
@@ -285,10 +294,10 @@ export function cardView(id, { back, next }) {
   const shelfProblem = h("p.problem", { role: "alert", hidden: true });
   const arrivals = part("ul.told", ({ told }) => told.map((each) => [each, arrival(each), state.items.get(each.item)?.title]),
     ({ told }) => told.map((each) => h("li", {}, itemLink(each.item), h("span.muted", {}, arrival(each)))));
-  const parts = [head, notices, strip, canvas, gap, changeOpener, arrivals];
+  const parts = [head, notices, grant, strip, canvas, gap, changeOpener, arrivals];
   const spent = h("p.card-spent.muted");
   const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, h("div.card-column", {}, back,
-    h("div.card-read", {}, head.el, notices.el, review, canvas.el, shelfProblem, gap.el, change),
+    h("div.card-read", {}, head.el, notices.el, grant.el, review, canvas.el, shelfProblem, gap.el, change),
     h("div.card-act", {}, answers, talk.el, spent)));
 
   /** What can be opened: the facets from the weightiest down, then the change. */

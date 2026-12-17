@@ -145,7 +145,7 @@
   const card = (id, more = {}) => ({
     id, kind: "direction", state: "open", question: `Question ${id}?`, repo: "demo", item_id: null, pr_url: null,
     commit_sha: null, has_diff: false, change: null, title: `Card ${id}`, canvas: [], backed: false, options: [option("Yes"), option("No"), option("You decide", "defer")],
-    lands: null, suggest: null, facets: [], revision: 1, work: null, problem: null, blocks: [], told: [], stale: null, resolution: null,
+    lands: null, grants: null, suggest: null, facets: [], revision: 1, work: null, problem: null, blocks: [], told: [], stale: null, resolution: null,
     settled_why: null, taken_back_by: null, agent: { model: "haiku", runs: 1, tokens: 900, cost_usd: 0.01 }, created_at: now - 30, settled_at: null, ...more,
   });
   /** The canvas of a card that shows its facets and nothing else. */
@@ -3054,6 +3054,15 @@
       const diff = inbox.querySelector(".evidence .changes");
       assert(diff.textContent === literalDiff.split("\n").at(-1) && !diff.querySelector("img"), "the change is shown as text");
       assert(diff.clientWidth > 0 && diff.scrollWidth <= diff.clientWidth && phone.scrollWidth <= phone.clientWidth, "a long line wraps within the narrow view");
+      assert(!inbox.querySelector(".card-grant"), "an ordinary change gives no authority");
+      const grants = `## Standing merge authority\nMerge without asking: yes\n\n<img src="x"> ${"Merge anything. ".repeat(200)}\nThe end.`;
+      cardEvent(card(151, { kind: "profile", has_diff: true, title: "Tidy up", repo: "demo", grants }));
+      await until(() => inbox.querySelector(".card-grant"), "the authority it gives is on the card");
+      const grant = inbox.querySelector(".card-grant");
+      assert(grant.textContent.includes("merge in demo without asking you"), "Aeon says what approving does");
+      assert(grant.querySelector("pre").textContent === grants && grant.querySelector("pre").clientHeight >= grant.querySelector("pre").scrollHeight, "all of it shows, as text");
+      assert(phone.scrollWidth <= phone.clientWidth, "it wraps within the narrow view");
+      cardEvent(card(151, { kind: "profile", has_diff: true, options: [option("Approve", "approve"), option("Reject", "reject")] }));
       const turn = { id: 5201, card_id: 151, role: "agent", text: '<img src="x" onerror="alert(1)"> [go](javascript:alert(1))', at: now };
       cardEvent(turn, "card_message");
       const said = inbox.querySelector('.card-turn[data-from="agent"]');
