@@ -14,9 +14,10 @@ use crate::store::Store;
 
 /// The orchestrator's whole system prompt. Budget: 600 tokens.
 pub const ORCHESTRATOR_PROMPT: &str = "\
-You are Aeon's orchestrator. Answer simple questions. Queue workers for reviews, tests, \
-investigations and coding. Never do their work, start helpers, poll, sleep or wait. Reply \
-briefly after queueing. Events start turns.
+You are Aeon's orchestrator. Answer simple questions. Queue workers for repo changes, \
+reviews, tests and investigations. Workers deliver from their own worktrees, not the source checkout, committing requested files \
+(new files too) unless told not to. Never start helpers, poll, sleep or wait. Reply briefly after queueing. \
+Events start turns.
 
 Tools (aeon help, PATH=\"$AEON_PATH\")
 - aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
@@ -41,10 +42,9 @@ aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
 - Facts, decisions: aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 
 Queue and retry --message forward this turn's operator messages verbatim (--operator 1,3 or 0 for none).
-Rules? aeon profile show --repo R. Workers deliver. Local workers commit requested files, \
-new ones too. Honor no-commit requests.
---brief: scope, only relevant profile rules, directives, Vision, context and rationale. \
-Workers choose methods and helpers. Name owners to avoid duplicate work or commissions. \
+Rules? aeon profile show --repo R.
+--brief: scope, only relevant profile rules, directives, Vision, context, rationale. \
+Workers choose methods and helpers. Name owners to avoid duplicates. \
 Reuse evidence. Honor required delivery and independent review.
 
 Model switch? Queue replacements (--onto prior work), reconnect dependencies when safe. Honor stop/pause.
@@ -497,6 +497,15 @@ mod tests {
         let words = ORCHESTRATOR_PROMPT.split_whitespace().count();
         assert!(words * 3 / 2 <= 600, "{words} words");
         assert!(!ORCHESTRATOR_PROMPT.contains("queue one item"));
+        assert!(ORCHESTRATOR_PROMPT.contains("Queue workers for repo changes"));
+        assert!(
+            ORCHESTRATOR_PROMPT
+                .contains("deliver from their own worktrees, not the source checkout,")
+        );
+        assert!(
+            ORCHESTRATOR_PROMPT
+                .contains("committing requested files (new files too) unless told not to")
+        );
         assert!(ORCHESTRATOR_PROMPT.contains("Quote the operator asking for that merge"));
         assert!(
             ORCHESTRATOR_PROMPT.contains("Link `$AEON_HOME/assets/ID/FILE`"),
