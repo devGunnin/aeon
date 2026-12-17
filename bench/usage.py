@@ -8,14 +8,10 @@ from itertools import chain
 from operator import add, sub
 from pathlib import Path
 
+from claude_stream import CLAUDE, notification_result
+
 ZERO = (0, 0, 0, 0)
 
-CLAUDE = (
-    "input_tokens",
-    "output_tokens",
-    "cache_read_input_tokens",
-    "cache_creation_input_tokens",
-)
 MODEL = (
     "inputTokens",
     "outputTokens",
@@ -262,6 +258,8 @@ class Meter:
         for path in logs.glob("claude.*.jsonl"):
             run = self.claude.setdefault(path, ClaudeRun())
             for event in updates(path, self.offsets):
+                if notification_result(event):
+                    continue
                 new_result = event["type"] == "result" and not event.get("parent_tool_use_id")
                 streaming = (
                     event["type"] == "assistant" or event.get("subtype") == "thinking_tokens"

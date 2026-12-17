@@ -245,6 +245,12 @@ persist. Ordinary trial logs still contain sensitive material.
   corresponding entries in catalog order. This includes cached shapes on
   resume. Missing evidence or a reset after compaction can exclude a run.
 
+  A resume can replay an initialization after a zero-turn task notification.
+  The notification must belong to the resumed session, both inits must match
+  apart from event ID and timestamp, and the resume still needs a work result
+  and its own SDK turn and request evidence. Launch transcript errors identify
+  the launch phase and SHA-256 of the transcript basename.
+
   The system text must end with the original append, checked by byte count
   and SHA-256. Bare requires exactly the identity and the append.
   Default requires the exact separator and the SHA-256 of the entire staged

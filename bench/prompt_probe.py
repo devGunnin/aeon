@@ -59,6 +59,7 @@ def probe(tools, engine, model, effort, directory):
         "--ro-bind", tools / cli, f"/tools/{cli}",
         "--ro-bind", tools / (cli + ".bin"), f"/tools/{cli}.bin",
         "--ro-bind", here / "session_audit.py", "/session_audit.py",
+        "--ro-bind", here / "claude_stream.py", "/claude_stream.py",
         "--ro-bind", here / "probe_server.py", "/probe_server.py",
         "--ro-bind", Path(__file__).resolve(), "/probe.py",
         "--setenv", "HOME", "/trial", "--setenv", "PATH", "/tools:/usr/bin:/bin",
@@ -73,7 +74,8 @@ def probe(tools, engine, model, effort, directory):
             # Tracebacks and subprocess errors can include arguments and session IDs.
             print(f"Offline probe exit {result.returncode}", file=errors)
             frames = re.findall(
-                rb'File "/(probe|probe_server|session_audit)\.py", line (\d+)', result.stderr
+                rb'File "/(probe|probe_server|session_audit|claude_stream)\.py", line (\d+)',
+                result.stderr,
             )
             for module, line in frames:
                 print(f"{module.decode()}.py line {line.decode()}", file=errors)
