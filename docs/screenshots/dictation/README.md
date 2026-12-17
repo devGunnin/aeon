@@ -46,3 +46,18 @@ Nothing else changes: the microphone sits after **Commands**, and the composer k
 The last one is the page at `http://aeon-host.test:7432`, a name mapped to this machine and treated
 as secure by a Chromium flag, which stands in for Aeon opened over HTTPS from another device. Start
 stays off until the box is ticked, and the microphone is not asked for before.
+
+## Review fixes
+
+Headless Chrome 152 against two demo daemons sharing one real Whisper install: one with the
+previous head of this change (`a6f6693`, before) and one with the fixes (after).
+
+| | Before | After |
+| --- | --- | --- |
+| Ctrl+M held while speaking, another tab brought to the front and the key let go there; Aeon 4 s after coming back | ![still listening, nothing added](review/before/left-with-key-down-1440-light.webp) | ![the microphone closed, the words after the draft](review/after/left-with-key-down-1440-light.webp) |
+| The control opening, held still every 35 ms | ![the stop square over the word](review/before/opening-1440-light.webp) | ![the word revealed whole](review/after/opening-1440-light.webp) |
+
+Before, Aeon never saw the key come up, so the microphone stayed on. After, leaving Aeon with
+the key down ends the recording, and what was said goes after the draft. While the control
+opens, the word used to shrink under the stop square; now it keeps its width and is uncovered as
+the control grows.

@@ -29,8 +29,9 @@
 }
 .dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-rest {grid-template-columns: 0fr; opacity: 0}
 .dictation:is([data-phase="listening"], [data-phase="writing"]) .dictation-live {grid-template-columns: 1fr; opacity: 1}
+/* Nothing in the face shrinks: while the pill opens, its end stays hidden, not drawn over the word. */
 .dictation-wave {flex: none; width: 40px; height: 18px; color: var(--accent)}
-.dictation-word {font-variant-numeric: tabular-nums}
+.dictation-word {flex: none; font-variant-numeric: tabular-nums}
 .dictation-stop {flex: none; width: 9px; height: 9px; border-radius: 2px; background: currentColor}
 .dictation-live .signal {display: none}
 .dictation[data-phase="writing"] .dictation-live .signal {display: inline-flex}

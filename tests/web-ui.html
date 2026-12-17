@@ -3633,6 +3633,12 @@
       box.value = "Typed later";
       insertWords(box, "words", { value: "Typed", start: 0, end: 0 });
       assert(box.value === "Typed later words", `a box that changed meanwhile gets them at its end: ${box.value}`);
+      box.value = "Draft";
+      box.focus();
+      insertWords(box, "with words", { value: "Draft", start: 5, end: 5 });
+      assert(box.value === "Draft with words" && box.selectionStart === 16, `in the box with the caret, they go in as typed: ${box.value}`);
+      document.execCommand("undo");
+      assert(box.value === "Draft", `so that Ctrl+Z takes them back: ${box.value}`);
       const key = (more) => isDictationKey({ key: "m", code: "KeyM", ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, ...more });
       assert(key({}) && key({ key: "M" }) && key({ key: "ь" }), "Ctrl+M, also where the layout has no Latin M");
       assert(!key({ shiftKey: true }) && !key({ altKey: true }) && !key({ metaKey: true }) && !key({ ctrlKey: false }), "and only that");
@@ -3698,6 +3704,7 @@
         field.setSelectionRange(12, 12);
         dictationKey(field);
         await eventually(() => dictationSheet()?.matches(":popover-open"), "the first press opens the setup panel");
+        field.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true }));
         const sheet = dictationSheet();
         const go = () => sheet.querySelector(".dictation-actions button:last-child");
         assert(sheet.textContent.includes("aeon-host") && sheet.textContent.includes("over the network") && sheet.textContent.includes("not kept"),
@@ -3715,7 +3722,12 @@
         assert(go().disabled && !agree.closest("label").hidden && fake.opened === 0, "a page from another computer needs a yes before the microphone");
         agree.click();
         assert(!go().disabled, "the yes lets it start");
+        const answer = fake.prompt();
         go().click();
+        await eventually(() => fake.asked === 1, "the browser asks for the microphone");
+        window.dispatchEvent(new Event("blur"));
+        assert(control.dataset.phase === "starting", "its question may take the focus: that calls nothing off");
+        answer();
         await eventually(() => control.dataset.phase === "listening", "it listens");
         assert(!sheet.matches(":popover-open") && document.activeElement === field, "the panel closes and the caret is back in the box");
         assert(button.getAttribute("aria-pressed") === "true" && button.getAttribute("aria-label") === "Stop and add what you said", "the control says how to stop");
@@ -3885,6 +3897,164 @@
         unmount = undefined;
         await new Promise((resolve) => setTimeout(resolve, 50));
         assert(phase() === "idle" && fake.opened === before, `left before it got going, the chat listens no more: ${phase()}`);
+      } finally {
+        delete performance.now;
+        fake.restore();
+      }
+    },
+    async dictation_ends_what_a_held_key_began_when_aeon_is_left() {
+      const fake = fakeDictation(true);
+      const realNow = performance.now.bind(performance);
+      let later = 0;
+      performance.now = () => realNow() + later;
+      const letGo = (on) => on.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true }));
+      // Another window takes the focus, or the tab is hidden: either way the key comes up unseen.
+      const leave = () => window.dispatchEvent(new Event("blur"));
+      const hide = () => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        delete document.hidden;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+      try {
+        unmount = mountChat(view);
+        const form = view.querySelector(".composer");
+        const field = form.querySelector("textarea");
+        const control = form.querySelector(".dictation");
+        const phase = () => control.dataset.phase;
+        const before = mutations.length;
+        field.focus();
+        field.value = "Draft:";
+        field.dispatchEvent(new Event("input"));
+
+        dictationKey(field);
+        await eventually(() => phase() === "listening", "held, it listens");
+        speak(fake, ...dictationVoice(10));
+        later += 2000;
+        leave();
+        await eventually(() => field.value === "Draft: the release notes", `Aeon left with the key down ends it, and the words go after the draft: ${field.value}`);
+        assert(phase() === "idle" && fake.tracks.at(-1).readyState === "ended", "the microphone is closed");
+        const opened = fake.opened;
+        letGo(field);
+        await settle();
+        assert(phase() === "idle" && fake.opened === opened && field.value === "Draft: the release notes", "the key let go back in Aeon changes nothing");
+
+        dictationKey(field);
+        await eventually(() => phase() === "listening", "pressed again, it listens");
+        speak(fake, ...dictationVoice(10));
+        later += 100;
+        leave();
+        await eventually(() => field.value === "Draft: the release notes the release notes", `left 100 ms into the press, before a hold would count, it ends too: ${field.value}`);
+        assert(phase() === "idle" && fake.tracks.at(-1).readyState === "ended", "with the microphone closed");
+
+        let answer = fake.prompt();
+        let asked = fake.asked;
+        const given = fake.tracks.length;
+        dictationKey(field);
+        await eventually(() => fake.asked === asked + 1, "slow to start: the browser takes its time with the microphone");
+        hide();
+        assert(phase() === "idle", `a press still starting when the tab is hidden is called off: ${phase()}`);
+        answer();
+        await eventually(() => fake.tracks.length === given + 1 && fake.tracks.at(-1).readyState === "ended", "a microphone given later is closed at once");
+        letGo(field);
+
+        dictationKey(field);
+        letGo(field);
+        await eventually(() => phase() === "listening", "a tap listens");
+        leave();
+        hide();
+        await settle();
+        assert(phase() === "listening" && fake.tracks.at(-1).readyState === "live", "a tap was let go in Aeon: it goes on when Aeon is left");
+        press("Escape", field);
+        assert(phase() === "idle", "until Escape drops it");
+
+        answer = fake.prompt();
+        asked = fake.asked;
+        control.querySelector(".dictation-button").click();
+        await eventually(() => fake.asked === asked + 1, "the browser asks for the microphone");
+        leave();
+        assert(phase() === "starting", "its question may take the focus: a click is no held key, and stands");
+        answer();
+        await eventually(() => phase() === "listening", "it listens once answered");
+        press("Escape", field);
+        assert(field.value === "Draft: the release notes the release notes" && mutations.length === before, "the draft is as dictated, and nothing was sent");
+      } finally {
+        delete performance.now;
+        fake.restore();
+      }
+    },
+    async dictation_held_while_it_writes_listens_again_only_while_held() {
+      const fake = fakeDictation(true);
+      const realNow = performance.now.bind(performance);
+      let later = 0;
+      performance.now = () => realNow() + later;
+      const letGo = (on) => on.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true }));
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+      try {
+        unmount = mountChat(view);
+        const form = view.querySelector(".composer");
+        const field = form.querySelector("textarea");
+        const control = form.querySelector(".dictation");
+        const button = control.querySelector(".dictation-button");
+        const phase = () => control.dataset.phase;
+        const said = () => control.querySelector(".dictation-said").textContent;
+        field.focus();
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+        let give;
+        /** Records with a click, and has the words written down only once `give()` is called. */
+        const writing = async (text) => {
+          give = undefined;
+          fake.answer = () => new Promise((resolve) => { give = () => resolve(Response.json({ text })); });
+          button.click();
+          await eventually(() => phase() === "listening", "a click listens");
+          speak(fake, ...dictationVoice(10));
+          button.click();
+          await eventually(() => phase() === "writing" && give, "a click stops it, and the words are on their way");
+        };
+
+        await writing("One.");
+        dictationKey(field);
+        assert(said() === "Listening again once this is written down", "a press while it writes asks for the next recording");
+        later += 700;
+        letGo(field);
+        assert(said() === "", `held, and let go before the words are in: it asks for none: ${said()}`);
+        let opened = fake.opened;
+        give();
+        await eventually(() => field.value === "One.", `the first words still go in: ${field.value}`);
+        await settle();
+        assert(phase() === "idle" && fake.opened === opened, `and nothing listens after them: ${phase()}`);
+
+        await writing("Two.");
+        dictationKey(field);
+        fake.answer = () => Response.json({ text: "Three." });
+        give();
+        await eventually(() => field.value === "One. Two." && phase() === "listening", `still held when they are in: they go in, and it listens: ${field.value}`);
+        speak(fake, ...dictationVoice(10));
+        later += 1500;
+        letGo(field);
+        await eventually(() => field.value === "One. Two. Three.", `let go, that recording ends and is written down: ${field.value}`);
+        assert(phase() === "idle" && fake.tracks.at(-1).readyState === "ended", "and the microphone is closed");
+
+        await writing("Four.");
+        dictationKey(field);
+        letGo(field);
+        give();
+        await eventually(() => field.value === "One. Two. Three. Four." && phase() === "listening", `a tap while they are on their way: they go in, then it listens: ${field.value}`);
+        later += 1500;
+        await settle();
+        assert(phase() === "listening", "and listens on, as after a tap");
+        press("Escape", field);
+
+        await writing("Five.");
+        dictationKey(field);
+        window.dispatchEvent(new Event("blur"));
+        assert(said() === "", "Aeon left with the key down while they are on their way: it asks for none");
+        opened = fake.opened;
+        give();
+        await eventually(() => field.value === "One. Two. Three. Four. Five.", `the words go in: ${field.value}`);
+        await settle();
+        assert(phase() === "idle" && fake.opened === opened, "and nothing listens after them");
       } finally {
         delete performance.now;
         fake.restore();

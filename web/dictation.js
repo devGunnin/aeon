@@ -4,7 +4,8 @@
 import { assert, h, icon, signal } from "./dom.js";
 
 /** Holding the key this long makes it push-to-talk: letting go ends the recording, or calls off
- *  one that has not begun to listen yet. */
+ *  one that has not begun to listen yet. Leaving Aeon with the key down does the same however
+ *  long it was held, since the key then comes up where Aeon cannot see it. */
 const HOLD_MS = 450;
 /** A note without a choice in it goes away by itself after this. */
 const NOTE_MS = 7000;
@@ -15,7 +16,8 @@ export const KEY = mac ? "⌃M" : "Ctrl+M";
 /** Every dictation control on the page, and the one Ctrl+M went to last. */
 const controls = new Set();
 let lastUsed = null;
-/** While Ctrl+M is down: the control it went to, when, and whether it began a recording. */
+/** While Ctrl+M is down: the control it went to, when, and whether it began a recording, at once
+ *  or once the words on their way are in. */
 let held = null;
 let session = null;
 /** The session module once it has loaded. */
@@ -37,24 +39,35 @@ export function isDictationKey({ key, code, ctrlKey, altKey, metaKey, shiftKey }
 }
 
 /** Puts `words` where the caret was when the recording began if the box is as it was then,
- *  else at the end. Spaces are added only where the words would touch other text. */
+ *  else at the end. Spaces are added only where the words would touch other text. In the box with
+ *  the caret, they go in as typing does, so that Ctrl+Z takes them back. */
 export function insertWords(field, words, mark) {
   assert(typeof words === "string" && words.trim() !== "", "only words are inserted");
-  const { value } = field;
+  const { value, selectionStart, selectionEnd } = field;
   const same = mark?.value === value;
   const [start, end] = same ? [mark.start, mark.end] : [value.length, value.length];
   const before = value.slice(0, start);
   const after = value.slice(end);
   const lead = before && !/[\s([{"'“‘/]$/.test(before) ? " " : "";
   const trail = after && !/^[\s.,;:!?)\]}"'”’]/.test(after) ? " " : "";
-  const followed = field.scrollTop + field.clientHeight >= field.scrollHeight - 4;
-  field.setRangeText(lead + words + trail, start, end, "preserve");
+  const text = lead + words + trail;
+  const top = field.scrollTop;
+  const followed = top + field.clientHeight >= field.scrollHeight - 4;
+  const typing = document.activeElement === field;
+  if (typing) field.setSelectionRange(start, end);
+  if (!typing || !document.execCommand("insertText", false, text)) {
+    field.setRangeText(text, start, end);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
   if (same) {
     const caret = start + lead.length + words.length;
     field.setSelectionRange(caret, caret);
+  } else {
+    // At the end, the words leave the caret and the view where they were, unless the view
+    // followed the end.
+    field.setSelectionRange(selectionStart, selectionEnd);
+    field.scrollTop = followed ? field.scrollHeight : top;
   }
-  field.dispatchEvent(new Event("input", { bubbles: true }));
-  if (followed && !same) field.scrollTop = field.scrollHeight;
 }
 
 /** Where words said now would go: the caret of a box in use, or its end. */
@@ -100,8 +113,7 @@ function onKeyDown(event) {
   if (!control) return;
   event.preventDefault();
   if (event.repeat) return;
-  held = { control, at: performance.now(), began: control.phase() === "idle" };
-  control.toggle();
+  held = { control, at: performance.now(), began: control.toggle() };
 }
 
 function onKeyUp(event) {
@@ -111,15 +123,26 @@ function onKeyUp(event) {
   if (began && performance.now() - at >= HOLD_MS) control.finish();
 }
 
+/** Aeon is left, for another window or tab, with the key down: it will come up there, unseen.
+ *  What the press began ends now, as if let go. A tap was let go before, and goes on. */
+function onLeave() {
+  if (!held) return;
+  const { control, began } = held;
+  held = null;
+  if (began) control.finish();
+}
+
 document.addEventListener("keydown", onKeyDown, true);
 document.addEventListener("keyup", onKeyUp, true);
-window.addEventListener("blur", () => { held = null; });
+window.addEventListener("blur", onLeave);
+document.addEventListener("visibilitychange", () => document.hidden && onLeave());
 
 /**
  * A microphone control that writes into `field`. Place `control` among the composer's tools and
  * `note` under them. `busy()` is true while it records or writes down; `finish()` then ends the
- * recording and puts the words in the box. `cancel()` drops it and closes the setup panel, for a
- * box that is left. `close()` turns it off for good, and `forget()` takes it off the page's Ctrl+M.
+ * recording and puts the words in the box, and listens no more after them. `cancel()` drops the
+ * recording and closes the setup panel, for a box that is left. `close()` turns it off for good,
+ * and `forget()` takes it off the page's Ctrl+M.
  */
 export function dictation(field) {
   assert(field instanceof HTMLTextAreaElement, "dictation writes into a text box");
@@ -163,6 +186,10 @@ export function dictation(field) {
     mark: () => markOf(field),
     insert(words, mark) {
       if (!field.isConnected || closed) return;
+      // Back to the box first, so that the words go in as typing does. A touch screen would open
+      // its keyboard for it, so there the box is left as it was.
+      const away = document.activeElement === document.body || control.contains(document.activeElement);
+      if (away && !window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
       insertWords(field, words, mark);
       said.textContent = `Added: ${words}`;
       const form = field.form;
@@ -171,8 +198,6 @@ export function dictation(field) {
         form.dataset.heard = "";
         heardTimer = setTimeout(() => delete form.dataset.heard, 900);
       }
-      const away = document.activeElement === document.body || control.contains(document.activeElement);
-      if (away && !window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
     },
     /** Called once a recording is over. A press while it was written down starts the next one,
      *  unless `go` is false because what was said could not be written down. */
@@ -217,19 +242,32 @@ export function dictation(field) {
     }
   }
 
-  async function toggle() {
-    if (closed || !field.isConnected) return;
+  /** A press of the key or the button. True if it begins a recording, at once or once the words
+   *  on their way are in: a held key let go ends that one. */
+  function toggle() {
+    if (closed || !field.isConnected) return false;
     lastUsed = self;
     if (phase === "writing") {
       again = !again;
       said.textContent = again ? "Listening again once this is written down" : "";
-      return;
+      return again;
     }
-    if (phase === "starting") return cancel();
-    if (phase === "listening") return loaded.stop(ui);
+    if (phase === "starting") {
+      cancel();
+      return false;
+    }
+    if (phase === "listening") {
+      loaded.stop(ui);
+      return false;
+    }
     for (const other of controls) if (other !== self && other.busy()) other.finish();
-    // Starting from the press on, also while its code is still on the way: a second press, a
-    // key let go, Esc or leaving the box calls it off.
+    start();
+    return true;
+  }
+
+  // Starting from the press on, also while its code is still on the way: a second press, a key
+  // let go, Aeon left with the key down, Esc or leaving the box calls it off.
+  async function start() {
     show("starting");
     const off = calledOff;
     let module;
@@ -270,10 +308,16 @@ export function dictation(field) {
       return true;
     },
     // Not by `toggle`: another control's recording ends here, and Ctrl+M stays with the new one.
-    // Also where a held key is let go: what it began ends, whether or not it listens yet.
+    // Also where a held key is let go, or Aeon is left with it down: what it began ends, whether
+    // or not it listens yet, and a recording asked for while the words were on their way is not
+    // begun. Those words still go in.
     finish() {
       if (phase === "listening") loaded.stop(ui);
       else if (phase === "starting") cancel();
+      else if (again) {
+        again = false;
+        said.textContent = "";
+      }
     },
   };
   controls.add(self);

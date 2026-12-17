@@ -322,7 +322,8 @@ Agents write these files, so a page among them must never act for the operator:
   and the words come back on stdout: neither is written to disk or logged. It gets only `HOME`,
   `TMPDIR` and `LANG` of the daemon's environment.
 - Under a tenth of a second is no speech and gets `""` without running Whisper. What Whisper
-  writes about sounds, such as `[BLANK_AUDIO]`, is left out.
+  writes about sounds, such as `[BLANK_AUDIO]`, or a lone `(keyboard clicking)` or `*explosion*`,
+  is left out.
 - Agents may read `GET /api/dictation`; setup and recordings are the operator's (`403`).
 
 ### Chat commands

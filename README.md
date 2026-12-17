@@ -583,9 +583,10 @@ its place in the chat says so and the orchestrator is told that it is missing.
 
 Press **Ctrl+M** (**⌃M** on a Mac) or tap the microphone beside **Commands**, in the chat or in a
 card's reply box, and speak. Press or tap again to stop, or hold Ctrl+M while you speak and let
-go when you are done. The words go where the cursor was, or at the end if you typed meanwhile, and
-you can edit them before you send. **Esc** throws the recording away. Enter or **Send** only ends
-the recording, so you see the words before anything is sent.
+go when you are done; switching to another window or tab while you hold it stops the recording
+too. The words go where the cursor was, or at the end if you typed meanwhile, and you can edit
+them before you send or take them back with Ctrl+Z. **Esc** throws the recording away. Enter or
+**Send** only ends the recording, so you see the words before anything is sent.
 
 The first time in a browser, a panel says where your voice goes. If the Aeon host cannot write it
 down yet, the panel offers to set up Whisper there: the whisper.cpp program from GitHub and its
@@ -605,6 +606,9 @@ browser asks for the microphone. That choice is remembered by the browser for th
 
 - English only, up to two minutes a recording. The words appear when you stop, and a minute
   without speech stops the recording.
+- Only what is louder than the quietest moment of a recording is sent, so a silent recording, or
+  one of noise that keeps on, sends nothing. Noise that starts after a quiet moment, such as a fan,
+  is sent, and Whisper may write a word or two for it.
 - Until you use it, dictation loads only its button and asks the daemon nothing. Each recording
   runs one Whisper process at low priority on at most half of the processor (2 to 4 threads), and
   none runs otherwise. On a 12-core host, 11 seconds of speech were written down in half a second,

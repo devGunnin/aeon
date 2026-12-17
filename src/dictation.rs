@@ -531,8 +531,9 @@ fn wav(sound: &[u8]) -> Vec<u8> {
     file
 }
 
-/// The words in what the program wrote. It puts sounds that are not words in brackets, as in
-/// `[BLANK_AUDIO]` or `(keyboard clicking)`, and a line break between stretches of speech.
+/// The words in what the program wrote. It puts sounds that are not words in brackets or between
+/// asterisks, as in `[BLANK_AUDIO]`, `(keyboard clicking)` or `*explosion*`, and a line break
+/// between stretches of speech.
 fn spoken(written: &str) -> String {
     let mut words = String::new();
     let mut rest = written;
@@ -543,7 +544,11 @@ fn spoken(written: &str) -> String {
     }
     words.push_str(rest);
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    let only_a_sound = words.starts_with('(') && words.find(')') == Some(words.len() - 1);
+    // Round brackets and asterisks can be written words too, so only a sound alone is dropped.
+    let only_a_sound = [('(', ')'), ('*', '*')].into_iter().any(|(open, close)| {
+        let inside = words.strip_prefix(open).and_then(|words| words.strip_suffix(close));
+        inside.is_some_and(|inside| !inside.contains([open, close]))
+    });
     let has_a_word = words.chars().any(char::is_alphanumeric);
     if only_a_sound || !has_a_word { String::new() } else { words }
 }
@@ -632,8 +637,11 @@ mod tests {
             (" The second worker\n gets nothing.\n", "The second worker gets nothing."),
             ("[BLANK_AUDIO]\n", ""),
             ("(keyboard clicking)\n", ""),
+            (" *explosion*\n", ""),
             (" [Music] I think so [MUSIC", "I think so"),
             ("claim(id) returns (maybe) a row", "claim(id) returns (maybe) a row"),
+            ("(a) and (b)", "(a) and (b)"),
+            ("*args and **kwargs*", "*args and **kwargs*"),
             (".\n", ""),
             ("", ""),
         ] {

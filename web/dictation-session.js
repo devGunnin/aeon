@@ -21,8 +21,9 @@ const NOTHING_LONG = 60_000;
 const NO_SOUND = 2000;
 
 // What counts as speech. The room is as loud as its quietest moment, speech is three times
-// louder, and there is at least a quarter of a second of it. Silence and steady noise are never
-// sent: given either, Whisper makes words up.
+// louder, and there is at least a quarter of a second of it. So a recording of silence, or of
+// noise that keeps on, is not sent: given either, Whisper makes words up. Noise louder than an
+// earlier quiet moment, such as a fan heard after the microphone's first silent blocks, is sent.
 const QUIET = 0.003;
 const ABOVE_ROOM = 3;
 const SPOKEN = blocks(240);
