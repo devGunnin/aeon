@@ -77,27 +77,29 @@ keep ordinary concurrent worktrees. Absolute paths in a worker still access
 data or write there. The collector sees final files, without inferring who
 wrote them.
 
-* Default to `/app`. Snapshot worker outputs on CLI exit before cleanup. At
-  settlement use the retained checkout when present, otherwise the snapshot,
-  or the recorded tip if cleanup left only a commit. Ignored, untracked,
-  staged, dirty and deleted files all count. Compare file contents and executable
-  bits against the recorded start. An unchanged review cannot take over.
-  The input file identities are saved before launch. Git diagnostics are
-  best effort. If a stack base or cleaned worker cannot be recovered,
-  flag the ambiguity and submit the root.
-* A sole writer supplies its entire working copy within the declared paths.
-  A later writer can supersede a snapshot it inherited in full. If root and
-  worker changed disjoint paths, keep the root so unrelated scratch files
-  cannot displace an absolute-path answer. If paths overlap, the worker wins.
-  For competing workers or dirty edits missing from a stack, submit the root
-  and flag the ambiguity. Never combine copies or pick by reward.
-* Inspect `submission` in the result and `final.diff`. Displaced changes are
-  available in `source.diff` or `worker-ID.diff`. The text summary flags
-  competing workers and differences from a changed root. Broad artifact
-  directories can include scratch files. For disjoint changes, a scratch
-  file at the root could displace a real worker output.
-  A snapshot interrupted before cleanup can lose ignored cache files if
-  only a commit survives.
+* Save the actual declared input bytes from `/app` before launch. Fingerprint
+  each worker's files and executable bits before its first CLI launch. Resumes
+  reuse that baseline. This avoids treating Git line-ending conversion as an
+  edit. Snapshot worker outputs on CLI exit before cleanup. At settlement use
+  a retained checkout if present, otherwise the snapshot, then the recorded
+  tip if cleanup left only a commit. Ignored, new, staged, dirty and deleted
+  files are eligible. Snapshot warnings appear in `snapshot-warnings.txt`.
+* A worker whose declared files are unchanged cannot take over. Follow actual
+  start and tip IDs through such workers, even when they committed other files.
+  A later writer supersedes only the complete output it inherited. With no
+  writer, competing workers, uninherited drafts or missing start evidence,
+  submit the root. Flag ambiguous handoffs. No merging or trying extra grades.
+* With one remaining writer, prefer an explicitly declared file if only one
+  side changed one. Otherwise submit the whole worker snapshot. If a changed
+  root disagrees and neither side has stronger evidence, `ambiguous_source`
+  identifies the worker. This includes disjoint edits inside broad directories.
+  A worker's scratch file can displace a real absolute-path answer. Review
+  flagged trials before drawing conclusions. Renaming scratch files has no
+  role in breaking ties.
+* Inspect `submission` and `final.diff`. Displaced changes are in `source.diff`
+  or `worker-ID.diff`. These best-effort diagnostics compare captured bytes
+  directly and work without repository metadata. If only a commit survives
+  a failed snapshot, ignored files removed during cleanup cannot be recovered.
 
 The text summary reports verifier checks and full passes independently of
 Aeon delegation and branch delivery. Delivery counts each completed agent
@@ -105,10 +107,13 @@ attempt once, including subsequent verifier failures. Unstarted and interrupted
 attempts stay out. Scored and exploratory delivery are separate. A registered
 item worker indicates delegation. Its recorded SHA must be on the item branch
 and change requested output or implementation, even if incomplete or incorrect.
-An exact declared file change is direct evidence. Directory changes alone
-need review against the prompt, `items.json` and `branch-ID.diff`. Tests, notes
-and scratch alone do not count. Unknowns remain in the denominator, so the
-unreviewed rate is a lower bound. To resolve unknowns, keep a separate JSON
+An exact declared file change must survive at the current branch head.
+A full revert counts as no delivery. Later changes to the same files or
+directory-only evidence need review against the prompt, `items.json` and
+`branch-ID.diff`. The diff uses the current head and records both SHAs if
+the branch advanced. Tests, notes and scratch alone do not count. Unknowns
+remain in the denominator, so the unreviewed rate is a lower bound. To
+resolve unknowns, keep a separate JSON
 object mapping trial IDs to `"yes"` or `"no"` and run
 `python3 bench/delivery.py review results.json decisions.json`. This prints
 reviewed counts without changing results or invoking a verifier.

@@ -40,7 +40,11 @@ class SubmissionTests(unittest.TestCase):
         (self.app / ".gitignore").write_text("extra\n")
         self.base = self.commit(self.app)
         self.items = []
-        self.initial = submission.committed(self.base, self.roots)
+        self.baseline()
+
+    def baseline(self):
+        submission.capture(self.app, self.case / "input", self.roots)
+        self.initial = submission.files(self.case / "input", self.roots)
 
     def git(self, *args, cwd=None):
         return subprocess.check_output(["git", *args], cwd=cwd or self.app, text=True).strip()
@@ -55,6 +59,7 @@ class SubmissionTests(unittest.TestCase):
         work = self.case / "aeon/worktrees/task" / str(number)
         branch = f"job-{number}"
         self.git("worktree", "add", "-qb", branch, work, start or self.base)
+        submission.worker_start(work, self.roots)
         self.items.append(
             {
                 "id": number,
@@ -67,7 +72,7 @@ class SubmissionTests(unittest.TestCase):
         return work
 
     def collect(self):
-        report = submission.select(self.items, self.base, self.initial, self.roots, self.logs)
+        report = submission.select(self.items, self.initial, self.roots, self.logs)
         stream = io.BytesIO()
 
         def docker_cp(args, stdout, **kwargs):
@@ -93,7 +98,8 @@ class SubmissionTests(unittest.TestCase):
         self.worker()
         (self.app / "answer").write_text("root")
         (self.app / ".git").rename(self.app / ".saved")
-        self.assertTrue(self.collect()["diagnostic_errors"])
+        self.assertEqual(self.collect()["selected"], "source")
+        self.assertIn("+root", (self.logs / "final.diff").read_text())
         self.assertEqual(self.files["answer"], b"root")
 
     def test_git_diagnostic_failure_preserves_worker_output(self):
@@ -102,6 +108,7 @@ class SubmissionTests(unittest.TestCase):
         self.items[0]["commit_sha"] = self.commit(work)
         with patch.object(submission, "diff", side_effect=subprocess.TimeoutExpired("git", 30)):
             self.assertTrue(self.collect()["diagnostic_errors"])
+        with patch.object(submission, "git", side_effect=subprocess.TimeoutExpired("git", 30)):
             observed = submission.delivery(self.items, {"item-1"}, self.roots, self.logs)
         self.assertEqual(observed, "unknown")
         self.assertEqual(self.files["answer"], b"worker")
@@ -179,9 +186,102 @@ class SubmissionTests(unittest.TestCase):
         self.assertIn("+dirty", (self.logs / "worker-1.diff").read_text())
         self.assertIn("+independent", (self.logs / "worker-3.diff").read_text())
 
+    def test_stack_inherits_through_notes_only_commit(self):
+        first = self.worker()
+        (first / "answer").write_text("one")
+        tip = self.items[-1]["commit_sha"] = self.commit(first)
+        review = self.worker(tip)
+        (review / "notes").write_text("review")
+        tip = self.items[-1]["commit_sha"] = self.commit(review)
+        final = self.worker(tip)
+        (final / "answer").write_text("three")
+        self.items[-1]["commit_sha"] = self.commit(final)
+        self.items.reverse()
+        self.assertEqual(self.collect()["selected"], 3)
+        self.assertEqual(self.files["answer"], b"three")
+
+    def test_resumed_worker_and_stack_survive_missing_git(self):
+        first = self.worker()
+        (first / "answer").write_text("one")
+        tip = self.items[-1]["commit_sha"] = self.commit(first)
+        final = self.worker(tip)
+        (final / "answer").write_text("two")
+        submission.worker_start(final, self.roots)
+        (self.app / ".git").rename(self.case / "saved-git")
+        self.assertEqual(self.collect()["selected"], 2)
+        self.assertEqual(self.files["answer"], b"two")
+        self.assertIn("+two", (self.logs / "final.diff").read_text())
+
+    def test_review_cannot_hide_uninherited_dirty_changes(self):
+        first = self.worker()
+        (first / "answer").write_text("one")
+        tip = self.items[-1]["commit_sha"] = self.commit(first)
+        (first / "extra").write_text("uncommitted")
+        review = self.worker(tip)
+        (review / "notes").write_text("review")
+        tip = self.items[-1]["commit_sha"] = self.commit(review)
+        (self.worker(tip) / "answer").write_text("three")
+        self.assertEqual(self.collect()["ambiguous_workers"], [1, 3])
+        self.assertIn("+uncommitted", (self.logs / "worker-1.diff").read_text())
+
+    def test_normalized_input_does_not_count_as_an_edit(self):
+        self.roots = [Path(".")]
+        (self.app / ".gitattributes").write_text("obsolete text eol=lf\n")
+        (self.app / "obsolete").write_bytes(b"unchanged\r\n")
+        self.base = self.commit(self.app)
+        self.baseline()
+        self.assertEqual((self.worker() / "obsolete").read_bytes(), b"unchanged\n")
+        (self.worker() / "answer").write_text("completed")
+        report = self.collect()
+        self.assertEqual(report["source_changes"], [])
+        self.assertEqual(report["writers"], {2: ["answer"]})
+        self.assertEqual(self.files["answer"], b"completed")
+
+    def test_root_scratch_cannot_displace_worker_in_broad_directory(self):
+        self.roots = [Path(".")]
+        self.baseline()
+        (self.app / "notes").write_text("scratch")
+        (self.worker() / "answer").write_text("completed")
+        report = self.collect()
+        self.assertEqual(report["ambiguous_source"], 1)
+        self.assertEqual(self.files["answer"], b"completed")
+        self.assertIn("+scratch", (self.logs / "source.diff").read_text())
+
+    def test_exact_root_file_wins_over_broad_worker_scratch(self):
+        self.roots = [Path("answer"), Path("docs")]
+        self.baseline()
+        work = self.worker()
+        (work / "docs").mkdir()
+        (work / "docs/notes").write_text("scratch")
+        (self.app / "answer").write_text("absolute")
+        self.assertEqual(self.collect()["selected"], "source")
+        self.assertEqual(self.files, {"answer": b"absolute"})
+        self.assertIn("+scratch", (self.logs / "worker-1.diff").read_text())
+
+    def test_exact_worker_file_wins_over_broad_root_scratch(self):
+        self.roots = [Path("answer"), Path("docs")]
+        self.baseline()
+        (self.app / "docs").mkdir()
+        (self.app / "docs/notes").write_text("scratch")
+        (self.worker() / "answer").write_text("completed")
+        report = self.collect()
+        self.assertNotIn("ambiguous_source", report)
+        self.assertEqual(self.files, {"answer": b"completed"})
+        self.assertIn("+scratch", (self.logs / "source.diff").read_text())
+
+    def test_missing_start_evidence_keeps_root_and_worker_diff(self):
+        (self.worker() / "answer").write_text("worker")
+        (self.case / "start-1.json").unlink()
+        (self.logs / "snapshot-warnings.txt").write_text("item-1 start snapshot failed")
+        report = self.collect()
+        self.assertEqual(report["selected"], "source")
+        self.assertIn(1, report["unavailable"])
+        self.assertTrue(report["diagnostic_errors"])
+        self.assertIn("+worker", (self.logs / "worker-1.diff").read_text())
+
     def test_broad_directory_needs_review_and_excludes_asset_shelf(self):
         self.roots = [Path(".")]
-        self.initial = submission.committed(self.base, self.roots)
+        self.baseline()
         shelf = self.app / ".aeon"
         shelf.mkdir()
         (shelf / "assets").symlink_to(self.case)
@@ -196,13 +296,28 @@ class SubmissionTests(unittest.TestCase):
         report = self.collect()
         self.assertEqual(report["source_changes"], ["answer"])
         self.assertIn("answer", report["source_conflicts"])
-        self.assertEqual(report["selected"], "source")
-        self.assertEqual(self.files["answer"], b"real\n")
-        self.assertNotIn("notes", self.files)
-        self.assertIn("+scratch", (self.logs / "worker-1.diff").read_text())
+        self.assertEqual(report["ambiguous_source"], 1)
+        self.assertEqual(report["selected"], 1)
+        self.assertNotIn("answer", self.files)
+        self.assertEqual(self.files["notes"], b"scratch\n")
+        self.assertIn("+real", (self.logs / "source.diff").read_text())
         self.assertEqual(
             submission.delivery(self.items, {"item-1"}, self.roots, self.logs), "unknown"
         )
+
+    def test_delivery_checks_the_current_branch(self):
+        work = self.worker()
+        (work / "answer").write_text("new")
+        tip = self.items[0]["commit_sha"] = self.commit(work)
+        (work / "notes").write_text("notes")
+        self.commit(work)
+        self.assertEqual(submission.delivery(self.items, {"item-1"}, self.roots, self.logs), "yes")
+        self.git("revert", "--no-edit", tip, cwd=work)
+        self.assertEqual(submission.delivery(self.items, {"item-1"}, self.roots, self.logs), "no")
+        evidence = (self.logs / "branch-1.diff").read_text()
+        self.assertIn(f"Recorded {tip}", evidence)
+        self.assertIn(self.git("rev-parse", "job-1"), evidence)
+        self.assertNotIn("+new", evidence)
 
     def test_ordinary_smoke_requires_preserved_user_edits_and_worker_branch(self):
         self.home.mkdir()

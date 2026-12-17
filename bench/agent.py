@@ -335,7 +335,8 @@ def run(config):
     base = execute("git", "rev-parse", "HEAD")
     roots = task_root(config["artifacts"], config["arm"])
     if config["arm"] == "Aeon":
-        initial = submission.committed(base, roots)
+        submission.capture(APP, AEON.parent / "input", roots)
+        initial = submission.files(AEON.parent / "input", roots)
     meter = Meter(config["rates"])
     start = time.monotonic()
     with (LOG / "stdout.jsonl").open("w") as output:
@@ -355,7 +356,7 @@ def run(config):
         usage["cost"] = None
     work = APP
     if config["arm"] == "Aeon":
-        report = submission.select(items, base, initial, roots, LOG)
+        report = submission.select(items, initial, roots, LOG)
         work = AEON.parent / "delivered"
         usage["submission"] = report
         try:

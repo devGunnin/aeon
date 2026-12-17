@@ -14,50 +14,71 @@ APP = Path("/app")
 TRIAL = Path("/trial")
 
 
+def outputs(work, roots, parent=Path()):
+    """Walk declared paths without following links into unrelated directories."""
+    for path in (work / parent).iterdir():
+        name = path.relative_to(work)
+        if path.name == ".git":
+            continue
+        included = any(name.is_relative_to(root) for root in roots)
+        if not path.is_symlink() and path.is_dir():
+            if included or any(root.is_relative_to(name) for root in roots):
+                yield from outputs(work, roots, name)
+        elif not included:
+            continue
+        elif path.is_symlink():
+            if name != Path(".aeon/assets"):
+                yield name
+        elif not path.is_file():
+            raise ValueError(f"Unsupported output {name}")
+        elif (
+            name != Path(".aeon/.gitignore")
+            or path.read_bytes() != b"# Aeon asset shelf\n/assets\n/.gitignore\n"
+        ):
+            yield name
+
+
 def capture(work, target, roots):
     """Save declared bytes before Aeon can remove a finished worker's checkout."""
-
-    def ignore(directory, names):
-        parent = Path(directory).relative_to(work)
-        omitted = set()
-        for name in names:
-            path = parent / name
-            if name == ".git" or not any(
-                path.is_relative_to(root) or root.is_relative_to(path) for root in roots
-            ):
-                omitted.add(name)
-            if path == Path(".aeon/assets") and (work / path).is_symlink():
-                omitted.add(name)
-            if (
-                path == Path(".aeon/.gitignore")
-                and not (work / path).is_symlink()
-                and (work / path).is_file()
-                and (work / path).read_bytes() == b"# Aeon asset shelf\n/assets\n/.gitignore\n"
-            ):
-                omitted.add(name)
-        return omitted
-
     if target.exists():
         shutil.rmtree(target)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        shutil.copytree(work, Path(tmp) / "files", symlinks=True, ignore=ignore)
-        (Path(tmp) / "files").rename(target)
+        snapshot = Path(tmp) / "files"
+        snapshot.mkdir()
+        for name in outputs(work, roots):
+            (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(work / name, snapshot / name, follow_symlinks=False)
+        snapshot.rename(target)
 
 
-def git(*args, **kwargs):
-    return subprocess.check_output(["git", *args], cwd=APP, timeout=30, **kwargs)
+def files(work, roots):
+    result = {}
+    for name in outputs(work, roots):
+        path = work / name
+        if path.is_symlink():
+            result[str(name)] = ["link", os.readlink(path)]
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as data:
+            for block in iter(lambda: data.read(1024 * 1024), b""):
+                digest.update(block)
+        result[str(name)] = [path.stat().st_mode & stat.S_IXUSR, digest.hexdigest()]
+    return result
 
 
-def tree(work):
-    # A private index makes ignored and unstaged files visible without touching any index.
-    with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, GIT_INDEX_FILE=f"{tmp}/index")
-        git("--work-tree", work, "add", "-f", "-A", "--", ".", env=env)
-        return git("write-tree", env=env).decode().strip()
+def worker_start(work, roots):
+    # Resumes in this item must retain the original comparison, including dirty edits.
+    path = TRIAL / f"start-{work.name}.json"
+    if not path.exists():
+        with path.open("x") as out:
+            json.dump(files(work, roots), out)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=APP, timeout=30)
 
 
 def committed(revision, roots):
-    """Read the starting file identities once, before the agent can edit the repo."""
     files = {}
     for entry in git("ls-tree", "-rz", revision, "--", *roots).split(b"\0")[:-1]:
         meta, name = entry.split(b"\t", 1)
@@ -66,108 +87,101 @@ def committed(revision, roots):
     return files
 
 
-def files(work, base):
-    # Match ls-tree's blob IDs directly, without consulting an index, filters or HEAD.
-    result = {}
-    for path in work.rglob("*"):
-        info = path.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        name = str(path.relative_to(work))
-        digest = hashlib.new("sha256" if len(base) == 64 else "sha1")
-        digest.update(f"blob {info.st_size}\0".encode())
-        if stat.S_ISLNK(info.st_mode):
-            digest.update(os.fsencode(os.readlink(path)))
-            result[name] = ("120000", digest.hexdigest())
-            continue
-        with path.open("rb") as data:
-            for block in iter(lambda: data.read(1024 * 1024), b""):
-                digest.update(block)
-        result[name] = ("100755" if info.st_mode & stat.S_IXUSR else "100644", digest.hexdigest())
-    return result
-
-
 def changes(left, right):
     return sorted(p for p in left.keys() | right.keys() if left.get(p) != right.get(p))
 
 
-def select(items, base, initial, roots, logs):
+def select(items, initial, roots, logs):
     """Choose a whole snapshot before collecting diagnostic diffs or delivery evidence."""
     source = TRIAL / "source"
     capture(APP, source, roots)
-    original = files(source, base)
+    original = files(source, roots)
     source_paths = changes(initial, original)
     report = {"source_changes": source_paths, "writers": {}}
-    writers = {}
-    starts = {base: initial}
+    if (logs / "snapshot-warnings.txt").is_file():
+        report["diagnostic_errors"] = ["See snapshot-warnings.txt"]
+    writers, reviews, inherited = {}, {}, {}
+    diagnostics = {}
     for item in items:
         number, start, tip = item["id"], item["start_sha"], item["commit_sha"]
         if not start or item["repo"] != "task":
             continue
         work = TRIAL / f"output-{number}"
         live = TRIAL / "aeon/worktrees/task" / str(number)
-        if live.is_dir():
-            capture(live, work, roots)
         try:
-            if not work.exists():
+            if live.is_dir():
+                capture(live, work, roots)
+            elif not work.exists():
                 if not tip:
                     continue
                 checkout = TRIAL / f"clean-{number}"
                 git("worktree", "add", "--detach", checkout, tip)
                 capture(checkout, work, roots)
-            if start not in starts:
-                starts[start] = committed(start, roots)
-        except (OSError, subprocess.SubprocessError) as exc:
+            before = json.loads((TRIAL / f"start-{number}.json").read_text())
+            final = files(work, roots)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             report.setdefault("unavailable", {})[number] = str(exc)
+            if work.exists():
+                diagnostics[f"worker-{number}"] = work
             continue
-        final = files(work, base)
-        paths = changes(starts[start], final)
+        paths = changes(before, final)
         if paths:
             report["writers"][number] = paths
-            writers[number] = (work, final, start, tip)
+            writers[number] = (work, final, tip)
+            inherited[start] = before
+        elif tip:
+            reviews[tip] = start
 
-    # Only supersede a worker whose entire output was inherited by another writer.
-    inherited = {start for _, _, start, _ in writers.values()}
-    candidates = [
-        n
-        for n, (_, final, _, tip) in writers.items()
-        if tip not in inherited or starts[tip] != final
-    ]
+    # Follow actual starts through reviews that left the declared bytes alone.
+    # A predecessor with additional dirty edits is still an independent draft.
+    for start, before in list(inherited.items()):
+        while start in reviews:
+            start = reviews.pop(start)
+            inherited[start] = before
+    candidates = [n for n, (_, final, tip) in writers.items() if inherited.get(tip) != final]
     chosen, work = "source", source
     if len(candidates) == 1 and not report.get("unavailable"):
         number = candidates[0]
-        worker, output, _, _ = writers[number]
+        worker, output, _ = writers[number]
         if source_paths:
             report["source_conflicts"] = changes(original, output)
-        # Absolute-path output in /app must survive unrelated worker scratch files.
-        if not source_paths or set(source_paths).intersection(changes(initial, output)):
+        # Only explicit file declarations distinguish an answer from directory scratch.
+        exact = set(map(str, roots))
+        root_file = bool(exact.intersection(source_paths))
+        worker_file = any(exact.intersection(paths) for paths in report["writers"].values())
+        if report.get("source_conflicts") and root_file == worker_file:
+            report["ambiguous_source"] = number
+        if worker_file or not root_file:
             chosen, work = number, worker
     elif writers or report.get("unavailable"):
         report["ambiguous_workers"] = sorted(writers)
     report["selected"] = chosen
-    diagnostics = {"final": work}
+    diagnostics["final"] = work
     if chosen == "source":
         diagnostics.update({f"worker-{n}": w[0] for n, w in writers.items()})
     elif source_paths:
         diagnostics["source"] = source
     for name, directory in diagnostics.items():
         try:
-            diff(logs / f"{name}.diff", base, tree(directory), roots)
+            diff(logs / f"{name}.diff", directory)
         except (OSError, subprocess.SubprocessError) as exc:
             report.setdefault("diagnostic_errors", []).append(str(exc))
     work.rename(TRIAL / "delivered")
     return report
 
 
-def diff(path, start, end, roots):
+def diff(path, directory):
+    # Compare the actual inputs, even if Git normalized them or the agent removed .git.
     with path.open("wb") as output:
-        subprocess.run(
-            ["git", "diff", "--no-ext-diff", "--binary", start, end, "--", *roots],
-            cwd=APP,
+        result = subprocess.run(
+            ["git", "diff", "--no-index", "--no-ext-diff", "--binary", "input", directory.name],
+            cwd=TRIAL,
             stdout=output,
             timeout=30,
-            check=True,
+            check=False,
         )
+        if result.returncode != 1:
+            result.check_returncode()
 
 
 def delivery(items, workers, roots, logs):
@@ -183,12 +197,29 @@ def delivery(items, workers, roots, logs):
             if not start:
                 result = "unknown"
                 continue
-            paths = changes(committed(start, roots), committed(tip, roots))
+            head = git("rev-parse", "--verify", f"refs/heads/{branch}").decode().strip()
+            git("merge-base", "--is-ancestor", tip, head)
+            initial = committed(start, roots)
+            recorded = committed(tip, roots)
+            current = recorded if head == tip else committed(head, roots)
+            paths = set(changes(initial, recorded))
             if not paths:
                 continue
-            diff(logs / f"branch-{number}.diff", start, tip, roots)
-            git("merge-base", "--is-ancestor", tip, f"refs/heads/{branch}")
-            if any(Path(p) in roots for p in paths):
+            with (logs / f"branch-{number}.diff").open("wb") as out:
+                if head != tip:
+                    out.write(f"Recorded {tip}\nCurrent {head}\n".encode())
+                    out.flush()
+                subprocess.run(
+                    ["git", "diff", "--no-ext-diff", "--binary", start, head, "--", *roots],
+                    cwd=APP,
+                    stdout=out,
+                    timeout=30,
+                    check=True,
+                )
+            paths.intersection_update(changes(initial, current))
+            if not paths:
+                continue
+            if any(Path(p) in roots and recorded.get(p) == current.get(p) for p in paths):
                 return "yes"
         except (OSError, subprocess.SubprocessError) as exc:
             print(f"Cannot confirm delivery for item {number}: {exc}", file=sys.stderr)
@@ -199,4 +230,7 @@ def delivery(items, workers, roots, logs):
 if __name__ == "__main__":
     roots = [Path(p) for p in json.loads((TRIAL / "roots.json").read_text())]
     work = Path.cwd()
-    capture(work, TRIAL / f"output-{work.name}", roots)
+    if sys.argv[1:] == ["start"]:
+        worker_start(work, roots)
+    else:
+        capture(work, TRIAL / f"output-{work.name}", roots)
