@@ -206,10 +206,6 @@ async fn the_orchestrator_queues_an_item_and_aeon_records_the_workers_pr() {
     })
     .await;
     let prompts = world.orchestrator_prompts();
-    let route = "aeon queue --repo NAME";
-    assert!(prompts[0].contains(route));
-    assert!(!prompts[1].contains(route));
-    assert!(!item.brief.contains(route));
     assert!(prompts[1].contains("[event] #1 \"Add a greeting\" succeeded: "), "{}", prompts[1]);
     assert!(prompts[1].contains("resumed=yes"), "one conversation: {}", prompts[1]);
     assert_eq!(prompts[1].matches(PR_URL).count(), 1);
