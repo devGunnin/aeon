@@ -200,7 +200,13 @@ def summarize(run) -> tuple[str, int]:
         submission = row.get("submission", {})
         if any(
             submission.get(k)
-            for k in ("ambiguous_workers", "source_conflicts", "unavailable", "diagnostic_errors")
+            for k in (
+                "ambiguous_workers",
+                "source_conflicts",
+                "unavailable",
+                "unlaunched",
+                "diagnostic_errors",
+            )
         ):
             lines.append(f"Review {row['id']} submission: {submission}")
     for row in run.get("prior_attempts", []):

@@ -86,7 +86,11 @@ wrote them.
   even if a retry reuses its path and commit and is cancelled before launch.
   Explicit resumes associate the new checkout with the original baseline.
   If the pointer is gone, match the attempt number read from Aeon's database
-  at launch. Unverified evidence appears in `submission.unavailable`.
+  at launch. Each launch clears the prior attempt record. If that older record
+  survives and the checkout was replaced or removed, `submission.unlaunched`
+  records why the retry was skipped. Its diff remains available and the
+  other outputs compete as usual. Missing or conflicting evidence stays in
+  `submission.unavailable` and sends the root to grading.
   Recording failures warn in `snapshot-warnings.txt` and the CLI still runs.
 * Snapshot worker outputs on CLI exit before cleanup. At settlement use a
   retained checkout if present, otherwise the snapshot, then the recorded

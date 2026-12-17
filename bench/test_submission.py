@@ -253,7 +253,8 @@ class SubmissionTests(unittest.TestCase):
         report = self.collect()
         self.assertEqual(report["writers"], {})
         self.assertEqual(report["selected"], "source")
-        self.assertIn(1, report["unavailable"])
+        self.assertIn("No launch recorded", report["unlaunched"][1])
+        self.assertNotIn("ambiguous_workers", report)
         self.assertEqual(self.files[name], b"final")
         self.assertTrue((self.logs / "worker-1.diff").exists())
 
@@ -271,6 +272,55 @@ class SubmissionTests(unittest.TestCase):
         submission.capture(work, self.case / "output-1", self.roots)
         self.git("worktree", "remove", "--force", work)
         self.check_cancelled_retry("answer")
+
+    def test_recreated_sibling_without_launch_cannot_veto_a_writer(self):
+        (self.worker() / "answer").write_text("verified")
+        retry = self.worker()
+        self.git("worktree", "remove", retry)
+        self.git("worktree", "add", "-q", retry, "job-2")
+        self.items[1].update(attempt=2, state="cancelled")
+        report = self.collect()
+        self.assertEqual(report["selected"], 1)
+        self.assertEqual(self.files["answer"], b"verified")
+        self.assertIn("checkout", report["unlaunched"][2])
+        self.assertTrue((self.logs / "worker-2.diff").exists())
+
+    def test_stale_exit_cannot_veto_a_saved_writer(self):
+        for number, answer in enumerate(("verified", "stale"), 1):
+            work = self.worker()
+            (work / "answer").write_text(answer)
+            submission.capture(work, self.case / f"output-{number}", self.roots)
+            self.git("worktree", "remove", "--force", work)
+        self.items[1].update(attempt=2, state="cancelled")
+        report = self.collect()
+        self.assertEqual(report["selected"], 1)
+        self.assertEqual(self.files["answer"], b"verified")
+        self.assertIn("attempt", report["unlaunched"][2])
+        self.assertIn("+stale", (self.logs / "worker-2.diff").read_text())
+
+    def test_conflicting_checkout_and_launch_evidence_keeps_root(self):
+        (self.worker() / "answer").write_text("verified")
+        retry = self.worker()
+        self.git("worktree", "remove", retry)
+        self.git("worktree", "add", "-q", retry, "job-2")
+        (retry / "answer").write_text("uncertain")
+        (self.app / "answer").write_text("root")
+        report = self.collect()
+        self.assertEqual(report["selected"], "source")
+        self.assertIn(2, report["unavailable"])
+        self.assertEqual(report["ambiguous_workers"], [1])
+        self.assertIn("+uncertain", (self.logs / "worker-2.diff").read_text())
+
+    def test_old_attempt_with_unidentified_live_tree_remains_uncertain(self):
+        (self.worker() / "answer").write_text("verified")
+        other = self.worker()
+        (other / "answer").write_text("possibly retained")
+        (other / ".git").unlink()
+        self.items[1].update(attempt=2, state="cancelled")
+        report = self.collect()
+        self.assertEqual(report["selected"], "source")
+        self.assertIn(2, report["unavailable"])
+        self.assertIn("+possibly retained", (self.logs / "worker-2.diff").read_text())
 
     def test_resume_rebinds_the_original_baseline_and_discards_previous_exit(self):
         work = self.worker()

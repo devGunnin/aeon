@@ -129,11 +129,21 @@ def select(items, initial, roots, logs):
                 capture(live, work, roots)
             elif not work.exists() and not tip:
                 continue
-            if (live / ".git").is_file():
-                if not (TRIAL / f"checkout-{number}").samefile(live / ".git"):
-                    raise ValueError("No launch recorded for this checkout")
-            elif int((TRIAL / f"attempt-{number}").read_text()) != item.get("attempt"):
-                raise ValueError("No launch recorded for this attempt")
+            pointer = live / ".git"
+            has_pointer = pointer.is_file()
+            if not has_pointer or not (TRIAL / f"checkout-{number}").samefile(pointer):
+                recorded = int((TRIAL / f"attempt-{number}").read_text())
+                attempt = item.get("attempt") or 0
+                reason = "No launch recorded for this " + ("checkout" if has_pointer else "attempt")
+                # A launch clears the previous record. Ignore stale evidence only
+                # when the old checkout was replaced or removed.
+                if 0 < recorded < attempt and (has_pointer or not live.is_dir()):
+                    report.setdefault("unlaunched", {})[number] = reason
+                    if work.exists():
+                        diagnostics[f"worker-{number}"] = work
+                    continue
+                if has_pointer or recorded <= 0 or recorded != attempt:
+                    raise ValueError(reason)
             if not work.exists():
                 checkout = TRIAL / f"clean-{number}"
                 git("worktree", "add", "--detach", checkout, tip)
