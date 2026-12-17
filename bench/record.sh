@@ -13,10 +13,12 @@ if [[ $1 != exec && $1 != -p ]]; then
     exec "$0.bin" "$@"
 fi
 
+phase=fresh
 record_settings() {
     local model="" effort=""
     while (( $# )); do
         case "$1" in
+            resume|--resume=*) phase=resume ;;
             -m|--model) model=$2; shift ;;
             --model=*) model=${1#*=} ;;
             --effort) effort=$2; shift ;;
@@ -40,10 +42,8 @@ record_settings() {
 record_settings "$@"
 transcript=$(mktemp "$logs/$cli.XXXXXXXX.jsonl")
 if [[ -n ${TRIAL_PROMPT_MODE:-} ]]; then
-    phase=fresh
     for arg in "$@"; do
         case "$arg" in
-            resume|--resume=*) phase=resume ;;
             --append-system-prompt=*) append=${arg#*=} ;;
             --system-prompt*|instructions=*|model_instructions_file=*|model_catalog_json=*)
                 echo "Conflicting prompt override" >&2
@@ -80,5 +80,24 @@ if [[ $cli == claude ]]; then
     set -- "$@" --disallowedTools=Task,Agent,Workflow --disable-slash-commands
 elif [[ $cli == codex ]]; then
     set -- -c agents.enabled=false -c features.multi_agent_v2=false "$@"
+fi
+if [[ $PWD =~ ^/trial/aeon/worktrees/task/([0-9]+)$ && ${TAU_RUN:-} == item-${BASH_REMATCH[1]} ]]; then
+    failed_start="$logs/$TAU_RUN.start-failed"
+    record_snapshot() {
+        if python3 -I /tools/submission.py "$1"; then
+            [[ $1 == finish ]] || rm -f "$failed_start" "$failed_start.checkout" || true
+        else
+            (
+                if [[ $1 != finish ]]; then
+                    : > "$failed_start"
+                    rm -f "$failed_start.checkout"
+                    ln .git "$failed_start.checkout"
+                fi
+                echo "$TAU_RUN $1 snapshot failed" >> "$logs/snapshot-warnings.txt" || echo "Worker snapshot failed" >&2
+            ) || true
+        fi
+    }
+    record_snapshot "$phase"
+    trap 'record_snapshot finish' EXIT
 fi
 "$0.bin" "$@" | tee "$transcript"

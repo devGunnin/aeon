@@ -15,7 +15,8 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, "/tools")
-from journal import bus_status, delegation_rule
+import submission
+from journal import bus_status, delegation_rule, registered_workers
 from usage import Meter
 
 LOG = Path("/trial/logs")
@@ -264,31 +265,6 @@ def stop_agents(keep):
             continue
 
 
-class IndependentDeliveries(RuntimeError):
-    """Aeon shipped multiple tips and no commit contains them all."""
-
-
-def delivery(items, base):
-    # Aeon records commit_sha on shipment and retains it through later attempts.
-    commits = [i["commit_sha"] for i in items if i["commit_sha"]]
-    tip = commits[0] if commits else base
-    if len(commits) > 1:
-        tips = execute("git", "merge-base", "--independent", *commits).splitlines()
-        if not tips or not set(tips).issubset(commits):
-            raise RuntimeError("Unexpected Git output for shipped commits")
-        if len(tips) > 1:
-            raise IndependentDeliveries(
-                f"Independent deliveries, no single submission: {', '.join(tips)}"
-            )
-        tip = tips[0]
-    assert not commits or tip in commits
-    # Even an empty delivery must be isolated from changes to the source checkout.
-    work = Path("/trial/delivered")
-    execute("git", "worktree", "add", "--detach", work, tip)
-    assert execute("git", "rev-parse", "HEAD", cwd=work) == tip
-    return work, tip
-
-
 def aeon_failures(chat, items):
     failures = [f"system {m['id']}" for m in chat if m["role"] == "system"]
     for item in items:
@@ -299,9 +275,8 @@ def aeon_failures(chat, items):
     return failures
 
 
-def collect(process, arm, status, error, base):
+def collect(process, arm, status, error):
     assert status in ("finished", "spend", "error", "timeout")
-    assert arm != "Aeon" or base
     items = []
     if status != "finished":
         stop_agents(process.pid if arm == "Aeon" else None)
@@ -335,17 +310,18 @@ def collect(process, arm, status, error, base):
             error += " Bus failures: " + ", ".join(failures)
         if status == "finished" and (pending or not journal.is_file()):
             raise RuntimeError("Incomplete bus journal")
-    work = APP
+    return status, error.strip(), items
+
+
+def task_root(artifacts, arm):
+    roots = [Path(p).relative_to(APP) for p in artifacts]
+    assert roots and all(".." not in p.parts for p in roots)
+    # The worker recorder needs the selection. Keep it equally available to all arms.
+    (AEON.parent / "roots.json").write_text(json.dumps(list(map(str, roots))))
     if arm == "Aeon":
-        try:
-            work, tip = delivery(items, base)
-        except IndependentDeliveries as exc:
-            return "error", f"{error} {exc}".strip(), None
-        if tip == base:
-            error += " No shipped commit. Graded the unchanged input."
-        elif status != "finished":
-            error += f" Grading shipped commit {tip} for diagnostics."
-    return status, error.strip(), work
+        AEON.mkdir(exist_ok=True)
+        (AEON / "orchestrator").symlink_to(APP, target_is_directory=True)
+    return roots
 
 
 def run(config):
@@ -357,6 +333,10 @@ def run(config):
     execute("git", "add", "-f", ".")
     execute("git", "commit", "-qm", "Task input", "--allow-empty")
     base = execute("git", "rev-parse", "HEAD")
+    roots = task_root(config["artifacts"], config["arm"])
+    if config["arm"] == "Aeon":
+        submission.capture(APP, AEON.parent / "input", roots)
+        initial = submission.files(AEON.parent / "input", roots)
     meter = Meter(config["rates"])
     start = time.monotonic()
     with (LOG / "stdout.jsonl").open("w") as output:
@@ -364,7 +344,7 @@ def run(config):
         try:
             status, error = monitor(process, bus, config, meter)
             seconds = time.monotonic() - start
-            status, error, work = collect(process, config["arm"], status, error, base)
+            status, error, items = collect(process, config["arm"], status, error)
         finally:
             journal = AEON / "bus.jsonl"
             if config["arm"] == "Aeon" and journal.exists():
@@ -374,17 +354,34 @@ def run(config):
         usage["observed_tokens"] = usage["tokens"]
         usage["tokens"] = None
         usage["cost"] = None
-    assert work is not None or status == "error"
-    if work is not None:
-        if not work.is_dir():
-            raise RuntimeError("Final working copy disappeared")
-        execute("git", "add", "-A", cwd=work)
-        with (LOG / "final.diff").open("wb") as diff:
-            subprocess.run(["git", "diff", "--binary", base], cwd=work, stdout=diff, check=True)
-    path = str(work) if work is not None else None
+    work = APP
+    if config["arm"] == "Aeon":
+        report = submission.select(items, initial, roots, LOG)
+        work = AEON.parent / "delivered"
+        usage["submission"] = report
+        try:
+            workers = registered_workers(LOG / "bus.jsonl")
+            usage["delegated"] = bool(workers)
+            usage["delivery"] = submission.delivery(items, workers, roots, LOG)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            usage["delivery"] = "unknown"
+            report.setdefault("diagnostic_errors", []).append(str(exc))
+    else:
+        try:
+            execute("git", "add", "-A", cwd=work)
+            with (LOG / "final.diff").open("wb") as diff:
+                subprocess.run(
+                    ["git", "diff", "--no-ext-diff", "--binary", base],
+                    cwd=work,
+                    stdout=diff,
+                    timeout=30,
+                    check=True,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            error += f" Diagnostic diff unavailable: {exc}"
     save(
         "agent.json",
-        dict(status=status, error=error, seconds=round(seconds, 3), work=path, **usage),
+        dict(status=status, error=error, seconds=round(seconds, 3), work=str(work), **usage),
     )
 
 

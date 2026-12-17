@@ -82,6 +82,7 @@ def stage(directory, aeon, tau):
     for script in (
         "egress.py",
         "agent.py",
+        "submission.py",
         "journal.py",
         "usage.py",
         "claude_stream.py",

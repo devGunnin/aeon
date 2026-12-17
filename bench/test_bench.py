@@ -142,6 +142,11 @@ class PlanTests(unittest.TestCase):
             stored = {"config": config, "trials": rows, "versions": versions, "seconds": 1}
             args.baseline.write_text(json.dumps(stored))
             self.assertEqual(run.previous(args, config), rows)
+            legacy = dict(config)
+            del legacy["submission"]
+            args.baseline.write_text(json.dumps(dict(stored, config=legacy)))
+            with self.assertRaisesRegex(ValueError, "conditions differ"):
+                run.previous(args, config)
             effort = rows[0].pop("effort")
             args.baseline.write_text(json.dumps(stored))
             self.assertEqual(run.previous(args, config)[0]["effort"], effort)
@@ -253,24 +258,6 @@ class MeterTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
-    def test_spend_during_follow_up_grades_the_previous_shipment(self):
-        base, shipped = "1" * 40, "3" * 40
-        item = {"id": 1, "state": "running", "commit_sha": shipped, "error": None}
-        process = Mock()
-        process.poll.return_value = None
-        with (
-            patch.object(agent, "stop_agents"),
-            patch.object(agent, "snapshot", return_value=([], [item])),
-            patch.object(agent, "bus_status", return_value=(True, [])),
-            patch.object(agent, "execute") as git,
-        ):
-            git.side_effect = ["", shipped]
-            status, error, work = agent.collect(process, "Aeon", "spend", "Stopped", base)
-        self.assertEqual(status, "spend")
-        git.assert_any_call("git", "worktree", "add", "--detach", work, shipped)
-        self.assertIn(shipped, error)
-        self.assertNotIn("No shipped commit", error)
-
     def test_final_usage_crossing_the_limit_is_counted_on_exit(self):
         process, meter = Mock(), Mock()
         process.poll.return_value = 0
@@ -326,63 +313,14 @@ class BoundaryTests(unittest.TestCase):
             patch.object(agent, "stop_agents"),
             patch.object(agent, "snapshot", return_value=([], items)),
             patch.object(agent, "bus_status", return_value=(True, [])),
-            patch.object(agent, "execute", return_value="a" * 40),
         ):
-            status, error, work = agent.collect(process, "Aeon", "spend", "Stopped", "b" * 40)
+            status, error, recorded = agent.collect(process, "Aeon", "spend", "Stopped")
         self.assertEqual(status, "spend")
         self.assertIn("item 2 failed: branch already in use", error)
-        self.assertEqual(work, Path("/trial/delivered"))
-
-    def test_empty_delivery_never_grades_the_source_checkout(self):
-        base = "b" * 40
-        for items in ([], [{"state": "succeeded", "commit_sha": None}]):
-            with patch.object(agent, "execute", return_value=base) as git:
-                work, tip = agent.delivery(items, base)
-            self.assertEqual(work, Path("/trial/delivered"))
-            self.assertEqual(tip, base)
-            git.assert_any_call("git", "worktree", "add", "--detach", work, base)
-
-    def test_interrupted_follow_up_cannot_hide_an_independent_shipment(self):
-        first, second = "a" * 40, "b" * 40
-        items = [
-            {"state": "running", "commit_sha": first},
-            {"state": "succeeded", "commit_sha": second},
-        ]
-        with (
-            patch.object(agent, "execute", return_value=f"{first}\n{second}") as git,
-            self.assertRaisesRegex(agent.IndependentDeliveries, "Independent deliveries"),
-        ):
-            agent.delivery(items, "c" * 40)
-        git.assert_called_once_with("git", "merge-base", "--independent", first, second)
-
-    def test_independent_tips_are_an_aeon_error(self):
-        first, second = "a" * 40, "b" * 40
-        items = [
-            {"id": 1, "state": "succeeded", "commit_sha": first, "error": None},
-            {"id": 2, "state": "failed", "commit_sha": None, "error": "branch in use"},
-            {"id": 3, "state": "succeeded", "commit_sha": second, "error": None},
-        ]
-        process = Mock()
-        process.poll.return_value = None
-        with tempfile.TemporaryDirectory() as tmp:
-            aeon_dir = Path(tmp)
-            (aeon_dir / "bus.jsonl").write_text("")
-            with (
-                patch.object(agent, "AEON", aeon_dir),
-                patch.object(agent, "snapshot", return_value=([], items)),
-                patch.object(agent, "bus_status", return_value=(False, [])),
-                patch.object(agent, "execute", return_value=f"{first}\n{second}"),
-            ):
-                status, error, work = agent.collect(process, "Aeon", "finished", "", "c" * 40)
-        self.assertIsNone(work)
-        self.assertEqual(status, "error")
-        self.assertIn("item 2 failed", error)
-        self.assertIn("Independent deliveries", error)
-        self.assertIn(first, error)
-        self.assertIn(second, error)
+        self.assertEqual(recorded, items)
 
     def test_aeon_waits_for_pending_automatic_retry_and_grades_recovery(self):
-        base, shipped = "0" * 40, "b" * 40
+        shipped = "b" * 40
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             aeon_dir, log_dir = root / "aeon", root / "logs"
@@ -488,18 +426,15 @@ class BoundaryTests(unittest.TestCase):
             with (
                 patch.object(agent, "AEON", aeon_dir),
                 patch.object(agent, "snapshot", return_value=(state["chat"], state["items"])),
-                patch.object(agent, "execute", side_effect=["", shipped]) as git,
             ):
-                status, error, work = agent.collect(process, "Aeon", status, err, base)
+                status, error, recorded = agent.collect(process, "Aeon", status, err)
             self.assertEqual(status, "finished")
-            self.assertEqual(work, Path("/trial/delivered"))
-            git.assert_any_call("git", "worktree", "add", "--detach", work, shipped)
+            self.assertEqual(recorded, state["items"])
             self.assertIn("system 4", error)
             self.assertIn("item 1 failed: identity refusal", error)
             self.assertIn("Bus failures: orchestrator failed, item-1 failed", error)
 
     def test_paused_retries_and_failed_operator_turns_settle_as_aeon_errors(self):
-        base = "0" * 40
         cases = [
             (
                 "paused_retry",
@@ -577,16 +512,15 @@ class BoundaryTests(unittest.TestCase):
                     patch.object(agent, "AEON", aeon_dir),
                     patch.object(agent, "api", side_effect=fake_api),
                     patch.object(agent, "snapshot", return_value=(chat, [])),
-                    patch.object(agent, "execute", side_effect=["", base]),
                 ):
                     self.assertTrue(agent.settled())
-                    status, error, work = agent.collect(process, "Aeon", "finished", "", base)
+                    status, error, recorded = agent.collect(process, "Aeon", "finished", "")
                 self.assertEqual(status, "error")
-                self.assertEqual(work, Path("/trial/delivered"))
+                self.assertEqual(recorded, [])
                 self.assertIn(f"system {notice_id}", error)
 
     def test_unseen_events_wake_paused_retries_and_silent_event_turns_settle(self):
-        base, shipped = "0" * 40, "a" * 40
+        shipped = "a" * 40
         with tempfile.TemporaryDirectory() as tmp:
             aeon_dir = Path(tmp)
             (aeon_dir / "bus.jsonl").write_text("")
@@ -648,11 +582,10 @@ class BoundaryTests(unittest.TestCase):
             with (
                 patch.object(agent, "AEON", aeon_dir),
                 patch.object(agent, "snapshot", return_value=(chat_messages(), items)),
-                patch.object(agent, "execute", side_effect=["", shipped]),
             ):
-                status, error, work = agent.collect(process, "Aeon", "finished", "", base)
+                status, error, recorded = agent.collect(process, "Aeon", "finished", "")
             self.assertEqual(status, "finished")
-            self.assertEqual(work, Path("/trial/delivered"))
+            self.assertEqual(recorded, items)
             self.assertIn("system 4", error)
 
     def test_tau_keeps_past_helper_bus_failures_as_diagnostics(self):
@@ -665,9 +598,9 @@ class BoundaryTests(unittest.TestCase):
             process = Mock()
             process.poll.return_value = 0
             with patch.object(agent, "LOG", log_dir):
-                status, error, work = agent.collect(process, "Tau", "finished", "", None)
+                status, error, recorded = agent.collect(process, "Tau", "finished", "")
         self.assertEqual(status, "finished")
-        self.assertEqual(work, agent.APP)
+        self.assertEqual(recorded, [])
         self.assertEqual(error, "Bus failures: helper-1 timed_out")
 
     def test_auth_failure_skips_grading_in_all_claude_arms(self):
@@ -732,12 +665,12 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(result["reward"], 1)
             self.assertIn("helper requested codex sol high", result["settings_warning"])
 
-    def test_no_submission_keeps_agent_evidence_and_skips_the_grader(self):
+    def test_invalid_work_path_reports_infra_and_keeps_agent_evidence(self):
         config = {"arm": "Aeon", "engine": "claude-code", "prompt": "test"}
         row = {**config, "id": "test", "model": "haiku", "effort": "low", "error": ""}
         data = {
             "status": "error",
-            "error": "Independent deliveries",
+            "error": "Agent process exited with code 1",
             "work": None,
             "seconds": 40,
             "estimated_usd": 0.08,
@@ -749,28 +682,21 @@ class BoundaryTests(unittest.TestCase):
             patch.object(trial.subprocess, "run", return_value=Mock(returncode=0)),
             patch.object(trial, "logs") as logs,
             patch.object(trial, "audit_settings"),
-            patch.object(trial, "transfer") as transfer,
             patch.object(trial, "grade") as grade,
         ):
             logs.side_effect = lambda _, __, dest: (dest / "agent.json").write_text(
                 json.dumps(data)
             )
-            result = trial.trial(row, {"environment": {}}, config, None, Path(tmp))
-            self.assertEqual(result["status"], "error")
+            spec = {"environment": {}, "artifacts": ["/app"]}
+            result = trial.trial(row, spec, config, None, Path(tmp))
+            self.assertEqual(result["status"], "infra")
+            self.assertEqual(result["agent_status"], "error")
+            self.assertIn(data["error"], result["error"])
+            self.assertIn("Invalid worktree None", result["error"])
             self.assertEqual(result["estimated_usd"], 0.08)
             self.assertEqual(result["seconds"], 40)
             self.assertNotIn("reward", result)
-            transfer.assert_not_called()
             grade.assert_not_called()
-
-    def test_shipped_tip_is_isolated_from_untracked_operator_files(self):
-        item = {"state": "succeeded", "commit_sha": "a" * 40, "worktree": None}
-        with patch.object(agent, "execute", return_value=item["commit_sha"]) as git:
-            work, tip = agent.delivery([item], "b" * 40)
-        self.assertEqual(tip, item["commit_sha"])
-        self.assertEqual(work, Path("/trial/delivered"))
-        git.assert_any_call("git", "worktree", "add", "--detach", work, item["commit_sha"])
-        git.assert_called_with("git", "rev-parse", "HEAD", cwd=work)
 
     def test_check_counts_match_verifier_records(self):
         with tempfile.TemporaryDirectory() as tmp:

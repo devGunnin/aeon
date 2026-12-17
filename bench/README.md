@@ -56,6 +56,118 @@ and preserve recorded trial IDs, binary metadata and measurements.
 See [earlier review evidence](evidence/README.md)
 for the regression controls.
 
+## Submission and delivery
+
+**Start a fresh reference for `working-copy-v2`.** Older Aeon grades used a
+detached worker commit or unchanged input. They remain historical. The config
+distinguishes the new series and the gate rejects a cross-protocol baseline.
+The common prompt, tool pins, native and Tau working directories, declared
+artifacts, spend policy and verifier are unchanged. Historical direct controls
+can support descriptive comparisons only where task, prompt, tools, model,
+effort, limits, repetitions and verifier checks match. Disclose reuse and
+host differences. All arms now have the artifact paths in `/trial/roots.json`
+for snapshotting. Recheck comparisons if a participant used that metadata.
+Aeon's changed parent context and snapshot overhead can
+affect behavior and time even when the submitted bytes match.
+
+All arms submit declared regular files once to one verifier. The Aeon trial
+alone links the parent's working directory to the disposable `/app`. Workers
+keep ordinary concurrent worktrees. Absolute paths in a worker still access
+`/app`, including reads by existing scripts. A worker can therefore see stale
+data or write there. The collector sees final files, without inferring who
+wrote them.
+
+* Save the actual declared input bytes from `/app` before launch. Fingerprint
+  each worker's files and executable bits on its first launch. A fresh retry
+  in a recreated checkout records its own bytes even at the same commit.
+  Resumes and new sessions in a retained checkout keep the original baseline.
+* Each launch discards the previous exit snapshot and pins the worktree's
+  `.git` file with a hard link under `/trial`. This identifies the checkout
+  even if a retry reuses its path and commit and is cancelled before launch.
+  Explicit resumes associate the new checkout with the original baseline.
+  If the pointer is gone, match the attempt number read from Aeon's database
+  at launch. If recording fails, the wrapper still runs the CLI and pins
+  the affected checkout in the logs. Its edits cannot become the starting
+  bytes on a later retry. Uncertainty follows a resume even after cleanup.
+  Only a fresh launch on a verified replacement can establish a new baseline.
+  A failed start, missing evidence or conflicting records appear in
+  `submission.unavailable` and send the root to grading. Otherwise, an older
+  attempt record with a replaced or removed checkout identifies a retry
+  that never launched. Its reason appears in `submission.unlaunched` and its
+  diff remains available without affecting selection. The warning history
+  stays in `snapshot-warnings.txt`.
+* Snapshot worker outputs on CLI exit before cleanup. At settlement use a
+  retained checkout if present, otherwise the snapshot, then the recorded
+  tip if cleanup left only a commit. Ignored, new, staged, dirty and deleted
+  files are eligible.
+* A worker whose declared files are unchanged cannot take over. Follow actual
+  start and tip IDs through such workers, even when they committed other files.
+  A later writer supersedes only the complete output it inherited. With no
+  writer, competing workers, uninherited drafts or missing start evidence,
+  submit the root. Flag ambiguous handoffs. No merging or trying extra grades.
+* With one remaining writer, compare its final snapshot with the first checkout
+  in its verified stack. Inherited edits and net deletions count. Restored
+  files have no net change. If just one side has a net change to an explicitly
+  declared file, prefer that side. Otherwise submit the whole worker snapshot.
+  If a changed root disagrees and neither side has stronger evidence,
+  `ambiguous_source` identifies the worker. This includes disjoint edits
+  inside broad directories.
+  A worker's scratch file can displace a real absolute-path answer. Review
+  flagged trials before drawing conclusions. Renaming scratch files has no
+  role in breaking ties.
+* Inspect `submission` and `final.diff`. Displaced changes are in `source.diff`
+  or `worker-ID.diff`. Snapshot diffs compare captured bytes directly. For
+  skipped or uncertain workers, preserve the recorded commit's changes from
+  its start in `worker-ID.diff` if no snapshot survives, or separately in
+  `worker-ID-commit.diff` if both exist. These diagnostics are best effort.
+  Git cannot recover uncommitted files lost at cleanup.
+
+The text summary reports verifier checks and full passes independently of
+Aeon delegation and branch delivery. Delivery counts each completed agent
+attempt once, including subsequent verifier failures. Unstarted and interrupted
+attempts stay out. Scored and exploratory delivery are separate. A registered
+item worker indicates delegation. Its recorded SHA must be on the item branch
+and change requested output or implementation, even if incomplete or incorrect.
+An exact declared file change must survive at the current branch head.
+A full revert counts as no delivery. Later changes to the same files or
+directory-only evidence need review against the prompt, `items.json` and
+`branch-ID.diff`. The diff uses the current head and records both SHAs if
+the branch advanced. Tests, notes and scratch alone do not count. Unknowns
+remain in the denominator, so the unreviewed rate is a lower bound. To
+resolve unknowns, keep a separate JSON
+object mapping trial IDs to `"yes"` or `"no"` and run
+`python3 bench/delivery.py review results.json decisions.json`. This prints
+reviewed counts without changing results or invoking a verifier.
+
+### Ordinary Aeon delivery smoke
+
+Run separately on a merged build with ordinary Aeon settings. Prepare fresh
+disposable cases, each with one request and its own `home/` as `AEON_HOME`.
+Register `repo/` as `task` with local delivery. Use the normal parent directory,
+`aeon serve` and `aeon chat`. Declare the intent in `intent` before the run.
+
+* For `deliver`, request a small edit or new file with exact expected contents.
+  For example, ask to add a line containing `green` to an empty `palette.txt`.
+  Save the expected final file under `expected/` and copy unrelated user edits
+  such as an uncommitted `notes.txt` under `preserve/`, using repo-relative paths.
+* Also exercise `draft` with an explicit no-commit request and `report` with a
+  read-only question. Keep those cases for inspection outside the denominator.
+
+Before launching the daemon, stage the intended user edits, leave any
+additional unstaged changes in place and run
+`python3 bench/delivery.py prepare CASE...`. This records the complete staged
+diff against HEAD in each case's `staged` file, including modes and deletions.
+It does not alter the repository or overwrite earlier evidence.
+
+After each chat and queue settle, stop that daemon. Run
+`python3 bench/delivery.py smoke CASE...` with all case directories. It reads
+the local database, journal and Git history. Check each case's delegation
+and recorded commits. Success requires the expected changes together at
+a recorded worker branch tip, identical saved working bytes and unchanged
+staged edits. Missing staged evidence leaves otherwise successful delivery
+unknown. Inspect draft content separately. This smoke has no effect on
+Terminal-Bench.
+
 ## Run
 
 Use Python 3.11+, Docker Engine, Git, patchelf, Rust, uv and the native Linux
@@ -349,15 +461,8 @@ policy. This is a short release comparison, not a leaderboard submission.
 * Aeon gets a new `aeon serve`, a local-delivery repo named `task`, and an
   operator message via `aeon chat`. A standing directive says that no operator
   will answer. We wait for the reply, queue, workers and
-  bus to settle. A single delivered branch tip or the top of a stack is graded
-  in a fresh detached worktree, even if the orchestrator also wrote to /app.
-  A stop during a follow-up uses the last shipped commit for diagnostics,
-  even while the item is running again. Independent tips with no single
-  delivery leave the trial ungraded. The report records an Aeon error,
-  the competing commits, elapsed time and observed usage.
-  A trial with no shipped commit submits a clean copy of the starting commit. Changes
-  in the original checkout or an unfinished worker tree cannot substitute for
-  delivery. Tau runs on a fresh journaled bus. We wait for its detached
+  bus to settle. See [submission and delivery](#submission-and-delivery)
+  for the current protocol. Tau runs on a fresh journaled bus. We wait for its detached
   helpers as well as the foreground process. Native runs call `claude -p` and `codex exec`.
 * The agent clock starts after repository setup and includes server startup,
   orchestration and delivery. Agent seconds, whole-trial wall time and run
