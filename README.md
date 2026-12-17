@@ -302,8 +302,9 @@ conversation; an engine change starts a fresh session from the saved state.
 
 The orchestrator and workers share Tau's bus. Address them as `orchestrator`
 and `item-4` (for item #4). Workers ask the orchestrator to queue more work by
-message. The orchestrator answers simple questions directly. It queues reviews,
-tests, investigations and coding, then returns to chat. Aeon delivers outcomes on a later turn.
+message. The orchestrator answers simple questions directly. It queues repository changes,
+reviews, tests and investigations, then returns to chat. Workers deliver from their own
+worktrees, not the source checkout. Aeon delivers outcomes on a later turn.
 
 If an orchestrator turn fails, pending events stay in the inbox across restarts.
 Aeon retries in order after three seconds and doubles the delay up to five
