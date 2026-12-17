@@ -78,15 +78,20 @@ data or write there. The collector sees final files, without inferring who
 wrote them.
 
 * Save the actual declared input bytes from `/app` before launch. Fingerprint
-  each worker's files and executable bits on its first launch. Git removes a
-  private marker with the worktree, so a fresh retry in a recreated checkout
-  records its own bytes even at the same commit. Resumes and new sessions
-  in a retained checkout keep the original baseline. This avoids treating
-  Git line-ending conversion as an edit. Snapshot worker outputs on CLI exit
-  before cleanup. At settlement use a retained checkout if present, otherwise
-  the snapshot, then the recorded tip if cleanup left only a commit. Ignored,
-  new, staged, dirty and deleted files are eligible. Snapshot warnings appear
-  in `snapshot-warnings.txt`.
+  each worker's files and executable bits on its first launch. A fresh retry
+  in a recreated checkout records its own bytes even at the same commit.
+  Resumes and new sessions in a retained checkout keep the original baseline.
+* Each launch discards the previous exit snapshot and pins the worktree's
+  `.git` file with a hard link under `/trial`. This identifies the checkout
+  even if a retry reuses its path and commit and is cancelled before launch.
+  Explicit resumes associate the new checkout with the original baseline.
+  If the pointer is gone, match the attempt number read from Aeon's database
+  at launch. Unverified evidence appears in `submission.unavailable`.
+  Recording failures warn in `snapshot-warnings.txt` and the CLI still runs.
+* Snapshot worker outputs on CLI exit before cleanup. At settlement use a
+  retained checkout if present, otherwise the snapshot, then the recorded
+  tip if cleanup left only a commit. Ignored, new, staged, dirty and deleted
+  files are eligible.
 * A worker whose declared files are unchanged cannot take over. Follow actual
   start and tip IDs through such workers, even when they committed other files.
   A later writer supersedes only the complete output it inherited. With no

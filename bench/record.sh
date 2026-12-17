@@ -87,9 +87,7 @@ if [[ $PWD =~ ^/trial/aeon/worktrees/task/([0-9]+)$ && ${TAU_RUN:-} == item-${BA
             echo "$TAU_RUN $1 snapshot failed" >> "$logs/snapshot-warnings.txt" || echo "Worker snapshot failed" >&2
         ) || true
     }
-    if [[ $phase == fresh ]]; then
-        record_snapshot start
-    fi
+    record_snapshot "$phase"
     trap 'record_snapshot finish' EXIT
 fi
 "$0.bin" "$@" | tee "$transcript"

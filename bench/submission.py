@@ -1,9 +1,11 @@
 """One whole Terminal-Bench submission, independent of branch delivery."""
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -66,16 +68,26 @@ def files(work, roots):
     return result
 
 
-def worker_start(work, roots):
-    # A new CLI can retain dirty edits. Git removes this marker with the worktree,
-    # even when the next checkout reuses the same path and commit.
-    git_dir = git("-C", work, "rev-parse", "--absolute-git-dir").decode().strip()
-    marker = Path(git_dir) / "aeon-bench-start"
-    if marker.exists():
-        return
-    with (TRIAL / f"start-{work.name}.json").open("w") as out:
-        marker.touch(exist_ok=False)
-        json.dump(files(work, roots), out)
+def worker_start(work, roots, resume=False):
+    number = work.name
+    launch = TRIAL / f"attempt-{number}"
+    launch.unlink(missing_ok=True)
+    output = TRIAL / f"output-{number}"
+    if output.exists():
+        shutil.rmtree(output)
+    # Pin the linked worktree's .git file so recreation cannot reuse its inode.
+    checkout = TRIAL / f"checkout-{number}"
+    if not checkout.exists() or not checkout.samefile(work / ".git"):
+        checkout.unlink(missing_ok=True)
+        if not resume:
+            with (TRIAL / f"start-{number}.json").open("w") as out:
+                json.dump(files(work, roots), out)
+        checkout.hardlink_to(work / ".git")
+    # After cleanup only the attempt number can associate a saved exit with a launch.
+    db = TRIAL / "aeon/aeon.db"
+    with contextlib.closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        (attempt,) = conn.execute("SELECT attempt FROM items WHERE id = ?", (number,)).fetchone()
+    launch.write_text(str(attempt))
 
 
 def git(*args):
@@ -115,9 +127,14 @@ def select(items, initial, roots, logs):
         try:
             if live.is_dir():
                 capture(live, work, roots)
-            elif not work.exists():
-                if not tip:
-                    continue
+            elif not work.exists() and not tip:
+                continue
+            if (live / ".git").is_file():
+                if not (TRIAL / f"checkout-{number}").samefile(live / ".git"):
+                    raise ValueError("No launch recorded for this checkout")
+            elif int((TRIAL / f"attempt-{number}").read_text()) != item.get("attempt"):
+                raise ValueError("No launch recorded for this attempt")
+            if not work.exists():
                 checkout = TRIAL / f"clean-{number}"
                 git("worktree", "add", "--detach", checkout, tip)
                 capture(checkout, work, roots)
@@ -244,7 +261,7 @@ def delivery(items, workers, roots, logs):
 if __name__ == "__main__":
     roots = [Path(p) for p in json.loads((TRIAL / "roots.json").read_text())]
     work = Path.cwd()
-    if sys.argv[1:] == ["start"]:
-        worker_start(work, roots)
-    else:
+    if sys.argv[1:] == ["finish"]:
         capture(work, TRIAL / f"output-{work.name}", roots)
+    else:
+        worker_start(work, roots, resume=sys.argv[1] == "resume")

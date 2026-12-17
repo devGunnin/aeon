@@ -33,6 +33,9 @@ class SubmissionTests(unittest.TestCase):
         self.roots = agent.task_root(
             [self.app / p for p in ("answer", "obsolete", "extra")], "Aeon"
         )
+        self.db = sqlite3.connect(self.case / "aeon/aeon.db", isolation_level=None)
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE items (id INTEGER, attempt INTEGER)")
         self.git("init", "-qb", "main")
         self.git("config", "user.email", "fixture@example.org")
         self.git("config", "user.name", "fixture")
@@ -59,10 +62,12 @@ class SubmissionTests(unittest.TestCase):
         work = self.case / "aeon/worktrees/task" / str(number)
         branch = f"job-{number}"
         self.git("worktree", "add", "-qb", branch, work, start or self.base)
+        self.db.execute("INSERT INTO items VALUES (?, 1)", (number,))
         submission.worker_start(work, self.roots)
         self.items.append(
             {
                 "id": number,
+                "attempt": 1,
                 "repo": "task",
                 "branch": branch,
                 "start_sha": start or self.base,
@@ -201,12 +206,16 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(self.collect()["selected"], 3)
         self.assertEqual(self.files["answer"], b"three")
 
-    def test_fresh_retry_at_new_base_does_not_claim_inherited_files(self):
+    def retry_at_new_base(self):
         work = self.worker()
         self.git("worktree", "remove", work)
         (self.app / "answer").write_text("interim")
         start = self.items[0]["start_sha"] = self.commit(self.app)
         self.git("worktree", "add", "-qB", "job-1", work, start)
+        return work
+
+    def test_fresh_retry_at_new_base_does_not_claim_inherited_files(self):
+        work = self.retry_at_new_base()
         submission.worker_start(work, self.roots)
         (self.app / "answer").write_text("final")
         report = self.collect()
@@ -214,7 +223,7 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(report["selected"], "source")
         self.assertEqual(self.files["answer"], b"final")
 
-    def test_recreated_checkout_at_same_commit_uses_its_own_bytes(self):
+    def retry_at_same_base(self):
         self.git("config", "core.autocrlf", "false")
         self.git("config", "core.eol", "lf")
         (self.app / ".gitattributes").write_text("obsolete text\n")
@@ -228,11 +237,61 @@ class SubmissionTests(unittest.TestCase):
         self.git("worktree", "add", "-q", work, "job-1")
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=work), self.base)
         self.assertEqual((work / "obsolete").read_bytes(), b"old\r\n")
+        return work
+
+    def test_recreated_checkout_at_same_commit_uses_its_own_bytes(self):
+        work = self.retry_at_same_base()
         submission.worker_start(work, self.roots)
         self.assertEqual(self.git("status", "--porcelain", cwd=work), "")
         (self.app / "obsolete").write_text("final")
         self.assertEqual(self.collect()["writers"], {})
         self.assertEqual(self.files, {"obsolete": b"final"})
+
+    def check_cancelled_retry(self, name):
+        self.items[0].update(attempt=2, state="cancelled")
+        (self.app / name).write_text("final")
+        report = self.collect()
+        self.assertEqual(report["writers"], {})
+        self.assertEqual(report["selected"], "source")
+        self.assertIn(1, report["unavailable"])
+        self.assertEqual(self.files[name], b"final")
+        self.assertTrue((self.logs / "worker-1.diff").exists())
+
+    def test_cancelled_before_launch_at_new_base(self):
+        self.retry_at_new_base()
+        self.check_cancelled_retry("answer")
+
+    def test_cancelled_before_launch_at_same_base(self):
+        self.retry_at_same_base()
+        self.check_cancelled_retry("obsolete")
+
+    def test_old_exit_snapshot_cannot_supply_a_cancelled_retry(self):
+        work = self.worker()
+        (work / "answer").write_text("previous attempt")
+        submission.capture(work, self.case / "output-1", self.roots)
+        self.git("worktree", "remove", "--force", work)
+        self.check_cancelled_retry("answer")
+
+    def test_resume_rebinds_the_original_baseline_and_discards_previous_exit(self):
+        work = self.worker()
+        (work / "answer").write_text("committed")
+        self.items[0]["commit_sha"] = self.commit(work)
+        submission.capture(work, self.case / "output-1", self.roots)
+        self.git("worktree", "remove", work)
+        self.git("worktree", "add", "-q", work, "job-1")
+        self.items[0]["attempt"] = 2
+        self.db.execute("UPDATE items SET attempt = 2")
+        submission.worker_start(work, self.roots, resume=True)
+        self.assertFalse((self.case / "output-1").exists())
+        (work / "extra").write_text("dirty")
+        self.assertEqual(self.collect()["writers"], {1: ["answer", "extra"]})
+        self.assertEqual(self.files["extra"], b"dirty")
+
+    def test_cancelled_retry_preserves_retained_edits(self):
+        (self.worker() / "answer").write_text("earlier edit")
+        self.items[0].update(attempt=2, state="cancelled")
+        self.assertEqual(self.collect()["selected"], 1)
+        self.assertEqual(self.files["answer"], b"earlier edit")
 
     def test_new_session_in_retained_checkout_keeps_earlier_edits(self):
         work = self.worker()
@@ -250,6 +309,7 @@ class SubmissionTests(unittest.TestCase):
         final = self.worker(tip)
         (final / "answer").write_text("two")
         submission.worker_start(final, self.roots)
+        (final / ".git").unlink()
         (self.app / ".git").rename(self.case / "saved-git")
         self.assertEqual(self.collect()["selected"], 2)
         self.assertEqual(self.files["answer"], b"two")
