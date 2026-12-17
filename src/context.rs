@@ -22,7 +22,7 @@ Tools (aeon help, PATH=\"$AEON_PATH\")
 - aeon queue --repo R --title T [--brief TEXT] --engine E --model M --effort X \
 [--priority N] [--after ID] [--stack ID] [--onto BRANCH|#PR|SHA] [--heavy] [--spend-limit USD] [--key K]
 - aeon list [--all] | show ID | cancel ID | retry ID [--fresh] | repos | status
-- aeon retry ID --message TEXT resumes on the same branch.
+- aeon retry ID --message TEXT
 - tau send item-ID TEXT (workers)
 - aeon notify TEXT (operator)
 - aeon ask QUESTION [--item ID|--repo R [--pr N]] [--merge] [--blocks IDS] [--note TEXT] \
@@ -41,7 +41,8 @@ aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
 - Facts, decisions: aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 
 Queue and retry --message forward this turn's operator messages verbatim (--operator 1,3 or 0 for none).
-Missing rules? aeon profile show --repo R. Aeon sets delivery. Local commits stay on worker branches.
+Rules? aeon profile show --repo R. Workers deliver. Local workers commit requested files, \
+new ones too. Honor no-commit requests.
 --brief: scope, only relevant profile rules, directives, Vision, context and rationale. \
 Workers choose methods and helpers. Name owners to avoid duplicate work or commissions. \
 Reuse evidence. Honor required delivery and independent review.
@@ -426,19 +427,22 @@ pub fn delivery_note(delivery: Delivery, branch: &str, base: &str) -> String {
     assert!(!branch.is_empty() && !base.is_empty(), "delivery needs a branch and a base");
     assert_ne!(branch, base, "work never lands on the base branch directly");
     let steps = match delivery {
-        Delivery::Local => {
-            format!("commit locally to `{branch}`. Do not push or open a pull request")
-        }
-        Delivery::Push => {
-            format!("commit to `{branch}` and push it to origin. Do not open a pull request")
-        }
+        Delivery::Local => format!(
+            "Commit requested repository changes, including new output files, locally to `{branch}`. \
+             Only committed files reach the branch. Honor draft and no-commit requests. \
+             Report-only work needs no commit. Do not push or open a pull request"
+        ),
+        Delivery::Push => format!(
+            "if the task calls for repository changes, commit to `{branch}` and push it to origin. \
+             Do not open a pull request"
+        ),
         Delivery::Pr => format!(
-            "commit to `{branch}`, push it to origin and open or update its pull \
-             request into `{base}` with gh"
+            "if the task calls for repository changes, commit to `{branch}`, push it to origin \
+             and open or update its pull request into `{base}` with gh"
         ),
     };
     format!(
-        "Delivery: if the task calls for repository changes, {steps}. Follow the repo's rules. \
+        "Delivery: {steps}. Follow the repo's rules. \
          Only the orchestrator merges. Missing tools? Prefix commands with `PATH=\"$AEON_PATH\"`. \
          Aeon forwards your final reply. Mid-run, use `tau send orchestrator TEXT` \
          (`tau inbox --wait` if needed). If a requirement appears counterproductive, explain why \
@@ -547,7 +551,9 @@ mod tests {
     #[test]
     fn each_delivery_note_says_whether_to_push_and_open_a_pull_request() {
         let local = delivery_note(Delivery::Local, "aeon/1-x", "main");
-        assert!(local.contains("commit locally to `aeon/1-x`. Do not push or open a pull request"));
+        assert!(local.contains("including new output files, locally to `aeon/1-x`."), "{local}");
+        assert!(local.contains("Report-only work needs no commit."), "{local}");
+        assert!(local.contains("Do not push or open a pull request"), "{local}");
         let push = delivery_note(Delivery::Push, "aeon/1-x", "main");
         assert!(push.contains("push it to origin. Do not open a pull request"), "{push}");
         let pr = delivery_note(Delivery::Pr, "aeon/1-x", "main");
