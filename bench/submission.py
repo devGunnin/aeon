@@ -67,12 +67,15 @@ def files(work, roots):
 
 
 def worker_start(work, roots):
-    # Fresh retries can reuse the item and path at a different starting commit.
-    start = git("-C", work, "rev-parse", "HEAD").decode().strip()
-    path = TRIAL / f"start-{work.name}-{start}.json"
-    if not path.exists():
-        with path.open("x") as out:
-            json.dump(files(work, roots), out)
+    # A new CLI can retain dirty edits. Git removes this marker with the worktree,
+    # even when the next checkout reuses the same path and commit.
+    git_dir = git("-C", work, "rev-parse", "--absolute-git-dir").decode().strip()
+    marker = Path(git_dir) / "aeon-bench-start"
+    if marker.exists():
+        return
+    with (TRIAL / f"start-{work.name}.json").open("w") as out:
+        marker.touch(exist_ok=False)
+        json.dump(files(work, roots), out)
 
 
 def git(*args):
@@ -118,7 +121,7 @@ def select(items, initial, roots, logs):
                 checkout = TRIAL / f"clean-{number}"
                 git("worktree", "add", "--detach", checkout, tip)
                 capture(checkout, work, roots)
-            before = json.loads((TRIAL / f"start-{number}-{start}.json").read_text())
+            before = json.loads((TRIAL / f"start-{number}.json").read_text())
             final = files(work, roots)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             report.setdefault("unavailable", {})[number] = str(exc)

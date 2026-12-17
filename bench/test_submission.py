@@ -214,6 +214,35 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(report["selected"], "source")
         self.assertEqual(self.files["answer"], b"final")
 
+    def test_recreated_checkout_at_same_commit_uses_its_own_bytes(self):
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "core.eol", "lf")
+        (self.app / ".gitattributes").write_text("obsolete text\n")
+        (self.app / "obsolete").write_bytes(b"old\n")
+        self.base = self.commit(self.app)
+        self.baseline()
+        work = self.worker()
+        self.assertEqual((work / "obsolete").read_bytes(), b"old\n")
+        self.git("worktree", "remove", work)
+        self.git("config", "core.eol", "crlf")
+        self.git("worktree", "add", "-q", work, "job-1")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=work), self.base)
+        self.assertEqual((work / "obsolete").read_bytes(), b"old\r\n")
+        submission.worker_start(work, self.roots)
+        self.assertEqual(self.git("status", "--porcelain", cwd=work), "")
+        (self.app / "obsolete").write_text("final")
+        self.assertEqual(self.collect()["writers"], {})
+        self.assertEqual(self.files, {"obsolete": b"final"})
+
+    def test_new_session_in_retained_checkout_keeps_earlier_edits(self):
+        work = self.worker()
+        (work / "answer").write_text("committed")
+        self.items[0]["commit_sha"] = self.commit(work)
+        (work / "answer").write_text("dirty")
+        submission.worker_start(work, self.roots)
+        self.assertEqual(self.collect()["selected"], 1)
+        self.assertEqual(self.files["answer"], b"dirty")
+
     def test_resumed_worker_and_stack_survive_missing_git(self):
         first = self.worker()
         (first / "answer").write_text("one")
@@ -337,7 +366,7 @@ class SubmissionTests(unittest.TestCase):
 
     def test_missing_start_evidence_keeps_root_and_worker_diff(self):
         (self.worker() / "answer").write_text("worker")
-        (self.case / f"start-1-{self.base}.json").unlink()
+        (self.case / "start-1.json").unlink()
         (self.logs / "snapshot-warnings.txt").write_text("item-1 start snapshot failed")
         report = self.collect()
         self.assertEqual(report["selected"], "source")

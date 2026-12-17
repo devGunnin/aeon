@@ -78,13 +78,15 @@ data or write there. The collector sees final files, without inferring who
 wrote them.
 
 * Save the actual declared input bytes from `/app` before launch. Fingerprint
-  each worker's files and executable bits by item and starting commit. A fresh
-  retry at a new base records its own checkout. Resumes reuse the original
-  baseline. This avoids treating Git line-ending conversion as an
-  edit. Snapshot worker outputs on CLI exit before cleanup. At settlement use
-  a retained checkout if present, otherwise the snapshot, then the recorded
-  tip if cleanup left only a commit. Ignored, new, staged, dirty and deleted
-  files are eligible. Snapshot warnings appear in `snapshot-warnings.txt`.
+  each worker's files and executable bits on its first launch. Git removes a
+  private marker with the worktree, so a fresh retry in a recreated checkout
+  records its own bytes even at the same commit. Resumes and new sessions
+  in a retained checkout keep the original baseline. This avoids treating
+  Git line-ending conversion as an edit. Snapshot worker outputs on CLI exit
+  before cleanup. At settlement use a retained checkout if present, otherwise
+  the snapshot, then the recorded tip if cleanup left only a commit. Ignored,
+  new, staged, dirty and deleted files are eligible. Snapshot warnings appear
+  in `snapshot-warnings.txt`.
 * A worker whose declared files are unchanged cannot take over. Follow actual
   start and tip IDs through such workers, even when they committed other files.
   A later writer supersedes only the complete output it inherited. With no
