@@ -198,11 +198,15 @@ function waveform(canvas) {
   };
 }
 
-/** A press of the control while it is idle: the setup panel the first time, then the microphone. */
+/** A press of the control: the setup panel the first time, then the microphone. It leaves the
+ *  control idle, or listening, or with the panel open. */
 export async function press(ui) {
-  if (setup?.closeSetup(ui)) return;
+  if (setup?.closeSetup(ui)) return ui.show("idle");
   const lack = lacking();
-  if (lack) return ui.tell(lack, "error");
+  if (lack) {
+    ui.show("idle");
+    return ui.tell(lack, "error");
+  }
   const mine = stateOf(ui);
   const round = (mine.round += 1);
   const mark = ui.mark();
@@ -349,6 +353,7 @@ async function write(ui, sound, mark) {
     if (calls.signal.aborted) return;
     mine.writing = null;
     ui.show("idle");
+    ui.next(false);
     if (/not set up/.test(error.message)) known = null;
     return ui.tell(`What you said was not written down: ${error.message}`, "error", [
       { label: "Try again", run: () => ui.phase() === "idle" && write(ui, sound, mark) },

@@ -3,7 +3,8 @@
 // its key load with the page; the microphone, setup and recording code load on first use.
 import { assert, h, icon, signal } from "./dom.js";
 
-/** Holding the key this long makes it push-to-talk: letting go ends the recording. */
+/** Holding the key this long makes it push-to-talk: letting go ends the recording, or calls off
+ *  one that has not begun to listen yet. */
 const HOLD_MS = 450;
 /** A note without a choice in it goes away by itself after this. */
 const NOTE_MS = 7000;
@@ -107,7 +108,7 @@ function onKeyUp(event) {
   if (!held || !(event.key === "Control" || event.code === "KeyM" || event.key.toLowerCase() === "m")) return;
   const { control, at, began } = held;
   held = null;
-  if (began && performance.now() - at >= HOLD_MS && control.listenedFor() >= 250) control.toggle();
+  if (began && performance.now() - at >= HOLD_MS) control.finish();
 }
 
 document.addEventListener("keydown", onKeyDown, true);
@@ -145,8 +146,10 @@ export function dictation(field) {
   const control = h("div.dictation", { dataset: { phase: "idle" } }, button, discard, said);
   const note = h("div.dictation-note", { "aria-live": "polite", hidden: true });
   let phase = "idle";
-  let since = 0;
+  /** A press while the words are on their way: listen again once they are in. */
   let again = false;
+  /** How many presses were called off: one that was, stops where it got to. */
+  let calledOff = 0;
   let closed = false;
   let noteTimer = 0;
   let heardTimer = 0;
@@ -171,11 +174,12 @@ export function dictation(field) {
       const away = document.activeElement === document.body || control.contains(document.activeElement);
       if (away && !window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
     },
-    /** Called once a recording is written down: a press while it was, starts the next one. */
-    next() {
-      if (!again) return;
+    /** Called once a recording is over. A press while it was written down starts the next one,
+     *  unless `go` is false because what was said could not be written down. */
+    next(go = true) {
+      const wanted = again;
       again = false;
-      toggle();
+      if (go && wanted) toggle();
     },
   };
 
@@ -183,8 +187,6 @@ export function dictation(field) {
     assert(["idle", "starting", "listening", "writing"].includes(next), `dictation has no phase ${next}`);
     if (next !== phase) {
       said.textContent = { idle: "", starting: "", listening: "Listening", writing: "Transcribing" }[next];
-      if (next === "listening") since = performance.now();
-      if (next === "idle") again = false;
     }
     phase = next;
     control.dataset.phase = next;
@@ -223,23 +225,32 @@ export function dictation(field) {
       said.textContent = again ? "Listening again once this is written down" : "";
       return;
     }
+    if (phase === "starting") return cancel();
+    if (phase === "listening") return loaded.stop(ui);
     for (const other of controls) if (other !== self && other.busy()) other.finish();
+    // Starting from the press on, also while its code is still on the way: a second press, a
+    // key let go, Esc or leaving the box calls it off.
+    show("starting");
+    const off = calledOff;
     let module;
     try {
       module = await load();
     } catch (error) {
+      if (off !== calledOff) return;
+      show("idle");
       tell(`Dictation could not load: ${error.message}`, "error");
       return;
     }
-    if (closed) return;
-    if (phase === "listening") module.stop(ui);
-    else if (phase === "starting") cancel();
-    else if (phase === "idle") module.press(ui);
+    if (off !== calledOff) return;
+    if (closed || !field.isConnected) return cancel();
+    module.press(ui);
   }
 
   function cancel() {
     if (phase === "idle") return;
     const before = phase;
+    calledOff += 1;
+    again = false;
     loaded?.cancel(ui);
     show("idle");
     said.textContent = before === "starting" ? "Dictation cancelled" : "Recording discarded";
@@ -250,7 +261,6 @@ export function dictation(field) {
     busy: () => phase !== "idle",
     usable: () => !closed && visible(control),
     holds: (element) => Boolean(field.form?.contains(element)),
-    listenedFor: () => (phase === "listening" ? performance.now() - since : 0),
     toggle,
     /** Escape closes the setup panel first, then drops a recording. False when it did neither. */
     escape() {
@@ -260,6 +270,7 @@ export function dictation(field) {
       return true;
     },
     // Not by `toggle`: another control's recording ends here, and Ctrl+M stays with the new one.
+    // Also where a held key is let go: what it began ends, whether or not it listens yet.
     finish() {
       if (phase === "listening") loaded.stop(ui);
       else if (phase === "starting") cancel();

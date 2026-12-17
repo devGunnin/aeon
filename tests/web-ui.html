@@ -374,7 +374,7 @@
   /** `ready`: set up and agreed to, as after a first use. */
   function fakeDictation(ready = false) {
     const fake = {
-      opened: 0, tracks: [], node: null, refuse: null, sent: [], setups: 0,
+      asked: 0, opened: 0, tracks: [], node: null, refuse: null, sent: [], setups: 0,
       standing: ready ? dictationStanding({ ready: true, parts: dictationParts(10_413_708, 59_721_011) }) : dictationStanding(),
       answer: () => Response.json({ text: "the release notes" }),
     };
@@ -388,6 +388,7 @@
     }
     navigator.mediaDevices.getUserMedia = async () => {
       // `waiting`: the browser is still asking the operator.
+      fake.asked += 1;
       await fake.waiting;
       if (fake.refuse) throw fake.refuse;
       fake.opened += 1;
@@ -3803,6 +3804,87 @@
         dictationKey(field);
         await eventually(() => note.textContent.includes("did not give Aeon the microphone"), "a microphone that was refused is explained");
         assert(control.dataset.phase === "idle", "and nothing listens");
+      } finally {
+        delete performance.now;
+        fake.restore();
+      }
+    },
+    async dictation_ends_with_the_key_let_go_and_keeps_a_press_made_while_it_writes() {
+      const fake = fakeDictation(true);
+      const realNow = performance.now.bind(performance);
+      let later = 0;
+      performance.now = () => realNow() + later;
+      const letGo = (on) => on.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true }));
+      try {
+        unmount = mountChat(view);
+        const form = view.querySelector(".composer");
+        const field = form.querySelector("textarea");
+        const control = form.querySelector(".dictation");
+        const button = control.querySelector(".dictation-button");
+        const note = form.querySelector(".dictation-note");
+        const phase = () => control.dataset.phase;
+        field.focus();
+        field.value = "";
+        field.dispatchEvent(new Event("input"));
+
+        let answer = fake.prompt();
+        dictationKey(field);
+        assert(phase() === "starting", "a press shows at once, before its code is in");
+        await eventually(() => fake.asked === 1, "the browser asks for the microphone");
+        later += 1000;
+        letGo(field);
+        assert(phase() === "idle", `a held key let go while the browser asks calls it off: ${phase()}`);
+        answer();
+        await eventually(() => fake.tracks.length === 1 && fake.tracks[0].readyState === "ended", "the microphone given later is closed at once");
+        assert(phase() === "idle" && fake.sent.length === 0, "and nothing listens or is sent");
+
+        answer = fake.prompt();
+        dictationKey(field);
+        later += 400;
+        answer();
+        await eventually(() => phase() === "listening", "the browser gives the microphone after a while");
+        speak(fake, ...dictationVoice(8));
+        later += 100;
+        letGo(field);
+        await eventually(() => field.value === "the release notes", `held, it stops when let go, also just after it began to listen: ${field.value}`);
+        assert(fake.tracks.at(-1).readyState === "ended" && phase() === "idle", "and the microphone is closed");
+
+        let give;
+        fake.answer = () => new Promise((resolve) => { give = () => resolve(Response.json({ text: "Next." })); });
+        button.click();
+        await eventually(() => phase() === "listening", "a click listens");
+        speak(fake, ...dictationVoice(10));
+        button.click();
+        await eventually(() => phase() === "writing" && give, "a click stops it, and the words are on their way");
+        button.click();
+        assert(control.querySelector(".dictation-said").textContent === "Listening again once this is written down", "a press while it writes is kept");
+        const opened = fake.opened;
+        give();
+        await eventually(() => field.value === "the release notes Next.", `the words go in: ${field.value}`);
+        await eventually(() => phase() === "listening" && fake.opened === opened + 1, "and then it listens again");
+        press("Escape", field);
+        assert(phase() === "idle", "Escape drops that one");
+
+        give = undefined;
+        fake.answer = () => new Promise((resolve) => { give = () => resolve(Response.json({ error: "Whisper stopped" }, { status: 400 })); });
+        button.click();
+        await eventually(() => phase() === "listening", "a click listens");
+        speak(fake, ...dictationVoice(10));
+        button.click();
+        await eventually(() => phase() === "writing" && give, "a click stops it");
+        button.click();
+        const before = fake.opened;
+        give();
+        await eventually(() => note.textContent.includes("Whisper stopped"), "what went wrong is said");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert(phase() === "idle" && fake.opened === before, "and a press made meanwhile does not listen over it");
+
+        dictationKey(field);
+        assert(phase() === "starting", "a press");
+        unmount();
+        unmount = undefined;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert(phase() === "idle" && fake.opened === before, `left before it got going, the chat listens no more: ${phase()}`);
       } finally {
         delete performance.now;
         fake.restore();
