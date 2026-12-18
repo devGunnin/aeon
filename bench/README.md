@@ -205,9 +205,11 @@ python3 bench/run.py --dataset "$dataset" --reference \
 
 Later runs compare with [BASELINES.md](BASELINES.md) by default. A new reference
 becomes a baseline only by updating that file and `baselines.json`; or supply
-`--baseline PATH` to gate against a stored run. The default gate stops before
-launching any trials if the model, arm and effort have no pinned baseline or the
-plan omits a baselined task. Use `--plan` to check this without running agents.
+`--baseline PATH` to gate against a stored run. Arms or tasks
+with no pinned baseline, or a changed task manifest, do not stop the run. The
+report lists them as warnings and leaves them out of the noise comparison, and
+only a significant drop exits nonzero. `--plan` prints the same warnings without
+running agents.
 
 The executable paths select the builds. Revisions are optional labels, so supply
 them only for clean builds of those commits. The report also records versions

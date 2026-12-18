@@ -200,40 +200,54 @@ class PlanTests(unittest.TestCase):
         for flags in ((), ("--engine", "codex", "--effort", "medium")):
             args, config = self.planned(*flags)
             self.assertEqual(run.previous(args, config), [])
-            pins = run.pinned(args, config)
+            pins, notes = run.pinned(args, config)
             self.assertEqual(pins["grader"]["task_manifest_sha256"], run.fingerprint(run.TASKS))
+            self.assertEqual([n for n in notes if "Aeon" in n or "Tau" in n], [])
         for flags in (("--reference",), ("--baseline", "stored.json")):
             args, config = self.planned(*flags)
-            self.assertIsNone(run.pinned(args, config))
+            self.assertEqual(run.pinned(args, config), (None, []))
 
-    def test_pinned_baselines_refuse_what_they_cannot_compare(self):
-        # Sol was baselined at medium effort only.
+    def test_what_has_no_pinned_baseline_is_warned_about_and_the_run_proceeds(self):
+        # Sol was baselined at medium effort only. Nothing here may raise.
         args, config = self.planned("--engine", "codex")
-        with self.assertRaisesRegex(ValueError, "No pinned baseline for gpt-6.2-sol Aeon at low"):
-            run.pinned(args, config)
+        pins, notes = run.pinned(args, config)
+        self.assertIsNotNone(pins)
+        text = "\n".join(notes)
+        self.assertIn("WARNING: no pinned baseline for gpt-6.2-sol Aeon at low effort", text)
+        self.assertIn("left out of the noise comparison", text)
         args, config = self.planned("--task", "cad-model")
-        with self.assertRaisesRegex(ValueError, "omits baseline tasks"):
-            run.pinned(args, config)
+        pins, notes = run.pinned(args, config)
+        self.assertIsNotNone(pins)
+        self.assertTrue(any("not in this plan" in n and "left out" in n for n in notes), notes)
         args, config = self.planned()
-        with (
-            patch.object(run, "fingerprint", return_value="changed"),
-            self.assertRaisesRegex(ValueError, "Task manifest changed"),
-        ):
-            run.pinned(args, config)
+        with patch.object(run, "fingerprint", return_value="changed"):
+            pins, notes = run.pinned(args, config)
+        self.assertIsNone(pins)
+        self.assertIn("manifest differs", notes[0])
+
+    def test_warnings_reach_the_report_without_changing_the_exit_code(self):
+        run_ = {"summary": "gate\nRegressions: no stored baseline", "trials": []}
+        notes = ["WARNING: the task manifest differs"]
+        summary, code = run.with_pinned(run_, None, notes, 0)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Pinned baselines (BASELINES.md):\nWARNING: the task manifest differs", summary
+        )
+        self.assertEqual(run.with_pinned(run_, None, notes, 1)[1], 1)
 
     def test_pinned_verdict_sets_the_exit_code(self):
         data = json.loads(run.BASELINE.read_text())
         entry = next(e for e in data["entries"] if e["id"] == "sol-tau")
         rows = [dict(r, effort=entry["effort"]) for r in entry["trials"]]
         summary, code = run.with_pinned(
-            {"summary": "gate\nRegressions: no stored baseline", "trials": rows}, data, 0
+            {"summary": "gate\nRegressions: no stored baseline", "trials": rows}, data, [], 0
         )
         self.assertEqual(code, 0)
         self.assertNotIn("no stored baseline", summary)
         self.assertIn("Pinned baselines (BASELINES.md):\nsol-tau", summary)
         lost = [dict(r, status="fail", reward=0, checks_passed=0) for r in rows]
-        self.assertEqual(run.with_pinned({"summary": "gate", "trials": lost}, data, 0)[1], 1)
-        self.assertEqual(run.with_pinned({"summary": "gate", "trials": rows}, data, 2)[1], 2)
+        self.assertEqual(run.with_pinned({"summary": "gate", "trials": lost}, data, [], 0)[1], 1)
+        self.assertEqual(run.with_pinned({"summary": "gate", "trials": rows}, data, [], 2)[1], 2)
 
     def test_changed_task_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

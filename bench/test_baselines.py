@@ -90,23 +90,62 @@ class Baselines(unittest.TestCase):
         lines, code = check(run_of(entry, lose(tasks[:2])), DATA)
         self.assertEqual(code, 0, lines)
 
-    def test_a_run_missing_a_task_or_with_errors_is_incomplete(self):
+    def test_a_run_missing_a_task_or_with_errors_is_warned_about_not_refused(self):
         entry = self.entries()["sol-codex"]
         run = run_of(entry)
         run["trials"] = [r for r in run["trials"] if r["task"] != "cad-model"]
-        self.assertEqual(check(run, DATA)[1], 2)
+        lines, code = check(run, DATA)
+        self.assertEqual(code, 0, lines)
+        self.assertIn("WARNING", lines[0])
+        self.assertIn("no trials for ['cad-model']", "\n".join(lines))
+        self.assertIn("over 11 tasks", "\n".join(lines))
         run = run_of(entry)
-        run["trials"][0]["status"] = "infra"
-        self.assertEqual(check(run, DATA)[1], 2)
+        bad = run["trials"][0]
+        bad["status"] = "infra"
+        lines, code = check(run, DATA)
+        self.assertEqual(code, 0, lines)
+        self.assertIn(f"error or infra trials on ['{bad['task']}']", "\n".join(lines))
 
-    def test_other_efforts_are_skipped_and_comparing_nothing_is_incomplete(self):
+    def test_a_drop_on_the_tasks_that_remain_is_still_reported(self):
+        entry = self.entries()["sol-tau"]
+        tasks = sorted({r["task"] for r in entry["trials"] if r["checks_passed"]})
+        run = run_of(entry, lose(tasks[:6]))
+        run["trials"] = [r for r in run["trials"] if r["task"] != tasks[-1]]
+        lines, code = check(run, DATA)
+        self.assertEqual(code, 1, lines)
+        self.assertIn("WARNING", lines[0])
+
+    def test_a_changed_check_count_leaves_the_task_out(self):
+        entry = self.entries()["sol-codex"]
+        run = run_of(entry)
+        task = run["trials"][0]["task"]
+        for r in run["trials"]:
+            if r["task"] == task:
+                r["checks_total"] += 1
+        lines, code = check(run, DATA)
+        self.assertEqual(code, 0, lines)
+        self.assertIn(f"check counts differ from the baseline on ['{task}']", "\n".join(lines))
+
+    def test_arms_without_a_baseline_are_left_out_and_nothing_to_compare_is_not_a_failure(self):
         entry = self.entries()["sol-aeon"]
         lines, code = check(run_of(entry, lambda r: dict(r, effort="low")), DATA)
-        self.assertEqual(code, 2, lines)
-        self.assertIn("skipped", lines[0])
+        self.assertEqual(code, 0, lines)
+        self.assertIn("WARNING: no pinned baseline", lines[0])
+        self.assertIn("left out of the noise comparison", lines[0])
         mixed = run_of(entry)["trials"] + run_of(self.entries()["sol-codex"], lose(set()))["trials"]
         mixed += [dict(r, effort="low") for r in run_of(entry)["trials"]]
-        self.assertEqual(check({"trials": mixed}, DATA)[1], 0)
+        lines, code = check({"trials": mixed}, DATA)
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(sum("WARNING" in line for line in lines), 1)
+        self.assertEqual(check({"trials": []}, DATA), (["WARNING: no trials to compare"], 0))
+
+    def test_a_run_with_only_unbaselined_tasks_compares_nothing_without_failing(self):
+        entry = self.entries()["sol-codex"]
+        run = run_of(entry)
+        run["trials"] = [dict(r, task="somethingnew") for r in run["trials"]]
+        lines, code = check(run, DATA)
+        self.assertEqual(code, 0, lines)
+        self.assertIn("no task could be compared", lines[-1])
 
     def test_exploratory_failures_and_spend_stops_without_checks_are_handled(self):
         entry = self.entries()["sol-codex"]

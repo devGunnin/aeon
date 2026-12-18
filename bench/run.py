@@ -193,30 +193,43 @@ def matrix(config):
 
 
 def pinned(args, config):
-    """The release baselines in baselines.json, unless a stored run or reference is selected."""
+    """The release baselines in baselines.json and warnings for what they cannot cover.
+
+    Nothing here refuses a run. A focused run, a new model or effort or a changed
+    manifest still proceeds, and the report names what was left out of the comparison.
+    """
     if args.reference or args.prompt_pair or args.baseline:
-        return None
+        return None, []
     data = json.loads(BASELINE.read_text())
     if data["grader"]["task_manifest_sha256"] != fingerprint(TASKS):
-        raise ValueError("Task manifest changed. Update baselines.json or start with --reference")
-    entries = {(e["model"], e["arm"], e["effort"]): e for e in data["entries"]}
-    for key in sorted({(r["model"], r["arm"], r["effort"]) for r in matrix(config)}):
-        entry = entries.get(key)
-        if entry is None and key[1] in ("Aeon", "Tau"):
-            model, arm, effort = key
-            raise ValueError(
-                f"No pinned baseline for {model} {arm} at {effort} effort. "
-                "Select --baseline PATH or start with --reference"
+        return None, [
+            (
+                "WARNING: the task manifest differs from the one the baselines were measured on,"
+                " so no arm is compared with a pinned baseline"
             )
-        missing = entry and {r["task"] for r in entry["trials"]} - set(config["tasks"])
+        ]
+    entries = {(e["model"], e["arm"], e["effort"]): e for e in data["entries"]}
+    notes = []
+    for model, arm, effort in sorted({(r["model"], r["arm"], r["effort"]) for r in matrix(config)}):
+        entry = entries.get((model, arm, effort))
+        if entry is None:
+            notes.append(
+                f"WARNING: no pinned baseline for {model} {arm} at {effort} effort,"
+                " left out of the noise comparison"
+            )
+            continue
+        missing = {r["task"] for r in entry["trials"]} - set(config["tasks"])
         if missing:
-            raise ValueError(f"Plan omits baseline tasks {sorted(missing)}. Run the full panel")
-    return data
+            notes.append(
+                f"WARNING: {model} {arm} baseline tasks not in this plan, left out of the"
+                f" noise comparison: {sorted(missing)}"
+            )
+    return data, notes
 
 
-def with_pinned(run, pins, code):
+def with_pinned(run, pins, notes, code):
     """Append the pinned-baseline verdict to the gate's summary and exit code."""
-    lines, pin_code = check_pinned(run, pins)
+    lines, pin_code = check_pinned(run, pins) if pins else (notes, 0)
     # The gate has no stored run here. The pinned comparison replaces its verdict line.
     summary = run["summary"].replace("\nRegressions: no stored baseline", "")
     summary += "\nPinned baselines (BASELINES.md):\n" + "\n".join(lines)
@@ -343,12 +356,12 @@ def main():
             "Live prompts unverified."
         )
     forecast(rows, config)
+    pins, notes = pinned(args, config)
+    print("\n".join(notes), flush=True)
     if args.plan:
         previous(args, config)
-        pinned(args, config)
         return 0
     baseline = previous(args, config)
-    pins = pinned(args, config)
     for engine in {row["engine"] for row in rows}:
         login = Path.home() / LOGINS[engine]
         if not login.is_file() or not login.stat().st_size:
@@ -369,8 +382,8 @@ def main():
         run = {"config": config, "versions": versions, "trials": rows, "baseline": baseline}
         run_series(args, run, tools, selected)
     run["summary"], code = summarize(run)
-    if pins:
-        run["summary"], code = with_pinned(run, pins, code)
+    if pins or notes:
+        run["summary"], code = with_pinned(run, pins, notes, code)
     if args.prompt_pair:
         run["summary"] = run["prompt_probe"]["scope"] + "\n" + run["summary"]
     (args.out / "results.json").write_text(

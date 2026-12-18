@@ -129,11 +129,14 @@ within noise (p=0.25). #398's nine Haiku Tau trials are fewer and the gain is no
 
 ## Is a new run within noise of the baseline?
 
-`bench/run.py` does this by default at the end of a release bench. It refuses
-to start if Aeon or Tau has no baseline at the planned model and effort, or if
-the plan omits a baselined task, and it prints the verdicts under "Pinned
-baselines" and exits with the result. A Sol bench therefore needs
-`--engine codex --effort medium`. `--reference` and `--baseline PATH` skip it.
+`bench/run.py` does this by default at the end of a release bench. It never
+refuses a run for lack of a baseline. A focused run (`--task cad-model`), a new
+model or effort, or a changed task manifest proceeds, and the report under
+"Pinned baselines" names every arm or task that was left out of the comparison
+because it has no baseline or a mismatched manifest. Read those warnings: a run
+that left everything out was not checked. The Sol baselines are at medium effort,
+so a Sol bench is `--engine codex --effort medium`. `--reference` and
+`--baseline PATH` skip the pinned comparison.
 To check saved results by hand:
 
 ```bash
@@ -142,9 +145,11 @@ python3 bench/baselines.py runs/<timestamp>/results.json
 
 It compares each model, arm and effort in the run with its baseline entry. An arm
 with no baseline at that effort, such as the native Codex arm of a Haiku bench, is
-skipped. Exit codes match the gate: 0 no significant drop, 1 significant drop,
-2 incomplete (an error or infra trial on a baselined task, a baseline task missing
-from the run, other check counts, or nothing compared at all).
+left out with a warning. Within an arm, tasks the run lacks, tasks with an error or
+infra trial, and tasks whose verifier has a different check count are also left
+out with a warning, and the test uses the tasks that remain. Exit codes: 0 no
+significant drop (including when nothing could be compared, which is warned about),
+1 a significant drop. Results are kept either way.
 
 **The rule.** The unit is the task. For each of the 12 tasks take the mean
 partial credit over its repetitions, in the new run and in the baseline, and
@@ -188,7 +193,8 @@ cannot be tested at all yet: #398 did not finish the panel.
 1. Exit 1: rerun that arm once. If the rerun drops again, or the pooled result
    does, it is real. This guards against the best-of-N baseline.
 2. Exit 0 with fewer than five tasks changed: the run is inconclusive, not clean.
-3. Exit 2: fix the run. Nothing was compared.
+3. Warnings that name left-out arms or tasks: the verdict covers only what remains.
+   Run the missing tasks, or accept that they were not compared.
 
 ## Updating this record
 
