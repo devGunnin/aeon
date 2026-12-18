@@ -25,7 +25,9 @@ simply the last state. `working-copy-v3` treats Aeon worktrees the same way:
   or a verified stack. Drafts that only carry each other in a cycle stay
   competing, so a third writer cannot win by default.
 * Writers with byte-identical declared files are one result, listed in
-  `identical_workers`. The gate lists those trials for review.
+  `identical_workers`. The gate lists those trials for review. A writer that
+  carries one of them carries all of them, so a fix stacked on one draft also
+  supersedes an identical draft written elsewhere.
 * Everything else is unchanged. A copy edited before its first commit never
   existed on that branch as the other worker's output, so it stays an
   independent draft, as do uncommitted edits that nobody carried.
@@ -60,4 +62,6 @@ The same cases are offline regressions in
 * a merge that carries an executable file;
 * a cherry-pick that misses an uncommitted output;
 * an `-s ours` merge that discards the other answer;
-* two drafts that carry each other beside a third.
+* two drafts that carry each other beside a third;
+* reviews whose resets link back to each other, which must not hang selection;
+* a fix stacked on one draft beside an identical independent draft.

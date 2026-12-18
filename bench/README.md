@@ -112,7 +112,8 @@ wrote them.
   superseded draft must lead to the selected result. Drafts that only carry
   each other in a cycle stay competing.
   Writers with byte-identical declared files are one result, listed in
-  `identical_workers`. With no writer, competing workers, uninherited drafts or
+  `identical_workers`, and whatever carries one of them carries all. Reviews
+  reset into a cycle end the walk. With no writer, competing workers, uninherited drafts or
   missing start evidence, submit the root. Flag ambiguous handoffs. No merging
   or trying extra grades. [Cherry-pick replay](evidence/cherry-pick/README.md)
 * With one remaining writer, compare its final snapshot with the first checkout

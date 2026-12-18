@@ -2,6 +2,7 @@
 
 import io
 import json
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -285,6 +286,39 @@ class SubmissionTests(unittest.TestCase):
         report = self.collect()
         self.assertEqual(report["ambiguous_workers"], [1, 2, 3])
         self.assertEqual(self.files, {"obsolete": b"old"})
+
+    def test_reviews_reset_into_a_cycle_cannot_hang_selection(self):
+        notes = self.worker()
+        (notes / "notes").write_text("review")
+        tip = self.items[-1]["commit_sha"] = self.commit(notes)
+        self.worker(tip)
+        self.items[-1]["commit_sha"] = self.base  # `git reset --hard` back to the base
+        (self.worker() / "answer").write_text("answer")
+
+        def hang(*_):
+            raise TimeoutError("selection did not finish")
+
+        signal.signal(signal.SIGALRM, hang)
+        signal.alarm(5)
+        try:
+            report = self.collect()
+        finally:
+            signal.alarm(0)
+        self.assertEqual((report["selected"], report["writers"]), (3, {3: ["answer"]}))
+
+    def test_a_stack_carries_an_identical_independent_draft(self):
+        first = self.worker()
+        (first / "answer").write_text("draft")
+        tip = self.items[0]["commit_sha"] = self.commit(first)
+        fix = self.worker(tip)
+        (fix / "answer").write_text("fixed")
+        self.items[1]["commit_sha"] = self.commit(fix)
+        twin = self.worker()
+        (twin / "answer").write_text("draft")
+        (twin / "notes").write_text("a separate commit")
+        self.items[2]["commit_sha"] = self.commit(twin)
+        self.assertEqual(self.collect()["selected"], 2)
+        self.assertEqual(self.files["answer"], b"fixed")
 
     def test_identical_drafts_beside_a_different_one_stay_ambiguous(self):
         self.cherry_picked()
