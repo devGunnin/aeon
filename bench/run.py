@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import tomllib
+from baselines import check as check_pinned
 from bundle import HERE, executable, fingerprint, output, stage
 from egress import provider_proxy
 from gate import require_signal, summarize
@@ -23,8 +24,8 @@ from report import render
 from trial import LOGINS, trial
 
 TASKS = HERE / "tasks.json"
-BASELINE = HERE / "release.json"
-DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
+BASELINE = HERE / "baselines.json"
+DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6.2-sol"}
 ARMS = ("Aeon", "Tau", "Claude", "Codex")
 # Keep the historical tasks selectable. See tasks.md for the untouched controls.
 EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
@@ -133,7 +134,7 @@ def settings(args, selected):
         if rates:
             prices[engine] = rates
         elif model == DEFAULT_MODELS[engine]:
-            prices[engine] = [0.1, 0.5, 0.01, 0.2 if engine == "claude-code" else 0.125]
+            prices[engine] = [0.1, 0.5, 0.01, 0.2]
         else:
             raise ValueError(f"Supply --{engine.removesuffix('-code')}-rates for {model}")
     assert selected and all(models.values())
@@ -191,14 +192,41 @@ def matrix(config):
     return rows
 
 
+def pinned(args, config):
+    """The release baselines in baselines.json, unless a stored run or reference is selected."""
+    if args.reference or args.prompt_pair or args.baseline:
+        return None
+    data = json.loads(BASELINE.read_text())
+    if data["grader"]["task_manifest_sha256"] != fingerprint(TASKS):
+        raise ValueError("Task manifest changed. Update baselines.json or start with --reference")
+    entries = {(e["model"], e["arm"], e["effort"]): e for e in data["entries"]}
+    for key in sorted({(r["model"], r["arm"], r["effort"]) for r in matrix(config)}):
+        entry = entries.get(key)
+        if entry is None and key[1] in ("Aeon", "Tau"):
+            model, arm, effort = key
+            raise ValueError(
+                f"No pinned baseline for {model} {arm} at {effort} effort. "
+                "Select --baseline PATH or start with --reference"
+            )
+        missing = entry and {r["task"] for r in entry["trials"]} - set(config["tasks"])
+        if missing:
+            raise ValueError(f"Plan omits baseline tasks {sorted(missing)}. Run the full panel")
+    return data
+
+
+def with_pinned(run, pins, code):
+    """Append the pinned-baseline verdict to the gate's summary and exit code."""
+    lines, pin_code = check_pinned(run, pins)
+    # The gate has no stored run here. The pinned comparison replaces its verdict line.
+    summary = run["summary"].replace("\nRegressions: no stored baseline", "")
+    summary += "\nPinned baselines (BASELINES.md):\n" + "\n".join(lines)
+    return summary, max(code, pin_code)
+
+
 def previous(args, config):
-    if args.reference or args.prompt_pair:
+    if args.reference or args.prompt_pair or not args.baseline:
         return []
-    if not args.baseline and not BASELINE.is_file():
-        raise ValueError(
-            "No release reference yet. Select --baseline PATH or start with --reference"
-        )
-    stored = json.loads((args.baseline or BASELINE).read_text())
+    stored = json.loads(args.baseline.read_text())
     if stored.get("versions", {}).get("task manifest SHA256") != fingerprint(TASKS):
         raise ValueError("Task manifest changed. Select a matching --baseline or --reference")
     if stored["config"] != config:
@@ -316,10 +344,11 @@ def main():
         )
     forecast(rows, config)
     if args.plan:
-        if args.baseline:
-            previous(args, config)
+        previous(args, config)
+        pinned(args, config)
         return 0
     baseline = previous(args, config)
+    pins = pinned(args, config)
     for engine in {row["engine"] for row in rows}:
         login = Path.home() / LOGINS[engine]
         if not login.is_file() or not login.stat().st_size:
@@ -340,6 +369,8 @@ def main():
         run = {"config": config, "versions": versions, "trials": rows, "baseline": baseline}
         run_series(args, run, tools, selected)
     run["summary"], code = summarize(run)
+    if pins:
+        run["summary"], code = with_pinned(run, pins, code)
     if args.prompt_pair:
         run["summary"] = run["prompt_probe"]["scope"] + "\n" + run["summary"]
     (args.out / "results.json").write_text(

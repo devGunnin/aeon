@@ -110,10 +110,10 @@ on the shared slots. Those runs are the fastest finishers and are a biased sampl
 | Sol Tau | #380 275/288, 18 | #277 272/288, 16; #398 202/224, 11 on 21 | #380 vs #277 p=0.38 that #380 is better; #398 vs #380 212/224 to 202/224, p=0.06 |
 | Sol Codex | #380, codex 0.179.0 | #277, codex 0.178.0: 280/288, 19 | 11 checks apart, p=0.25. Noise |
 
-**Judgement call:** the #277 Codex 0.178.0 run scored higher (280/288, 19) than the
-baseline above. It is not used because #398 and later benches run 0.179.0, and the
-gap is within noise by the test below. If the operator wants the higher bar, swap in
-those 24 rows from `assets/360/slots.csv`.
+**Operator decisions (2026-12-18):** the Codex baseline stays on 0.179.0 and Haiku
+Tau stays on the full #277 panel. The #277 Codex 0.178.0 run scored higher
+(280/288, 19) but is not used: #398 and later benches run 0.179.0, and the gap is
+within noise (p=0.25). #398's nine Haiku Tau trials are fewer and the gain is noise.
 
 **Caveats for every entry**
 
@@ -129,16 +129,22 @@ those 24 rows from `assets/360/slots.csv`.
 
 ## Is a new run within noise of the baseline?
 
-Run the release bench, then:
+`bench/run.py` does this by default at the end of a release bench. It refuses
+to start if Aeon or Tau has no baseline at the planned model and effort, or if
+the plan omits a baselined task, and it prints the verdicts under "Pinned
+baselines" and exits with the result. A Sol bench therefore needs
+`--engine codex --effort medium`. `--reference` and `--baseline PATH` skip it.
+To check saved results by hand:
 
 ```bash
 python3 bench/baselines.py runs/<timestamp>/results.json
 ```
 
-It compares each model and arm in the run with its baseline entry. Exit codes
-match the gate: 0 no significant drop, 1 significant drop, 2 incomplete (an error
-or infra trial, a baseline task missing from the run, other check counts, or a
-different effort).
+It compares each model, arm and effort in the run with its baseline entry. An arm
+with no baseline at that effort, such as the native Codex arm of a Haiku bench, is
+skipped. Exit codes match the gate: 0 no significant drop, 1 significant drop,
+2 incomplete (an error or infra trial on a baselined task, a baseline task missing
+from the run, other check counts, or nothing compared at all).
 
 **The rule.** The unit is the task. For each of the 12 tasks take the mean
 partial credit over its repetitions, in the new run and in the baseline, and

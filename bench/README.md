@@ -203,10 +203,11 @@ python3 bench/run.py --dataset "$dataset" --reference \
   --tau ../tau/target/release/tau --tau-revision "$(git -C ../tau rev-parse HEAD)"
 ```
 
-Review the new reference and store its results as `bench/release.json` or
-supply `--baseline PATH` on later runs. Without a reference the release gate
-stops before launching any trials. Use `--plan --baseline PATH` to check a
-specific reference without running agents.
+Later runs compare with [BASELINES.md](BASELINES.md) by default. A new reference
+becomes a baseline only by updating that file and `baselines.json`; or supply
+`--baseline PATH` to gate against a stored run. The default gate stops before
+launching any trials if the model, arm and effort have no pinned baseline or the
+plan omits a baselined task. Use `--plan` to check this without running agents.
 
 The executable paths select the builds. Revisions are optional labels, so supply
 them only for clean builds of those commits. The report also records versions
@@ -216,9 +217,9 @@ direct Tau arm use it. The default is the Tau on PATH.
 
 The default engine for both wrappers is Claude Code. Use `--engine codex` for
 the second comparison. Claude arms use `claude-haiku-5-5`, Codex arms use
-`gpt-6-luna` by default, all at low effort. Release benches override both:
-Haiku 5.5 at low effort and Sol at medium: `--codex-model gpt-6.2-sol
---effort medium --codex-rates 0.1 0.5 0.01 0.2`. Only comparisons **within an engine** isolate
+`gpt-6.2-sol`, and effort defaults to low. The release baselines are Haiku 5.5
+at low effort and Sol at **medium**, so a Sol release bench is
+`--engine codex --effort medium`. Only comparisons **within an engine** isolate
 orchestration overhead. The other native arm is a cross-model reference.
 Change the models with `--claude-model` and `--codex-model`. Supply `--claude-rates` or `--codex-rates`
 with input, output, cache-read and cache-write USD per million tokens for each
@@ -479,9 +480,9 @@ policy. This is a short release comparison, not a leaderboard submission.
   networkless verifier. Only its official binary reward counts. An interrupted
   agent can receive a diagnostic reward but still counts as a nonpass.
 * The cost forecast assumes 40k input, 12k output, 500k cache-read and 35k
-  cache-write tokens per trial. For the default pins it uses the short-context rates for
-  [Haiku](https://platform.claude.com/docs/en/models/haiku-5-5/overview) and
-  [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna).
+  cache-write tokens per trial. It uses the shared guard rates for the default pins
+  ([Haiku](https://platform.claude.com/docs/en/models/haiku-5-5/overview) and Sol),
+  which are planning estimates, not provider prices.
 
 ### Runaway guard
 
@@ -525,7 +526,9 @@ to select a fresh directory. Keep raw runs private. Journals and CLI output
 can contain sensitive information. Only reviewable measurements and sanitized
 screenshots belong in Git. The harness never retries a trial.
 
-The default gate compares against `bench/release.json`. The task manifest,
+The default gate compares against the pinned [`baselines.json`](baselines.json)
+with the paired test in BASELINES.md and exits 1 on a significant drop. `--baseline
+PATH` selects a stored run instead, and then the task manifest,
 exact prompt hashes, models, prices, effort, spend threshold and rates, repetitions, concurrency
 and native CLI and Git binaries must match. The runner checks every planned
 pair and rejects incomplete references before spending. It never promotes or
@@ -539,7 +542,7 @@ incomplete and invalidate the comparison. A verifier failure with valid results
 is a scored nonpass. The report also flags higher mean cost or tokens on
 successful trials when both totals are known.
 
-Each arm has three one-sided paired sign tests. One task contributes at most
+With `--baseline`, each arm has three one-sided paired sign tests. One task contributes at most
 one vote per metric across both repetitions.
 
 * Compare full passes, then separately compare checks passed. Both ignore

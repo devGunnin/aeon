@@ -12,7 +12,7 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def run_of(entry, change=lambda row: row):
-    return {"trials": [change(dict(row)) for row in entry["trials"]]}
+    return {"trials": [change(dict(row, effort=entry["effort"])) for row in entry["trials"]]}
 
 
 def lose(tasks):
@@ -99,10 +99,29 @@ class Baselines(unittest.TestCase):
         run["trials"][0]["status"] = "infra"
         self.assertEqual(check(run, DATA)[1], 2)
 
-    def test_other_efforts_are_not_compared(self):
+    def test_other_efforts_are_skipped_and_comparing_nothing_is_incomplete(self):
         entry = self.entries()["sol-aeon"]
         lines, code = check(run_of(entry, lambda r: dict(r, effort="low")), DATA)
         self.assertEqual(code, 2, lines)
+        self.assertIn("skipped", lines[0])
+        mixed = run_of(entry)["trials"] + run_of(self.entries()["sol-codex"], lose(set()))["trials"]
+        mixed += [dict(r, effort="low") for r in run_of(entry)["trials"]]
+        self.assertEqual(check({"trials": mixed}, DATA)[1], 0)
+
+    def test_exploratory_failures_and_spend_stops_without_checks_are_handled(self):
+        entry = self.entries()["sol-codex"]
+        run = run_of(entry)
+        run["trials"].append(
+            {"id": "x", "task": "risk-scorer-replay", "arm": "Codex", "rep": 1, "status": "infra"}
+            | {"model": entry["model"], "effort": entry["effort"]}
+        )
+        self.assertEqual(check(run, DATA)[1], 0)
+        stopped = run_of(entry)
+        row = stopped["trials"][0]
+        for key in ("checks_passed", "checks_total"):
+            del row[key]
+        row["status"] = "spend"
+        self.assertEqual(check(stopped, DATA)[1], 0)
 
 
 if __name__ == "__main__":

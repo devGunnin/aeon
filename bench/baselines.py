@@ -8,7 +8,7 @@ whether the average drop is larger than chance. The test is exact: flip the sign
 of every nonzero task difference in all ways and count how often the average is
 at least as low as the one observed. One-sided, 5%. No random draws, so the
 verdict is reproducible. Exit codes match gate.py: 0 no significant drop, 1 a
-significant drop, 2 incomplete comparison.
+significant drop, 2 incomplete comparison. run.py runs this after a release bench.
 """
 
 import argparse
@@ -59,13 +59,15 @@ def sign_flip_p(deltas):
 def compare(entry, rows):
     """Compare one arm's trials with its baseline entry. Returns (lines, code)."""
     label = f"{entry['id']}"
+    old, old_total = task_means(entry["trials"])
+    # Exploratory tasks are not baselined, so their failures do not matter here.
+    rows = [r for r in rows if r["task"] in old]
     bad = [r["id"] for r in rows if r["status"] in ("error", "infra")]
     if bad:
         return [f"{label}: incomplete, error or infra trials: {', '.join(bad)}"], 2
-    wanted = {r["task"] for r in entry["trials"]}
-    rows = [r for r in rows if r["task"] in wanted]
+    # A spend or timeout stop may never reach the verifier. It scores zero checks.
+    rows = [dict(r, checks_total=r.get("checks_total") or old_total[r["task"]]) for r in rows]
     now, now_total = task_means(rows)
-    old, old_total = task_means(entry["trials"])
     if now.keys() != old.keys():
         return [f"{label}: incomplete, run lacks tasks {sorted(old.keys() - now.keys())}"], 2
     if now_total != old_total:
@@ -97,26 +99,21 @@ def compare(entry, rows):
 def check(run, data):
     groups = defaultdict(list)
     for row in run["trials"]:
-        groups[row["model"], row["arm"]].append(row)
-    entries = {(e["model"], e["arm"]): e for e in data["entries"]}
-    lines, code = [], 0
-    for key in sorted(groups):
+        groups[row["model"], row["arm"], row.get("effort")].append(row)
+    entries = {(e["model"], e["arm"], e["effort"]): e for e in data["entries"]}
+    lines, code, compared = [], 0, 0
+    for key in sorted(groups, key=str):
         entry = entries.get(key)
         if entry is None:
-            lines.append(f"{key[0]} {key[1]}: no pinned baseline, skipped")
+            lines.append(f"{' '.join(map(str, key))}: no pinned baseline at this effort, skipped")
             continue
-        efforts = {r["effort"] for r in groups[key] if "effort" in r}
-        if efforts - {entry["effort"]}:
-            lines.append(
-                f"{key[0]} {key[1]}: effort {sorted(efforts)} differs from {entry['effort']}"
-            )
-            code = max(code, 2)
-            continue
+        compared += 1
         text, arm_code = compare(entry, groups[key])
         lines.extend(text)
         code = max(code, arm_code)
-    if not lines:
-        lines, code = ["no trials"], 2
+    if not compared:
+        lines.append("incomplete: nothing was compared with a pinned baseline")
+        code = 2
     return lines, code
 
 

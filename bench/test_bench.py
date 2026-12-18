@@ -108,7 +108,7 @@ class PlanTests(unittest.TestCase):
                 group = [row for row in rows if row["task"] == task and row["rep"] == rep]
                 self.assertCountEqual([row["arm"] for row in group], run.ARMS)
                 self.assertEqual([row["model"] for row in group].count("claude-haiku-5-5"), 3)
-                self.assertEqual([row["model"] for row in group].count("gpt-6-luna"), 1)
+                self.assertEqual([row["model"] for row in group].count("gpt-6.2-sol"), 1)
 
     def test_prompt_is_relative_unattended_and_has_no_deadline(self):
         prompt = run.task_prompt(
@@ -176,10 +176,64 @@ class PlanTests(unittest.TestCase):
             settings(options("--claude-model", "new"), ["fixture"])
         args = options("--claude-model", "new", "--claude-rates", "2", "4", "1", "0.1")
         config = settings(args, ["fixture"])
-        self.assertEqual(config["spend_rates"], [2, 4, 1, 0.125])
+        self.assertEqual(config["spend_rates"], [2, 4, 1, 0.2])
         prices = config["prices"]
         self.assertEqual(prices["claude-code"], [2, 4, 1, 0.1])
-        self.assertEqual(prices["codex"], [0.1, 0.5, 0.01, 0.125])
+        self.assertEqual(prices["codex"], [0.1, 0.5, 0.01, 0.2])
+
+    def test_codex_defaults_to_sol_and_no_luna_remains(self):
+        self.assertEqual(
+            run.DEFAULT_MODELS, {"claude-code": "claude-haiku-5-5", "codex": "gpt-6.2-sol"}
+        )
+        self.assertEqual(settings(options(), ["fixture"])["models"]["codex"], "gpt-6.2-sol")
+        self.assertNotIn("luna", (Path(run.__file__)).read_text().lower())
+
+    def test_default_baseline_is_the_pinned_record(self):
+        self.assertEqual(run.BASELINE.name, "baselines.json")
+        self.assertTrue(run.BASELINE.is_file())
+
+    def planned(self, *flags):
+        args = options(*flags)
+        return args, settings(args, args.task)
+
+    def test_default_series_compares_with_the_pinned_baselines(self):
+        for flags in ((), ("--engine", "codex", "--effort", "medium")):
+            args, config = self.planned(*flags)
+            self.assertEqual(run.previous(args, config), [])
+            pins = run.pinned(args, config)
+            self.assertEqual(pins["grader"]["task_manifest_sha256"], run.fingerprint(run.TASKS))
+        for flags in (("--reference",), ("--baseline", "stored.json")):
+            args, config = self.planned(*flags)
+            self.assertIsNone(run.pinned(args, config))
+
+    def test_pinned_baselines_refuse_what_they_cannot_compare(self):
+        # Sol was baselined at medium effort only.
+        args, config = self.planned("--engine", "codex")
+        with self.assertRaisesRegex(ValueError, "No pinned baseline for gpt-6.2-sol Aeon at low"):
+            run.pinned(args, config)
+        args, config = self.planned("--task", "cad-model")
+        with self.assertRaisesRegex(ValueError, "omits baseline tasks"):
+            run.pinned(args, config)
+        args, config = self.planned()
+        with (
+            patch.object(run, "fingerprint", return_value="changed"),
+            self.assertRaisesRegex(ValueError, "Task manifest changed"),
+        ):
+            run.pinned(args, config)
+
+    def test_pinned_verdict_sets_the_exit_code(self):
+        data = json.loads(run.BASELINE.read_text())
+        entry = next(e for e in data["entries"] if e["id"] == "sol-tau")
+        rows = [dict(r, effort=entry["effort"]) for r in entry["trials"]]
+        summary, code = run.with_pinned(
+            {"summary": "gate\nRegressions: no stored baseline", "trials": rows}, data, 0
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("no stored baseline", summary)
+        self.assertIn("Pinned baselines (BASELINES.md):\nsol-tau", summary)
+        lost = [dict(r, status="fail", reward=0, checks_passed=0) for r in rows]
+        self.assertEqual(run.with_pinned({"summary": "gate", "trials": lost}, data, 0)[1], 1)
+        self.assertEqual(run.with_pinned({"summary": "gate", "trials": rows}, data, 2)[1], 2)
 
     def test_changed_task_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
