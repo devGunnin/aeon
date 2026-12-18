@@ -108,7 +108,7 @@ class PlanTests(unittest.TestCase):
                 group = [row for row in rows if row["task"] == task and row["rep"] == rep]
                 self.assertCountEqual([row["arm"] for row in group], run.ARMS)
                 self.assertEqual([row["model"] for row in group].count("claude-haiku-5-5"), 3)
-                self.assertEqual([row["model"] for row in group].count("gpt-6-luna"), 1)
+                self.assertEqual([row["model"] for row in group].count("gpt-6.2-sol"), 1)
 
     def test_prompt_is_relative_unattended_and_has_no_deadline(self):
         prompt = run.task_prompt(
@@ -176,10 +176,99 @@ class PlanTests(unittest.TestCase):
             settings(options("--claude-model", "new"), ["fixture"])
         args = options("--claude-model", "new", "--claude-rates", "2", "4", "1", "0.1")
         config = settings(args, ["fixture"])
-        self.assertEqual(config["spend_rates"], [2, 4, 1, 0.125])
+        self.assertEqual(config["spend_rates"], [2, 4, 1, 0.2])
         prices = config["prices"]
         self.assertEqual(prices["claude-code"], [2, 4, 1, 0.1])
-        self.assertEqual(prices["codex"], [0.1, 0.5, 0.01, 0.125])
+        self.assertEqual(prices["codex"], [0.1, 0.5, 0.01, 0.2])
+
+    def test_codex_defaults_to_sol_and_no_luna_remains(self):
+        self.assertEqual(
+            run.DEFAULT_MODELS, {"claude-code": "claude-haiku-5-5", "codex": "gpt-6.2-sol"}
+        )
+        self.assertEqual(settings(options(), ["fixture"])["models"]["codex"], "gpt-6.2-sol")
+        self.assertNotIn("luna", (Path(run.__file__)).read_text().lower())
+
+    def test_default_baseline_is_the_pinned_record(self):
+        self.assertEqual(run.BASELINE.name, "baselines.json")
+        self.assertTrue(run.BASELINE.is_file())
+
+    def planned(self, *flags):
+        args = options(*flags)
+        return args, settings(args, args.task)
+
+    def test_default_series_compares_with_the_pinned_baselines(self):
+        for flags in ((), ("--engine", "codex", "--effort", "medium")):
+            args, config = self.planned(*flags)
+            self.assertEqual(run.previous(args, config), [])
+            pins, notes = run.pinned(args, config)
+            self.assertEqual(pins["grader"]["task_manifest_sha256"], run.fingerprint(run.TASKS))
+            self.assertEqual([n for n in notes if "Aeon" in n or "Tau" in n], [])
+        for flags in (("--reference",), ("--baseline", "stored.json")):
+            args, config = self.planned(*flags)
+            self.assertEqual(run.pinned(args, config), (None, []))
+
+    def test_what_has_no_pinned_baseline_is_warned_about_and_the_run_proceeds(self):
+        # Sol was baselined at medium effort only. Nothing here may raise.
+        args, config = self.planned("--engine", "codex")
+        pins, notes = run.pinned(args, config)
+        self.assertIsNotNone(pins)
+        text = "\n".join(notes)
+        self.assertIn("WARNING: no pinned baseline for gpt-6.2-sol Aeon at low effort", text)
+        self.assertIn("left out of the noise comparison", text)
+        args, config = self.planned("--task", "cad-model")
+        pins, notes = run.pinned(args, config)
+        self.assertIsNotNone(pins)
+        self.assertTrue(any("not in this plan" in n and "left out" in n for n in notes), notes)
+        args, config = self.planned()
+        with patch.object(run, "fingerprint", return_value="changed"):
+            pins, notes = run.pinned(args, config)
+        self.assertIsNone(pins)
+        self.assertIn("manifest differs", notes[0])
+
+    def test_warnings_reach_the_report_without_changing_the_exit_code(self):
+        run_ = {"summary": "gate\nRegressions: no stored baseline", "trials": []}
+        notes = ["WARNING: the task manifest differs"]
+        summary, code = run.with_pinned(run_, None, notes, 0)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Pinned baselines (BASELINES.md):\nWARNING: the task manifest differs", summary
+        )
+        self.assertEqual(run.with_pinned(run_, None, notes, 1)[1], 1)
+
+    def test_missing_or_broken_baseline_data_never_blocks_a_launch_or_loses_results(self):
+        args, config = self.planned()
+        with tempfile.TemporaryDirectory() as tmp:
+            for text in (None, "{not json", "{}"):
+                path = Path(tmp) / "baselines.json"
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_text(text)
+                with patch.object(run, "BASELINE", path):
+                    pins, notes = run.pinned(args, config)
+                self.assertIsNone(pins)
+                self.assertIn("pinned baselines unavailable", notes[0])
+        pins, _ = run.pinned(*self.planned())
+        boom = patch.object(run, "check_pinned", side_effect=KeyError("reward"))
+        with boom:
+            summary, code = run.with_pinned({"summary": "gate", "trials": []}, pins, [], 0)
+            self.assertEqual(code, 0)
+            self.assertIn("pinned comparison unavailable", summary)
+            self.assertEqual(run.with_pinned({"summary": "gate", "trials": []}, pins, [], 2)[1], 2)
+
+    def test_pinned_verdict_sets_the_exit_code(self):
+        data = json.loads(run.BASELINE.read_text())
+        entry = next(e for e in data["entries"] if e["id"] == "sol-tau")
+        rows = [dict(r, effort=entry["effort"]) for r in entry["trials"]]
+        summary, code = run.with_pinned(
+            {"summary": "gate\nRegressions: no stored baseline", "trials": rows}, data, [], 0
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("no stored baseline", summary)
+        self.assertIn("Pinned baselines (BASELINES.md):\n", summary)
+        self.assertIn("sol-tau (gpt-6.2-sol Tau) vs baseline run #380", summary)
+        lost = [dict(r, status="fail", reward=0, checks_passed=0) for r in rows]
+        self.assertEqual(run.with_pinned({"summary": "gate", "trials": lost}, data, [], 0)[1], 1)
+        self.assertEqual(run.with_pinned({"summary": "gate", "trials": rows}, data, [], 2)[1], 2)
 
     def test_changed_task_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

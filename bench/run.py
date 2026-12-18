@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import tomllib
+from baselines import check as check_pinned
 from bundle import HERE, executable, fingerprint, output, stage
 from egress import provider_proxy
 from gate import require_signal, summarize
@@ -23,8 +24,8 @@ from report import render
 from trial import LOGINS, trial
 
 TASKS = HERE / "tasks.json"
-BASELINE = HERE / "release.json"
-DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6-luna"}
+BASELINE = HERE / "baselines.json"
+DEFAULT_MODELS = {"claude-code": "claude-haiku-5-5", "codex": "gpt-6.2-sol"}
 ARMS = ("Aeon", "Tau", "Claude", "Codex")
 # Keep the historical tasks selectable. See tasks.md for the untouched controls.
 EXPLORATORY = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
@@ -133,7 +134,7 @@ def settings(args, selected):
         if rates:
             prices[engine] = rates
         elif model == DEFAULT_MODELS[engine]:
-            prices[engine] = [0.1, 0.5, 0.01, 0.2 if engine == "claude-code" else 0.125]
+            prices[engine] = [0.1, 0.5, 0.01, 0.2]
         else:
             raise ValueError(f"Supply --{engine.removesuffix('-code')}-rates for {model}")
     assert selected and all(models.values())
@@ -191,14 +192,64 @@ def matrix(config):
     return rows
 
 
+def pinned(args, config):
+    """The release baselines in baselines.json and warnings for what they cannot cover.
+
+    Nothing here refuses a run. A focused run, a new model or effort or a changed
+    manifest still proceeds, and the report names what was left out of the comparison.
+    """
+    if args.reference or args.prompt_pair or args.baseline:
+        return None, []
+    try:
+        return load_pinned(config)
+    except Exception as exc:  # noqa: BLE001 - the optional comparison must never block a launch
+        return None, [f"WARNING: pinned baselines unavailable, nothing is compared: {exc!r}"]
+
+
+def load_pinned(config):
+    data = json.loads(BASELINE.read_text())
+    if data["grader"]["task_manifest_sha256"] != fingerprint(TASKS):
+        return None, [
+            (
+                "WARNING: the task manifest differs from the one the baselines were measured on,"
+                " so no arm is compared with a pinned baseline"
+            )
+        ]
+    entries = {(e["model"], e["arm"], e["effort"]): e for e in data["entries"]}
+    notes = []
+    for model, arm, effort in sorted({(r["model"], r["arm"], r["effort"]) for r in matrix(config)}):
+        entry = entries.get((model, arm, effort))
+        if entry is None:
+            notes.append(
+                f"WARNING: no pinned baseline for {model} {arm} at {effort} effort,"
+                " left out of the noise comparison"
+            )
+            continue
+        missing = {r["task"] for r in entry["trials"]} - set(config["tasks"])
+        if missing:
+            notes.append(
+                f"WARNING: {model} {arm} baseline tasks not in this plan, left out of the"
+                f" noise comparison: {sorted(missing)}"
+            )
+    return data, notes
+
+
+def with_pinned(run, pins, notes, code):
+    """Append the pinned-baseline verdict to the gate's summary and exit code."""
+    try:
+        lines, pin_code = check_pinned(run, pins) if pins else (notes, 0)
+    except Exception as exc:  # noqa: BLE001 - results must be saved even if this fails
+        lines, pin_code = [*notes, f"WARNING: pinned comparison unavailable: {exc!r}"], 0
+    # The gate has no stored run here. The pinned comparison replaces its verdict line.
+    summary = run["summary"].replace("\nRegressions: no stored baseline", "")
+    summary += "\nPinned baselines (BASELINES.md):\n" + "\n".join(lines)
+    return summary, max(code, pin_code)
+
+
 def previous(args, config):
-    if args.reference or args.prompt_pair:
+    if args.reference or args.prompt_pair or not args.baseline:
         return []
-    if not args.baseline and not BASELINE.is_file():
-        raise ValueError(
-            "No release reference yet. Select --baseline PATH or start with --reference"
-        )
-    stored = json.loads((args.baseline or BASELINE).read_text())
+    stored = json.loads(args.baseline.read_text())
     if stored.get("versions", {}).get("task manifest SHA256") != fingerprint(TASKS):
         raise ValueError("Task manifest changed. Select a matching --baseline or --reference")
     if stored["config"] != config:
@@ -315,9 +366,10 @@ def main():
             "Live prompts unverified."
         )
     forecast(rows, config)
+    pins, notes = pinned(args, config)
+    print("\n".join(notes), flush=True)
     if args.plan:
-        if args.baseline:
-            previous(args, config)
+        previous(args, config)
         return 0
     baseline = previous(args, config)
     for engine in {row["engine"] for row in rows}:
@@ -340,6 +392,8 @@ def main():
         run = {"config": config, "versions": versions, "trials": rows, "baseline": baseline}
         run_series(args, run, tools, selected)
     run["summary"], code = summarize(run)
+    if pins or notes:
+        run["summary"], code = with_pinned(run, pins, notes, code)
     if args.prompt_pair:
         run["summary"] = run["prompt_probe"]["scope"] + "\n" + run["summary"]
     (args.out / "results.json").write_text(
