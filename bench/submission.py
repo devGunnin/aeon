@@ -109,6 +109,36 @@ def committed(revision, roots):
     return files
 
 
+def blobs(work, roots):
+    """Declared files as unfiltered Git tree entries, to find them in commits."""
+    result = {}
+    for name in outputs(work, roots):
+        path = work / name
+        if path.is_symlink():
+            target = os.fsencode(os.readlink(path))
+            digest = hashlib.sha1(b"blob %d\0%s" % (len(target), target))
+            result[str(name)] = ("120000", digest.hexdigest())
+            continue
+        digest = hashlib.sha1(b"blob %d\0" % path.stat().st_size)
+        with path.open("rb") as data:
+            for block in iter(lambda: data.read(1024 * 1024), b""):
+                digest.update(block)
+        mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
+        result[str(name)] = (mode, digest.hexdigest())
+    return result
+
+
+def history(start, tip, roots):
+    """Declared tree entries at each commit the worker's own branch held after its start.
+
+    Only first parents count: a merged side branch was never this branch's output.
+    """
+    if not tip:
+        return []
+    revisions = git("rev-list", "--first-parent", f"{start}..{tip}").split()
+    return [committed(rev.decode(), roots) for rev in revisions]
+
+
 def changes(left, right):
     return sorted(p for p in left.keys() | right.keys() if left.get(p) != right.get(p))
 
@@ -184,7 +214,12 @@ def select(items, initial, roots, logs):
         paths = changes(before, final)
         if paths:
             report["writers"][number] = paths
-            writers[number] = (work, final, tip, start)
+            try:
+                carried = blobs(work, roots), history(start, tip, roots)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                report.setdefault("diagnostic_errors", []).append(str(exc))
+                carried = None, []
+            writers[number] = (work, final, tip, start, *carried)
             inherited[start] = before
         elif tip:
             reviews[tip] = start
@@ -192,20 +227,44 @@ def select(items, initial, roots, logs):
     # Follow actual starts through reviews that left the declared bytes alone.
     # A predecessor with additional dirty edits is still an independent draft.
     parents = reviews.copy()
+    lineage = {}
+    for number, writer in writers.items():
+        lineage[number] = [start := writer[3]]
+        # Resets can link reviews in a cycle. Stop at a commit already visited.
+        while parents.get(start) not in (None, *lineage[number]):
+            lineage[number].append(start := parents[start])
     for start, before in list(inherited.items()):
         while start in reviews:
             start = reviews.pop(start)
             inherited[start] = before
-    candidates = []
-    for number, (_, final, tip, start) in writers.items():
-        if inherited.get(tip) == final:
+    # A writer also carries another's complete output once it commits those exact files
+    # on its own branch, as a cherry-pick or merge does. Carrier links belong to
+    # individual writers. Group identical outputs only among the remaining candidates.
+    candidates, carriers = {}, {}
+    for number, (_, final, tip, start, entries, _) in writers.items():
+        stacked = inherited.get(tip) == final
+        if stacked:
             parents[tip] = start
-        else:
-            candidates.append(number)
+        carriers[number] = {
+            other
+            for other, w in writers.items()
+            if other != number
+            and ((stacked and tip in lineage[other]) or (final != w[1] and entries in w[5]))
+        }
+        if not carriers[number]:
+            candidates.setdefault(json.dumps(final, sort_keys=True), []).append(number)
+    # Every superseded draft must lead to the result. Drafts that only carry each
+    # other, in a cycle, are still competing.
+    traced = set(next(iter(candidates.values()), []))
+    while more := {n for n, by in carriers.items() if by & traced} - traced:
+        traced |= more
     chosen, work = "source", source
-    if len(candidates) == 1 and not report.get("unavailable"):
-        number = candidates[0]
-        worker, output, _, start = writers[number]
+    if len(candidates) == 1 and traced == writers.keys() and not report.get("unavailable"):
+        (same,) = candidates.values()
+        if len(same) > 1:
+            report["identical_workers"] = sorted(same)
+        number = min(same)
+        worker, output, _, start, _, _ = writers[number]
         # Compare the final files to the first checkout in this verified stack.
         while start in parents:
             start = parents.pop(start)

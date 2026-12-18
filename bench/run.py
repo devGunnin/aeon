@@ -142,7 +142,7 @@ def settings(args, selected):
     return {
         **({"prompt_pair": True, "pair_arm": args.prompt_pair.title()} if args.prompt_pair else {}),
         "dataset": "Terminal-Bench 4.1.0",
-        "submission": "working-copy-v2",
+        "submission": "working-copy-v4",
         "tasks": list(selected),
         "engine": args.engine,
         "models": models,

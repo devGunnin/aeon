@@ -2,6 +2,7 @@
 
 import io
 import json
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -205,6 +206,139 @@ class SubmissionTests(unittest.TestCase):
         self.items.reverse()
         self.assertEqual(self.collect()["selected"], 3)
         self.assertEqual(self.files["answer"], b"three")
+
+    def cherry_picked(self, *, fix=None, squash=False, path="answer"):
+        """The #380 and #360 shape: a review from the same start copies the first commit."""
+        first = self.worker()
+        (first / path).write_text("solved")
+        tip = self.items[0]["commit_sha"] = self.commit(first)
+        review = self.worker()
+        self.git("cherry-pick", *(["--no-commit"] if squash else []), tip, cwd=review)
+        if squash:
+            self.git("commit", "-qm", "copy", cwd=review)
+        if fix:
+            (review / path).write_text(fix)
+            message = ["--amend", "--no-edit"] if squash else ["-m", "fix"]
+            self.git("commit", "-qa", *message, cwd=review)
+        self.items[1]["commit_sha"] = self.git("rev-parse", "HEAD", cwd=review)
+
+    def test_identical_outputs_from_separate_workers_are_one_result(self):
+        self.cherry_picked()
+        report = self.collect()
+        self.assertEqual((report["selected"], report["identical_workers"]), (1, [1, 2]))
+        self.assertNotIn("ambiguous_workers", report)
+        self.assertEqual(self.files, {"answer": b"solved", "obsolete": b"old"})
+
+    def test_a_fix_on_top_of_a_cherry_pick_carries_the_copied_output(self):
+        self.cherry_picked(fix="fixed")
+        report = self.collect()
+        self.assertEqual(report["selected"], 2)
+        self.assertNotIn("ambiguous_workers", report)
+        self.assertEqual(self.files, {"answer": b"fixed", "obsolete": b"old"})
+
+    def test_a_copy_never_committed_as_is_stays_an_independent_draft(self):
+        self.cherry_picked(fix="fixed", squash=True)
+        report = self.collect()
+        self.assertEqual((report["selected"], report["ambiguous_workers"]), ("source", [1, 2]))
+        self.assertIn("+fixed", (self.logs / "worker-2.diff").read_text())
+
+    def test_a_copied_commit_without_declared_changes_leaves_the_input(self):
+        self.cherry_picked(path="notes")
+        report = self.collect()
+        self.assertEqual((report["selected"], report["writers"]), ("source", {}))
+        self.assertEqual(self.files, {"obsolete": b"old"})
+
+    def test_a_merge_carries_an_executable_output(self):
+        first = self.worker()
+        (first / "answer").write_text("#!/bin/sh\n")
+        (first / "answer").chmod(0o755)
+        self.items[0]["commit_sha"] = self.commit(first)
+        review = self.worker()
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "job-1", cwd=review)
+        (review / "obsolete").unlink()
+        self.items[1]["commit_sha"] = self.commit(review)
+        self.assertEqual(self.collect()["selected"], 2)
+        self.assertEqual(self.files, {"answer": b"#!/bin/sh\n"})
+
+    def test_a_cherry_pick_does_not_carry_uncommitted_output(self):
+        self.cherry_picked(fix="fixed")
+        (self.case / "aeon/worktrees/task/1/extra").write_text("dirty")
+        self.assertEqual(self.collect()["ambiguous_workers"], [1, 2])
+
+    def test_a_merge_that_discards_the_other_output_stays_ambiguous(self):
+        first = self.worker()
+        (first / "answer").write_text("first")
+        self.items[0]["commit_sha"] = self.commit(first)
+        other = self.worker()
+        (other / "answer").write_text("other")
+        self.commit(other)
+        self.git("merge", "-q", "-s", "ours", "--no-ff", "-m", "merge", "job-1", cwd=other)
+        self.items[1]["commit_sha"] = self.git("rev-parse", "HEAD", cwd=other)
+        report = self.collect()
+        self.assertEqual((report["selected"], report["ambiguous_workers"]), ("source", [1, 2]))
+
+    def test_drafts_that_carry_each_other_cannot_hand_over_to_a_third(self):
+        for steps in (["two", "one"], ["one", "two"], ["three"]):
+            work = self.worker()
+            for text in steps:
+                (work / "answer").write_text(text)
+                self.items[-1]["commit_sha"] = self.commit(work)
+        report = self.collect()
+        self.assertEqual(report["ambiguous_workers"], [1, 2, 3])
+        self.assertEqual(self.files, {"obsolete": b"old"})
+
+    def test_reviews_reset_into_a_cycle_cannot_hang_selection(self):
+        notes = self.worker()
+        (notes / "notes").write_text("review")
+        tip = self.items[-1]["commit_sha"] = self.commit(notes)
+        self.worker(tip)
+        self.items[-1]["commit_sha"] = self.base  # `git reset --hard` back to the base
+        (self.worker() / "answer").write_text("answer")
+
+        def hang(*_):
+            raise TimeoutError("selection did not finish")
+
+        signal.signal(signal.SIGALRM, hang)
+        signal.alarm(5)
+        try:
+            report = self.collect()
+        finally:
+            signal.alarm(0)
+        self.assertEqual((report["selected"], report["writers"]), (3, {3: ["answer"]}))
+
+    def test_a_stack_and_an_identical_independent_draft_stay_ambiguous(self):
+        first = self.worker()
+        (first / "answer").write_text("draft")
+        tip = self.items[0]["commit_sha"] = self.commit(first)
+        fix = self.worker(tip)
+        (fix / "answer").write_text("fixed")
+        self.items[1]["commit_sha"] = self.commit(fix)
+        twin = self.worker()
+        (twin / "answer").write_text("draft")
+        (twin / "notes").write_text("a separate commit")
+        self.items[2]["commit_sha"] = self.commit(twin)
+        report = self.collect()
+        self.assertEqual((report["selected"], report.get("ambiguous_workers")), ("source", [1, 2, 3]))
+        self.assertEqual(self.files, {"obsolete": b"old"})
+
+    def test_a_stack_can_restore_an_earlier_draft(self):
+        tip = self.base
+        for answer in ("draft", "fixed", "draft"):
+            work = self.worker(tip)
+            (work / "answer").write_text(answer)
+            tip = self.items[-1]["commit_sha"] = self.commit(work)
+        report = self.collect()
+        self.assertEqual(report["selected"], 3)
+        self.assertNotIn("ambiguous_workers", report)
+        self.assertNotIn("identical_workers", report)
+        self.assertEqual(self.files["answer"], b"draft")
+
+    def test_identical_drafts_beside_a_different_one_stay_ambiguous(self):
+        self.cherry_picked()
+        (self.worker() / "answer").write_text("other")
+        report = self.collect()
+        self.assertEqual(report["ambiguous_workers"], [1, 2, 3])
+        self.assertNotIn("identical_workers", report)
 
     def retry_at_new_base(self):
         work = self.worker()
