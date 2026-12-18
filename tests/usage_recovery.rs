@@ -99,6 +99,32 @@ async fn an_unpriced_result_keeps_the_interrupted_runs_known_spend() {
 }
 
 #[tokio::test]
+async fn recovery_prices_a_stopped_resume_with_no_new_live_cost() {
+    let world = interrupted_run("stopped-resume-cost", None);
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
+    db.execute_batch(
+        "UPDATE items SET cost_usd = 1.0 WHERE id = 1;
+         UPDATE running_usage SET session_tokens = 100 WHERE item_id = 1;
+         INSERT INTO claude_session_usage VALUES (1, 'session', 125, 0.5, 0.5);",
+    )
+    .unwrap();
+    let dir = world.home.join("claude/projects/work");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("session.jsonl"),
+        r#"{"type":"cost-state","sessionId":"session","totalCostUSD":0.75}"#,
+    )
+    .unwrap();
+
+    let daemon = world.start().await;
+    daemon.stop().await.unwrap();
+    let result = world.store().item(1).unwrap();
+    assert_eq!((result.tokens, result.cost_usd), (130, Some(1.25)));
+    assert_eq!(result.state, ItemState::Failed);
+    assert!(result.error.unwrap().contains("spend limit"));
+}
+
+#[tokio::test]
 async fn cancellation_during_recovery_keeps_the_totals_and_wakes_once() {
     let world = interrupted_run("late-recovery-cancel", Some(0.25));
     let hold = world.home.join("bus.hold");

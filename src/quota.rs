@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::store::{Store, now};
+use crate::usage::Usage;
+
+pub(crate) use sources::claude_dir;
 
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
 /// A `/usage` or Usage tab request reuses a check this recent instead of asking again:
@@ -194,16 +197,32 @@ impl Store {
         })
     }
 
-    /// Engine-reported cost of the items that finished since `since`, one row each.
+    /// Keeps one orchestrator turn's own usage; its session lives in memory only.
+    pub(crate) fn record_orchestrator_spend(&self, engine: &str, spent: Usage) -> Result<()> {
+        ensure!(!engine.is_empty() && spent.tokens >= 0, "invalid orchestrator usage");
+        self.write(|tx| {
+            let sql = "INSERT INTO orchestrator_spend (at, engine, tokens, cost_usd)
+                       VALUES (?1, ?2, ?3, ?4)";
+            tx.execute(sql, params![now(), engine, spent.tokens, spent.cost_usd])?;
+            Ok(())
+        })
+    }
+
+    /// Engine-reported cost since `since`: a row per finished item and orchestrator turn.
     fn spend_since(&self, since: i64) -> Result<Vec<Value>> {
         self.read(|conn| {
-            let sql = "SELECT finished_at, engine, cost_usd, tokens FROM items
-                       WHERE finished_at >= ?1 ORDER BY finished_at";
+            let sql = "SELECT finished_at AS at, engine, cost_usd, tokens, 'item' FROM items
+                       WHERE finished_at >= ?1
+                       UNION ALL
+                       SELECT at, engine, cost_usd, tokens, 'orchestrator' FROM orchestrator_spend
+                       WHERE at >= ?1 ORDER BY at";
             let mut query = conn.prepare_cached(sql)?;
             let rows = query.query_map([since], |row| {
                 let (at, engine): (i64, String) = (row.get(0)?, row.get(1)?);
                 let (cost, tokens): (Option<f64>, i64) = (row.get(2)?, row.get(3)?);
-                Ok(json!({ "at": at, "engine": engine, "cost_usd": cost, "tokens": tokens }))
+                let source: String = row.get(4)?;
+                Ok(json!({ "at": at, "source": source, "engine": engine, "cost_usd": cost,
+                    "tokens": tokens }))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })

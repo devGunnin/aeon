@@ -192,3 +192,69 @@ async fn an_uncounted_orchestrator_turn_is_reported_and_not_resumed() {
     assert!(prompts[2].contains(" resumed=yes "));
     assert_eq!(totals, [(500, Some(0.25)), (600, Some(0.375)), (700, Some(0.625))]);
 }
+
+#[tokio::test]
+async fn a_cancelled_claude_run_records_the_cost_the_cli_saved_and_a_retry_adds_only_its_own() {
+    let world = World::new("claude-cancelled-cost", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Stopped", "OWN_TOKENS: 18612945\nSAVED_COST: 9.75\nSLEEP: 30", |_| {});
+    world.queue("Nothing saved", "SLEEP: 30", |_| {});
+    let store = world.store();
+    for id in [1, 2] {
+        wait_for("usage", || (store.item(id).unwrap().tokens > 0).then_some(())).await;
+        assert!(world.aeon(&["cancel", &id.to_string()]).0);
+    }
+    let stopped = world.wait_item(1, ItemState::Cancelled).await;
+    assert_eq!((stopped.tokens, stopped.cost_usd), (18_612_945, Some(9.75)));
+    let unknown = world.wait_item(2, ItemState::Cancelled).await;
+    assert_eq!((unknown.tokens, unknown.cost_usd), (100, None));
+    let says_so = |id| {
+        let log = store.item_log(id, None, 100).unwrap();
+        log.iter().any(|line| line.text.contains("the stopped run's cost is unknown"))
+    };
+    assert_eq!((says_so(1), says_so(2)), (false, true));
+
+    // The resumed session's total includes the stopped run, as Claude Code reports it.
+    assert!(world.aeon(&["retry", "1"]).0);
+    let retried = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!((retried.tokens, retried.cost_usd), (18_613_045, Some(9.75)));
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "OWN_TOKENS: 18613145\nCOST: 10"]);
+    assert!(ok, "{text}");
+    let last = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((last.tokens, last.cost_usd), (18_613_145, Some(10.0)));
+}
+
+#[tokio::test]
+async fn a_resumed_claude_worker_whose_cost_counter_restarted_is_charged_in_full() {
+    let world = World::new("claude-restarted-counter", Delivery::Local);
+    let daemon = world.start().await;
+    world.queue("Long", "OWN_TOKENS: 500\nCOST: 10", |_| {});
+    let mut costs = vec![world.wait_item(1, ItemState::Succeeded).await.cost_usd];
+    for follow_up in ["OWN_TOKENS: 80\nCOST: 3.5", "OWN_TOKENS: 120\nCOST: 5"] {
+        let (ok, text) = world.aeon(&["retry", "1", "--message", follow_up]);
+        assert!(ok, "{text}");
+        costs.push(world.wait_item(1, ItemState::Succeeded).await.cost_usd);
+    }
+    daemon.stop().await.unwrap();
+    assert_eq!(costs, [Some(10.0), Some(13.5), Some(15.0)]);
+}
+
+#[tokio::test]
+async fn the_usage_total_includes_each_orchestrator_turn_after_a_restart() {
+    let world = World::new("orchestrator-spend", Delivery::Local);
+    let store = world.store();
+    let daemon = world.start().await;
+    for message in ["OWN_TOKENS: 100\nCOST: 0.25", "OWN_TOKENS: 160\nCOST: 0.75"] {
+        store.post_chat("operator", message, false).unwrap();
+        wait_for("reply", || store.undelivered_chat().unwrap().is_empty().then_some(())).await;
+    }
+    daemon.stop().await.unwrap();
+    let daemon = world.start().await;
+    let usage = aeon::quota::overview(&store, 0, &[]).unwrap();
+    daemon.stop().await.unwrap();
+    let rows: Vec<_> = usage["spend"].as_array().unwrap().iter().collect();
+    let spent: Vec<_> = rows.iter().map(|row| (&row["tokens"], &row["cost_usd"])).collect();
+    assert_eq!(serde_json::json!(spent), serde_json::json!([[100, 0.25], [60, 0.5]]));
+    assert!(rows.iter().all(|row| row["source"] == "orchestrator"), "{rows:?}");
+}

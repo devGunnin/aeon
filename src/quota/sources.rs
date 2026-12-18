@@ -42,6 +42,10 @@ fn config_dir(env: &str, default: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(default))
 }
 
+pub(crate) fn claude_dir() -> Result<PathBuf> {
+    config_dir("CLAUDE_CONFIG_DIR", ".claude")
+}
+
 fn read_login(path: PathBuf, cli: &str) -> Result<Value> {
     let text = match std::fs::read_to_string(&path) {
         Err(err) if err.kind() == ErrorKind::NotFound => bail!("not signed in to {cli}"),
@@ -51,10 +55,7 @@ fn read_login(path: PathBuf, cli: &str) -> Result<Value> {
 }
 
 async fn claude() -> Result<(Option<String>, Vec<Window>)> {
-    let login = read_login(
-        config_dir("CLAUDE_CONFIG_DIR", ".claude")?.join(".credentials.json"),
-        "Claude Code",
-    )?;
+    let login = read_login(claude_dir()?.join(".credentials.json"), "Claude Code")?;
     let oauth = &login["claudeAiOauth"];
     let token = oauth["accessToken"].as_str().context("no Claude subscription login")?;
     // Claude Code refreshes its own login; refreshing here would rotate it underneath it.

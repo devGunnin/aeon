@@ -4,6 +4,9 @@ use anyhow::{Context, Result, ensure};
 
 use crate::tau::{Done, Tokens};
 
+/// Counted costs are sums, which can be off from Claude's own total in the last digit.
+const ROUNDING_USD: f64 = 1e-9;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Usage {
     pub tokens: i64,
@@ -12,12 +15,14 @@ pub(crate) struct Usage {
 
 /// What Aeon counted for one agent session. Claude's own counter persists only invocations
 /// that ended with a result, so it can omit `unreported` tokens counted from stopped runs.
+/// For Claude, `counted.cost_usd` follows its counter, which can restart on a resume.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SessionUsage {
     pub counted: Usage,
     pub unreported: i64,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Reading {
     pub run: Usage,
     pub session: SessionUsage,
@@ -102,17 +107,17 @@ impl SessionUsage {
             "claude-code" if cumulative => self.claude_base(own.tokens, messages),
             _ => 0,
         };
-        let paid = if engine == "claude-code" {
-            prior.cost_usd.unwrap_or_default().min(own.cost_usd.unwrap_or_default())
-        } else {
-            0.0
-        };
+        let claude = engine == "claude-code";
+        let paid = own.cost_usd.filter(|_| claude).map_or(0.0, |report| self.paid(report));
         let run =
             Usage { tokens: tree.tokens - repeated, cost_usd: tree.cost_usd.map(|usd| usd - paid) };
-        let counted = prior.plus(Usage {
+        let mut counted = prior.plus(Usage {
             tokens: own.tokens - repeated,
             cost_usd: own.cost_usd.map(|usd| usd - paid),
         })?;
+        if let Some(report) = own.cost_usd.filter(|_| claude) {
+            counted.cost_usd = Some(self.counter_at(report));
+        }
         let unreported = match (engine, cumulative) {
             // Claude's report is its counter, the reference for the next resume.
             ("claude-code", true) => counted.tokens - own.tokens,
@@ -121,6 +126,32 @@ impl SessionUsage {
             _ => 0,
         };
         Ok(Reading { run, session: Self::new(counted, unreported)? })
+    }
+
+    /// The dollars a Claude report repeats from earlier invocations: all of them, or none
+    /// when the report is lower, because the counter then restarted.
+    fn paid(self, report: f64) -> f64 {
+        let prior = self.counted.cost_usd.unwrap_or_default();
+        if prior > report + ROUNDING_USD { 0.0 } else { prior.min(report) }
+    }
+
+    /// The reference for the next report. Summed like the item's cost, so it never exceeds it.
+    fn counter_at(self, report: f64) -> f64 {
+        let prior = self.counted.cost_usd.unwrap_or_default();
+        if prior > report + ROUNDING_USD { report } else { prior + (report - self.paid(report)) }
+    }
+
+    /// Adds the session cost a stopped Claude run saved on exit to that run's `reading`.
+    /// `None`: the figure is an earlier run's, so this one saved nothing.
+    pub fn with_saved_cost(self, reading: Reading, saved: f64) -> Result<Option<Reading>> {
+        let cost = saved - self.paid(saved);
+        if cost <= ROUNDING_USD {
+            return Ok(None);
+        }
+        let run = reading.run.plus(Usage { tokens: 0, cost_usd: Some(cost) })?;
+        let mut session = reading.session;
+        session.counted.cost_usd = Some(self.counter_at(saved));
+        Ok(Some(Reading { run, session }))
     }
 
     /// The tokens a cumulative Claude report repeats from earlier invocations. Its counter
@@ -174,6 +205,44 @@ mod tests {
         assert_eq!((fresh, session.counted.tokens, session.unreported), (80, 580, 500));
         let (next, session) = run(session, &done("ok", 120, Some(0.7)), 40);
         assert_eq!((next, session.counted.tokens), (40, 620));
+    }
+
+    #[test]
+    fn a_restarted_cost_counter_is_counted_whole_and_becomes_the_reference() {
+        let mut session = SessionUsage::default();
+        let mut costs = Vec::new();
+        for (tokens, total) in [(500, 10.0), (80, 3.5), (120, 5.0), (120, 5.0)] {
+            let reading = session.finish("claude-code", &done("ok", tokens, Some(total)), 0);
+            let reading = reading.unwrap();
+            costs.push(reading.run.cost_usd.unwrap());
+            session = reading.session;
+        }
+        assert_eq!(costs, [10.0, 3.5, 1.5, 0.0]);
+    }
+
+    #[test]
+    fn the_session_cost_never_exceeds_the_sum_of_its_runs() {
+        let (first, total) = (0.0235, 0.0871);
+        assert!(first + (total - first) < total, "a pair whose sum rounds down");
+        let reading = SessionUsage::default().finish("claude-code", &done("ok", 1, Some(first)), 0);
+        let reading = reading.unwrap();
+        let item = reading.run;
+        let next = reading.session.finish("claude-code", &done("ok", 1, Some(total)), 0).unwrap();
+        // Recovery refuses a session that cost more than its item.
+        assert!(next.session.counted.cost_usd <= item.plus(next.run).unwrap().cost_usd);
+    }
+
+    #[test]
+    fn a_stopped_runs_saved_cost_is_counted_once() {
+        let (_, prior) = run(SessionUsage::default(), &done("ok", 100, Some(0.25)), 100);
+        let stopped = prior.finish("claude-code", &done("cancelled", 50, None), 0).unwrap();
+        assert!(prior.with_saved_cost(stopped, 0.25).unwrap().is_none(), "the first run's figure");
+        let priced = prior.with_saved_cost(stopped, 0.75).unwrap().unwrap();
+        assert_eq!((priced.run.tokens, priced.run.cost_usd), (50, Some(0.5)));
+        assert_eq!((priced.session.counted.tokens, priced.session.unreported), (150, 50));
+        let resumed = priced.session.finish("claude-code", &done("ok", 180, Some(1.0)), 30);
+        let resumed = resumed.unwrap().run;
+        assert_eq!((resumed.tokens, resumed.cost_usd), (30, Some(0.25)));
     }
 
     #[test]

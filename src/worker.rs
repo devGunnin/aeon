@@ -20,7 +20,7 @@ use crate::redact::Redactor;
 use crate::shell::Shell;
 use crate::tau::{self, Cancel, Done, Event, RunSpec};
 use crate::usage::{Reading, SessionUsage};
-use crate::{ship, worktree};
+use crate::{ship, transcript, worktree};
 
 const ACTIVITY_CHARS: usize = 200;
 
@@ -326,7 +326,7 @@ impl WorkerRun<'_> {
                 if let Some(id) = &done.session {
                     self.session(item, id);
                 }
-                session_usage = self.final_usage(item, done)?;
+                session_usage = self.final_usage(ctx, item, done)?;
             }
             Event::Unknown => return Ok(()),
             Event::Text { .. } | Event::Tool { .. } => {
@@ -361,13 +361,37 @@ impl WorkerRun<'_> {
         (!self.session_changed && self.live.session.is_some()).then_some(reading.session)
     }
 
-    fn final_usage(&mut self, item: &Item, done: &Done) -> Result<Option<SessionUsage>> {
+    fn final_usage(&mut self, ctx: &Ctx, item: &Item, done: &Done) -> Result<Option<SessionUsage>> {
         let reading = self.prior.finish(&item.engine, done, self.live.tokens)?;
         if done.total_tokens.is_none() && done.tokens.total() == 0 {
             self.live.cost_usd = reading.run.cost_usd.or(self.live.cost_usd);
             return Ok(None);
         }
+        let priced = done.cost_usd.or(self.live.cost_usd).is_some();
+        let stopped = item.engine == "claude-code" && done.status != "ok";
+        let reading = if stopped && !priced && reading.run.tokens > 0 {
+            self.add_saved_cost(ctx, item, reading)?
+        } else {
+            reading
+        };
         Ok(self.record(reading))
+    }
+
+    /// Prices a run that was stopped before its result, or notes that its cost is unknown.
+    fn add_saved_cost(&self, ctx: &Ctx, item: &Item, reading: Reading) -> Result<Reading> {
+        let session = self.live.session.as_deref().context("a run with usage has no session")?;
+        let saved = ctx.claude_dir().and_then(|dir| transcript::saved_cost(&dir, session));
+        let why = match saved {
+            Ok(Some(total)) => match self.prior.with_saved_cost(reading, total)? {
+                Some(priced) => return Ok(priced),
+                None => "Claude Code saved no new total".into(),
+            },
+            Ok(None) => "Claude Code saved no total".into(),
+            Err(err) => format!("{err:#}"),
+        };
+        let note = format!("the stopped run's cost is unknown and not counted: {why}");
+        ctx.store.append_log(item.id, "note", &note)?;
+        Ok(reading)
     }
 }
 

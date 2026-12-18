@@ -96,7 +96,8 @@ export function usageReply(text) {
   return h("div.usage-reply", {}, h("p", {}, heading), h("div.providers", {}, ...reports.map(providerCard)));
 }
 
-/** Local days ending today, oldest first, each `{ start, label, cost, tokens, items, priced }`. */
+/** Local days ending today, oldest first, each `{ start, cost, orchestrator, tokens, items, priced }`:
+ * `cost` includes the `orchestrator` part, and `items` counts finished items only. */
 export function spendByDay(spend, days, now) {
   assert(Array.isArray(spend) && Number.isInteger(days) && days > 0, "spend needs rows and a day count");
   const today = new Date(now * 1000);
@@ -104,16 +105,18 @@ export function spendByDay(spend, days, now) {
   const buckets = Array.from({ length: days }, (_, index) => {
     const start = new Date(today);
     start.setDate(today.getDate() - (days - 1 - index));
-    return { start: start.getTime() / 1000, cost: 0, tokens: 0, items: 0, priced: 0 };
+    return { start: start.getTime() / 1000, cost: 0, orchestrator: 0, tokens: 0, items: 0, priced: 0 };
   });
   for (const row of spend) {
     const index = buckets.findLastIndex((bucket) => bucket.start <= row.at);
     if (index < 0) continue;
     const bucket = buckets[index];
-    bucket.items += 1;
+    const orchestrator = row.source === "orchestrator";
+    if (!orchestrator) bucket.items += 1;
     bucket.tokens += row.tokens;
     if (row.cost_usd != null) {
       bucket.cost += row.cost_usd;
+      if (orchestrator) bucket.orchestrator += row.cost_usd;
       bucket.priced += 1;
     }
   }
@@ -133,6 +136,7 @@ function stat(label, value, note = null) {
 function trends(data, days, now) {
   const buckets = spendByDay(data.spend, days, now);
   const total = buckets.reduce((sum, day) => sum + day.cost, 0);
+  const orchestrator = buckets.reduce((sum, day) => sum + day.orchestrator, 0);
   const priced = buckets.some((day) => day.priced > 0);
   const count = buckets.reduce((sum, day) => sum + day.items, 0);
   const used = buckets.reduce((sum, day) => sum + day.tokens, 0);
@@ -140,11 +144,12 @@ function trends(data, days, now) {
   const weekly = data.history.filter((series) => / weekly$|^weekly$/.test(series.label));
   return [
     h("div.stats", {},
-      stat("Aeon spend", priced ? cost(total) : "no figure", `${count} item${count === 1 ? "" : "s"} finished`),
+      stat("Aeon spend", priced ? cost(total) : "no figure",
+        `${count} item${count === 1 ? "" : "s"} finished${orchestrator ? `, orchestrator ${cost(orchestrator)}` : ""}`),
       stat("Per day", priced ? cost(total / days) : "no figure", `today ${today.priced ? cost(today.cost) : "none"}`),
       stat("Tokens", tokens(used), "across all engines")),
     h("figure.chart", {}, h("figcaption", {}, h("h3", {}, "Spend per day"),
-      h("small", {}, "Engine-reported cost of Aeon's items, by the day they finished.")),
+      h("small", {}, "Engine-reported cost of Aeon's items, by the day they finished, and of the orchestrator's turns.")),
       spendChart(buckets)),
     h("figure.chart", {}, h("figcaption", {}, h("h3", {}, "Weekly limits"),
       h("small", {}, "Share of each weekly limit used, checked every 15 minutes while Aeon runs.")),

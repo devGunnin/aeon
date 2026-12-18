@@ -448,7 +448,10 @@ results. Aeon keeps those unreported tokens apart. A priced result covers either
 the whole session count or only the reported part, plus this turn's streamed
 messages; Aeon subtracts the larger base that fits, counting each run once.
 Tau R7 does not label Claude's fallback when a result omits model totals.
-When neither base fits, the result counts as new.
+When neither base fits, the result counts as new. So does a session cost below the last one:
+Claude's cost counter can restart on a resume.
+A Claude run that is stopped reports no price. Aeon then reads the session cost that Claude
+Code saves in its own transcript on exit. If there is none, the item's log says so.
 Without enough stream data, a turn-only report can still look cumulative.
 
 For older items without a checkpoint, Aeon first looks for the worker's own

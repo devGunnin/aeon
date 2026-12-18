@@ -23,7 +23,11 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
         return resume();
     };
     let session = item.session.as_deref().context("interrupted run has no session")?;
-    let cost_usd = live.cost_usd.map(|cost| cost - item.cost_usd.unwrap_or_default());
+    // An unchanged lifetime cost does not establish a price for the interrupted attempt.
+    let cost_usd = live
+        .cost_usd
+        .filter(|cost| Some(*cost) != item.cost_usd)
+        .map(|cost| cost - item.cost_usd.unwrap_or_default());
     let done = match bus::completed_run(url, &format!("item-{id}"), session).await {
         Ok(done) => done,
         Err(err) => {
@@ -47,7 +51,7 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
         prior,
         ..WorkerRun::default()
     };
-    let session_usage = run.final_usage(&item, &done)?;
+    let session_usage = run.final_usage(ctx, &item, &done)?;
     ctx.store.set_live(
         &item,
         &run.live,

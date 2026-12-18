@@ -44,7 +44,8 @@ fn save_session_usage(
 ) -> Result<()> {
     let (now, before) = (own.counted, prior.counted);
     ensure!(now.tokens >= before.tokens && before.tokens >= 0, "session token count decreased");
-    ensure!(now.cost_usd >= before.cost_usd, "session cost decreased");
+    // The cost itself may drop: Claude's counter can restart on a resume.
+    ensure!(now.cost_usd.is_some() || before.cost_usd.is_none(), "session cost disappeared");
     // Codex and agy report every token of a run, so one session counter is enough.
     if matches!(item.engine.as_str(), "codex" | "agy") {
         ensure!(
