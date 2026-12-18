@@ -202,6 +202,7 @@ def summarize(run) -> tuple[str, int]:
             submission.get(k)
             for k in (
                 "ambiguous_workers",
+                "identical_workers",
                 "source_conflicts",
                 "unavailable",
                 "unlaunched",

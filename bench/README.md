@@ -58,9 +58,11 @@ for the regression controls.
 
 ## Submission and delivery
 
-**Start a fresh reference for `working-copy-v2`.** Older Aeon grades used a
-detached worker commit or unchanged input. They remain historical. The config
-distinguishes the new series and the gate rejects a cross-protocol baseline.
+**Start a fresh reference for `working-copy-v3`.** It adds the cherry-pick and
+identical-output rules below to `working-copy-v2`. Older Aeon grades used a
+detached worker commit, unchanged input or the v2 selection. They remain
+historical and are not regraded. The config distinguishes the new series and
+the gate rejects a cross-protocol baseline.
 The common prompt, tool pins, native and Tau working directories, declared
 artifacts, spend policy and verifier are unchanged. Historical direct controls
 can support descriptive comparisons only where task, prompt, tools, model,
@@ -102,9 +104,14 @@ wrote them.
   files are eligible.
 * A worker whose declared files are unchanged cannot take over. Follow actual
   start and tip IDs through such workers, even when they committed other files.
-  A later writer supersedes only the complete output it inherited. With no
-  writer, competing workers, uninherited drafts or missing start evidence,
-  submit the root. Flag ambiguous handoffs. No merging or trying extra grades.
+  A later writer supersedes only the complete output it inherited. It also
+  carries another writer's complete output once a commit on its own branch,
+  after its start, holds exactly those declared files, as a cherry-pick or merge
+  leaves them. A copy edited before its first commit stays an independent draft.
+  Writers with byte-identical declared files are one result, listed in
+  `identical_workers`. With no writer, competing workers, uninherited drafts or
+  missing start evidence, submit the root. Flag ambiguous handoffs. No merging
+  or trying extra grades. [Cherry-pick replay](evidence/cherry-pick/README.md)
 * With one remaining writer, compare its final snapshot with the first checkout
   in its verified stack. Inherited edits and net deletions count. Restored
   files have no net change. If just one side has a net change to an explicitly

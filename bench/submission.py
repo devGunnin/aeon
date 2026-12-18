@@ -109,6 +109,32 @@ def committed(revision, roots):
     return files
 
 
+def blobs(work, roots):
+    """Declared files as unfiltered Git tree entries, to find them in commits."""
+    result = {}
+    for name in outputs(work, roots):
+        path = work / name
+        if path.is_symlink():
+            target = os.fsencode(os.readlink(path))
+            digest = hashlib.sha1(b"blob %d\0%s" % (len(target), target))
+            result[str(name)] = ("120000", digest.hexdigest())
+            continue
+        digest = hashlib.sha1(b"blob %d\0" % path.stat().st_size)
+        with path.open("rb") as data:
+            for block in iter(lambda: data.read(1024 * 1024), b""):
+                digest.update(block)
+        mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
+        result[str(name)] = (mode, digest.hexdigest())
+    return result
+
+
+def history(start, tip, roots):
+    """Declared tree entries at each commit on a worker's branch after its start."""
+    if not tip:
+        return []
+    return [committed(rev.decode(), roots) for rev in git("rev-list", f"{start}..{tip}").split()]
+
+
 def changes(left, right):
     return sorted(p for p in left.keys() | right.keys() if left.get(p) != right.get(p))
 
@@ -184,7 +210,12 @@ def select(items, initial, roots, logs):
         paths = changes(before, final)
         if paths:
             report["writers"][number] = paths
-            writers[number] = (work, final, tip, start)
+            try:
+                carried = blobs(work, roots), history(start, tip, roots)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                report.setdefault("diagnostic_errors", []).append(str(exc))
+                carried = None, []
+            writers[number] = (work, final, tip, start, *carried)
             inherited[start] = before
         elif tip:
             reviews[tip] = start
@@ -196,16 +227,22 @@ def select(items, initial, roots, logs):
         while start in reviews:
             start = reviews.pop(start)
             inherited[start] = before
-    candidates = []
-    for number, (_, final, tip, start) in writers.items():
+    # A writer also carries another's complete output once it commits those exact files
+    # on its own branch, as a cherry-pick or merge does. The same bytes from separate
+    # workers are one result, however they got there.
+    candidates = {}
+    for number, (_, final, tip, start, entries, _) in writers.items():
         if inherited.get(tip) == final:
             parents[tip] = start
-        else:
-            candidates.append(number)
+        elif not any(final != w[1] and entries in w[5] for w in writers.values()):
+            candidates.setdefault(json.dumps(final, sort_keys=True), []).append(number)
     chosen, work = "source", source
     if len(candidates) == 1 and not report.get("unavailable"):
-        number = candidates[0]
-        worker, output, _, start = writers[number]
+        (same,) = candidates.values()
+        if len(same) > 1:
+            report["identical_workers"] = sorted(same)
+        number = min(same)
+        worker, output, _, start, _, _ = writers[number]
         # Compare the final files to the first checkout in this verified stack.
         while start in parents:
             start = parents.pop(start)
