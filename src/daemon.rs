@@ -240,6 +240,12 @@ impl Daemon {
         let asset_listener = asset_site::bind(config.port).await?;
         let asset_addr = asset_listener.local_addr()?;
         let site = Site::new(asset_addr.port(), addr.port(), asset_origins, &allow_origins);
+        if !allow_origins.is_empty() && !site.has_proxy_origin() {
+            eprintln!(
+                "aeon: allow_origin is set but asset_origin is not; card and chat images and \
+                 agent files cannot be shown at the proxied address (README: Open it from another device)"
+            );
+        }
         let mut shell = Shell::with_path_prefix(&config.path_prefix)?;
         shell.redactor = store.redactor.clone();
         let (stop, stopped) = watch::channel(false);

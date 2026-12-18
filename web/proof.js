@@ -60,7 +60,7 @@ function absence(asset, path) {
   if (!loaded) return "Loading…";
   if (!asset) return `${path} is no longer on the shelf.`;
   if (asset.writing) return `${path} is still being written.`;
-  if (!origin) return "Agent files cannot be shown at this address.";
+  if (!origin) return "Images and files cannot be shown at this address until asset_origin is set; the README has the steps.";
   return asset.problem ?? `${path} cannot be shown.`;
 }
 
