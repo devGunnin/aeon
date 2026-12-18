@@ -228,6 +228,7 @@ exec git "$@"
             aeon_dir: aeon_bin().parent().unwrap().to_path_buf(),
             web_dir,
             allow_origins: None,
+            claude_dir: Some(self.home.join("claude")),
             usage_every: None,
             pulls_every: Duration::from_millis(100),
         };

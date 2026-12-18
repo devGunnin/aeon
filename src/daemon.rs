@@ -56,6 +56,8 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// When omitted, use the allow_origin setting in this home's database.
     pub allow_origins: Option<Vec<AllowedOrigin>>,
+    /// Claude Code's own directory; when omitted, the one its CLI would use.
+    pub claude_dir: Option<PathBuf>,
     /// How often to record subscription usage; `None` records it only when asked.
     pub usage_every: Option<Duration>,
     /// How often to ask GitHub about the pull requests of open cards.
@@ -70,6 +72,7 @@ pub struct Ctx {
     pub shell: Shell,
     pub aeon_dir: PathBuf,
     pub web_dir: Option<PathBuf>,
+    claude_dir: Option<PathBuf>,
     pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub(crate) site: Site,
     pub session: Mutex<Session>,
@@ -91,6 +94,10 @@ pub(crate) struct LiveFrame {
 }
 
 impl Ctx {
+    pub(crate) fn claude_dir(&self) -> Result<PathBuf> {
+        self.claude_dir.clone().map_or_else(crate::quota::claude_dir, Ok)
+    }
+
     pub(crate) fn publish(&self, event_id: Option<i64>, text: String) {
         // Send can fail only when the last listener disconnected.
         let _ = self.live.send(LiveFrame { event_id, text: text.into() });
@@ -244,6 +251,7 @@ impl Daemon {
             shell,
             aeon_dir: config.aeon_dir.clone(),
             web_dir: config.web_dir.clone(),
+            claude_dir: config.claude_dir.clone(),
             allow_origins,
             site,
             session: Mutex::new(Session::default()),

@@ -104,8 +104,9 @@
         { provider: "codex", label: "weekly", points: [[now - 20 * 86400, 10], [now - 3600, 30]] },
       ],
       spend: [
-        { at: now - 20 * 86400, engine: "codex", cost_usd: null, tokens: 500 },
-        { at: now - 60, engine: "claude-code", cost_usd: 1.5, tokens: 2000 },
+        { at: now - 20 * 86400, source: "item", engine: "codex", cost_usd: null, tokens: 500 },
+        { at: now - 60, source: "item", engine: "claude-code", cost_usd: 1.5, tokens: 2000 },
+        { at: now - 50, source: "orchestrator", engine: "claude-code", cost_usd: 0.25, tokens: 300 },
       ],
     },
   };
@@ -1924,10 +1925,11 @@
         "a provider without a source says why instead of showing numbers");
       assert(view.querySelector(".page-title p").textContent.includes("Checked 2m ago"), "the check's age shows");
       const total = () => view.querySelector(".stat strong").textContent;
-      assert(total() === "$1.50", `the week's spend is $1.50, not ${total()}`);
+      assert(total() === "$1.75", `the week's spend with the orchestrator is $1.75, not ${total()}`);
       view.querySelector("[data-range=month]").click();
       assert(view.querySelector("[data-range=month]").getAttribute("aria-pressed") === "true", "30 days is chosen");
-      assert(view.querySelector(".stat small:last-child").textContent === "2 items finished", "the month counts both items");
+      assert(view.querySelector(".stat small:last-child").textContent === "2 items finished, orchestrator $0.25",
+        "the month counts both items and names the orchestrator's share");
       assert(view.querySelectorAll(".legend li").length === 2, "each weekly limit has a legend entry");
     },
 

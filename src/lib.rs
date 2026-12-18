@@ -30,6 +30,7 @@ pub mod ship;
 pub mod store;
 mod summary;
 pub mod tau;
+mod transcript;
 mod usage;
 pub mod wakeup;
 pub mod web;

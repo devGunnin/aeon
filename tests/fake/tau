@@ -9,6 +9,7 @@
 #   OWN_TOKENS: <n>    report this many agent tokens (before helper totals)
 #   COST: <usd>        report this cost
 #   FINAL_COST: <usd>  report this cost with the result only
+#   SAVED_COST: <usd>  a stopped run saves this session cost in Claude Code's transcript
 #   EXIT               die without a result
 #   UNSAVED            a stopped Claude run leaves the session counter unchanged
 # A card agent obeys only lines that start with `CARD `, as in `CARD SAY: text`: its prompt quotes
@@ -68,6 +69,7 @@ own=${own:-$((prior + 100))}
 total_tokens=$(directive TOTAL_TOKENS | head -n 1)
 total_cost=$(directive TOTAL_COST | head -n 1)
 final_cost=$(directive FINAL_COST | head -n 1)
+saved_cost=$(directive SAVED_COST | head -n 1)
 # The result goes to the stream itself: a stop may arrive while stdout points at a file.
 warning=
 if printf '%s\n' "$prompt" | grep -q '^SESSION_TOTAL$'; then
@@ -78,6 +80,11 @@ finish() {
   if [ "$engine" = claude-code ]; then
     if [ "$1" = ok ] || ! printf '%s\n' "$prompt" | grep -qx UNSAVED; then echo "$own" > "$counter"; fi
     if [ "$1" != ok ] && [ -z "$cost$final_cost" ]; then own=$((own - prior)); fi
+  fi
+  if [ "$1" != ok ] && [ -n "$saved_cost" ]; then
+    mkdir -p "$AEON_HOME/claude/projects/work"
+    printf '{"type":"cost-state","sessionId":"%s","totalCostUSD":%s}\n' "$session" "$saved_cost" \
+      >> "$AEON_HOME/claude/projects/work/$session.jsonl"
   fi
   printf '{"type":"done","status":"%s","final_text":"%s","tokens":{"input":%s},"cost_usd":%s,"total_tokens":%s,"total_cost_usd":%s,"seconds":0.1,"session":"%s"%s%s}\n' \
     "$1" "$2" "$own" "${final_cost:-${cost:-null}}" "${total_tokens:-$own}" "${total_cost:-null}" "$session" "$warning" "${3:+,\"error\":\"$3\"}" >&3

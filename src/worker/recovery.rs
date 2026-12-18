@@ -47,7 +47,7 @@ pub(crate) async fn interrupted(ctx: &Ctx, mut item: Item, url: &str) -> Result<
         prior,
         ..WorkerRun::default()
     };
-    let session_usage = run.final_usage(&item, &done)?;
+    let session_usage = run.final_usage(ctx, &item, &done)?;
     ctx.store.set_live(
         &item,
         &run.live,

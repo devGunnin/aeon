@@ -138,14 +138,14 @@ impl Session {
         profile.clone_into(&mut self.global_profile);
     }
 
-    /// On failure the last valid reading stays.
-    fn record_usage(&mut self, before: Usage, reading: Result<Reading>) -> Result<()> {
+    /// Returns what the turn used so far. On failure the last valid reading stays.
+    fn record_usage(&mut self, before: Usage, reading: Result<Reading>) -> Result<Usage> {
         let reading = reading?;
         let total = before.plus(reading.run)?;
         self.tokens = total.tokens;
         self.cost_usd = total.cost_usd;
         self.own_usage = reading.session;
-        Ok(())
+        Ok(reading.run)
     }
 
     /// Forgets what an earlier run wrote.
@@ -391,14 +391,27 @@ fn finish_usage(
         let streamed = session.tokens - before.tokens;
         session.record_usage(before, prior.finish(&spec.engine, done, streamed))
     };
-    if let Err(err) = counted {
-        // Keep the reply, but drop the resume ID so this session's usage cannot be counted again.
-        done.session = None;
+    let spent = match counted {
+        Ok(spent) => spent,
+        Err(err) => {
+            // Keep the reply, but drop the resume ID so this usage cannot be counted again.
+            done.session = None;
+            return tell_operator(
+                ctx,
+                &format!(
+                    "Aeon could not count the orchestrator's usage for this turn ({err:#}), so its \
+                     shown tokens and cost may be wrong. Its next run starts a fresh session."
+                ),
+            );
+        }
+    };
+    let unused = spent.tokens == 0 && spent.cost_usd.unwrap_or_default() == 0.0;
+    if !unused && let Err(err) = ctx.store.record_orchestrator_spend(&spec.engine, spent) {
         tell_operator(
             ctx,
             &format!(
-                "Aeon could not count the orchestrator's usage for this turn ({err:#}), so its \
-                 shown tokens and cost may be wrong. Its next run starts a fresh session."
+                "Aeon could not save what the orchestrator's last turn cost ({err:#}), so the \
+                 Usage tab shows less than was spent."
             ),
         );
     }
