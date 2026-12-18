@@ -89,7 +89,7 @@ async fn attend(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     })?;
     // Another engine cannot resume this one's session.
     let session = job.record.session.clone().filter(|session| session.engine == engine);
-    let preferences = ctx.store.preferences_block(session.is_some())?;
+    let preferences = ctx.store.preferences_block(session.is_some());
     let work = match &session {
         Some(_) if !job.asked.is_empty() => question(&job.asked),
         _ => material(ctx, &job).await?,

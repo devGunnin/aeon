@@ -1081,15 +1081,30 @@ async fn card_preferences_are_edited_over_the_api_and_never_cut() {
     assert_eq!(http(addr, "GET", at, None).await.1["text"], "# Short\n");
     assert_eq!(put(&"x".repeat(most), "# Short\n").await.0, 200, "the limit itself fits");
 
-    // Nobody checks a file that is edited by hand until a card agent needs it.
+    // A file made too long by hand is kept, and card agents go without it until it is fixed.
     let file = world.home.join("profile/cards.md");
     fs::write(&file, "y".repeat(300 * 1024)).unwrap();
     assert_eq!(http(addr, "GET", at, None).await.1["text"].as_str().unwrap().len(), 300 * 1024);
-    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?"], "").0);
-    let failed = settled_card(addr, 1).await["card"].clone();
-    let problem = failed["problem"].as_str().unwrap();
-    assert!(problem.contains("300 KB, at most 16: shorten them"), "{problem}");
-    assert!(runs(&world).iter().all(|run| run != "card-1"), "no agent runs without them");
+    let note = writes(&world, LEFT_OR_RIGHT);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    let made = settled_card(addr, 1).await["card"].clone();
+    assert_eq!((&made["title"], &made["problem"]), (&json!("Left or right?"), &Value::Null));
+    assert!(runs(&world).iter().any(|run| run == "card-1"), "the card agent ran");
+    fs::write(&file, "Prefer INDIGO tables.\n").unwrap();
+    tell(addr, 1, json!({ "text": "Why?" })).await;
+    settled_card(addr, 1).await;
+    fs::write(&file, "z".repeat(most + 1)).unwrap();
+    tell(addr, 1, json!({ "text": "And now?" })).await;
+    settled_card(addr, 1).await;
+
+    let prompts = card_prompts(&world, 1);
+    assert_eq!(prompts.len(), 3);
+    assert!(
+        !prompts[0].contains("# The operator's card preferences") && !prompts[0].contains("yyy")
+    );
+    assert!(prompts[1].contains("resumed=yes") && prompts[1].contains("INDIGO"), "{}", prompts[1]);
+    assert!(prompts[2].contains("None now.") && !prompts[2].contains("zzzz"), "{}", prompts[2]);
+    assert_eq!(fs::read_to_string(&file).unwrap().len(), most + 1, "the file is kept");
     daemon.stop().await.unwrap();
 }
 

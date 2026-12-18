@@ -315,8 +315,9 @@ read from.
 - **Card preferences** say how you want cards made, in Markdown of at most 16 KB. Edit them there, or
   tell the orchestrator, which keeps them with `aeon card preferences` and leaves a note in the chat
   when it changes them. Card agents read all of it at every turn. Workers and the orchestrator are
-  never sent it. It is one file, `$AEON_HOME/profile/cards.md`. A file you made longer by hand is not
-  cut: card agents stop and say so on the card.
+  never sent it. It is one file, `$AEON_HOME/profile/cards.md`. A file you made longer by hand is kept
+  whole: card agents go without it, the Aeon log says so, and Profile shows how far over it is. The
+  next card turn after you shorten it reads it again.
 
 In the web app, `J` and `K` move through the cards, `1` to `9` choose, `Enter` answers, `R` asks,
 `E` opens the evidence and `Esc` goes back.

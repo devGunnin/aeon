@@ -56,10 +56,15 @@ impl Rewrite {
         let this_run = shown.rewrite.as_ref().filter(|rewrite| rewrite.run == run);
         let was = this_run.map_or(shown, |rewrite| &rewrite.was);
         let changed = Changed::between(was, next);
+        // A change taken back leaves the card as it was, marked by an earlier run or by none.
         if changed == Changed::default() {
-            return if this_run.is_some() { None } else { shown.rewrite.clone() };
+            return was.rewrite.clone();
         }
-        let was = Box::new(Body { rewrite: None, ..was.clone() });
+        let mut was = Box::new(was.clone());
+        // That marker's own card before is never compared with again; it would only pile up.
+        if let Some(earlier) = &mut was.rewrite {
+            earlier.was.rewrite = None;
+        }
         Some(Rewrite { run, revised: Revised { at: now(), changed }, was })
     }
 
@@ -196,7 +201,31 @@ mod tests {
         let fourth = body("Two", &["a", "b", "c"]);
         let next = Rewrite::of(&third, &fourth, 2).unwrap();
         assert_eq!(next.by(2).unwrap().words(), "Revised: 1 part of the canvas");
-        assert_eq!((next.by(1), next.was.rewrite.as_ref()), (None, None));
+        assert_eq!(next.by(1), None);
+        assert_eq!(next.was.rewrite, third.rewrite, "kept in case run 2 takes its change back");
         assert_eq!(Rewrite::of(&third, &third, 2), third.rewrite, "saved again as it was");
+    }
+
+    #[test]
+    fn a_change_taken_back_keeps_the_earlier_runs_marker() {
+        let first = body("One", &["a"]);
+        let mut second = body("Two", &["a"]);
+        second.rewrite = Rewrite::of(&first, &second, 1);
+        let mut third = body("Three", &["a"]);
+        third.rewrite = Rewrite::of(&second, &third, 2);
+        assert!(third.rewrite.as_ref().unwrap().by(2).is_some());
+        let undone = Rewrite::of(&third, &second, 2);
+        assert_eq!(undone, second.rewrite, "run 2 took its change back; run 1's mark stays");
+        assert_eq!(undone.unwrap().by(1).unwrap().words(), "Revised: title");
+
+        // Markers do not nest deeper than one earlier run, however many runs revise the card.
+        let mut card = third;
+        for run in 3..10 {
+            let next = body(&format!("Title {run}"), &["a"]);
+            let rewrite = Rewrite::of(&card, &next, run).unwrap();
+            card = Body { rewrite: Some(rewrite), ..next };
+        }
+        let earlier = card.rewrite.unwrap().was.rewrite.unwrap();
+        assert_eq!(earlier.was.rewrite, None);
     }
 }
