@@ -306,7 +306,7 @@ class SubmissionTests(unittest.TestCase):
             signal.alarm(0)
         self.assertEqual((report["selected"], report["writers"]), (3, {3: ["answer"]}))
 
-    def test_a_stack_carries_an_identical_independent_draft(self):
+    def test_a_stack_and_an_identical_independent_draft_stay_ambiguous(self):
         first = self.worker()
         (first / "answer").write_text("draft")
         tip = self.items[0]["commit_sha"] = self.commit(first)
@@ -317,8 +317,21 @@ class SubmissionTests(unittest.TestCase):
         (twin / "answer").write_text("draft")
         (twin / "notes").write_text("a separate commit")
         self.items[2]["commit_sha"] = self.commit(twin)
-        self.assertEqual(self.collect()["selected"], 2)
-        self.assertEqual(self.files["answer"], b"fixed")
+        report = self.collect()
+        self.assertEqual((report["selected"], report.get("ambiguous_workers")), ("source", [1, 2, 3]))
+        self.assertEqual(self.files, {"obsolete": b"old"})
+
+    def test_a_stack_can_restore_an_earlier_draft(self):
+        tip = self.base
+        for answer in ("draft", "fixed", "draft"):
+            work = self.worker(tip)
+            (work / "answer").write_text(answer)
+            tip = self.items[-1]["commit_sha"] = self.commit(work)
+        report = self.collect()
+        self.assertEqual(report["selected"], 3)
+        self.assertNotIn("ambiguous_workers", report)
+        self.assertNotIn("identical_workers", report)
+        self.assertEqual(self.files["answer"], b"draft")
 
     def test_identical_drafts_beside_a_different_one_stay_ambiguous(self):
         self.cherry_picked()

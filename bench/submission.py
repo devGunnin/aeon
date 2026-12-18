@@ -238,26 +238,25 @@ def select(items, initial, roots, logs):
             start = reviews.pop(start)
             inherited[start] = before
     # A writer also carries another's complete output once it commits those exact files
-    # on its own branch, as a cherry-pick or merge does. The same bytes from separate
-    # workers are one result, however they got there.
-    same, carriers = {}, {}
+    # on its own branch, as a cherry-pick or merge does. Carrier links belong to
+    # individual writers. Group identical outputs only among the remaining candidates.
+    candidates, carriers = {}, {}
     for number, (_, final, tip, start, entries, _) in writers.items():
         stacked = inherited.get(tip) == final
         if stacked:
             parents[tip] = start
-        output = json.dumps(final, sort_keys=True)
-        same.setdefault(output, []).append(number)
-        carriers.setdefault(output, set()).update(
+        carriers[number] = {
             other
             for other, w in writers.items()
             if other != number
             and ((stacked and tip in lineage[other]) or (final != w[1] and entries in w[5]))
-        )
-    candidates = {output: same[output] for output, by in carriers.items() if not by}
+        }
+        if not carriers[number]:
+            candidates.setdefault(json.dumps(final, sort_keys=True), []).append(number)
     # Every superseded draft must lead to the result. Drafts that only carry each
     # other, in a cycle, are still competing.
     traced = set(next(iter(candidates.values()), []))
-    while more := {n for o, by in carriers.items() if by & traced for n in same[o]} - traced:
+    while more := {n for n, by in carriers.items() if by & traced} - traced:
         traced |= more
     chosen, work = "source", source
     if len(candidates) == 1 and traced == writers.keys() and not report.get("unavailable"):

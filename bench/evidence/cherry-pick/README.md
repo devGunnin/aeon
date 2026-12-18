@@ -14,7 +14,7 @@ complete output it inherited. In both trials the reviewer did inherit that
 output. It held the first worker's exact declared files in a commit of its own
 before changing anything, or without changing anything. Native and Tau submit
 their one working copy, where a repeated write or a fix on top of a copy is
-simply the last state. `working-copy-v3` treats Aeon worktrees the same way:
+simply the last state. `working-copy-v4` treats Aeon worktrees the same way:
 
 * A writer also carries another writer's complete output once a first-parent
   commit on its own branch, after its start, holds exactly those declared
@@ -24,16 +24,17 @@ simply the last state. `working-copy-v3` treats Aeon worktrees the same way:
 * Every superseded draft must lead to the selected result through these links
   or a verified stack. Drafts that only carry each other in a cycle stay
   competing, so a third writer cannot win by default.
-* Writers with byte-identical declared files are one result, listed in
-  `identical_workers`. The gate lists those trials for review. A writer that
-  carries one of them carries all of them, so a fix stacked on one draft also
-  supersedes an identical draft written elsewhere.
-* Everything else is unchanged. A copy edited before its first commit never
-  existed on that branch as the other worker's output, so it stays an
-  independent draft, as do uncommitted edits that nobody carried.
+* Remaining writers with byte-identical declared files are one result, listed
+  in `identical_workers`. The gate lists those trials for review. Carrier links
+  belong to individual writers, so a fix stacked on one draft leaves an
+  identical independent draft eligible. A stack may restore an earlier draft
+  without creating a cycle through that draft.
+* A copy edited before its first commit never existed on that branch as the
+  other worker's output, so it stays an independent draft, as do uncommitted
+  edits that nobody carried.
 
 Aeon itself is unchanged. Past grades stand. The new label makes the gate
-reject v2 baselines, so the next comparison needs fresh controls.
+reject v2 and v3 baselines, so the next comparison needs fresh controls.
 
 ## Replay
 
@@ -64,4 +65,6 @@ The same cases are offline regressions in
 * an `-s ours` merge that discards the other answer;
 * two drafts that carry each other beside a third;
 * reviews whose resets link back to each other, which must not hang selection;
-* a fix stacked on one draft beside an identical independent draft.
+* a fix stacked on one draft beside an identical independent draft, which
+  must remain ambiguous;
+* a stack that restores an earlier draft, which must select its final writer.
