@@ -70,6 +70,11 @@ impl Site {
         Site { port, origins, app_origins }
     }
 
+    /// Whether a proxy is set to serve agent files, as opposed to this machine alone.
+    pub(crate) fn has_proxy_origin(&self) -> bool {
+        !self.origins.is_empty()
+    }
+
     /// Where the app opened at `host` finds agent files; `None` when no proxy serves them.
     pub(crate) fn origin_for(&self, host: &str) -> Option<String> {
         if is_loopback_host(host) {
@@ -489,7 +494,9 @@ mod tests {
         assert!(site.is_origin("http", "localhost:17420"));
         assert!(site.is_origin("https", "files.example"));
         assert!(!site.is_origin("http", "localhost:7420"));
+        assert!(site.has_proxy_origin());
         let site = Site::new(17420, 7420, Vec::new(), &app);
+        assert!(!site.has_proxy_origin(), "loopback alone is not a proxy");
         assert_eq!(site.origin_for("aeon.example.ts.net"), None, "never the app's own origin");
     }
 }

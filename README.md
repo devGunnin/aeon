@@ -736,8 +736,9 @@ Use the same HTTPS port in both commands. If Aeon reports that its usual local a
 port is occupied, the fallback can change on restart. Free the usual port for a stable
 route, or update the route to match the new address after each restart. A separate
 origin keeps agent-written pages isolated from the app. Until that origin is configured
-and forwarded, the shelf lists files without previews or downloads and chat shows
-placeholders for attachments. The orchestrator can still open the attached images.
+and forwarded, the shelf lists files without previews or downloads, chat shows
+placeholders for attachments and cards show no images; `aeon serve` warns at startup when
+`allow_origin` is set without `asset_origin`. The orchestrator can still open the attached images.
 
 Repeat `--allow-origin` for multiple origins. Alternatively, set a comma-separated
 list in `AEON_ALLOW_ORIGIN` or save it with
