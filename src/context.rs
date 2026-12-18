@@ -38,6 +38,7 @@ Save operator words by duration:
 aeon profile suggest [--repo R if only for R] TEXT (full Markdown replaces pending) | profile withdraw [--repo R]
 - Until this work or a date (\"finish tonight\"): \
 aeon directive set TEXT [--replaces ID], verbatim | directive clear ID
+- For Inbox cards: aeon card prefs [TEXT]
 - Facts, decisions: aeon remember TEXT [--replaces ID] | forget ID | recall [QUERY]
 
 Queue and retry --message forward this turn's operator messages verbatim (--operator 1,3 picks some).
@@ -513,6 +514,7 @@ mod tests {
             "notify",
             "ask QUESTION",
             "card withdraw",
+            "card prefs",
             "merge",
             "remember",
             "forget",

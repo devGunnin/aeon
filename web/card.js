@@ -25,10 +25,11 @@ export function kindOf({ kind }) {
 }
 export const titleOf = (card) => card.title ?? card.question;
 
-export function waited(card) {
-  const secs = nowSecs() - card.created_at;
+function ago(at) {
+  const secs = nowSecs() - at;
   return secs < 60 ? "just now" : `${span(secs)} ago`;
 }
+export const waited = (card) => ago(card.created_at);
 
 /** How a settled card ended, in a word or two. */
 export function outcomeOf(card) {
@@ -223,8 +224,9 @@ function changeButton(card, onclick) {
 }
 
 function spentLine({ model, runs, tokens: used, cost_usd }) {
-  if (!runs) return "";
-  return `Written by ${model} in ${runs} ${runs === 1 ? "run" : "runs"}, ${tokens(used)} tokens, ${cost(cost_usd)}.`;
+  if (!runs) return [];
+  return [`Written by ${model} in ${runs} ${runs === 1 ? "run" : "runs"}, ${tokens(used)} tokens, ${cost(cost_usd)}. `,
+    h("a.inline", { href: "#/profile/cards" }, "Card agent settings")];
 }
 
 /** Rebuilds a part of the card only when what it shows has changed: the rest keeps its state. */
@@ -275,7 +277,9 @@ export function cardView(id, { back, next }) {
   const referencesOf = ({ repo, item_id }) => ({ repo, ...assets.options(item_id) });
   const answers = h("div.card-answers");
   const review = card.kind === "vision" && visionReview(card, answers);
-  const talk = cardTalk(card, { answer: (words) => resolve({ words }), references: referencesOf(card), answers });
+  const talk = cardTalk(card, {
+    answer: (text, revision) => resolve({ said: { text, revision } }), references: referencesOf(card), answers, showRevision,
+  });
   const evidence = evidencePane(id, { onClose: () => pick(null) });
   const toggle = (key) => look(opened === key ? null : key);
 
@@ -295,10 +299,10 @@ export function cardView(id, { back, next }) {
   const arrivals = part("ul.told", ({ told }) => told.map((each) => [each, arrival(each), state.items.get(each.item)?.title]),
     ({ told }) => told.map((each) => h("li", {}, itemLink(each.item), h("span.muted", {}, arrival(each)))));
   const parts = [head, notices, grant, strip, canvas, gap, changeOpener, arrivals];
-  const spent = h("p.card-spent.muted");
+  const spent = part("p.card-spent.muted", ({ agent }) => agent, ({ agent }) => spentLine(agent));
   const el = h("article.card", { tabindex: "-1", "aria-label": "Card" }, h("div.card-column", {}, back,
     h("div.card-read", {}, head.el, notices.el, grant.el, review, canvas.el, shelfProblem, gap.el, change),
-    h("div.card-act", {}, answers, talk.el, spent)));
+    h("div.card-act", {}, answers, talk.el, spent.el)));
 
   /** What can be opened: the facets from the weightiest down, then the change. */
   const openers = () => [
@@ -309,7 +313,9 @@ export function cardView(id, { back, next }) {
   function pick(key) {
     opened = openers().includes(key) ? key : null;
     for (const button of el.querySelectorAll("[data-facet]")) button.setAttribute("aria-expanded", String(button.dataset.facet === opened));
-    (opened === null || opened === CHANGE ? change : facets).append(evidence.el);
+    const host = opened === null || opened === CHANGE ? change : facets;
+    // Put back where it is, it would lose its place.
+    if (evidence.el.parentElement !== host) host.append(evidence.el);
     if (opened === CHANGE) return evidence.showFiles(card.revision);
     if (opened !== null) return evidence.showFacet(card.facets.find((each) => each.key === opened), card.revision, card.state === "open" ? askAbout : null);
     if (card.kind === "profile" && card.has_diff) return evidence.showText(card.revision);
@@ -326,6 +332,12 @@ export function cardView(id, { back, next }) {
     const above = opener.getBoundingClientRect().top - pane.top;
     const by = Math.min(below + 12, above - 12);
     if (by > 0) el.parentElement.scrollBy({ top: by, behavior: still() ? "auto" : "smooth" });
+  }
+
+  /** Leads to the first part the last revision touched, or to the top when it was all of it. */
+  function showRevision() {
+    const target = canvas.el.querySelector(":scope > [data-revised]") ?? head.el;
+    target.scrollIntoView({ block: target === head.el ? "start" : "center", behavior: still() ? "auto" : "smooth" });
   }
 
   async function askAbout(facet) {
@@ -394,14 +406,15 @@ export function cardView(id, { back, next }) {
     drawAnswers();
     talk.update(card);
     bringFiles();
-    spent.textContent = spentLine(card.agent);
+    spent.update(card);
     // The strip was drawn anew, or the diff behind it is another one.
     if (revised || facetsBefore !== JSON.stringify(card.facets)) pick(opened);
     age();
   }
 
   function age() {
-    el.querySelector(".card-age").textContent = `Asked ${waited(card)}`;
+    const revised = card.state === "open" && card.revised ? `. Revised ${ago(card.revised.at)}` : "";
+    el.querySelector(".card-age").textContent = `Asked ${waited(card)}${revised}`;
   }
 
   const stops = [

@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::canvas::Block;
 use super::facets::Drawn;
 use super::kind::Kind;
+use super::rewrite::Rewrite;
 use crate::items::clip;
 use crate::redact::Redactor;
 
@@ -55,6 +56,9 @@ pub(crate) struct Body {
     pub canvas: Vec<Block>,
     /// The facets the canvas shows, if it shows any.
     pub facets: Option<Drawn>,
+    /// Set once a later run of its agent changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<Rewrite>,
 }
 
 /// Characters that show nothing, or turn around the text that follows them.
@@ -151,7 +155,7 @@ impl Ask {
         if !errors.is_empty() {
             return Err(errors);
         }
-        Ok(Body { title, options, suggest, canvas: Vec::new(), facets: None })
+        Ok(Body { title, options, suggest, canvas: Vec::new(), facets: None, rewrite: None })
     }
 }
 

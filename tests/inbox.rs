@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 
 use aeon::cards::State;
 use aeon::model::{Delivery, ItemState};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use common::{PR_URL, World, aeon_bin, commit_brief, git, http, pr_brief, wait_for};
@@ -984,5 +985,283 @@ async fn an_answer_reaches_the_worker_that_runs_or_says_that_it_did_not() {
     })
     .await;
     assert_eq!(card(addr, 2).await["card"]["told"], json!([{ "item": 1, "read": false }]));
+    daemon.stop().await.unwrap();
+}
+
+/// Saves `text` as the card from a message under it, and ends the turn with `reply`.
+fn rewrites(world: &World, name: &str, text: &str, reply: &str) -> Value {
+    let file = world.root.join(name);
+    fs::write(&file, text).unwrap();
+    let saves = format!("CARD RUN: aeon card write < {}", file.display());
+    json!({ "text": format!("Show it another way.\n{saves}\nCARD SAY: {reply}") })
+}
+
+async fn tell(addr: SocketAddr, id: i64, message: Value) {
+    let path = format!("/api/cards/{id}/messages");
+    let (status, body) = http(addr, "POST", &path, Some(message)).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// What the agent of a card was sent, one entry per run.
+fn card_prompts(world: &World, id: i64) -> Vec<String> {
+    let log = fs::read_to_string(world.home.join(format!("cards/{id}.prompts.log"))).unwrap();
+    log.split("=== session=").skip(1).map(str::to_string).collect()
+}
+
+#[tokio::test]
+async fn card_preferences_reach_every_turn_of_a_card_agent_and_no_other_agent() {
+    let world = World::new("inbox-preferences", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let prefs = |text: &str| as_agent(&world, "orchestrator", &["card", "prefs", text], "");
+    let (ok, said) = prefs("Always draw a MAGENTA chart.");
+    assert!(ok && said.contains("+Always draw a MAGENTA chart."), "{said}");
+    let note = writes(&world, LEFT_OR_RIGHT);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    settled_card(addr, 1).await;
+
+    // A resumed session reads what the preferences say now, not what they said when it began.
+    tell(addr, 1, json!({ "text": "Why?" })).await;
+    settled_card(addr, 1).await;
+    assert!(prefs("Prefer INDIGO tables.").0);
+    tell(addr, 1, json!({ "text": "Why?" })).await;
+    settled_card(addr, 1).await;
+    assert!(prefs("").0);
+    tell(addr, 1, json!({ "text": "Why?" })).await;
+    settled_card(addr, 1).await;
+
+    let prompts = card_prompts(&world, 1);
+    let body = |run: usize| prompts[run].split_once('\n').unwrap().1;
+    for (run, says) in [(0, "MAGENTA"), (1, "MAGENTA"), (2, "INDIGO"), (3, "None now.")] {
+        assert!(body(run).starts_with("# The operator's card preferences\n"), "{}", prompts[run]);
+        assert!(body(run).contains(says), "{}", prompts[run]);
+    }
+    assert!(!body(2).contains("MAGENTA") && !body(3).contains("INDIGO"));
+    assert!(prompts[1..].iter().all(|prompt| prompt.contains("resumed=yes")));
+
+    assert!(prefs("Always draw a MAGENTA chart.").0);
+    world.queue("one", &commit_brief("one.txt"), |_| {});
+    world.wait_item(1, ItemState::Succeeded).await;
+    quiet_orchestrator(&world).await;
+    let worktree = world.store().item(1).unwrap().worktree.unwrap();
+    let worker = fs::read_to_string(format!("{worktree}.prompts.log")).unwrap();
+    let others = [vec![worker], world.orchestrator_prompts()].concat();
+    assert!(others.len() >= 2, "a worker and the orchestrator ran");
+    for prompt in others {
+        assert!(!prompt.contains("MAGENTA") && !prompt.contains("INDIGO"), "{prompt}");
+    }
+    let chat = world.store().chat(None, 100).unwrap();
+    let told: Vec<_> = chat.iter().filter(|line| line.role == "system").map(|l| &l.text).collect();
+    assert!(told.iter().any(|text| text.starts_with("Cleared your card preferences.")), "{told:?}");
+    for agent in ["item-4", "card-1"] {
+        let (ok, said) = as_agent(&world, agent, &["card", "prefs", "x"], "");
+        assert!(!ok, "{agent} may not write them: {said}");
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn card_preferences_are_edited_over_the_api_and_never_cut() {
+    let world = World::new("inbox-preferences-api", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let at = "/api/profile/cards";
+    let (status, empty) = http(addr, "GET", at, None).await;
+    assert_eq!((status, &empty["text"]), (200, &json!("")), "{empty}");
+    let most = empty["max_bytes"].as_u64().unwrap() as usize;
+    let put = async |text: &str, base: &str| {
+        http(addr, "PUT", at, Some(json!({ "text": text, "base": base }))).await
+    };
+    assert_eq!(put("# Short\n", "").await.0, 200);
+    let (status, refused) = put("# Other\n", "").await;
+    assert!(refused["error"].as_str().unwrap().contains("reload them"), "{status} {refused}");
+    let (status, refused) = put(&"x".repeat(300 * 1024), "# Short\n").await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("have 300 KB, at most 16"), "{refused}");
+    assert_eq!(http(addr, "GET", at, None).await.1["text"], "# Short\n");
+    assert_eq!(put(&"x".repeat(most), "# Short\n").await.0, 200, "the limit itself fits");
+
+    // Nobody checks a file that is edited by hand until a card agent needs it.
+    let file = world.home.join("profile/cards.md");
+    fs::write(&file, "y".repeat(300 * 1024)).unwrap();
+    assert_eq!(http(addr, "GET", at, None).await.1["text"].as_str().unwrap().len(), 300 * 1024);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?"], "").0);
+    let failed = settled_card(addr, 1).await["card"].clone();
+    let problem = failed["problem"].as_str().unwrap();
+    assert!(problem.contains("300 KB, at most 16: shorten them"), "{problem}");
+    assert!(runs(&world).iter().all(|run| run != "card-1"), "no agent runs without them");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_of_engine_applies_from_the_next_turn_and_takes_the_card_along() {
+    let world = World::new("inbox-engine", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let note = writes(&world, LEFT_OR_RIGHT);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    settled_card(addr, 1).await;
+    let set = async |settings: Value| {
+        let (status, body) = http(addr, "PUT", "/api/settings", Some(settings)).await;
+        assert_eq!(status, 200, "{body}");
+    };
+
+    tell(addr, 1, json!({ "text": "Why?\nCARD SLEEP: 1" })).await;
+    wait_for("the reply's run", || (runs(&world).len() >= 2).then_some(())).await;
+    set(json!({ "card_engine": "codex", "card_model": "gpt-6.3-sol", "card_effort": "medium" }))
+        .await;
+    let during = settled_card(addr, 1).await;
+    assert_eq!(during["card"]["agent"]["model"], "haiku", "the turn that ran keeps its model");
+
+    tell(addr, 1, json!({ "text": "And now?" })).await;
+    let after = settled_card(addr, 1).await;
+    assert_eq!(after["card"]["agent"]["model"], "gpt-6.3-sol");
+    // Aeon keeps no list of models, so a name it never heard of is the engine's to refuse.
+    set(json!({ "card_model": "sol-next" })).await;
+    tell(addr, 1, json!({ "text": "Still?\nCARD FAIL: model sol-next does not exist" })).await;
+    let refused = settled_card(addr, 1).await;
+    let last = refused["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "note");
+    let text = last["text"].as_str().unwrap();
+    assert!(text.starts_with("No reply: model sol-next does not exist"), "{text}");
+    assert_eq!(refused["card"]["title"], "Left or right?", "the card stays");
+
+    let prompts = card_prompts(&world, 1);
+    assert!(prompts[1].contains("resumed=yes") && prompts[2].contains("resumed= "));
+    let fresh = &prompts[2];
+    assert!(fresh.contains("# The card as it stands, as you saved it\n{\"title\": \"Left or"));
+    assert!(fresh.contains("[operator] Why?") && fresh.contains("under the card:\nAnd now?"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_revises_the_card_and_says_what_changed() {
+    let world = World::new("inbox-revise", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let ask = "{\"title\": \"Left or right?\", \"options\": [{\"label\": \"Left\"}, {\"label\": \"Right\"}]}";
+    let first = format!("{ask}\n\nWords that stay.\n\n```html 90 Plan\n<b>one</b>\n```\n");
+    let note = writes(&world, &first);
+    assert!(as_agent(&world, "orchestrator", &["ask", "Which way?", "--note", &note], "").0);
+    let written = settled_card(addr, 1).await["card"].clone();
+    assert!(written["revised"].is_null(), "the first version is no revision: {written:#}");
+    let page = |card: &Value| {
+        let path = card["canvas"][1]["file"]["path"].as_str().unwrap().to_string();
+        world.home.join("assets/orchestrator").join(path)
+    };
+    assert!(page(&written).exists());
+
+    let second = first.replace("<b>one</b>", "<i>two</i>").replace("Left or right?", "Which?");
+    tell(addr, 1, rewrites(&world, "second.txt", &second, "Drawn anew.")).await;
+    let talk = settled_card(addr, 1).await;
+    let now = &talk["card"];
+    assert_eq!((&now["title"], &now["canvas"][0]), (&json!("Which?"), &written["canvas"][0]));
+    assert_eq!(now["revision"].as_i64(), written["revision"].as_i64().map(|was| was + 1));
+    assert_eq!((&now["revised"]["title"], &now["revised"]["blocks"]), (&json!(true), &json!([1])));
+    assert!(page(now).exists() && !page(&written).exists(), "one page took the other's place");
+    let said: Vec<_> = talk["messages"].as_array().unwrap()[1..]
+        .iter()
+        .map(|message| (message["role"].as_str().unwrap(), message["text"].as_str().unwrap()))
+        .collect();
+    let words = "Revised: title, 1 part of the canvas";
+    assert_eq!(said, [("revision", words), ("agent", "Drawn anew.")]);
+
+    // The same card once more is no revision, and a third version is measured against the second.
+    tell(addr, 1, rewrites(&world, "same.txt", &second, "Nothing to change.")).await;
+    let same = settled_card(addr, 1).await;
+    assert_eq!(
+        (&same["card"]["revision"], &same["card"]["revised"]),
+        (&now["revision"], &now["revised"])
+    );
+    let third = second.replace("Words that stay.", "Other words.");
+    tell(addr, 1, rewrites(&world, "third.txt", &third, "Reworded.")).await;
+    let third = settled_card(addr, 1).await;
+    assert_eq!(third["card"]["revised"]["blocks"], json!([0]), "{third:#}");
+    assert_eq!(third["card"]["revised"]["title"], false);
+
+    // A card that cannot be read leaves the one that is there, and the reply still arrives.
+    tell(addr, 1, rewrites(&world, "bad.txt", "{\"title\": 1}", "I could not save it.")).await;
+    let bad = settled_card(addr, 1).await;
+    assert_eq!(bad["card"]["canvas"], third["card"]["canvas"]);
+    assert_eq!(bad["messages"].as_array().unwrap().last().unwrap()["text"], "I could not save it.");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_written_while_the_card_is_revised_is_never_taken_for_the_new_one() {
+    let world = World::new("inbox-revise-race", Delivery::Push);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let resolve = async |id: i64, answer: Value| {
+        http(addr, "POST", &format!("/api/cards/{id}/resolve"), Some(answer)).await
+    };
+    for id in 1..=2 {
+        let note = writes(&world, LEFT_OR_RIGHT);
+        let question = format!("Question {id}?");
+        assert!(as_agent(&world, "orchestrator", &["ask", &question, "--note", &note], "").0);
+        settled_card(addr, id).await;
+    }
+    let read = card(addr, 1).await["card"]["revision"].clone();
+
+    // First the revision lands: an answer to what was there before is refused, then taken anew.
+    let turned = LEFT_OR_RIGHT.replace("shorter", "longer");
+    tell(addr, 1, rewrites(&world, "turned.txt", &turned, "Turned.")).await;
+    let now = settled_card(addr, 1).await["card"]["revision"].clone();
+    for stale in [
+        json!({ "choice": { "label": "Left", "revision": read } }),
+        json!({ "said": { "text": "The shorter one", "revision": read } }),
+    ] {
+        let (status, body) = resolve(1, stale).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("changed while you were"), "{body}");
+    }
+    let said = json!({ "said": { "text": "The other one", "revision": now } });
+    let (status, body) = resolve(1, said).await;
+    assert_eq!((status, &body["card"]["resolution"]["words"]), (200, &json!("The other one")));
+
+    // Then the answer lands first: the revision under way cannot change what was decided.
+    let late = rewrites(&world, "late.txt", &turned, "Too late.");
+    let text = late["text"].as_str().unwrap().replace("CARD RUN: ", "CARD RUN: sleep 2; ");
+    tell(addr, 2, json!({ "text": text })).await;
+    let ran = || (runs(&world).iter().filter(|run| *run == "card-2").count() >= 2).then_some(());
+    wait_for("the revising run", ran).await;
+    let left = json!({ "choice": { "label": "Left", "revision": read } });
+    let (status, body) = resolve(2, left).await;
+    assert_eq!((status, &body["card"]["state"]), (200, &json!("resolved")), "{body}");
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let decided = card(addr, 2).await["card"].clone();
+    assert!(decided["revised"].is_null() && decided["options"][0]["detail"] == "shorter");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_drawn_for_an_item_that_does_not_run_reaches_the_open_card() {
+    let world = World::new("inbox-live-page", Delivery::Push);
+    let daemon = world.start().await;
+    world.queue("first", "SLEEP: 60", |_| {});
+    world.queue("second", "SAY: ok", |new| new.depends_on = vec![1]);
+    let note = writes(&world, LEFT_OR_RIGHT);
+    let args = ["ask", "Which way?", "--item", "2", "--note", &note];
+    assert!(as_agent(&world, "orchestrator", &args, "").0);
+    settled_card(daemon.addr, 1).await;
+
+    let url = format!("ws://{}/api/ws", daemon.addr);
+    let mut socket = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    let drawn = format!("{LEFT_OR_RIGHT}\n\n```html\n<b>drawn</b>\n```\n");
+    tell(daemon.addr, 1, rewrites(&world, "drawn.txt", &drawn, "Drawn.")).await;
+    let mut shelf = Vec::new();
+    let page = loop {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next());
+        let frame = next.await.expect("the card is revised").unwrap().unwrap();
+        let Ok(text) = frame.to_text() else { continue };
+        let Ok(sent) = serde_json::from_str::<Value>(text) else { continue };
+        if sent["type"] == "assets" && sent["shelf"]["item_id"] == 2 {
+            shelf = sent["shelf"]["assets"].as_array().unwrap().clone();
+        }
+        if let Some(page) = sent["event"]["data"]["canvas"][0]["file"]["path"].as_str() {
+            break page.to_string();
+        }
+    };
+    assert!(shelf.iter().any(|asset| asset["path"] == *page), "{page} came first: {shelf:?}");
     daemon.stop().await.unwrap();
 }

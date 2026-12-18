@@ -109,6 +109,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/cards/{id}/vision", get(vision_change))
         .route("/api/profile", get(profile_index))
         .route("/api/profile/document", get(profile_document).put(profile_set))
+        .route("/api/profile/cards", get(card_preferences).put(card_preferences_set))
         .route("/api/profile/mode", put(profile_mode))
         .route("/api/profile/suggestions/{id}", post(profile_resolve))
         .route("/api/events", get(events))
@@ -577,6 +578,17 @@ async fn profile_set(
     Json(edit): Json<ProfileEdit>,
 ) -> Reply {
     ctx.store.set_profile(scope.repo.as_deref(), &edit.text, edit.base.as_deref())?;
+    Ok(Json(json!({})))
+}
+
+/// Also serves a text that is too long to save, so that it can be shortened.
+async fn card_preferences(State(ctx): Shared) -> Reply {
+    let text = ctx.store.card_preferences()?;
+    Ok(Json(json!({ "text": text, "max_bytes": cards::PREFERENCES_BYTES })))
+}
+
+async fn card_preferences_set(State(ctx): Shared, Json(edit): Json<ProfileEdit>) -> Reply {
+    ctx.store.set_card_preferences(&edit.text, edit.base.as_deref(), cards::Author::Operator)?;
     Ok(Json(json!({})))
 }
 

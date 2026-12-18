@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
@@ -40,12 +40,20 @@ impl Store {
     }
 
     pub(super) fn read_profile_file(&self, repo: Option<&str>) -> Result<String> {
-        let path = self.profile_path(repo);
+        self.read_markdown(&self.profile_path(repo))
+    }
+
+    pub(super) fn write_profile_file(&self, repo: Option<&str>, text: &str) -> Result<()> {
+        write_markdown(&self.profile_path(repo), text)
+    }
+
+    /// A document of the operator, without secrets. One that is not there is empty.
+    pub(crate) fn read_markdown(&self, path: &Path) -> Result<String> {
         let load = || -> Result<String> {
             let file = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&path);
+                .open(path);
             let mut file = match file {
                 Ok(file) => file,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
@@ -58,28 +66,28 @@ impl Store {
         };
         load().with_context(|| format!("could not read {}", path.display()))
     }
+}
 
-    pub(super) fn write_profile_file(&self, repo: Option<&str>, text: &str) -> Result<()> {
-        let path = self.profile_path(repo);
-        let parent = path.parent().expect("a profile always has a directory");
-        let file = path.file_name().expect("a profile always has a filename");
-        let temp = parent.join(format!(".{}.tmp", file.to_string_lossy()));
-        let write = || -> io::Result<()> {
-            fs::create_dir_all(parent)?;
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&temp)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&temp, &path)?;
-            fs::File::open(parent)?.sync_all()
-        };
-        write().with_context(|| format!("could not save {}", path.display()))
-    }
+/// Replaces a document as a whole: a reader finds the old text or the new one.
+pub(crate) fn write_markdown(path: &Path, text: &str) -> Result<()> {
+    let parent = path.parent().expect("a document always has a directory");
+    let file = path.file_name().expect("a document always has a filename");
+    let temp = parent.join(format!(".{}.tmp", file.to_string_lossy()));
+    let write = || -> io::Result<()> {
+        fs::create_dir_all(parent)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, path)?;
+        fs::File::open(parent)?.sync_all()
+    };
+    write().with_context(|| format!("could not save {}", path.display()))
 }
 
 pub(crate) fn budget_note(repo: Option<&str>, text: &str) -> Option<String> {

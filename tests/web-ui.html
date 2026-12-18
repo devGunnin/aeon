@@ -117,14 +117,16 @@
   const documents = new Map([
     ["/api/profile/document", "# Global\r\n"],
     [repoDocument, "# Repo\n"],
+    ["/api/profile/cards", "Short cards.\n"],
   ]);
+  const limits = { "/api/profile/cards": 16 * 1024 };
   const mutations = [];
 
   function profileRequest(path, { method, body }) {
     if (method === "GET") {
       if (path === "/api/profile") return Response.json(profile);
       assert(documents.has(path), `unexpected document path ${path}`);
-      return Response.json({ text: documents.get(path) });
+      return Response.json({ text: documents.get(path), max_bytes: limits[path] });
     }
     const data = JSON.parse(body);
     mutations.push({ method, path, data });
@@ -263,11 +265,13 @@
   }
 
   const picked = { engine: "claude-code", model: "opus", effort: "high" };
+  const pickedForCards = { engine: "claude-code", model: "haiku", effort: "low" };
   const effect = { busy: false, running: null, turns: 3, max_turns: 40, fresh_because: null };
   let refuseSettings = null;
   let daemonDown = false;
   const settingsReply = () => ({
-    settings: Object.entries(picked).map(([name, value]) => ({ key: `orchestrator_${name}`, value })),
+    settings: [["orchestrator", picked], ["card", pickedForCards]].flatMap(([agent, choice]) =>
+      Object.entries(choice).map(([name, value]) => ({ key: `${agent}_${name}`, value }))),
     orchestrator: effect,
   });
   // A case sets `engineAnswer` to script the engine check; null answers with a finished one.
@@ -293,7 +297,10 @@
       const body = JSON.parse(options.body);
       mutations.push({ method: "PUT", path, data: body });
       if (refuseSettings) return Response.json({ error: refuseSettings }, { status: 400 });
-      for (const [key, value] of Object.entries(body)) picked[key.replace("orchestrator_", "")] = value;
+      for (const [key, value] of Object.entries(body)) {
+        const [, agent, name] = key.match(/^(orchestrator|card)_(.+)$/);
+        (agent === "card" ? pickedForCards : picked)[name] = value;
+      }
       return Response.json(settingsReply());
     }
     if (path.startsWith("/api/profile")) return profileRequest(path, options);
@@ -3277,6 +3284,138 @@
       live.querySelector(".proof-tool").click();
       assert(!panel.hidden && panel.querySelector(".stage-title").textContent === "live.html", "it runs in the asset panel, when asked to");
       closeShelf();
+    },
+    async the_card_agent_has_a_choice_of_its_own_and_takes_any_model() {
+      unmount = mountProfile(view, "cards");
+      const section = view.querySelector(".card-agent");
+      const trigger = section.querySelector(".orch-trigger");
+      const panel = section.querySelector(".orch-panel");
+      await until(() => trigger.textContent.includes("haiku"), "the control shows the card agent's model");
+      const orchestrator = JSON.stringify(picked);
+      const extra = { id: "new-engine", state: "ready", reason: null, models: ["new-1"], efforts: ["low"] };
+      engineAnswer = () => Response.json({ ...engineReply, engines: [...engineReply.engines, extra] });
+      try {
+        trigger.click();
+        await until(() => panel.querySelector('[data-id="agy"] .orch-reason'), "the engines are checked");
+        assert(panel.querySelector(".orch-note").textContent.includes("from the next card turn"), "it says when a change applies");
+        panel.querySelector('[data-id="codex"]').click();
+        await until(() => pickedForCards.engine === "codex" && trigger.textContent.includes("codex"), "the engine was chosen");
+        const input = panel.querySelector("input.orch-input");
+        input.value = "sol-next";
+        input.dispatchEvent(new Event("input"));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await until(() => pickedForCards.model === "sol-next" && trigger.textContent.includes("sol-next"), "a name nobody listed is sent as typed");
+        assert(Object.keys(mutations.at(-1).data).every((key) => key.startsWith("card_")), "only the card agent's settings are written");
+        assert(JSON.stringify(picked) === orchestrator, "the orchestrator keeps its own");
+        refuseSettings = "setting `card_model` must be nonempty";
+        panel.querySelector('[data-value="high"]').click();
+        await until(() => panel.querySelector(".orch-problem:not([hidden])"), "a refusal is shown");
+        assert(!trigger.textContent.includes("high"), "and what is not saved is not painted");
+      } finally {
+        refuseSettings = engineAnswer = null;
+        Object.assign(pickedForCards, { engine: "claude-code", model: "haiku", effort: "low" });
+      }
+    },
+    async card_preferences_are_edited_whole_and_never_over_a_newer_text() {
+      const path = "/api/profile/cards";
+      unmount = mountProfile(view, "cards");
+      const section = view.querySelector(".card-agent");
+      const field = section.querySelector("#cards-text");
+      const status = section.querySelector("#cards-document-status");
+      const save = section.querySelector("button[type=submit]");
+      await until(() => field.value === "Short cards.\n", "the preferences loaded");
+      assert(section.querySelector(".editor .prose").textContent === "Short cards.", "they are there to read first");
+      section.querySelector(".editor .between button").click();
+      const write = (text) => {
+        field.value = text;
+        field.dispatchEvent(new Event("input"));
+      };
+      write("é".repeat(10 * 1024));
+      assert(save.disabled && status.textContent.includes("4 KB over the limit of 16 KB"), `it counts bytes and says so: ${status.textContent}`);
+      write("Draw <img src=x onerror=alert(1)> charts.");
+      assert(!save.disabled, "a text that fits can be saved");
+      documents.set(path, "From the orchestrator.");
+      cardEvent({}, "card_preferences");
+      await until(() => status.textContent.includes("changed"), "a newer text is noticed while this one is written");
+      assert(save.disabled && field.value.startsWith("Draw"), "it is not overwritten, and the draft stays");
+      [...section.querySelectorAll(".editor .inline button")].at(-1).click();
+      await until(() => field.value === "From the orchestrator.", "the newer text is there on request");
+      section.querySelector(".editor .between button").click();
+      write("Draw <img src=x onerror=alert(1)> charts.");
+      save.click();
+      await until(() => documents.get(path).startsWith("Draw") && field.hidden, "it is saved");
+      assert(!section.querySelector(".editor .prose img"), "and read as text");
+    },
+    async a_revised_card_says_so_and_keeps_what_was_open() {
+      settleAll();
+      const page = (path) => ({ kind: "file", file: { path, width: null, height: null, moves: false }, caption: null, height: 120, scripted: false });
+      const panel = await openShelf(asset("day.html", "html", { title: "A day" }), asset("plan.html", "html"), asset("plan-2.html", "html"));
+      panel.querySelector('[aria-label="Close assets"]').click();
+      const patch = ["diff --git a/api.rs b/api.rs", "--- a/api.rs", "+++ b/api.rs", "@@ -1 +1,2 @@", " one", "+two"].join("\n") + "\n";
+      replies["/api/cards/281/evidence"] = { diff: patch, from: "a", to: "b", truncated: false };
+      const shows = { item_id: item.id, kind: "merge", has_diff: true, backed: true, facets: [facet("api", 2, "1 route", "cited", [{ file: "api.rs", at: 6 }])] };
+      const canvas = [{ kind: "text", text: "Stays." }, page("day.html"), page("plan.html"), { kind: "facets" }];
+      const inbox = openInbox(view, [card(281, { ...shows, canvas })], 281);
+      const age = () => inbox.querySelector(".card-age").textContent;
+      const marked = () => [...inbox.querySelectorAll(".card-canvas > *")].map((el) => Number(el.hasAttribute("data-revised"))).join("");
+      assert(!age().includes("Revised") && marked() === "0000", "a card as it was first written says nothing");
+      const [text] = inbox.querySelectorAll(".card-canvas > *");
+      const frames = () => [...inbox.querySelectorAll(".card-canvas iframe")];
+      const [first] = frames();
+      inbox.querySelector('.facet[data-facet="api"]').click();
+      await until(() => inbox.querySelector(".evidence [data-cited]"), "its lines are open");
+      const cited = inbox.querySelector(".evidence [data-cited]");
+      let loads = 0;
+      first.addEventListener("load", () => { loads += 1; });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const loaded = loads;
+
+      const changed = { at: now, title: false, answers: false, facets: false, blocks: [2], removed: 0, moved: false };
+      const next = [canvas[0], canvas[1], page("plan-2.html"), canvas[3]];
+      cardEvent(card(281, { ...shows, canvas: next, revision: 2, revised: changed, work: "replying" }));
+      cardEvent({ id: 5201, card_id: 281, role: "revision", text: "Revised: 1 part of the canvas <img src=x>", at: now }, "card_message");
+      cardEvent({ id: 5202, card_id: 281, role: "agent", text: "Drawn anew.", at: now }, "card_message");
+      assert(age().includes("Revised just now") && marked() === "0010", `it says so, and where: ${age()} ${marked()}`);
+      assert(inbox.querySelector(".card-canvas > *") === text && frames()[0] === first, "what did not change is the same on the page");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert(loads === loaded, "and no page is loaded again");
+      assert(inbox.querySelector(".evidence [data-cited]") === cited && cited.isConnected, "the open lines stay open where they were");
+      const row = () => inbox.querySelectorAll('.card-turn[data-from="revision"]');
+      assert(row()[0].textContent.includes("<img src=x>") && !row()[0].querySelector("img"), "the talk tells of it, as text");
+      assert(row()[0].querySelector(".see-revision"), "and leads to it");
+
+      const again = { ...changed, blocks: [0] };
+      cardEvent(card(281, { ...shows, canvas: [{ kind: "text", text: "Reworded." }, ...next.slice(1)], revision: 3, revised: again }));
+      cardEvent({ id: 5203, card_id: 281, role: "revision", text: "Revised: 1 part of the canvas", at: now }, "card_message");
+      assert(marked() === "1000", "a second revision marks its own part and no other");
+      assert(!row()[0].querySelector(".see-revision") && row()[1].querySelector(".see-revision"), "only the newest row leads to the card");
+      cardEvent(card(281, { ...shows, canvas: next, revision: 4, revised: { ...changed, blocks: [0, 1, 2, 3] } }));
+      assert(marked() === "0000" && age().includes("Revised"), "nothing stands out when everything is new");
+      cardEvent(card(281, { ...shows, canvas: next, revision: 4, revised: changed, state: "resolved", settled_at: now, resolution: { label: "Yes", words: null, effect: "answer" } }));
+      assert(marked() === "0000" && !age().includes("Revised") && inbox.querySelector(".see-revision").hidden, "a settled card asks nobody to look again");
+      closeShelf();
+    },
+    async words_written_on_an_earlier_card_are_not_sent_as_an_answer_to_the_new_one() {
+      settleAll();
+      const inbox = openInbox(view, [card(282)], 282);
+      const field = inbox.querySelector(".card-composer textarea");
+      const answer = inbox.querySelector(".card-composer .button:not(.primary)");
+      field.value = "The second one";
+      field.dispatchEvent(new Event("input"));
+      cardEvent(card(282, { revision: 2, options: [option("No"), option("Yes")] }));
+      const sent = mutations.length;
+      answer.click();
+      const problem = inbox.querySelector(".card-composer .problem");
+      await until(() => !problem.hidden, "the operator is told first");
+      assert(problem.textContent.includes("changed since you began") && mutations.length === sent, `and nothing is sent: ${problem.textContent}`);
+      assert(field.value === "The second one", "the words stay");
+      const resolution = { label: null, words: "The second one", effect: "answer" };
+      replies["/api/cards/282/resolve"] = { card: card(282, { revision: 2, state: "resolved", settled_at: now, resolution }) };
+      answer.click();
+      await until(() => mutations.length > sent, "sent again, they go out");
+      const { said } = mutations.at(-1).data;
+      assert(said.text === "The second one" && said.revision === 2, "as an answer to the card that was read");
+      await until(() => field.value === "", "and leave the field");
     },
     async a_card_without_evidence_shows_the_gap() {
       settleAll();

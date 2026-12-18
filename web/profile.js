@@ -2,6 +2,7 @@ import { get, put } from "./api.js";
 import { assert, h, pageTitle, toast } from "./dom.js";
 import { openCards } from "./inbox.js";
 import { markdown } from "./markdown.js";
+import { mountCardAgent } from "./orchestrator.js";
 import { Vision } from "./vision.js";
 import { subscribe } from "./state.js";
 
@@ -46,23 +47,29 @@ function approvalMode(refresh) {
   };
 }
 
-class DocumentEditor {
-  constructor() {
-    this.repo = "";
+/**
+ * One Markdown document: read as rendered, edited as text, saved as a whole. A draft outlives the
+ * view, and is never saved over a text that changed since it was begun.
+ */
+class MarkdownEditor {
+  constructor({ id, title, edit, save, saved, empty }) {
+    this.words = { edit, saved, empty };
+    /** The path of the document that is open. Drafts are kept by it. */
+    this.path = null;
     this.saved = undefined;
-    this.repos = null;
+    /** The most bytes the daemon saves, if it says so. */
+    this.limit = Infinity;
     this.saving = false;
     this.live = true;
     this.read = 0;
     this.error = "";
-    this.scope = h("select.field", { id: "profile-scope", disabled: true });
-    this.field = h("textarea.field", { id: "profile-text", rows: "8", disabled: true,
-      spellcheck: "false", "aria-label": "Markdown", "aria-describedby": "profile-document-status" });
-    this.status = h("small", { id: "profile-document-status", role: "status" });
-    this.save = h("button.button.primary", { type: "submit", disabled: true }, "Save profile");
+    this.field = h("textarea.field", { id: `${id}-text`, rows: "8", disabled: true,
+      spellcheck: "false", "aria-label": "Markdown", "aria-describedby": `${id}-document-status` });
+    this.status = h("small", { id: `${id}-document-status`, role: "status" });
+    this.save = h("button.button.primary", { type: "submit", disabled: true }, save);
     this.reload = h("button.button", { type: "button", hidden: true, onclick: () => {
-      if (this.conflicted()) drafts.delete(this.repo);
-      this.open(this.repo);
+      if (this.conflicted()) drafts.delete(this.path);
+      this.open(this.path);
     } }, "Reload");
     this.field.addEventListener("input", () => this.edit());
     this.preview = h("article.prose");
@@ -76,82 +83,76 @@ class DocumentEditor {
       event.preventDefault();
       if (!this.save.disabled) this.write();
     } },
-    h("div.between", {}, h("h2", {}, "Working preferences"), this.toggle),
+    h("div.between", {}, h("h2", {}, title), this.toggle),
     this.preview, this.field, this.actions);
   }
 
-  setRepos(repos) {
-    if (this.repos?.length === repos.length && this.repos.every((repo, index) => repo === repos[index])) return;
-    const first = this.repos === null;
-    this.repos = repos;
-    this.scope.replaceChildren(h("option", { value: "" }, "Global"),
-      ...repos.map((repo) => h("option", { value: repo }, repo)));
-    const selected = repos.includes(this.repo) ? this.repo : "";
-    this.scope.value = selected;
-    if (first || selected !== this.repo) this.open(selected);
-  }
-
-  open(repo) {
-    assert(repo === "" || this.repos.includes(repo), "the profile scope is global or registered");
-    assert(this.scope.value === repo, "the selected profile matches the editor");
-    this.editing = drafts.has(repo);
-    this.repo = repo;
+  open(path) {
+    this.editing = drafts.has(path);
+    this.path = path;
     this.saved = undefined;
     this.error = "";
-    this.field.value = drafts.get(repo)?.text ?? "";
+    this.field.value = drafts.get(path)?.text ?? "";
     this.paint();
     this.load();
   }
 
   conflicted() {
-    const draft = drafts.get(this.repo);
+    const draft = drafts.get(this.path);
     return this.saved !== undefined && draft !== undefined && draft.base !== this.saved;
   }
 
+  /** How many bytes the text is over the limit. */
+  excess(text) {
+    return this.limit === Infinity ? 0 : new TextEncoder().encode(text).length - this.limit;
+  }
+
   paint() {
-    const draft = drafts.get(this.repo);
+    const draft = drafts.get(this.path);
     const ready = this.saved !== undefined;
     const conflict = this.conflicted();
-    this.scope.disabled = this.saving;
+    const excess = this.excess(draft?.text ?? this.saved ?? "");
     this.field.disabled = this.saving || (!ready && !draft);
-    this.save.disabled = this.saving || !ready || !draft || conflict;
+    this.save.disabled = this.saving || !ready || !draft || conflict || excess > 0;
     this.reload.hidden = this.saving || (!conflict && !this.error);
     this.reload.textContent = conflict ? "Discard draft and reload" : "Retry";
-    this.status.textContent = this.documentStatus(conflict, draft);
+    this.status.textContent = this.documentStatus(conflict, draft, excess);
     this.toggle.disabled = this.saving || (!ready && !draft);
-    this.toggle.textContent = this.editing ? "Preview" : draft ? "Resume edit" : "Edit profile";
+    this.toggle.textContent = this.editing ? "Preview" : draft ? "Resume edit" : this.words.edit;
     this.field.hidden = !this.editing;
     this.preview.hidden = this.editing;
-    this.actions.hidden = !this.editing && !draft && !this.error;
+    this.actions.hidden = !this.editing && !draft && !this.error && excess <= 0;
     if (!this.editing) {
       const text = draft?.text ?? this.saved;
-      const empty = ready ? "No preferences saved for this scope." : this.documentStatus(conflict, draft);
+      const empty = ready ? this.words.empty : this.documentStatus(conflict, draft, excess);
       this.preview.replaceChildren(text?.trim() ? markdown(text) : h("p.muted", {}, empty));
     }
   }
 
-  documentStatus(conflict, draft) {
+  documentStatus(conflict, draft, excess) {
     if (conflict) return "The saved document changed. Copy your draft before reloading.";
     if (this.error) return this.error;
     if (this.saving) return "Saving…";
+    if (excess > 0) return `${Math.ceil(excess / 1024)} KB over the limit of ${this.limit / 1024} KB. Shorten it${draft ? " to save" : ""}.`;
     if (draft) return "Unsaved changes";
     return this.saved === undefined ? "Loading…" : "";
   }
 
   async load() {
-    if (this.repos === null || this.saving) return;
+    if (this.path === null || this.saving) return;
     const read = ++this.read;
-    const repo = this.repo;
+    const { path } = this;
     try {
-      const { text } = await get(documentPath(repo));
-      assert(typeof text === "string", "the profile document is plain text");
+      const { text, max_bytes: limit } = await get(path);
+      assert(typeof text === "string", "the document is plain text");
       if (!this.live || read !== this.read) return;
-      assert(repo === this.repo, "the latest response matches the selected scope");
+      assert(path === this.path, "the latest response is of the open document");
       this.saved = text;
+      this.limit = limit ?? Infinity;
       this.error = "";
-      const draft = drafts.get(repo);
-      if (draft?.text === normalize(text)) drafts.delete(repo);
-      if (!drafts.has(repo) && this.field.value !== normalize(text)) this.field.value = text;
+      const draft = drafts.get(path);
+      if (draft?.text === normalize(text)) drafts.delete(path);
+      if (!drafts.has(path) && this.field.value !== normalize(text)) this.field.value = text;
     } catch (err) {
       if (!this.live || read !== this.read) return;
       this.error = `Could not load the document: ${err.message}`;
@@ -160,30 +161,30 @@ class DocumentEditor {
   }
 
   edit() {
-    assert(this.saved !== undefined || drafts.has(this.repo), "editing starts with a document or draft");
+    assert(this.saved !== undefined || drafts.has(this.path), "editing starts with a document or draft");
     assert(!this.saving, "editing is paused while saving");
     const text = this.field.value;
-    if (this.saved !== undefined && text === normalize(this.saved)) drafts.delete(this.repo);
-    else drafts.set(this.repo, { text, base: drafts.get(this.repo)?.base ?? this.saved });
+    if (this.saved !== undefined && text === normalize(this.saved)) drafts.delete(this.path);
+    else drafts.set(this.path, { text, base: drafts.get(this.path)?.base ?? this.saved });
     this.paint();
   }
 
   async write() {
-    const repo = this.repo;
-    const draft = drafts.get(repo);
+    const { path } = this;
+    const draft = drafts.get(path);
     assert(draft && typeof draft.text === "string", "saving requires a Markdown draft");
     assert(typeof draft.base === "string" && draft.base === this.saved, "saving requires the current base");
     this.saving = true;
     this.read += 1;
     this.paint();
     try {
-      await put(documentPath(repo), draft);
-      if (drafts.get(repo) === draft) drafts.delete(repo);
-      if (repo === this.repo) {
+      await put(path, draft);
+      if (drafts.get(path) === draft) drafts.delete(path);
+      if (path === this.path) {
         this.saved = draft.text;
         this.editing = false;
       }
-      toast("Profile saved");
+      toast(this.words.saved);
     } catch (err) {
       toast(`Could not save the document: ${err.message}`, "error");
     } finally {
@@ -194,6 +195,60 @@ class DocumentEditor {
       }
     }
   }
+}
+
+/** The working preferences, for all repositories or for one. */
+class ProfileEditor extends MarkdownEditor {
+  constructor() {
+    super({ id: "profile", title: "Working preferences", edit: "Edit profile", save: "Save profile",
+      saved: "Profile saved", empty: "No preferences saved for this scope." });
+    this.repo = "";
+    this.repos = null;
+    this.scope = h("select.field", { id: "profile-scope", disabled: true });
+  }
+
+  setRepos(repos) {
+    if (this.repos?.length === repos.length && this.repos.every((repo, index) => repo === repos[index])) return;
+    const first = this.repos === null;
+    this.repos = repos;
+    this.scope.replaceChildren(h("option", { value: "" }, "Global"),
+      ...repos.map((repo) => h("option", { value: repo }, repo)));
+    const selected = repos.includes(this.repo) ? this.repo : "";
+    this.scope.value = selected;
+    if (first || selected !== this.repo) this.choose(selected);
+  }
+
+  choose(repo) {
+    assert(repo === "" || this.repos.includes(repo), "the profile scope is global or registered");
+    assert(this.scope.value === repo, "the selected profile matches the editor");
+    this.repo = repo;
+    this.open(documentPath(repo));
+  }
+
+  paint() {
+    super.paint();
+    this.scope.disabled = this.saving;
+  }
+}
+
+/** The card agent's own settings. Its preferences go to it alone, whatever repository a card is about. */
+function cardAgent() {
+  const picker = mountCardAgent();
+  const editor = new MarkdownEditor({ id: "cards", title: "Card preferences", edit: "Edit preferences", save: "Save preferences",
+    saved: "Card preferences saved", empty: "None yet. Say what every card should have, or tell the orchestrator." });
+  const stop = subscribe("card-preferences", () => editor.load());
+  editor.open(`${PROFILE}/cards`);
+  return {
+    element: h("section.card-agent", { "aria-label": "Card agent" },
+      h("header", {}, h("h2", {}, "Card agent"),
+        h("p.muted", {}, "Writes your Inbox cards and answers you under them. Nothing here reaches workers or the orchestrator.")),
+      h("div.profile-parts", {}, editor.element, h("section", {}, h("h2", {}, "Engine and model"), picker.el))),
+    leave() {
+      stop();
+      editor.live = false;
+      picker.destroy();
+    },
+  };
 }
 
 /** Suggested changes are decided in the inbox: this only leads there. */
@@ -236,7 +291,7 @@ function documents(editor, mode, pending) {
   }
 
   editor.scope.addEventListener("change", () => {
-    editor.open(editor.scope.value);
+    editor.choose(editor.scope.value);
     show(profile.hidden && !!editor.repo);
   });
   show(false);
@@ -250,18 +305,21 @@ function documents(editor, mode, pending) {
   };
 }
 
-export function mountProfile(root) {
+/** `part` is `cards` when the operator came for the settings of the card agent. */
+export function mountProfile(root, part = null) {
   let live = true;
   let latest = 0;
-  const editor = new DocumentEditor();
+  const editor = new ProfileEditor();
   const mode = approvalMode(refresh);
   const pending = suggested();
   const status = h("p.muted", { role: "status" }, "Loading profile…");
   const retry = h("button.button", { type: "button", hidden: true, onclick: refresh }, "Retry");
   const content = documents(editor, mode, pending);
+  const cards = cardAgent();
+  let sought = part === "cards";
   root.replaceChildren(h("div.page.profile", {},
     pageTitle("Profile", null, "Global preferences apply to every project. Choose a repository for its preferences and Vision."),
-    status, retry, content.element));
+    status, retry, content.element, cards.element));
 
   async function refresh() {
     if (!live) return;
@@ -277,6 +335,8 @@ export function mountProfile(root) {
       content.element.hidden = false;
       status.hidden = true;
       retry.hidden = true;
+      if (sought) cards.element.scrollIntoView({ block: "start" });
+      sought = false;
     } catch (err) {
       if (!live || request !== latest) return;
       status.textContent = `Could not load the profile: ${err.message}`;
@@ -291,6 +351,7 @@ export function mountProfile(root) {
   return () => {
     live = false;
     content.leave();
+    cards.leave();
     editor.live = false;
     stops.forEach((stop) => stop());
   };

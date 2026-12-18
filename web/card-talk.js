@@ -9,21 +9,22 @@ import { subscribe } from "./state.js";
 const MAX_FIELD_PX = 180;
 /** What the field at the bottom covers: answers under it are not in view. */
 const DOCK_HEIGHT = 96;
-/** What the operator typed under a card and did not send, by card id. */
+/** What the operator typed under a card and did not send, with the revision they began it at, by card id. */
 const drafts = new Map();
 
 function turn(message, references) {
   const { role, text, at } = message;
-  assert(["operator", "agent", "note"].includes(role), "a message under a card has a known role");
+  assert(["operator", "agent", "note", "revision"].includes(role), "a message under a card has a known role");
   const said = role === "agent" ? h("div.prose", {}, markdown(text, references)) : h("p.said", {}, text);
-  const who = { operator: "You", agent: "Card agent", note: "Aeon" }[role];
+  const who = { operator: "You", agent: "Card agent", revision: "Card agent", note: "Aeon" }[role];
   return h("li.card-turn", { dataset: { message: message.id, from: role } },
     h("div.turn-by", {}, who, h("time", {}, clock(at))), said);
 }
 
-/** `answer(words)` settles the card with the operator's own words; `ask(text)` only talks.
+/** `answer(words, revision)` settles the card with the operator's own words, written while it stood
+ *  at that revision, which `current()` tells; `ask(text)` only talks.
  *  `changed` is called when the field may have become worth keeping on a closed card, or not. */
-function composer(card, { ask, answer, changed, discussion }) {
+function composer(card, { ask, answer, current, changed, discussion }) {
   const field = h("textarea", { rows: 1, name: "message", "aria-label": "Discuss with the card agent or write an answer",
     placeholder: "Ask the card agent…", autocomplete: "off" });
   const send = h("button.button.primary", { type: "submit" }, "Ask", icon("up", 15));
@@ -41,7 +42,7 @@ function composer(card, { ask, answer, changed, discussion }) {
 
   function paint() {
     const text = field.value.trim();
-    if (field.value) drafts.set(card.id, field.value);
+    if (field.value) drafts.set(card.id, { text: field.value, revision: drafts.get(card.id)?.revision ?? current() });
     else drafts.delete(card.id);
     form.toggleAttribute("data-writing", text !== "" && !closed);
     send.disabled = settle.disabled = closed || sending || text === "";
@@ -68,7 +69,12 @@ function composer(card, { ask, answer, changed, discussion }) {
     problem.hidden = true;
     paint();
     try {
-      await deliver(text);
+      const { revision } = drafts.get(card.id);
+      if (deliver === answer && revision !== current()) {
+        drafts.set(card.id, { text: field.value, revision: current() });
+        throw new Error("the card changed since you began to write. Read it again, then send");
+      }
+      await deliver(text, revision);
       // What was typed while it was on its way stays.
       if (field.value.trim() === text) field.value = "";
     } catch (err) {
@@ -81,7 +87,7 @@ function composer(card, { ask, answer, changed, discussion }) {
     }
   }
 
-  field.value = drafts.get(card.id) ?? "";
+  field.value = drafts.get(card.id)?.text ?? "";
   field.addEventListener("input", paint);
   field.addEventListener("blur", changed);
   field.addEventListener("keydown", (event) => {
@@ -104,14 +110,17 @@ function composer(card, { ask, answer, changed, discussion }) {
 }
 
 /** The talk of one card, kept current until `leave()`. `references` is how a reply's text finds
- *  files, items and pull requests. */
-export function cardTalk(card, { answer, references, answers }) {
+ *  files, items and pull requests; `showRevision()` leads to what the last revision changed. */
+export function cardTalk(card, { answer, references, answers, showRevision }) {
   const turns = h("ol.card-turns", { "aria-label": "Discussion" });
   const status = h("div.card-working", { role: "status" });
   const problem = h("div.problem", { role: "alert", hidden: true });
   const shown = new Set();
   let live = true;
   let open = card.state === "open";
+  let { revision } = card;
+  /** Stands in the newest row that tells of a revision: the card marks no other. */
+  const see = h("button.button.quiet.see-revision", { type: "button", onclick: showRevision }, "Show", icon("up", 14));
 
   function readLatest() {
     turns.lastElementChild?.scrollIntoView({ block: "start", behavior: still() ? "instant" : "smooth" });
@@ -137,6 +146,7 @@ export function cardTalk(card, { answer, references, answers }) {
     if (fresh) row.dataset.fresh = "yes";
     const follow = fresh && !after && atEnd(previous);
     turns.insertBefore(row, after);
+    if (message.role === "revision") [...turns.querySelectorAll('[data-from="revision"]')].at(-1).append(see);
     discussion.disabled = false;
     discussion.title = `Read discussion (${shown.size})`;
     discussion.setAttribute("aria-label", discussion.title);
@@ -153,6 +163,7 @@ export function cardTalk(card, { answer, references, answers }) {
     const writable = open || field.holdsWords();
     dock.hidden = !writable;
     decide.hidden = !open;
+    see.hidden = !open;
     el.hidden = !writable && shown.size === 0 && problem.hidden;
   }
 
@@ -165,7 +176,7 @@ export function cardTalk(card, { answer, references, answers }) {
   const field = composer(card, { ask: async (text) => {
     await ask(text);
     if (live) readLatest();
-  }, answer, changed: place, discussion });
+  }, answer, current: () => revision, changed: place, discussion });
   const decide = h("button.button.primary.to-decision", { type: "button", onclick: () => {
     const choice = answers.querySelector("input:checked") ?? answers.querySelector("input");
     choice?.focus({ preventScroll: true });
@@ -207,8 +218,9 @@ export function cardTalk(card, { answer, references, answers }) {
     sending: field.sending,
     focus: () => field.field.focus({ preventScroll: true }),
     /** Follows the card: who is at work on it, and whether it can still be talked about. */
-    update({ state, work }) {
+    update({ state, work, revision: now }) {
       open = state === "open";
+      revision = now;
       if (!open) field.close();
       const replying = work === "replying";
       if (replying !== status.hasChildNodes()) status.replaceChildren(...(replying ? [signal("thinking"), "Reading…"] : []));

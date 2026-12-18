@@ -128,6 +128,8 @@ export function evidencePane(cardId, { onClose }) {
   /** The diff of one revision: a card written anew may cite another. */
   let loaded = { revision: null, diff: null };
   let latest = 0;
+  /** What the body shows, so that a revision that leaves it alone keeps its place and open files. */
+  let shown = null;
 
   function load(revision) {
     if (loaded.revision !== revision) {
@@ -136,20 +138,24 @@ export function evidencePane(cardId, { onClose }) {
     return loaded.diff;
   }
 
-  async function fill(revision, build) {
+  async function fill(subject, revision, build) {
     const request = ++latest;
     // The old evidence stays until the new one is there, so the page does not jump.
     body.setAttribute("aria-busy", "true");
     try {
       const diff = await load(revision);
       if (request !== latest) return;
+      const now = JSON.stringify([subject, diff.truncated, diff.diff]);
+      if (now === shown) return;
       const cut = diff.truncated && h("p.asset-note", {}, "The diff is longer than Aeon keeps. This is the first part of it.");
       body.replaceChildren(...(cut ? [cut] : []), ...(diff.files.length > 0 ? build(diff) : [h("p.muted", {}, "There is no diff any more.")]));
       body.scrollTop = 0;
+      shown = now;
     } catch (err) {
       if (request !== latest) return;
       loaded = { revision: null, diff: null };
-      const retry = h("button.button", { type: "button", onclick: () => fill(revision, build) }, "Try again");
+      shown = null;
+      const retry = h("button.button", { type: "button", onclick: () => fill(subject, revision, build) }, "Try again");
       body.replaceChildren(h("p.problem", { role: "alert" }, `Could not show the evidence: ${err.message}`), retry);
     } finally {
       if (request === latest) body.removeAttribute("aria-busy");
@@ -158,6 +164,7 @@ export function evidencePane(cardId, { onClose }) {
 
   function tell(said, ask) {
     latest += 1;
+    shown = null;
     body.removeAttribute("aria-busy");
     body.replaceChildren(h("p.muted", {}, said), ...(ask ? [h("div.unchecked", {}, ask)] : []));
   }
@@ -171,7 +178,7 @@ export function evidencePane(cardId, { onClose }) {
       close.hidden = false;
       el.hidden = false;
       if (isOwn(facet) && facet.evidence.length === 0) return tell("No line of a change stands behind it.", askAgent && askButton("Ask what it rests on", () => askAgent(facet)));
-      return fill(revision, (diff) => facetBody(facet, diff.files, askAgent));
+      return fill([facet, askAgent !== null], revision, (diff) => facetBody(facet, diff.files, askAgent));
     },
     /** Every file of the change: what there is to see when no facet stands for it. */
     showFiles(revision) {
@@ -179,7 +186,7 @@ export function evidencePane(cardId, { onClose }) {
       about.textContent = "Open one to read its lines.";
       close.hidden = false;
       el.hidden = false;
-      return fill(revision, (diff) => [fileList(diff.files)]);
+      return fill("files", revision, (diff) => [fileList(diff.files)]);
     },
     /** Text of the operator's own, changed: all of it, always. */
     showText(revision) {
@@ -188,10 +195,11 @@ export function evidencePane(cardId, { onClose }) {
       about.textContent = "";
       close.hidden = true;
       el.hidden = false;
-      return fill(revision, (diff) => diff.files.map(wordsChanged));
+      return fill("text", revision, (diff) => diff.files.map(wordsChanged));
     },
     hide() {
       latest += 1;
+      shown = null;
       el.hidden = true;
       body.replaceChildren();
     },

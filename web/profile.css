@@ -60,3 +60,12 @@
 .vision-review .changes {margin-top: 8px}
 .vision-review .changes .remove {color: var(--ink); text-decoration: none; background: var(--hover)}
 .vision-history details p {white-space: pre-wrap}
+
+/* The card agent's settings stand apart: they are about cards alone. */
+.card-agent {margin-top: 40px; padding-top: 32px; border-top: 1px solid var(--line); scroll-margin-top: 12px}
+.card-agent > header {margin-bottom: 20px}
+.card-agent > header h2 {font-size: 21px; letter-spacing: -.03em}
+.card-agent header p {margin-top: 6px; max-width: var(--measure)}
+.card-agent .orch {width: fit-content; max-width: 100%; margin-top: 14px}
+.card-agent .orch-trigger {position: static; border: 1px solid var(--edge)}
+.card-agent .orch-panel {left: 0; right: auto; transform-origin: top left}

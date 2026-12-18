@@ -257,6 +257,7 @@ impl Record {
         let of_change = facets.iter().any(|facet| facet.key == REACH);
         let body = self.body.unwrap_or_default();
         Card {
+            revised: body.rewrite.as_ref().map(|rewrite| rewrite.revised.clone()),
             backed: of_change || body.canvas.iter().any(Block::is_evidence),
             title: body.title,
             canvas: body.canvas,
