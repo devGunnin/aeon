@@ -264,6 +264,28 @@ class SubmissionTests(unittest.TestCase):
         (self.case / "aeon/worktrees/task/1/extra").write_text("dirty")
         self.assertEqual(self.collect()["ambiguous_workers"], [1, 2])
 
+    def test_a_merge_that_discards_the_other_output_stays_ambiguous(self):
+        first = self.worker()
+        (first / "answer").write_text("first")
+        self.items[0]["commit_sha"] = self.commit(first)
+        other = self.worker()
+        (other / "answer").write_text("other")
+        self.commit(other)
+        self.git("merge", "-q", "-s", "ours", "--no-ff", "-m", "merge", "job-1", cwd=other)
+        self.items[1]["commit_sha"] = self.git("rev-parse", "HEAD", cwd=other)
+        report = self.collect()
+        self.assertEqual((report["selected"], report["ambiguous_workers"]), ("source", [1, 2]))
+
+    def test_drafts_that_carry_each_other_cannot_hand_over_to_a_third(self):
+        for steps in (["two", "one"], ["one", "two"], ["three"]):
+            work = self.worker()
+            for text in steps:
+                (work / "answer").write_text(text)
+                self.items[-1]["commit_sha"] = self.commit(work)
+        report = self.collect()
+        self.assertEqual(report["ambiguous_workers"], [1, 2, 3])
+        self.assertEqual(self.files, {"obsolete": b"old"})
+
     def test_identical_drafts_beside_a_different_one_stay_ambiguous(self):
         self.cherry_picked()
         (self.worker() / "answer").write_text("other")

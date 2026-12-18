@@ -16,10 +16,14 @@ before changing anything, or without changing anything. Native and Tau submit
 their one working copy, where a repeated write or a fix on top of a copy is
 simply the last state. `working-copy-v3` treats Aeon worktrees the same way:
 
-* A writer also carries another writer's complete output once a commit on its
-  own branch, after its start, holds exactly those declared files. Cherry-picks
-  and merges both qualify. The comparison uses Git blob IDs of the snapshotted
-  bytes, so it needs no extra checkouts.
+* A writer also carries another writer's complete output once a first-parent
+  commit on its own branch, after its start, holds exactly those declared
+  files. Cherry-picks and merges both qualify. A merge that keeps only its own
+  side, such as `-s ours`, does not. The comparison uses Git blob IDs of the
+  snapshotted bytes, so it needs no extra checkouts.
+* Every superseded draft must lead to the selected result through these links
+  or a verified stack. Drafts that only carry each other in a cycle stay
+  competing, so a third writer cannot win by default.
 * Writers with byte-identical declared files are one result, listed in
   `identical_workers`. The gate lists those trials for review.
 * Everything else is unchanged. A copy edited before its first commit never
@@ -50,6 +54,10 @@ after the cherry-pick.
 | Boundary: copy edited before its first commit | before (origin/main) | source | [1, 2] | — | unchanged input |
 | Boundary: copy edited before its first commit | after | source | [1, 2] | — | unchanged input |
 
-The same cases, plus a merge that carries an executable file and a
-cherry-pick that misses an uncommitted output, are offline regressions in
-[test_submission.py](../../test_submission.py).
+The same cases are offline regressions in
+[test_submission.py](../../test_submission.py), together with:
+
+* a merge that carries an executable file;
+* a cherry-pick that misses an uncommitted output;
+* an `-s ours` merge that discards the other answer;
+* two drafts that carry each other beside a third.

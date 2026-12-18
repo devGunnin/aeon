@@ -105,9 +105,12 @@ wrote them.
 * A worker whose declared files are unchanged cannot take over. Follow actual
   start and tip IDs through such workers, even when they committed other files.
   A later writer supersedes only the complete output it inherited. It also
-  carries another writer's complete output once a commit on its own branch,
-  after its start, holds exactly those declared files, as a cherry-pick or merge
-  leaves them. A copy edited before its first commit stays an independent draft.
+  carries another writer's complete output once a first-parent commit on its
+  own branch, after its start, holds exactly those declared files, as a
+  cherry-pick or merge leaves them. A merged side branch alone carries nothing.
+  A copy edited before its first commit stays an independent draft. Every
+  superseded draft must lead to the selected result. Drafts that only carry
+  each other in a cycle stay competing.
   Writers with byte-identical declared files are one result, listed in
   `identical_workers`. With no writer, competing workers, uninherited drafts or
   missing start evidence, submit the root. Flag ambiguous handoffs. No merging

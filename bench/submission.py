@@ -129,10 +129,14 @@ def blobs(work, roots):
 
 
 def history(start, tip, roots):
-    """Declared tree entries at each commit on a worker's branch after its start."""
+    """Declared tree entries at each commit the worker's own branch held after its start.
+
+    Only first parents count: a merged side branch was never this branch's output.
+    """
     if not tip:
         return []
-    return [committed(rev.decode(), roots) for rev in git("rev-list", f"{start}..{tip}").split()]
+    revisions = git("rev-list", "--first-parent", f"{start}..{tip}").split()
+    return [committed(rev.decode(), roots) for rev in revisions]
 
 
 def changes(left, right):
@@ -223,6 +227,11 @@ def select(items, initial, roots, logs):
     # Follow actual starts through reviews that left the declared bytes alone.
     # A predecessor with additional dirty edits is still an independent draft.
     parents = reviews.copy()
+    lineage = {}
+    for number, writer in writers.items():
+        lineage[number] = [start := writer[3]]
+        while start in parents:
+            lineage[number].append(start := parents[start])
     for start, before in list(inherited.items()):
         while start in reviews:
             start = reviews.pop(start)
@@ -230,14 +239,26 @@ def select(items, initial, roots, logs):
     # A writer also carries another's complete output once it commits those exact files
     # on its own branch, as a cherry-pick or merge does. The same bytes from separate
     # workers are one result, however they got there.
-    candidates = {}
+    candidates, carriers = {}, {}
     for number, (_, final, tip, start, entries, _) in writers.items():
-        if inherited.get(tip) == final:
+        stacked = inherited.get(tip) == final
+        if stacked:
             parents[tip] = start
-        elif not any(final != w[1] and entries in w[5] for w in writers.values()):
+        carriers[number] = {
+            other
+            for other, w in writers.items()
+            if other != number
+            and ((stacked and tip in lineage[other]) or (final != w[1] and entries in w[5]))
+        }
+        if not carriers[number]:
             candidates.setdefault(json.dumps(final, sort_keys=True), []).append(number)
+    # Every superseded draft must lead to the result. Drafts that only carry each
+    # other, in a cycle, are still competing.
+    traced = set(next(iter(candidates.values()), []))
+    while more := {n for n, by in carriers.items() if by & traced} - traced:
+        traced |= more
     chosen, work = "source", source
-    if len(candidates) == 1 and not report.get("unavailable"):
+    if len(candidates) == 1 and traced == writers.keys() and not report.get("unavailable"):
         (same,) = candidates.values()
         if len(same) > 1:
             report["identical_workers"] = sorted(same)
