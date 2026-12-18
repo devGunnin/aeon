@@ -5,8 +5,8 @@ Usage: python3 replay.py HOF2_HANDOFF.json RETRO2_EVIDENCE.json [BEFORE_REF]
 Each saved handoff gives the item IDs, their shared recorded start, the declared paths
 each worker wrote and which tip blobs matched. The script rebuilds that Git shape in a
 temporary repository with stand-in bytes, because the graded files stay private. It
-runs the selector at BEFORE_REF (default `origin/main`) and in this checkout. Two more
-cases use the same shape: a control whose copied commit changes no declared file, and
+runs the selector at BEFORE_REF (default `ac26aa6`, working-copy-v2) and in this checkout.
+Two more cases use the same shape: a control whose copied commit changes no declared file, and
 a copy that was edited before its first commit.
 
 Nothing here regrades a past trial. It shows what each selector would submit.
@@ -134,7 +134,7 @@ def replay(selector, case):
         return report, " = ".join(names)
 
 
-def main(hof_path, retro_path, before_ref="origin/main"):
+def main(hof_path, retro_path, before_ref="ac26aa6"):
     selectors = {f"before ({before_ref})": load_selector(before_ref), "after": load_selector(None)}
     print("| Case | Selector | Selected | Ambiguous | Identical | Graded bytes |")
     print("|---|---|---|---|---|---|")

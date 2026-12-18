@@ -38,23 +38,23 @@ reject v2 and v3 baselines, so the next comparison needs fresh controls.
 
 ## Replay
 
-`python3 replay.py HOF2_HANDOFF.json RETRO2_EVIDENCE.json` takes the saved
+`python3 replay.py HOF2_HANDOFF.json RETRO2_EVIDENCE.json [BEFORE_REF]` takes the saved
 `380/handoff.json` and `360/retro-evidence.json`. It rebuilds each recorded Git
 shape with stand-in bytes, because the graded files are private, and runs both
-selectors. For both trials it first checks that the old selector reproduces
-the saved `selected`, `ambiguous_workers`, `writers` and `source_changes`
+selectors, defaulting BEFORE_REF to `ac26aa6` (working-copy-v2). For both trials
+it first checks that the old selector reproduces the saved `selected`, `ambiguous_workers`, `writers` and `source_changes`
 fields exactly. The private #360 journal shows the Retro fix as its own commit
 after the cherry-pick.
 
 | Case | Selector | Selected | Ambiguous | Identical | Graded bytes |
 |---|---|---|---|---|---|
-| #380 HOF 2 | before (origin/main) | source | [1, 2] | — | unchanged input |
+| #380 HOF 2 | before (ac26aa6) | source | [1, 2] | — | unchanged input |
 | #380 HOF 2 | after | 1 | — | [1, 2] | item 1 output = item 2 output |
-| #360 Retro 2 | before (origin/main) | source | [1, 2] | — | unchanged input |
+| #360 Retro 2 | before (ac26aa6) | source | [1, 2] | — | unchanged input |
 | #360 Retro 2 | after | 2 | — | — | item 2 output |
-| Control: copied commit leaves declared files alone | before (origin/main) | source | — | — | item 1 output = item 2 output = unchanged input |
+| Control: copied commit leaves declared files alone | before (ac26aa6) | source | — | — | item 1 output = item 2 output = unchanged input |
 | Control: copied commit leaves declared files alone | after | source | — | — | item 1 output = item 2 output = unchanged input |
-| Boundary: copy edited before its first commit | before (origin/main) | source | [1, 2] | — | unchanged input |
+| Boundary: copy edited before its first commit | before (ac26aa6) | source | [1, 2] | — | unchanged input |
 | Boundary: copy edited before its first commit | after | source | [1, 2] | — | unchanged input |
 
 The same cases are offline regressions in
