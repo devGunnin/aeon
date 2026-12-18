@@ -8,7 +8,7 @@ replaced. The [24 exploratory trials](exploratory.json) ran separately.
 
 [HTML overview](overview.png) · [Layout error and verifier detail](trial.png) · [Product and meter follow-ups](findings.md)
 
-| Project | [Pre-fix](../../baseline.json) | Measured main at launch |
+| Project | [Pre-fix](../pre-fix/baseline.json) | Measured main at launch |
 | --- | --- | --- |
 | Aeon | `29f44914b1c0e8b24ba853b565d024c2f29d8d34` | `7f87c70893e4ad829c9cebed8029505d1c7a0a1f` |
 | Tau | `d53b46b447f8d3f5de1c7aa768bfcba20def6d76` | `36f4a27d321f3b3068e69cde942e9310a53f90a5` |
@@ -50,7 +50,7 @@ These figures cannot isolate the effect of the fixes.
 
 The historical release subset had four passes, 84 task failures, five
 Aeon timeouts and three Codex timeouts. Two earlier Aeon infrastructure
-attempts for music remain separate in `baseline.json` under `prior_attempts`.
+attempts for music remain separate in `pre-fix/baseline.json` under `prior_attempts`.
 
 ## Exceptions
 

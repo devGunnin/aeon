@@ -1,5 +1,9 @@
 # Release benchmark
 
+**Baselines.** [BASELINES.md](BASELINES.md) pins the results later Aeon and Tau
+releases must not fall below, by exact commit, with the rule for telling a real
+drop from noise. It is the single record. Update it after each release bench.
+
 Run this manually before releasing **either** Aeon or Tau. There is no CI
 trigger. The runner also refuses GitHub pull request, merge queue and push
 events. The default panel runs 12 tasks twice in each of four arms, with ten
@@ -50,9 +54,9 @@ The [stored PR #28 run](release.json) recorded all 96 trials on Aeon
 Two errors and three verifier failures left five trials unscored. Start a
 new full series with `--reference` before using the release gate.
 [Results and screenshots](evidence/release/README.md) cover the release
-panel and all 24 exploratory trials. [baseline.json](baseline.json) keeps
-the original 120 trials. Both comparison files use the current arm names
-and preserve recorded trial IDs, binary metadata and measurements.
+panel and all 24 exploratory trials. The [pre-fix measurements](evidence/pre-fix/README.md)
+keep the original 120 trials as history only. Both files use the current arm
+names and preserve recorded trial IDs, binary metadata and measurements.
 See [earlier review evidence](evidence/README.md)
 for the regression controls.
 
@@ -212,7 +216,9 @@ direct Tau arm use it. The default is the Tau on PATH.
 
 The default engine for both wrappers is Claude Code. Use `--engine codex` for
 the second comparison. Claude arms use `claude-haiku-5-5`, Codex arms use
-`gpt-6-luna`, all at low effort. Only comparisons **within an engine** isolate
+`gpt-6-luna` by default, all at low effort. Release benches override both:
+Haiku 5.5 at low effort and Sol at medium: `--codex-model gpt-6.2-sol
+--effort medium --codex-rates 0.1 0.5 0.01 0.2`. Only comparisons **within an engine** isolate
 orchestration overhead. The other native arm is a cross-model reference.
 Change the models with `--claude-model` and `--codex-model`. Supply `--claude-rates` or `--codex-rates`
 with input, output, cache-read and cache-write USD per million tokens for each
@@ -473,7 +479,7 @@ policy. This is a short release comparison, not a leaderboard submission.
   networkless verifier. Only its official binary reward counts. An interrupted
   agent can receive a diagnostic reward but still counts as a nonpass.
 * The cost forecast assumes 40k input, 12k output, 500k cache-read and 35k
-  cache-write tokens per trial. It uses the short-context rates for
+  cache-write tokens per trial. For the default pins it uses the short-context rates for
   [Haiku](https://platform.claude.com/docs/en/models/haiku-5-5/overview) and
   [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna).
 
@@ -559,8 +565,9 @@ A sparse binary pass rate alone cannot establish stability.
 
 ## First reference
 
-The [stored measurements](baseline.json) are a pre-fix reference from Aeon
-`29f4491` and Tau `d53b46b`. See the [task grid](evidence/overview.png)
+The [stored measurements](evidence/pre-fix/baseline.json) are a pre-fix
+reference from Aeon `29f4491` and Tau `d53b46b`, kept as history. They are not
+a release baseline and `run.py` does not read them. See the [task grid](evidence/overview.png)
 and [one trial](evidence/trial.png) as originally rendered. Too few tasks passed for the pass-rate
 test to trigger against this reference. We added the separate check-count
 comparison after observing this floor, using the original verifier records.

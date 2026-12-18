@@ -194,7 +194,8 @@ class GateTests(unittest.TestCase):
             "layout-config-recreation2": 1,
         }
         excluded = {"risk-scorer-replay", "photonic-waveguide-routing", "wal-recovery-ordering"}
-        first = json.loads((Path(__file__).parent / "baseline.json").read_text())
+        stored = Path(__file__).parent / "evidence" / "pre-fix" / "baseline.json"
+        first = json.loads(stored.read_text())
         baseline = [r for r in first["trials"] if r["task"] not in excluded]
         rows = [
             dict(r, status="fail", reward=0, checks_passed=controls.get(r["task"], 0))

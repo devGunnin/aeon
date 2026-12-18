@@ -56,7 +56,7 @@ from the trial result. The comparison still exits 2.
 
 ## Original release review
 
-The [original measurements](../baseline.json) at Aeon `29f4491` and Tau
+The [original measurements](pre-fix/baseline.json) at Aeon `29f4491` and Tau
 `d53b46b` are unchanged. We replayed retained logs, graded untouched inputs
 and ran one four-arm smoke test. We did not repeat the baseline.
 
