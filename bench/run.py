@@ -200,6 +200,13 @@ def pinned(args, config):
     """
     if args.reference or args.prompt_pair or args.baseline:
         return None, []
+    try:
+        return load_pinned(config)
+    except Exception as exc:  # noqa: BLE001 - the optional comparison must never block a launch
+        return None, [f"WARNING: pinned baselines unavailable, nothing is compared: {exc!r}"]
+
+
+def load_pinned(config):
     data = json.loads(BASELINE.read_text())
     if data["grader"]["task_manifest_sha256"] != fingerprint(TASKS):
         return None, [
@@ -229,7 +236,10 @@ def pinned(args, config):
 
 def with_pinned(run, pins, notes, code):
     """Append the pinned-baseline verdict to the gate's summary and exit code."""
-    lines, pin_code = check_pinned(run, pins) if pins else (notes, 0)
+    try:
+        lines, pin_code = check_pinned(run, pins) if pins else (notes, 0)
+    except Exception as exc:  # noqa: BLE001 - results must be saved even if this fails
+        lines, pin_code = [*notes, f"WARNING: pinned comparison unavailable: {exc!r}"], 0
     # The gate has no stored run here. The pinned comparison replaces its verdict line.
     summary = run["summary"].replace("\nRegressions: no stored baseline", "")
     summary += "\nPinned baselines (BASELINES.md):\n" + "\n".join(lines)

@@ -235,6 +235,26 @@ class PlanTests(unittest.TestCase):
         )
         self.assertEqual(run.with_pinned(run_, None, notes, 1)[1], 1)
 
+    def test_missing_or_broken_baseline_data_never_blocks_a_launch_or_loses_results(self):
+        args, config = self.planned()
+        with tempfile.TemporaryDirectory() as tmp:
+            for text in (None, "{not json", "{}"):
+                path = Path(tmp) / "baselines.json"
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_text(text)
+                with patch.object(run, "BASELINE", path):
+                    pins, notes = run.pinned(args, config)
+                self.assertIsNone(pins)
+                self.assertIn("pinned baselines unavailable", notes[0])
+        pins, _ = run.pinned(*self.planned())
+        boom = patch.object(run, "check_pinned", side_effect=KeyError("reward"))
+        with boom:
+            summary, code = run.with_pinned({"summary": "gate", "trials": []}, pins, [], 0)
+            self.assertEqual(code, 0)
+            self.assertIn("pinned comparison unavailable", summary)
+            self.assertEqual(run.with_pinned({"summary": "gate", "trials": []}, pins, [], 2)[1], 2)
+
     def test_pinned_verdict_sets_the_exit_code(self):
         data = json.loads(run.BASELINE.read_text())
         entry = next(e for e in data["entries"] if e["id"] == "sol-tau")
@@ -244,7 +264,8 @@ class PlanTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertNotIn("no stored baseline", summary)
-        self.assertIn("Pinned baselines (BASELINES.md):\nsol-tau", summary)
+        self.assertIn("Pinned baselines (BASELINES.md):\n", summary)
+        self.assertIn("sol-tau (gpt-6.2-sol Tau) vs baseline run #380", summary)
         lost = [dict(r, status="fail", reward=0, checks_passed=0) for r in rows]
         self.assertEqual(run.with_pinned({"summary": "gate", "trials": lost}, data, [], 0)[1], 1)
         self.assertEqual(run.with_pinned({"summary": "gate", "trials": rows}, data, [], 2)[1], 2)

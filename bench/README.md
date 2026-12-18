@@ -529,7 +529,8 @@ can contain sensitive information. Only reviewable measurements and sanitized
 screenshots belong in Git. The harness never retries a trial.
 
 The default gate compares against the pinned [`baselines.json`](baselines.json)
-with the paired test in BASELINES.md and exits 1 on a significant drop. `--baseline
+with the paired test in BASELINES.md and exits 1 when it flags a drop. The p-values are
+nominal against a best-of-N baseline, so a flag is a reason to investigate. `--baseline
 PATH` selects a stored run instead, and then the task manifest,
 exact prompt hashes, models, prices, effort, spend threshold and rates, repetitions, concurrency
 and native CLI and Git binaries must match. The runner checks every planned
@@ -565,8 +566,8 @@ A sparse binary pass rate alone cannot establish stability.
 | Exit | Meaning |
 | --- | --- |
 | 0 | No significant loss, successful plan or explicit reference run |
-| 1 | Significant loss in one or more arms |
-| 2 | Incomplete comparison, invalid setup or agent or infrastructure error |
+| 1 | Significant loss in one or more arms, or a pinned-baseline flag. Results are already saved |
+| 2 | Incomplete comparison, invalid setup or agent or infrastructure error. The pinned-baseline comparison never returns 2 |
 
 ## First reference
 
