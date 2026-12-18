@@ -11,9 +11,11 @@ mod frontend;
 mod kind;
 mod page;
 mod patch;
+mod preferences;
 mod proof;
 mod pulls;
 mod record;
+mod rewrite;
 #[cfg(test)]
 mod tests;
 pub(crate) mod vision;
@@ -38,9 +40,12 @@ pub(crate) use evidence::evidence;
 pub use frontend::Frontend;
 pub use kind::{Effect, Kind};
 use patch::Patch;
+pub(crate) use preferences::{Author, MAX_BYTES as PREFERENCES_BYTES};
 use proof::{Source, Sources};
 pub(crate) use pulls::watch as watch_pulls;
 use record::{Record, Seen, Waiting};
+pub use rewrite::Revised;
+use rewrite::Rewrite;
 
 const QUESTION_CHARS: usize = 300;
 const NOTE_CHARS: usize = 1500;
@@ -181,6 +186,8 @@ pub struct Card {
     /// Counts the times that what the card shows changed. An answer names the one the operator
     /// read.
     pub revision: i64,
+    /// What the agent last changed on a card that was there to read already.
+    pub revised: Option<Revised>,
     /// `composing` or `replying` while the card agent has work to do.
     pub work: Option<&'static str>,
     /// Why the card agent did not write the card.
@@ -205,7 +212,8 @@ pub struct Card {
 pub struct CardMessage {
     pub id: i64,
     pub card_id: i64,
-    /// `operator`, `agent`, or `note` when Aeon has to say why there is no reply.
+    /// `operator`, `agent`, `note` when Aeon has to say why there is no reply, or `revision`
+    /// when it says what the agent changed on the card.
     pub role: String,
     pub text: String,
     pub at: i64,
@@ -277,8 +285,17 @@ pub enum Answer {
         revision: i64,
         label: String,
     },
+    /// The operator's own words on the card as they read it at `revision`.
+    Said {
+        text: String,
+        revision: i64,
+    },
+    /// Words given without a look at the card: no change to it refuses them.
     Words(String),
 }
+
+/// What its agent saved last, beside the card.
+const WRITTEN: &str = "card.md";
 
 /// A card's own directory: the pinned diff, and where its agent works.
 pub(crate) fn card_dir(home: &Path, id: i64) -> PathBuf {
@@ -517,7 +534,10 @@ impl Store {
 
     fn resolution(&self, record: &Record, answer: &Answer) -> Result<Resolution> {
         match answer {
-            Answer::Words(words) => {
+            Answer::Words(words) | Answer::Said { text: words, .. } => {
+                if let Answer::Said { revision, .. } = answer {
+                    check_current(record, *revision)?;
+                }
                 let words = words.trim();
                 ensure!(!words.is_empty(), "an answer needs text");
                 ensure!(
@@ -532,11 +552,7 @@ impl Store {
                     matches!(answer, Answer::Vision { .. }) == (record.kind == Kind::Vision),
                     "a Vision choice requires its repository and base"
                 );
-                ensure!(
-                    *revision == record.revision,
-                    "card c{} changed while you were reading it; look again",
-                    record.id
-                );
+                check_current(record, *revision)?;
                 let choice = record.choices().into_iter().find(|choice| choice.label == *label);
                 let choice = choice
                     .with_context(|| format!("card c{} has no option `{label}`", record.id))?;
@@ -727,18 +743,38 @@ impl Store {
         for page in &canvas.pages {
             page.publish(home, owner)?;
         }
-        let card = self.write(|tx| {
+        let saved = self.write(|tx| {
             let now = Record::open(tx, id)?;
             ensure!(now.evidence == record.evidence, "the diff changed meanwhile; read it again");
+            let shown = now.body.as_ref();
+            let same = shown.is_some_and(|shown| body.shows_the_same(shown));
+            body.rewrite = shown.and_then(|shown| Rewrite::of(shown, &body, now.spent.runs));
             let item = now.item_id.map(|item| items::load(tx, item)).transpose()?.flatten();
             let seen = item.map(|item| serde_json::to_string(&Seen::of(&item))).transpose()?;
-            let sql = "UPDATE cards SET body = ?2, seen = ?3, revision = revision + 1,
+            let sql = "UPDATE cards SET body = ?2, seen = ?3, revision = revision + ?4,
                          saves = saves + 1, problem = NULL WHERE id = ?1";
-            tx.execute(sql, params![id, serde_json::to_string(&body)?, seen])?;
-            self.card_changed(tx, id)
-        })?;
-        let shown: Vec<&str> = card.canvas.iter().filter_map(Block::page).collect();
-        page::sweep(home, owner, &dir, &shown)?;
+            tx.execute(sql, params![id, serde_json::to_string(&body)?, seen, !same])?;
+            let card = self.card_changed(tx, id)?;
+            // Last, so that nothing is written beside a card that stays as it was.
+            evidence::keep(home, id, WRITTEN, &text)?;
+            Ok(card)
+        });
+        let clear_pages = |card: &Card| {
+            let shown: Vec<&str> = card.canvas.iter().filter_map(Block::page).collect();
+            page::sweep(home, owner, &dir, &shown)
+        };
+        let card = match saved {
+            Ok(card) => card,
+            Err(err) => {
+                // Nothing shows the pages that were to come with it.
+                let cleared = self.card(id).and_then(|card| clear_pages(&card));
+                return Err(match cleared {
+                    Ok(()) => err,
+                    Err(also) => err.context(format!("its new pages were left behind: {also:#}")),
+                });
+            }
+        };
+        clear_pages(&card)?;
         notes.extend(self.card_gaps(&card, home)?);
         Ok((card, notes))
     }
@@ -817,7 +853,10 @@ impl Store {
         role: &str,
         text: &str,
     ) -> Result<CardMessage> {
-        assert!(matches!(role, "operator" | "agent" | "note"), "unknown card role {role}");
+        assert!(
+            matches!(role, "operator" | "agent" | "note" | "revision"),
+            "unknown card role {role}"
+        );
         let text = clip(&self.redactor.redact(text), MESSAGE_CHARS);
         let at = now();
         let sql = "INSERT INTO card_messages (card_id, role, text, at, answered)
@@ -957,6 +996,16 @@ fn compose_again(tx: &Transaction, id: i64) -> Result<()> {
 
 fn existing(conn: &Connection, id: i64) -> Result<Item> {
     items::load(conn, id)?.with_context(|| format!("no item #{id}"))
+}
+
+/// An answer is only to the card that the operator had before them.
+fn check_current(record: &Record, revision: i64) -> Result<()> {
+    let id = record.id;
+    ensure!(
+        revision == record.revision,
+        "card c{id} changed while you were reading it; look again"
+    );
+    Ok(())
 }
 
 fn check_mergeable(item: &Item) -> Result<()> {

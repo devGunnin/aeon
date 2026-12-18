@@ -141,6 +141,9 @@ kbd {font: 11px/18px var(--mono)}
 .card-canvas > .canvas-text + :not(.canvas-text) {margin-top: 24px}
 .card-canvas > .measure + .measure {margin-top: 16px}
 .card-canvas > [data-fresh="yes"] {animation: rise 220ms var(--ease)}
+/* What the last revision touched, until the card is answered or revised again. */
+.card-canvas > [data-revised] {position: relative}
+.card-canvas > [data-revised]::before {content: ""; position: absolute; inset: 2px auto 2px max(-16px, -4cqi); width: 2px; border-radius: 1px; background: var(--accent); animation: appear 320ms var(--ease); pointer-events: none}
 .canvas-text {line-height: 1.56; text-wrap: pretty}
 .canvas-text:first-child > p:first-child {font-size: clamp(16px, 14px + .38cqi, 18px); line-height: 1.5; letter-spacing: -.022em}
 .canvas-text > blockquote {margin-top: 20px; padding-left: 16px; border-color: var(--accent); color: var(--muted)}
@@ -308,6 +311,9 @@ button.proof-frame:hover .proof-media {opacity: .93}
 .card-turn[data-from="operator"] {justify-self: end}
 .card-turn[data-from="operator"] .turn-by {justify-content: end}
 .card-turn[data-from="operator"] .said {padding: 10px 16px; border-radius: 16px 16px 4px 16px; background: var(--soft)}
+.card-turn[data-from="revision"] {display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; color: var(--muted); font-size: 14px}
+.card-turn[data-from="revision"] .turn-by {flex-basis: 100%}
+.see-revision {padding-block: 2px}
 .card-turn[data-from="note"] {color: var(--accent-ink); font-size: 14px}
 .card-talk > :is(.card-working, .problem) {margin-top: 16px}
 

@@ -121,6 +121,7 @@ the card agent composed to show this decision.
 | `suggest` | The label of the option the card agent would pick, or `null`. |
 | `facets` | What the change does, the known ones always all of them in the same order; empty when the card agent drew none. A `key` that starts with `own:` is a facet of the card agent's own. They stand where `canvas` has its `facets` block. `level` is 0 (nothing found, which is no proof) to 3 (breaks others or cannot be undone), or `null`: nobody checked. `basis` is `measured` (by Aeon), `cited` (the card agent's reading of lines it cites; Aeon checked only that the diff has them) or `inferred` (its judgement; always so for level 0). `evidence` gives files and the lines, from 1, of the diff text that `GET /api/cards/{id}/evidence` returns. `missed` counts the files where Aeon's search found signs that the card agent did not cite, with a place in each of the first 12. |
 | `revision` | Counts the changes to what the card shows: its words, the evidence kept for it and what waits for it. An answer names the one it was read at. |
+| `revised` | What the card agent last changed on a card that was there to read already, or `null`: `{"at", "title", "answers", "facets", "blocks", "removed", "moved"}`. `blocks` are the positions in `canvas` of parts that are new or different, `removed` counts parts that are gone, and the others say whether that part of the card changed. A view has to say that a card was revised. |
 | `work` | `composing` or `replying` while the card agent has work to do, else `null`. |
 | `blocks` | Open items that cannot go on before the answer. Those in the queue are not started. |
 | `told` | Once answered, the items the answer is for: `{"item", "read"}`, `read` once a worker has read it. A running worker gets it over the bus, any other in the prompt of its next run. |
@@ -151,7 +152,8 @@ worker's `report` or its `log`; `null`: nowhere, so they are the card agent's wo
 come: name what you cannot show.
 
 **Card message**: `{"id": 9, "card_id": 5, "role": "agent", "text": "...", "at": 1797112030}`.
-`role` is `operator`, `agent`, or `note` (Aeon says why there is no reply or no diff).
+`role` is `operator`, `agent`, `note` (Aeon says why there is no reply or no diff), or `revision`
+(Aeon says what the card agent changed on the card, just before its reply).
 
 **Log entry**: `{"id": 301, "item_id": 4, "at": 1797112030, "kind": "tool", "text": "Bash: cargo test"}`.
 What a worker's runs said and did. `kind` is `text` (a message of the agent), `tool`
@@ -208,6 +210,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `directive` | `{"what": "set" or "cleared", "id": ..}` |
 | `wakeup` | `{"what": "scheduled" or "cancelled", "id": ..}`. A firing wakeup posts an `event` chat message. |
 | `profile` | `{"repo": "name"}` or `{"repo": null}`. Refresh Profile and any open Vision for this repository. |
+| `card_preferences` | `{}`. The card preferences changed. |
 | `card` | A Card, with its `item_id` if it is about an item. Sent whenever the card itself changed. |
 | `card_message` | A Card message. |
 | `merge` | `{"asked": "the operator's words"}` for `item_id`, or `"inbox card c5, answered Merge"`. |
@@ -232,7 +235,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/cards/{id}/evidence` | The Diff the card's facets were read from, kept when it was written. For Profile or Vision, the proposed change. Empty when the card is about no change. |
 | `POST /api/cards/{id}/messages` `{"text": "..."}` | The operator asks the card agent something, in at most 4000 characters. `{"message": ...}`; the reply arrives later, as an event. |
 | `POST /api/cards/{id}/recheck` | Has the card agent read everything again and write the card anew. `{"card": ...}` |
-| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"words": "..."}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. Words never merge or approve: on Profile and Vision cards they reject. For Vision choices send `{"vision":{"repo","base","revision","label"}}` with the displayed repository, approved base version, card revision and `Approve` or `Reject`. |
+| `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"said": {"text", "revision"}}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. `{"words": "..."}` answers without naming a revision, so no change to the card refuses it. Words never merge or approve: on Profile and Vision cards they reject. For Vision choices send `{"vision":{"repo","base","revision","label"}}` with the displayed repository, approved base version, card revision and `Approve` or `Reject`. |
 | `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
@@ -252,6 +255,8 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/profile` | `{"mode": "ask" or "auto", "repos": [registered names], "suggestions": [{"id", "repo", "diff"}]}`. A suggestion's `repo` is `null` for the global profile. |
 | `GET /api/profile/document?repo=NAME` | `{"text": "Markdown"}`. Omit `repo` for the global document. |
 | `PUT /api/profile/document?repo=NAME` `{"text", "base"}` | Saves the Markdown and returns `{}`. Omit `repo` for global. An optional `base` rejects the edit if the saved text has changed. |
+| `GET /api/profile/cards` | `{"text": "Markdown", "max_bytes": 16384}`: how the operator wants cards made. Only card agents are sent it. |
+| `PUT /api/profile/cards` `{"text", "base"}` | Saves it and returns `{}`. Empty clears it. `base` works as above. `400` when it is longer than `max_bytes`. |
 | `PUT /api/profile/mode` `{"mode": "ask" or "auto"}` | Sets how future suggestions are applied and returns `{}`. |
 | `POST /api/profile/suggestions/{id}` `{"approve": true or false}` | Approves or rejects a pending suggestion and returns `{}`. Approval fails if the profile has changed since the diff was made. |
 | `GET /api/settings` | `{"settings": [{"key", "value", "default", "about"}], "orchestrator": {"busy", "running", "turns", "max_turns", "fresh_because"}}`. `running` is the `{engine, model, effort}` a turn in flight began with, else `null`. `fresh_because` says why the next turn starts a fresh session (`no conversation is open`, `the engine changed`, `the session reached its turn limit` or `the profile changed`), else `null`: the next turn continues the conversation. |

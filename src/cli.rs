@@ -381,7 +381,7 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
         }
         Command::Card { action } => {
             ensure!(caller.as_deref() != Some("worker"), "{NO_INBOX}");
-            card::run(&store, home, action)?
+            card::run(&store, home, action, caller.as_deref())?
         }
         Command::Notify { text } => {
             store.post_chat("orchestrator", &text, true)?;

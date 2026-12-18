@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::model::ChatMessage;
 use crate::store::{Store, append_event, setting};
 
-pub(crate) use files::{budget_note, markdown_diff};
+pub(crate) use files::{budget_note, markdown_diff, write_markdown};
 pub(crate) const MODE: &str = "profile_updates";
 
 #[derive(Debug, Serialize)]

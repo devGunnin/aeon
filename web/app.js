@@ -31,6 +31,7 @@ function parseRoute(hash) {
   const id = /^\d+$/.test(arg) && Number(arg) > 0 && Number.isSafeInteger(Number(arg)) ? Number(arg) : null;
   if (name === "item" && id !== null) return { name, id };
   if (name === "inbox") return { name, id };
+  if (name === "profile") return { name, id: arg === "cards" ? arg : null };
   return { name: Object.hasOwn(ROUTES, name) ? name : "chat" };
 }
 
@@ -58,7 +59,7 @@ function mountRouter(view, nav) {
     const leave = route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view, route.id);
     assert(view.firstElementChild, `the ${route.name} view has content`);
     assert(typeof leave === "function", `the ${route.name} view returns its unmount`);
-    const key = route.name === "item" ? `item/${route.id}` : route.name;
+    const key = route.name === "inbox" || !route.id ? route.name : `${route.name}/${route.id}`;
     const stopRestoring = restoreScroll(view, ROWS[route.name] ?? null, places.get(key));
     unmount = () => {
       places.set(key, stopRestoring());

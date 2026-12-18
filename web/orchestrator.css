@@ -20,6 +20,7 @@
   border: 1px solid var(--line); border-radius: 16px; background: var(--paper); box-shadow: var(--shadow);
   transform-origin: top right; animation: orch-in 180ms var(--ease);
 }
+.orch-panel.up {top: auto; bottom: calc(100% + 6px)}
 @keyframes orch-in {from {opacity: 0; transform: translateY(-4px) scale(.985)}}
 .orch-section {padding: 14px 8px 10px}
 .orch-section + .orch-section {border-top: 1px solid var(--line)}

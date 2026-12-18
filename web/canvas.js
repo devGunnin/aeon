@@ -76,6 +76,12 @@ function keepPreview(part, files, refresh) {
   return true;
 }
 
+/** Which parts a revision touched. When that is all of them, or nobody decides any more, none stands out. */
+function touched({ state, revised, canvas }) {
+  const blocks = state === "open" ? revised?.blocks ?? [] : [];
+  return new Set(blocks.length < canvas.length ? blocks : []);
+}
+
 /**
  * The canvas, kept current by `update(card)`. `strip` is the element that stands where the agent
  * put the card's facets; `referencesOf(card)` is how its text finds files, items and pull requests.
@@ -124,6 +130,8 @@ export function canvasView(strip, referencesOf) {
       if (el.moveBefore && part.el.parentNode === el) el.moveBefore(part.el, at);
       else el.insertBefore(part.el, at);
     });
+    const marked = touched(card);
+    drawn.forEach((part, index) => part.el.toggleAttribute("data-revised", marked.has(index)));
     el.hidden = drawn.length === 0;
   }
 

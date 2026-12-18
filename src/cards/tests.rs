@@ -11,6 +11,7 @@ use super::proof::Sources;
 use super::record::Pinned;
 use super::{
     Answer, Card, Effect, Frontend, Kind, Lands, MergeVerdict, Raised, Referent, Shown, State,
+    WRITTEN, card_dir,
 };
 use crate::chat_images::tests::png;
 use crate::items::Outcome;
@@ -370,6 +371,28 @@ fn the_pages_of_a_card_are_files_on_its_shelf_for_as_long_as_it_shows_them() {
     assert_eq!(files(), [kept, "notes.html"]);
     desk.write(&card, "No page at all.").unwrap();
     assert_eq!(files(), ["notes.html"]);
+}
+
+#[test]
+fn a_save_counts_only_if_the_card_shows_something_else() {
+    let desk = Desk::new();
+    let card = desk.ask("Which way?", |_| {}).unwrap();
+    let text = "```html\n<b>one</b>\n```";
+    let (first, _) = desk.write(&card, text).unwrap();
+    let (again, _) = desk.write(&card, text).unwrap();
+    assert_eq!((first.revision, again.revision), (1, 1));
+    let written = card_dir(&desk.home, card.id).join(WRITTEN);
+    assert_eq!(fs::read_to_string(&written).unwrap(), text);
+
+    // Its text cannot be kept, so nothing of the new card stays.
+    fs::remove_file(&written).unwrap();
+    fs::create_dir(&written).unwrap();
+    desk.write(&card, "```html\n<b>two</b>\n```").unwrap_err();
+    assert_eq!(desk.store.card(card.id).unwrap().canvas, again.canvas);
+    let pages = desk.home.join("assets/orchestrator/card-1");
+    let left: Vec<_> = fs::read_dir(pages).unwrap().map(|file| file.unwrap().path()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with(again.canvas[0].page().unwrap()), "{left:?}");
 }
 
 #[test]

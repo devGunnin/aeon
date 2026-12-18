@@ -80,6 +80,7 @@ the `aeon` command in its own shell.
 | `aeon notify TEXT` | Message the operator now. |
 | `aeon ask [QUESTION] [--item ID\|--repo R [--pr N]] [--merge] [--note TEXT] [--blocks ID,ID]` | Put a question in the operator's [inbox](#the-inbox). `--merge` asks to merge the item. `--note` is for what nobody could find in the item, its diff or the pull request. `--blocks` names other items that need the answer: those still in the queue wait for it. Open items that depend on the item are found without it. The same open question twice is one card: what the second adds to `--blocks` and `--note` goes on it. |
 | `aeon cards [--all]`, `card show ID`, `card withdraw ID [WHY]` | List the open cards, read one, or take back one that stopped mattering. |
+| `aeon card preferences [TEXT\|-]` (`prefs`) | Print or replace how you want [cards made](#your-card-agent). `""` clears it. |
 | `aeon merge ID [--asked QUOTE]` | Merge an item's recorded head. Needs no quote once the operator answered Merge on the item's card, for exactly that commit, or while the repo's profile holds a [standing merge authority](#standing-merge-authority) they approved. Otherwise refused unless `QUOTE` is the operator's own words, a whole chat message or 8+ characters copied from one, no older than the request the item came from. A directive authorizes no merge. A message that names items (`#3`, `item 3`) speaks for those only, one that names another registered repo counts only if it names the item, and words a merge already answered do not carry over to items queued later. A pull request is merged with `gh`, and only while it still ends at the recorded commit. After a Merge on a card it has to go into the branch the card showed; on quoted words a PR retargeted to another base merges, and the reply names that base. Without a PR the repo's base branch is fast-forwarded to the item's branch. |
 | `aeon remember TEXT [--replaces ID]`, `forget ID`, `recall [QUERY]` | Facts and decisions. |
 | `aeon directive set TEXT [--replaces ID]`, `directive clear ID`, `directive list` | Temporary instructions, in the operator's words. See [what goes where](#what-goes-where). |
@@ -276,8 +277,12 @@ weighed. Without a line of the diff they are marked as its judgement.
   you: on Linux Aeon refuses what they send to its [API](docs/api.md).
 - **Where the answer went** is on the card: the items it was told to, and whether each has read it.
   A running worker gets it at its next step, any other with its next run.
+- **Ask for another card** under the card: more on it, less, or another way to see it. The card agent
+  rewrites it in place. The card then says when it was revised and marks the parts that changed, and
+  the rest stays as it was on your screen.
 - A card that changes while you read it names what you had picked and asks you to pick again: an
-  answer counts only for what the card showed when you gave it.
+  answer counts only for what the card showed when you gave it. That holds for your own words too.
+  Once you have answered, a rewrite still under way is refused.
 - **Merge** on a merge card is your authorization, for the commit the card shows, into the branch it
   shows, and no other. It is offered once Aeon has read what the merge brings.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
@@ -295,9 +300,24 @@ weighed. Without a line of the diff they are marked as its judgement.
 Nothing limits how many cards the orchestrator raises. Up to three card agents run at once, and
 one more when you asked something, beside the queue: they do not count against `max_agents` or
 `max_session_turns`. Each works in `$AEON_HOME/cards/ID/`, where Aeon keeps the diff the card was
-read from. Choose their model with `aeon config card_engine`, `card_model` and `card_effort`
-(default Claude Code, `haiku`, `low`). For another engine, set `card_model` first: an engine is
-refused while the model is a Claude alias.
+read from.
+
+### Your card agent
+
+**Profile** has a section for the card agent, also linked from the foot of every card:
+
+- **Engine and model** is the same control as the orchestrator's in the chat header: any engine Aeon
+  knows, any model or effort you type. The default is Claude Code, `haiku`, `low`. A change applies
+  from the next card turn. On another engine a card's agent starts a fresh conversation and is given
+  the card as it stands. A model that the engine refuses shows as the reason on the card. In a
+  terminal, set `card_engine`, `card_model` and `card_effort` with `aeon config`. For another engine,
+  set `card_model` first: an engine is refused while the model is a Claude alias.
+- **Card preferences** say how you want cards made, in Markdown of at most 16 KB. Edit them there, or
+  tell the orchestrator, which keeps them with `aeon card preferences` and leaves a note in the chat
+  when it changes them. Card agents read all of it at every turn. Workers and the orchestrator are
+  never sent it. It is one file, `$AEON_HOME/profile/cards.md`. A file you made longer by hand is kept
+  whole: card agents go without it, the Aeon log says so, and Profile shows how far over it is. The
+  next card turn after you shorten it reads it again.
 
 In the web app, `J` and `K` move through the cards, `1` to `9` choose, `Enter` answers, `R` asks,
 `E` opens the evidence and `Esc` goes back.
@@ -789,7 +809,7 @@ AEON_TEST_TAU=/path/to/tau cargo test -- --include-ignored
 | `src/daemon.rs` | The loop: recover, plan, start agents, feed the live stream. |
 | `src/worker.rs`, `src/ship.rs` | An item's run; recording its delivery; merge. |
 | `src/orchestrator.rs`, `src/context.rs` | The orchestrator's turns; every prompt Aeon writes. |
-| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its kinds (`kind.rs`), its agent (`agent.rs`), what that writes (`draft.rs`, `canvas.rs`, `page.rs`), its evidence (`proof.rs`) and facets (`facets.rs`), and how an answer reaches the items that wait (`answers.rs`). |
+| `src/cards.rs`, `src/cards/` | The inbox: a card's life, its kinds (`kind.rs`), its agent (`agent.rs`), what that writes (`draft.rs`, `canvas.rs`, `page.rs`) and later changes (`rewrite.rs`), how the operator wants it made (`preferences.rs`), its evidence (`proof.rs`) and facets (`facets.rs`), and how an answer reaches the items that wait (`answers.rs`). |
 | `src/store.rs`, `src/items.rs`, `src/memory.rs` | The SQLite file. |
 | `src/tau.rs`, `src/bus.rs` | Running agents and following the shared Tau server. |
 | `src/api.rs`, `src/caller.rs` | HTTP/WebSocket; keeping agents from speaking as the operator there. |

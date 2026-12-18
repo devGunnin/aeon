@@ -82,8 +82,9 @@ pub(super) async fn pin(ctx: &Ctx, record: &Record) -> Result<Option<(Diff, Pinn
     Ok(Some((diff, now)))
 }
 
-fn save(home: &Path, id: i64, text: &str) -> Result<()> {
-    let path = file(home, id);
+/// Writes a file into the card's directory, whole or not at all.
+pub(super) fn keep(home: &Path, id: i64, name: &str, text: &str) -> Result<()> {
+    let path = card_dir(home, id).join(name);
     let next = path.with_extension("next");
     let write = || {
         fs::create_dir_all(card_dir(home, id))?;
@@ -189,7 +190,7 @@ impl Store {
             tx.execute(sql, params![id, pinned, reach, body])?;
             self.card_changed(tx, id)?;
             // Last, so that nothing is written beside a card that stays as it was.
-            kept.map_or(Ok(()), |kept| save(home, id, kept.diff))
+            kept.map_or(Ok(()), |kept| keep(home, id, FILE, kept.diff))
         })
     }
 }

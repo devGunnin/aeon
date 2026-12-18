@@ -603,6 +603,10 @@ impl Queue {
             assert!(event.id > self.event_cursor, "events come back in id order");
             self.event_cursor = event.id;
             cards_may_differ |= event.item_id.is_some() || event.kind == "profile";
+            if let (Some(item), "card") = (event.item_id, event.kind.as_str()) {
+                // First, so that a card never shows a page the web app has not heard of.
+                self.look_at_shelf(Owner::Item(item));
+            }
             self.ctx
                 .publish(Some(event.id), json!({ "type": "event", "event": event }).to_string());
         }
@@ -659,6 +663,14 @@ impl Queue {
             if let Err(err) = publish_shelf(&self.ctx, *owner, seen) {
                 eprintln!("aeon: the asset shelf of {owner:?} could not be published: {err:#}");
             }
+        }
+    }
+
+    /// Sends a shelf now, also one that no running agent has: a card's agent draws on it too.
+    fn look_at_shelf(&mut self, owner: Owner) {
+        let seen = self.shelves.entry(owner).or_default();
+        if let Err(err) = publish_shelf(&self.ctx, owner, seen) {
+            eprintln!("aeon: the asset shelf of {owner:?} could not be published: {err:#}");
         }
     }
 

@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 
 use super::{argument_text, parse_id};
-use crate::cards::{self, Card, Effect, Raised, Referent, Resolution};
+use crate::cards::{self, Author, Card, Effect, Raised, Referent, Resolution};
 use crate::shell::Shell;
 use crate::ship;
 use crate::store::Store;
@@ -45,6 +45,13 @@ pub(super) enum CardAction {
         id: String,
         /// Why, for the operator
         why: Option<String>,
+    },
+    /// Print or replace how the operator wants cards made. Every card agent follows it
+    #[command(visible_alias = "prefs")]
+    Preferences {
+        /// The full Markdown, replacing what is there. `-` reads it from stdin, "" clears it
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
     },
     /// Save the card from stdin, the ask as JSON and then the canvas. Only its own agent can
     Write,
@@ -100,11 +107,30 @@ pub(super) fn list(store: &Store, all: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(store: &Store, home: &Path, action: CardAction) -> Result<()> {
+pub(super) fn run(
+    store: &Store,
+    home: &Path,
+    action: CardAction,
+    caller: Option<&str>,
+) -> Result<()> {
     match action {
         CardAction::Show { id } => show(store, parse_id(&id)?)?,
         CardAction::Withdraw { id, why } => {
             println!("{}", line(&store.withdraw_card(parse_id(&id)?, why.as_deref())?));
+        }
+        CardAction::Preferences { text: None } => {
+            let text = store.card_preferences()?;
+            println!("{}", if text.is_empty() { "no card preferences" } else { text.trim_end() });
+        }
+        CardAction::Preferences { text: Some(text) } => {
+            let text = argument_text(&text, "card preferences")?;
+            let author = if caller.is_some() { Author::Orchestrator } else { Author::Operator };
+            match store.set_card_preferences(&text, None, author)? {
+                Some(diff) => {
+                    print!("saved; every card agent follows them from its next turn\n{diff}")
+                }
+                None => println!("the card preferences already say that"),
+            }
         }
         CardAction::Write => {
             let id = own_card().context("only the agent Aeon started for a card writes it")?;
