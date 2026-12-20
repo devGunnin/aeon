@@ -31,7 +31,7 @@
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
   import { mountSetup } from "../web/setup.js";
-  import { CARD_STYLES, SWITCHES, applied, fields, rebased, withSentence, withStyle, withoutSentence } from "../web/setup-draft.js";
+  import { CARD_LINES, PROFILE_LINES, applied, asks, fields, linesOf, rebased, starting, withLine, withLineAt, withSentence, withoutSentence } from "../web/setup-draft.js";
   import { learned as learnedSetup } from "../web/setup-standing.js";
   import { mountShelf } from "../web/shelf.js";
   import { addMessages, loadShelf, putItem, start, state, subscribe } from "../web/state.js";
@@ -460,9 +460,17 @@
       },
       press(label, within = view) {
         const button = [...within.querySelectorAll("button")].find((each) =>
-          !each.disabled && (each.textContent.trim() === label || each.querySelector("b")?.textContent === label));
+          !each.disabled && (each.textContent.trim() === label || each.getAttribute("aria-label") === label));
         assert(button, `there is a ${label} button to press`);
         button.click();
+      },
+      /** The lines of the list on the page, as the operator reads them. */
+      lines: () => [...view.querySelectorAll(".lines textarea")].map((line) => line.value),
+      /** Types `text` into `field` as an operator would, and leaves it. */
+      type(field, text) {
+        field.value = text;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.dispatchEvent(new Event("change", { bubbles: true }));
       },
       wrote: (path, method = "PUT") => home.writes.filter((write) => write.path === path && write.method === method),
       restore() {
@@ -4397,20 +4405,38 @@
     },
     setup_text_changes_keep_what_was_written() {
       const kept = "Reply in British English.\nName the files you touched.";
-      assert(withSentence(kept, SWITCHES.profile_bullets) === `${kept}\n${SWITCHES.profile_bullets}`, "a text of one preference a line gets a line");
-      assert(withSentence("Be brief.", "Use tables.") === "Be brief. Use tables.", "a sentence follows a sentence");
-      assert(withSentence("- brief\n- tables", "Use plain language.") === "- brief\n- tables\n- Use plain language.", "a list gets an item");
-      assert(withSentence(kept, "Name the files you touched.") === kept, "nothing is said twice");
-      assert(withoutSentence(`${kept}\n${SWITCHES.profile_bullets}`, SWITCHES.profile_bullets) === kept, "and a switch turned off takes only its own line");
-      const cards = `${CARD_STYLES.high_level}\nAlways show the diff.`;
-      assert(withStyle(cards, "technical") === `${CARD_STYLES.technical}\nAlways show the diff.`, "the style changes in place");
-      const form = fields({ orchestrator_engine: "codex", orchestrator_model: "m", orchestrator_effort: "low", cards, profile: "Call me Ada. Use bullet points." });
-      assert(form.card_style === "high_level" && form.profile_name === "Ada" && form.profile_bullets && !form.profile_plain, "the form is read off the texts");
-      assert(!Object.values(form).some((value) => typeof value === "string" && value.includes("diff")), "and none of the operator's own words are in it");
+      const bullets = PROFILE_LINES.find((line) => line.id === "bullets").line;
+      assert(withLine(kept, bullets) === `${kept}\n${bullets}`, "a line is added as a line");
+      assert(withLine("Be brief.\n\nUse tables.", "Say why.") === "Be brief.\n\nUse tables.\n\nSay why.", "lines set apart stay set apart");
+      assert(withLine(kept, "  Name the files   you touched. ") === kept, "nothing is said twice");
+      assert(withLineAt(`${kept}\n\n${bullets}`, 1, "") === `Reply in British English.\n\n${bullets}`, "a line taken out takes only itself");
+      assert(withLineAt(kept, 0, "Reply in French.") === "Reply in French.\nName the files you touched.", "a line reworded leaves the others");
+      assert(withSentence("- brief\n- tables", "Use plain language.") === "- brief\n- tables\n- Use plain language.", "a list of the operator's own gets an item");
+      assert(withoutSentence(`${kept}\n${bullets}`, bullets) === kept, "and loses only that");
+      assert(linesOf(kept).length === 2 && linesOf("") .length === 0, "a text of plain lines is a list");
+      assert(linesOf("# Rules\n\n- Be brief.") === null && linesOf(Array.from({ length: 9 }, (_, n) => `Line ${n}.`).join("\n")) === null,
+        "one with Markdown or many lines is not, and is edited as text");
+      assert(linesOf(starting("cards")).length === CARD_LINES.filter((line) => line.starts).length && linesOf(starting("profile")).length === 3, "a new home starts from a short list");
+      // The example on the page follows what a line asks for, also in other words.
+      const asked = (lines, text) => lines.filter((known) => asks(text, known)).map((known) => known.id).join();
+      for (const lines of [CARD_LINES, PROFILE_LINES]) {
+        for (const known of lines) assert(asked(lines, known.line) === known.id, `a suggested line asks for one thing: ${known.line} -> ${asked(lines, known.line)}`);
+      }
+      assert(asked(PROFILE_LINES, "Keep replies short and in plain language, easy to read on a phone.") === "plain", "a line reworded still shapes the example");
+      assert(asked(CARD_LINES, "I am not technical. Keep cards simple.") === "plain" && asked(PROFILE_LINES, "Do not use bullet points.") === "",
+        "and one that asks for the opposite does not");
+      assert(asked(PROFILE_LINES, kept) === "", "a line of the operator's own about something else shapes nothing");
+      const settings = { orchestrator_engine: "codex", orchestrator_model: "m", orchestrator_effort: "low" };
+      const form = fields({ ...settings, cards: kept, profile: "# Rules\n\n- Be brief." });
+      assert(form.card_lines.length === 2 && form.profile_lines === null, "the assistant reads a list, and nothing of a text in another shape");
+      assert(fields({ ...settings, cards: "Use `code` marks.", profile: "" }).card_lines === null, "nor a line it could not write back");
+      const changed = applied({ cards: kept, profile: "# Rules" }, { card_lines: ["Be brief."], profile_add: "Say why." });
+      assert(changed.draft.cards === "Be brief." && changed.draft.profile === "# Rules\n\nSay why." && changed.step === 3, "its answer replaces a list and adds to a text");
+      assert(changed.names.join() === "Card preferences,Profile", "and each change is named");
       const theirs = "Reply in British English.\nMention the weather.";
-      const mine = withSentence(kept, SWITCHES.profile_bullets);
+      const mine = withLine(kept, bullets);
       const merged = rebased(kept, mine, theirs);
-      assert(merged.includes("Mention the weather.") && merged.includes(SWITCHES.profile_bullets) && !merged.includes("Name the files"),
+      assert(merged.includes("Mention the weather.") && merged.includes(bullets) && !merged.includes("Name the files"),
         `a change made elsewhere stays, with this one made to it: ${merged}`);
       let refused = false;
       try {
@@ -4427,19 +4453,38 @@
         await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "the logins found are shown as ready");
         assert(document.body.classList.contains("in-setup") && document.querySelector(".rail .setup-steps"), "the rail lists the steps");
         assert(view.querySelector(".dos").textContent.includes("Don’t"), "a step says what to do and what not to");
+        await home.step("orchestrator");
+        assert(view.querySelector(".pick").textContent.includes("In use") && view.querySelector(".intro").textContent.includes("agent you talk to"),
+          "a step says what its part of Aeon does and starts from the suggestion");
         await home.step("inbox");
-        home.press("Technical");
-        home.press("Visual");
-        assert(view.querySelector(".sample").textContent.includes("0.8 s"), "the sample card follows the choice");
+        const [lead, plain, risk, evidence] = CARD_LINES.map((line) => line.line);
+        assert(home.lines().join("\n") === starting("cards"), `a new home starts from lines that suit most people: ${home.lines()}`);
+        assert(view.querySelector(".sample").textContent.includes("0.8 s"), "the example card shows what they ask for");
+        home.press(`Remove: ${evidence}`);
+        assert(!view.querySelector(".sample").textContent.includes("0.8 s") && home.lines().length === 3, "a line taken out is gone from the list and the example");
+        home.press("Technical detail");
+        assert(view.querySelector(".sample").textContent.includes("tests passed"), "a line offered is added with a click");
+        home.type(view.querySelector(".lines textarea"), "Start with the decision.");
+        home.type(view.querySelector("[data-key=cards-add]"), "  Show a screenshot of interface changes ");
+        view.querySelector(".lines form").requestSubmit();
+        const cards = ["Start with the decision.", plain, risk, CARD_LINES.find((line) => line.id === "technical").line, "Show a screenshot of interface changes"];
+        assert(home.lines().join("\n") === cards.join("\n"), `a line is reworded in place and one of the operator's own is added: ${home.lines()}`);
+        home.press("Edit as text");
+        assert(view.querySelector("[data-key=cards-text]").value === cards.join("\n"), "the list is the text agents read");
+        home.press("Edit as a list");
         await home.step("profile");
+        assert(home.lines().join("\n") === starting("profile") && view.querySelector(".sample").textContent.includes("One test was skipped"), "the profile starts the same way");
         home.press("Bullet points");
-        assert(view.querySelector("#setup-profile").value === SWITCHES.profile_bullets, "a phrase is a sentence of the profile");
+        assert(view.querySelector(".sample ul"), "and its example reply follows");
+        home.press("Back to suggested");
+        home.press(`Remove: ${PROFILE_LINES[2].line}`);
         await home.step("review");
         assert(home.writes.length === 0, `nothing is written before the last step: ${JSON.stringify(home.writes)}`);
+        assert(view.querySelectorAll(".review .read li").length === cards.length + 2, "the review shows every line that will be saved");
         home.press("Save and finish");
         await eventually(() => window.location.hash === "#/chat", "a first run ends in Chat");
         assert(home.wrote("/api/settings").length === 0, "settings that are as they were are not written");
-        assert(home.cards === `${CARD_STYLES.technical} ${SWITCHES.card_visual}` && home.profile === SWITCHES.profile_bullets, "the two texts are saved as reviewed");
+        assert(home.cards === cards.join("\n") && home.profile === PROFILE_LINES.slice(0, 2).map((line) => line.line).join("\n"), "the two texts are saved as reviewed");
         assert(home.writes.at(-1).path === "/api/setup" && home.writes.at(-1).body.outcome === "completed" && home.state === "completed",
           "and the home records the finish last");
         await eventually(() => !document.body.classList.contains("in-setup") && !document.querySelector(".setup-steps"), "the rail is the app's again");
@@ -4476,20 +4521,25 @@
     },
     async setup_shows_a_text_changed_elsewhere_and_repeats_only_failed_writes() {
       const profile = "Reply in British English.\nName the files you touched.";
-      const home = setupHome({ state: "completed", profile, cards: CARD_STYLES.high_level });
+      const bullets = PROFILE_LINES.find((line) => line.id === "bullets").line;
+      const home = setupHome({ state: "completed", profile, cards: "" });
       try {
         home.open();
         await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "setup opens again from Profile");
         assert([...view.querySelectorAll(".topbar button")].some((each) => each.textContent === "Cancel"), "a second run is cancelled, not skipped");
         await home.step("orchestrator");
         home.press("medium");
+        assert(view.querySelector(".pick").textContent.includes("Use this"), "the suggestion stays within reach");
         await home.step("inbox");
-        home.press("Pros and cons");
+        assert(home.lines().length === 0 && view.textContent.includes("Nothing here yet"), "a home in use is not given lines it did not ask for");
+        home.press("Use the suggested lines");
+        assert(home.lines().join("\n") === starting("cards"), "they are one click away");
         await home.step("profile");
-        assert(view.querySelector("#setup-profile").value === profile, "what was saved is what is edited");
+        assert(home.lines().join("\n") === profile && !view.querySelector(".sample"), "what was saved is what is edited, with no example of lines it does not hold");
         home.press("Bullet points");
+        assert(view.querySelector(".sample ul"), "the example is back with a line it knows");
         await home.step("review");
-        assert([...view.querySelectorAll(".changes .add")].some((line) => line.textContent.includes(SWITCHES.profile_bullets)), "a text that was there shows what changes");
+        assert([...view.querySelectorAll(".changes .add")].some((line) => line.textContent.includes(bullets)), "a text that was there shows what changes");
         home.profile = "Reply in British English.\nMention the weather.";
         home.refuse["/api/profile/cards"] = "disk full";
         home.press("Save and finish");
@@ -4501,33 +4551,61 @@
         home.press("Save again");
         await eventually(() => window.location.hash === "#/profile", "a second run ends where it began");
         assert(home.wrote("/api/settings").length === 1 && home.settings.orchestrator_effort === "medium", "the write that was in is not repeated");
-        assert(home.wrote("/api/profile/cards").length === 2 && home.cards.includes(SWITCHES.card_pros_cons), "the one that failed is");
-        assert(home.profile === `Reply in British English.\nMention the weather.\n${SWITCHES.profile_bullets}`, `both changes are in the profile: ${home.profile}`);
+        assert(home.wrote("/api/profile/cards").length === 2 && home.cards === starting("cards"), "the one that failed is");
+        assert(home.profile === `Reply in British English.\nMention the weather.\n${bullets}`, `both changes are in the profile: ${home.profile}`);
+      } finally {
+        home.restore();
+      }
+    },
+    async setup_edits_a_text_with_a_shape_of_its_own_as_text() {
+      const profile = "# How I work\n\n- Reply in British English.\n- Name the files you touched.";
+      const home = setupHome({ state: "completed", profile, answer: { reply: "Added.", patch: { profile_add: "Say why." } } });
+      try {
+        home.open("profile");
+        await eventually(() => view.querySelector("[data-key=profile-text]"), "a profile with headings opens as text");
+        assert(view.querySelector("[data-key=profile-text]").value === profile && !view.querySelector(".lines") && view.querySelector(".hint").textContent.includes("shape of its own"),
+          "as it was written, with why there is no list");
+        const aide = document.querySelector(".setup-aide");
+        const field = aide.querySelector("textarea");
+        await eventually(() => !aide.querySelector("form").hidden, "the assistant is there");
+        field.value = "Ask for reasons";
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => aide.querySelector(".answer:not(.waiting)"), "it answers");
+        assert(home.asked[0].fields.profile_lines === null && home.asked[0].fields.card_lines.length === 0, "the assistant is not sent that text");
+        assert(view.querySelector("[data-key=profile-text]").value === `${profile}\n- Say why.`, "and can only add to it, in the shape it has");
+        home.press("Cancel");
+        home.press("Discard edits", view.querySelector("dialog"));
+        await eventually(() => window.location.hash === "#/profile", "a second run is left without saving");
+        assert(home.profile === profile && home.wrote("/api/profile/document").length === 0, "and the text is as it was");
       } finally {
         home.restore();
       }
     },
     async the_setup_assistant_changes_the_form_only_and_can_be_undone() {
-      const home = setupHome({ answer: { reply: "I’ll call you Captain and use bullets.", patch: { profile_name: "Captain", profile_bullets: true } } });
+      const asked = ["Lead with the result, then say what you need from me.", "Explain each step as you go."];
+      const home = setupHome({ answer: { reply: "I’ll explain as I go.", patch: { orchestrator_effort: "medium", profile_lines: asked } } });
       try {
         home.open();
         await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "setup opens");
         const aide = document.querySelector(".setup-aide");
         const field = aide.querySelector("textarea");
         await eventually(() => !aide.querySelector("form").hidden && aide.querySelectorAll(".suggestions button").length === 3, "the assistant offers what to ask");
-        field.value = "Call me Captain and use bullets";
+        field.value = "I’m learning. Explain as you go";
         field.dispatchEvent(new Event("input", { bubbles: true }));
         aide.querySelector("form").requestSubmit();
         await eventually(() => aide.querySelector(".answer:not(.waiting)"), "it answers");
-        const [asked] = home.asked;
-        assert(asked.token === "t1" && asked.step === "accounts" && asked.fields.profile_name === "", "it is asked with the page's fields");
-        assert(!Object.hasOwn(asked.fields, "profile") && !Object.hasOwn(asked.fields, "cards"), "and never with the texts");
-        await eventually(() => view.querySelector("article").dataset.step === "profile", "the page opens where the change is");
-        assert(view.querySelector("#setup-profile").value === "Call me Captain. Use bullet points.", "the change is in the draft");
-        assert(aide.querySelector(".changed").textContent === "Changed: Name, Bullet points", "and named");
+        const [first] = home.asked;
+        assert(first.token === "t1" && first.step === "accounts" && first.fields.orchestrator_effort === "high", "it is asked with the page's fields");
+        assert(first.fields.profile_lines.join("\n") === starting("profile") && first.fields.card_lines.join("\n") === starting("cards"),
+          "the two lists among them, as the page shows them");
+        assert(Object.keys(first.fields).length === 5, `and nothing else: ${Object.keys(first.fields)}`);
+        await eventually(() => view.querySelector("article").dataset.step === "orchestrator", "the page opens where the change is");
+        assert(aide.querySelector(".changed").textContent === "Changed: Thinking level, Profile", "the changes are named");
+        await home.step("profile");
+        assert(home.lines().join("\n") === asked.join("\n"), "and are in the draft");
         assert(home.writes.every((write) => write.path.startsWith("/api/setup/")), `nothing is saved by it: ${JSON.stringify(home.writes)}`);
         home.press("Undo", aide);
-        assert(view.querySelector("#setup-profile").value === "" && !aide.querySelector(".answer"), "undoing takes the change and the answer back");
+        assert(home.lines().join("\n") === starting("profile") && !aide.querySelector(".answer"), "undoing takes the change and the answer back");
         home.answer = { reply: "Done.", patch: { max_agents: "9" } };
         field.value = "Run nine agents";
         field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -4538,7 +4616,7 @@
         field.dispatchEvent(new Event("input", { bubbles: true }));
         aide.querySelector("form").requestSubmit();
         await eventually(() => aide.querySelector("form").hidden, "an assistant that is turned off takes no more questions");
-        assert(aide.querySelector(".advice").textContent.includes("without its tools") && view.querySelector("#setup-profile").value === "", "and the form is as it was");
+        assert(aide.querySelector(".advice").textContent.includes("without its tools") && home.lines().join("\n") === starting("profile"), "and the form is as it was");
         home.press("Skip setup");
         home.press("Skip setup", view.querySelector("dialog"));
         await eventually(() => window.location.hash === "#/chat", "setup can still be left");
