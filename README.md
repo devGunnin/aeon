@@ -614,13 +614,14 @@ suggested lines; a home with saved texts starts from those.
 Each step says what to do and what to avoid. The panel on the right explains the step,
 and with a Claude Code login you can tell it about yourself in a sentence ("I’m new to
 coding and mostly check in from my phone") and it rewrites the lists to fit, with
-**Undo**. It only fills in the form. It sees the choices and preference lines on the
-page and nothing else: it has no tools and cannot read your files or your chat, and you
-review everything before saving. Its small cost shows on **Usage**. With only Codex or
-agy signed in the panel explains each step and you fill in the form yourself. The same
-holds where an organization manages Claude Code on the computer, since its policy can run
-hooks that setup cannot switch off, and on macOS for now: the panel says why, and every
-step works by hand.
+**Undo**. It only fills in the form. The model's tools are disabled and its prompt
+includes the form's choices and preference lines. The Claude Code CLI and any managed
+hooks that run share Aeon's same-user trust model and have the permissions of the account
+running Aeon. You review everything before saving. Its small cost shows on **Usage**.
+With only Codex or agy signed in the panel explains each step and you fill in the form
+yourself. The same holds where an organization manages Claude Code on the computer, since
+its policy can run hooks that setup cannot switch off, and on non-Linux systems for now:
+the panel says why, and every step works by hand.
 
 Saving goes through the same settings and profile as editing by hand. Each part is saved
 by itself, so one that fails can be tried again, and a text changed elsewhere in the

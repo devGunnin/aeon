@@ -274,13 +274,13 @@ Every file is served with `Cache-Control: no-cache` and `X-Content-Type-Options:
 
 ### Setup
 
-Only the operator's browser may use these routes: a request from an agent of this home gets
-`403`, also for `GET`. Where setup stands is kept in a table of its own, not among the
-settings, so no agent can list or change it.
+These routes are intended for the operator. Requests identified as agents of this home
+receive `403`, including `GET`. Where setup stands is kept in a table of its own, apart
+from the settings.
 
-The helper behind `/api/setup/session` and `/api/setup/agent` is Claude Code started with no
-tools, hooks or history. It stays off, and `assistant` in `GET /api/setup` says why, where that
-cannot be had:
+The helper behind `/api/setup/session` and `/api/setup/agent` is Claude Code started with
+tools and local hooks disabled and session persistence off. It stays off, and `assistant`
+in `GET /api/setup` says why, in these cases:
 
 - An organization manages Claude Code on the computer: policy files in `/etc/claude-code`
   (`/Library/Application Support/ClaudeCode` on macOS), a device policy, or settings its
@@ -296,11 +296,11 @@ whatever Claude Code kept of it is removed however the run ends: answered, faile
 timed out or cut off. A run that started a hook, used a tool, ran another session, kept any
 history, wrote where it ran or saw a policy arrive turns the helper off until the daemon restarts.
 
-That check comes after the run, so the run is never taken for the operator meanwhile. It is
-started as an agent of this home (`AEON_AGENT=setup`), with no Tau bus. A request to this API
-from it, or from anything it starts, such as a hook that arrived with a policy as it started,
-is an agent's: every route the operator alone may use answers `403`, whether or not the run
-is believed afterwards. The `aeon` command refuses that run as well.
+The run is marked as an agent of this home (`AEON_AGENT=setup` and `AEON_HOME`), with no Tau
+bus. On operator-only routes the Linux caller check refuses marked processes and their
+identifiable descendants. The `aeon` command rejects invocations carrying `AEON_AGENT=setup`.
+These checks guard against accidental operator actions. The CLI and any managed hooks that
+run share Aeon's same-user trust model. Processes running as the same user can bypass these checks.
 
 | Request | Reply |
 |---|---|
@@ -310,11 +310,12 @@ is believed afterwards. The `aeon` command refuses that run as well.
 | `DELETE /api/setup/session` `{"token"}` | Ends that session and stops an answer under way. |
 | `POST /api/setup/agent` `{"token", "text", "step", "fields"}` | Asks the helper one thing, at most 600 characters, one question at a time and 40 a session. `step` is `accounts`, `orchestrator`, `voice`, `inbox`, `profile` or `review`. `fields` are the page's current choices: `orchestrator_engine`, `orchestrator_model`, `orchestrator_effort`, and the two lists `card_lines` and `profile_lines`. A list is at most 8 one-line sentences of plain text (240 characters each, no Markdown, markup or links), or `null` when the text on the page has another shape, in which case the helper is not shown it. The reply is `{"reply", "patch"}`, with `"refused": "why"` and an empty patch when what it proposed did not pass the checks. `patch` holds changed fields only: the orchestrator fields checked against the signed-in engines and their models, a list as a whole under the same limits, and, only for a list sent as `null`, `card_add` or `profile_add` with one sentence to add. `{"unavailable": "why"}` means the helper is off for this daemon, also when it is found so before or during this answer; no patch comes with it. Nothing is saved: the page applies the patch to its draft and saves through `PUT /api/settings`, `/api/profile/document` and `/api/profile/cards` when the operator confirms. |
 
-The helper is one bare Claude Code run per question: no tools, hooks, MCP servers, skills or
-saved session, an empty working directory, a fixed prompt, and off Tau's bus. The daemon
-checks each run's own report of that. A run that had any of them is discarded and the helper
-turns itself off, as it is with no Claude Code login. Codex and agy cannot be started that
-bare, so they never run it. Its answers appear in `GET /api/usage` as `setup` spend.
+The helper makes one Claude Code run per question, with tools, local hooks, MCP servers,
+skills and session persistence disabled, an empty working directory, a fixed system prompt,
+and no Tau bus. The daemon checks each run's report for tools, hooks, MCP servers, commands,
+skills and the expected session id. A run that fails these checks is discarded and the helper
+turns itself off. The helper requires a Claude Code login. Codex and agy have no supported
+adapter for this kind of run. Its answers appear in `GET /api/usage` as `setup` spend.
 
 ### Agent files
 
