@@ -358,8 +358,24 @@ async fn skipping_without_claude_moves_both_agents_to_the_login_that_works() {
     assert_eq!((status, &refused["unavailable"]), (200, &found["assistant"]["reason"]));
     assert_eq!(machine.runs(), 0);
 
-    // Skipping is the page writing what it was shown, through the settings anyone edits.
-    put(addr, "/api/settings", found["repair"].clone()).await;
+    // Skipping is the page writing what it was shown, through the settings anyone edits,
+    // and only while the agents' settings are what the repair was worked out from. One
+    // that changed since, here as `aeon config` would change it, is not written over.
+    assert_eq!(found["repair_base"]["orchestrator_effort"], "high");
+    world.store().set_settings(&[("orchestrator_effort", "low")]).unwrap();
+    let shown = json!({ "set": found["repair"], "base": found["repair_base"] });
+    let (status, refused) = http(addr, "PUT", "/api/settings", Some(shown)).await;
+    let why = refused["error"].as_str().unwrap_or_default();
+    assert!(status == 400 && why.contains("`orchestrator_effort` is now `low`"), "{refused}");
+    let store = world.store();
+    assert_eq!(store.setting("orchestrator_effort").unwrap(), "low");
+    assert_eq!(store.setting("orchestrator_engine").unwrap(), "claude-code", "nothing moved");
+    // The page then shows the repair again, worked out from what is saved now.
+    let found = overview(addr).await;
+    assert_eq!(found["repair"], moved);
+    assert_eq!(found["repair_base"]["orchestrator_effort"], "low");
+    put(addr, "/api/settings", json!({ "set": found["repair"], "base": found["repair_base"] }))
+        .await;
     assert_eq!(put(addr, "/api/setup", json!({ "outcome": "skipped" })).await["state"], "skipped");
     let after = overview(addr).await;
     assert_eq!((&after["state"], &after["repair"]), (&json!("skipped"), &json!({})));

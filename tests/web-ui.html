@@ -372,7 +372,9 @@
       // The next write of a path is refused with this.
       refuse: {}, answer: { reply: "Nothing to change.", patch: {} }, asked: [], writes: [], tokens: 0,
       // By path: a promise the next write waits for, and what happens elsewhere as it arrives.
-      hold: {}, meanwhile: {}, ...more,
+      hold: {}, meanwhile: {},
+      // How many of the next looks find the account check too old and wait for a new one.
+      stale: 0, ...more,
     };
     const picks = { "claude-code": [["opus", "high"], ["haiku", "low"]], codex: [["gpt-6.3-astra", "high"], ["gpt-6.1-terra", "low"]] };
     function overview() {
@@ -389,7 +391,7 @@
         ? { available: true, engine: "claude-code", model: "haiku", effort: "low" }
         : { available: false, needs_login: !first, reason: first ? "The assistant needs Claude Code for now." : "Sign in to an agent first." };
       return { state: home.state, checking: false, check: home.check, engines, catalog_error: null,
-        advice: { orchestrator: pick(0) ?? null, card: pick(1) ?? null }, repair, assistant };
+        advice: { orchestrator: pick(0) ?? null, card: pick(1) ?? null }, repair, repair_base: { ...home.settings }, assistant };
     }
     const texts = { "/api/profile/cards": "cards", "/api/profile/document": "profile" };
     const saved = window.fetch;
@@ -417,6 +419,10 @@
       }
       if (route === "/api/setup" && method === "GET") {
         if (path.includes("after=")) home.check += 1;
+        else if (home.stale > 0) {
+          home.stale -= 1;
+          return Response.json({ state: home.state, checking: true, check: null, engines: [] });
+        }
         return Response.json(overview());
       }
       if (route === "/api/setup") {
@@ -4536,6 +4542,59 @@
         await eventually(() => window.location.hash === "#/chat", "skipping leaves setup");
         assert(home.settings.orchestrator_engine === "codex" && home.settings.card_model === "gpt-6.1-terra", "the agents can run");
         assert(home.state === "skipped" && home.cards === "" && home.profile === "", "and nothing else was written");
+      } finally {
+        home.restore();
+      }
+    },
+    async skipping_never_writes_over_a_setting_changed_while_it_asked() {
+      const home = setupHome({ signedIn: ["codex"] });
+      const toasts = document.querySelector("#toasts");
+      try {
+        home.open("accounts");
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 1, "the one login is found");
+        home.press("Skip setup");
+        const dialog = view.querySelector("dialog");
+        assert(dialog.open && dialog.textContent.includes("the orchestrator to Codex · gpt-6.3-astra · high") && !dialog.querySelector("[role=alert]"),
+          `skipping says where the agents move: ${dialog.textContent}`);
+        // Elsewhere, as `aeon config` or another browser would, while the question is open.
+        home.settings.orchestrator_effort = "low";
+        // The accounts were checked a while ago: the daemon checks them again before it answers.
+        home.stale = 1;
+        home.press("Skip setup", dialog);
+        await eventually(() => dialog.querySelector("[role=alert]"), "the question is put again");
+        assert(home.settings.orchestrator_effort === "low" && home.settings.orchestrator_engine === "claude-code", `nothing was written over: ${JSON.stringify(home.settings)}`);
+        assert(home.state === "first_run" && window.location.hash.startsWith("#/setup") && dialog.open, "and setup is not over");
+        const [first] = home.wrote("/api/settings");
+        assert(first.body.base.orchestrator_effort === "high" && first.body.set.orchestrator_engine === "codex", "the move was written from what the question was worked out for");
+        const told = dialog.querySelector("[role=alert]").textContent;
+        assert(told.includes("A setting changed elsewhere") && told.includes("the orchestrator’s thinking level is now low") && told.includes("Nothing was written over"),
+          `it says what changed: ${told}`);
+        assert(dialog.textContent.includes("Skipping now moves the orchestrator to Codex · gpt-6.3-astra · high and the card agent to Codex · gpt-6.1-terra · low"),
+          `and what skipping would do now: ${dialog.textContent}`);
+
+        // Changed again before the second answer, now so that the orchestrator can run.
+        Object.assign(home.settings, { orchestrator_engine: "codex", orchestrator_model: "gpt-6.1-terra" });
+        home.press("Skip setup", dialog);
+        await eventually(() => dialog.querySelector("[role=alert]")?.textContent.includes("engine is now Codex"), "it asks again each time");
+        assert(dialog.querySelector("[role=alert]").textContent.startsWith("Settings changed elsewhere"), "two settings are named as two");
+        assert(dialog.textContent.includes("Skipping now moves the card agent to Codex · gpt-6.1-terra · low") && !dialog.textContent.includes("the orchestrator to"),
+          `only the agent that cannot run still moves: ${dialog.textContent}`);
+        assert(home.settings.card_engine === "claude-code" && home.state === "first_run", "still nothing is written");
+
+        // The move goes in, but the home cannot record the skip: trying again does not write the move twice.
+        home.refuse["/api/setup"] = "the disk is full";
+        home.press("Skip setup", dialog);
+        await eventually(() => toasts.lastChild?.textContent.includes("the disk is full"), "the failure is shown");
+        assert(home.settings.card_engine === "codex" && home.state === "first_run" && dialog.open && !dialog.querySelector("[role=alert]:empty"), "the move is in and the question stays");
+        const moves = home.wrote("/api/settings").length;
+        home.press("Skip setup", dialog);
+        await eventually(() => window.location.hash === "#/chat", "skipping leaves setup");
+        assert(home.wrote("/api/settings").length === moves && moves === 3, `a move that is in is not made again: ${home.wrote("/api/settings").length}`);
+        assert(home.state === "skipped", "and the skip is recorded");
+        const kept = home.settings;
+        assert(kept.orchestrator_engine === "codex" && kept.orchestrator_model === "gpt-6.1-terra" && kept.orchestrator_effort === "low" && kept.card_model === "gpt-6.1-terra",
+          `what was chosen elsewhere is kept, and the card agent can run: ${JSON.stringify(kept)}`);
+        assert(home.wrote("/api/settings").every((write) => write.body.set && write.body.base), "every move names what it was made from");
       } finally {
         home.restore();
       }

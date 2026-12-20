@@ -13,7 +13,7 @@ export const PARTS = ["settings", "cards", "profile"];
 const PATHS = { cards: "/api/profile/cards", profile: "/api/profile/document" };
 const NAMES = { cards: "card preferences", profile: "profile" };
 /** How the daemon refuses a text whose saved version is not the one the edit began with. */
-const CONFLICT = /reload (?:it|them) before saving/;
+export const CONFLICT = /reload (?:it|them) before saving/;
 
 /** The agent settings out of `GET /api/settings`. */
 export function settingsOf(list) {
@@ -26,6 +26,8 @@ export function settingsOf(list) {
 const worded = (key, value) => (key.endsWith("_engine") ? ENGINE_NAMES[value] ?? value : value);
 const SETTING_NAMES = { engine: "engine", model: "model", effort: "thinking level" };
 const settingName = (key) => `the ${key.startsWith("card_") ? "card agent’s" : "orchestrator’s"} ${SETTING_NAMES[key.split("_")[1]]}`;
+/** What an agent setting holds now, in words. */
+export const settingNow = (key, value) => `${settingName(key)} is now ${worded(key, value)}`;
 /** How often a write is made again from a fresh look when the settings moved under it. */
 const LOOKS = 3;
 
@@ -39,7 +41,7 @@ async function writeSettings(work) {
     work.draft = { ...work.draft, ...Object.fromEntries(untouched.map((key) => [key, now[key]])) };
     work.base.settings = now;
     if (moved.length > 0) {
-      const what = moved.map((key) => `${settingName(key)} is now ${worded(key, now[key])}, and you chose ${worded(key, wanted[key])}`).join("; ");
+      const what = moved.map((key) => `${settingNow(key, now[key])}, and you chose ${worded(key, wanted[key])}`).join("; ");
       work.notes.settings = `Changed elsewhere while setup was open: ${what}. Nothing was written over. Save again to use your choice, or edit it to keep what is saved.`;
       return "changed";
     }

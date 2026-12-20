@@ -13,7 +13,7 @@ import {
   asks, lineChanges, linesOf, normalize, reverted, starting,
 } from "./setup-draft.js";
 import { lineList } from "./setup-lines.js";
-import { newWork, save, settingsOf } from "./setup-save.js";
+import { CONFLICT, newWork, save, settingNow, settingsOf } from "./setup-save.js";
 import { learned, settle } from "./setup-standing.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -122,7 +122,7 @@ export function mountSetup(view, at) {
   document.body.classList.add("in-setup");
 
   const crumb = h("span");
-  const leaveButton = h("button.button.quiet", { type: "button", onclick: confirmLeave }, "Skip setup");
+  const leaveButton = h("button.button.quiet", { type: "button", onclick: () => confirmLeave() }, "Skip setup");
   const help = h("button.button.compact", { type: "button", dataset: { help: "" }, onclick: () => aide.open(true) }, icon("chat"), "Help");
   const bars = STEP_NAMES.map((name, index) => h("button", { type: "button", "aria-label": name, onclick: () => go(index) }));
   const article = h("article");
@@ -315,27 +315,63 @@ export function mountSetup(view, at) {
       `${role === "card" ? "the card agent" : "the orchestrator"} to ${agentLabel(repair, role)}`);
   }
 
-  function confirmLeave() {
+  /** A skip found an agent's setting changed since its question was put. Nothing was written:
+   *  this looks again and puts the question again, with what is saved now. */
+  async function askSkipAgain(shown) {
+    let answer;
+    do {
+      if (answer) await new Promise((resolve) => { window.setTimeout(resolve, LOOK_AGAIN); });
+      answer = await get("/api/setup");
+      if (!live) return;
+    } while (answer.checking);
+    learned(answer.state);
+    found = answer;
+    settled();
+    if (!dialog.open) return;
+    const moved = AGENT_KEYS.filter((key) => answer.repair_base[key] !== shown.repair_base[key]);
+    confirmLeave(moved.length > 0
+      ? `${moved.length === 1 ? "A setting" : "Settings"} changed elsewhere while this was open: ${moved.map((key) => settingNow(key, answer.repair_base[key])).join("; ")}. Nothing was written over.`
+      : "The settings changed elsewhere while this was open. Nothing was written over.");
+  }
+
+  function confirmLeave(changed = null) {
     const unsettled = found?.state === "first_run" || found?.state === "offer";
+    // What this question says, and what its answer is written from.
+    const shown = found;
     const moves = firstRun() ? repairs() : [];
     const stuck = firstRun() && ready().length === 0;
+    let written = moves.length === 0;
     const act = h("button.button.primary", { type: "button", onclick: async () => {
       act.disabled = true;
       try {
-        if (moves.length > 0) await put("/api/settings", found.repair);
+        // The daemon refuses the move once an agent's setting is no longer what the move was worked out from.
+        if (!written) await put("/api/settings", { set: shown.repair, base: shown.repair_base });
+        written = true;
         if (unsettled) await settle(firstRun() ? "skipped" : "dismissed");
       } catch (err) {
+        let failed = err;
+        if (!written && CONFLICT.test(err.message)) {
+          try {
+            return await askSkipAgain(shown);
+          } catch (again) {
+            failed = again;
+          }
+        }
         act.disabled = false;
-        return toast(`Could not ${firstRun() ? "skip setup" : "close setup"}: ${err.message}`, "error");
+        return toast(`Could not ${firstRun() ? "skip setup" : "close setup"}: ${failed.message}`, "error");
       }
       dialog.close();
-      finish(firstRun() ? "Setup skipped. Run it any time from Profile." : null);
+      return finish(firstRun() ? "Setup skipped. Run it any time from Profile." : null);
     } }, firstRun() ? "Skip setup" : "Discard edits");
     modal(firstRun() ? "Skip setup?" : "Discard your edits?",
+      changed && h("p.problem", { role: "alert" }, changed),
       h("p", {}, firstRun()
         ? "Aeon keeps its defaults and leaves the profile and card preferences as they are. You can run setup from Profile."
         : "Your saved settings stay as they are."),
-      moves.length > 0 && h("p", {}, `The default agents use Claude Code, which can’t run here. Skipping moves ${moves.join(" and ")}, so they can work.`),
+      moves.length > 0 && h("p", {}, changed
+        ? `Skipping now moves ${moves.join(" and ")}, so they can work.`
+        : `The default agents use Claude Code, which can’t run here. Skipping moves ${moves.join(" and ")}, so they can work.`),
+      changed && firstRun() && moves.length === 0 && h("p", {}, "Skipping now changes no setting."),
       stuck && h("p", {}, "No agent is signed in yet, so the orchestrator can’t answer until one is."),
       voice && (voice.ready || installing(voice)) && h("p", {}, "Voice setup is separate and is kept."),
       h("div.between", {}, h("button.button", { type: "button", onclick: () => dialog.close() }, "Go back"), act));

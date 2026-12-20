@@ -285,11 +285,14 @@ pub(crate) fn overview(ctx: &Ctx, after: Option<u64>) -> Result<Value> {
     let Some((check, engines, catalog_error)) = found else {
         return Ok(json!({ "state": standing, "checking": true, "check": null, "engines": [] }));
     };
+    // One look at all six: the page writes the repair only while they are still as seen here.
     let current = ctx.store.read(|conn| {
+        let snapshot = conn.unchecked_transaction()?;
         let mut current = Map::new();
         for key in AGENT_SETTINGS {
-            current.insert(key.to_owned(), setting(conn, key)?.into());
+            current.insert(key.to_owned(), setting(&snapshot, key)?.into());
         }
+        snapshot.commit()?;
         Ok(current)
     })?;
     let advice = advise(&engines);
@@ -308,6 +311,7 @@ pub(crate) fn overview(ctx: &Ctx, after: Option<u64>) -> Result<Value> {
         "catalog_error": catalog_error,
         "advice": advice,
         "repair": repair(&current, &engines, &advice),
+        "repair_base": current,
         "assistant": assistant,
     }))
 }
