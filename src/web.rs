@@ -34,6 +34,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("shelf.css"),
     embed!("orchestrator.css"),
     embed!("dictation.css"),
+    embed!("setup.css"),
     embed!("theme.js"),
     embed!("app.js"),
     embed!("api.js"),
@@ -75,6 +76,12 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("diff.js"),
     embed!("json.js"),
     embed!("orchestrator.js"),
+    embed!("setup.js"),
+    embed!("setup-assistant.js"),
+    embed!("setup-draft.js"),
+    embed!("setup-lines.js"),
+    embed!("setup-save.js"),
+    embed!("setup-standing.js"),
 ];
 
 /// The file `name` with its headers, from `dir` when given, else built in; `None` if unknown.

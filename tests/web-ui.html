@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="../web/orchestrator.css">
 <link rel="stylesheet" href="../web/inbox.css">
 <link rel="stylesheet" href="../web/dictation.css">
+<link rel="stylesheet" href="../web/setup.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -29,6 +30,9 @@
   import { mountOrchestrator, statement } from "../web/orchestrator.js";
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
+  import { mountSetup } from "../web/setup.js";
+  import { CARD_LINES, PROFILE_LINES, applied, asks, fields, linesOf, rebased, starting, withLine, withLineAt, withSentence, withoutSentence } from "../web/setup-draft.js";
+  import { learned as learnedSetup } from "../web/setup-standing.js";
   import { mountShelf } from "../web/shelf.js";
   import { addMessages, loadShelf, putItem, start, state, subscribe } from "../web/state.js";
   import { mountUsage, spendByDay, usageReply } from "../web/usage.js";
@@ -358,6 +362,155 @@
 
   // Lists are drawn once a frame, and a dumped page draws hardly any.
   window.requestAnimationFrame = (draw) => window.setTimeout(draw, 0);
+
+  // Setup: a home as its routes show it, stood in for while a case runs.
+  const setupEngine = (id, state, models = []) => ({ id, state, reason: state === "ready" ? null : `Run ${id} once to sign in.`, models, efforts: ["low", "medium", "high"] });
+  function setupHome(more = {}) {
+    const home = {
+      state: "first_run", check: 1, signedIn: ["claude-code", "codex"], cards: "", profile: "",
+      settings: { orchestrator_engine: "claude-code", orchestrator_model: "opus", orchestrator_effort: "high", card_engine: "claude-code", card_model: "haiku", card_effort: "low" },
+      // The next write of a path is refused with this.
+      refuse: {}, answer: { reply: "Nothing to change.", patch: {} }, asked: [], writes: [], tokens: 0,
+      // By path: a promise the next write waits for, and what happens elsewhere as it arrives.
+      hold: {}, meanwhile: {},
+      // How many of the next looks find the account check too old and wait for a new one.
+      stale: 0, ...more,
+    };
+    const picks = { "claude-code": [["opus", "high"], ["haiku", "low"]], codex: [["gpt-6.3-astra", "high"], ["gpt-6.1-terra", "low"]] };
+    function overview() {
+      const engines = [setupEngine("claude-code", "not_signed_in", ["opus", "haiku"]), setupEngine("codex", "not_signed_in", ["gpt-6.3-astra", "gpt-6.1-terra"]), setupEngine("agy", "not_installed")]
+        .map((engine) => (home.signedIn.includes(engine.id) ? { ...engine, state: "ready", reason: null } : engine));
+      const first = engines.find((engine) => engine.state === "ready");
+      const pick = (role) => first && { engine: first.id, model: picks[first.id][role][0], effort: picks[first.id][role][1], why: `${first.id} is signed in.` };
+      const repair = {};
+      for (const [index, role] of ["orchestrator", "card"].entries()) {
+        if (!first || home.signedIn.includes(home.settings[`${role}_engine`])) continue;
+        Object.assign(repair, { [`${role}_engine`]: first.id, [`${role}_model`]: picks[first.id][index][0], [`${role}_effort`]: picks[first.id][index][1] });
+      }
+      const assistant = home.signedIn.includes("claude-code")
+        ? { available: true, engine: "claude-code", model: "haiku", effort: "low" }
+        : { available: false, needs_login: !first, reason: first ? "The assistant needs Claude Code for now." : "Sign in to an agent first." };
+      return { state: home.state, checking: false, check: home.check, engines, catalog_error: null,
+        advice: { orchestrator: pick(0) ?? null, card: pick(1) ?? null }, repair, repair_base: { ...home.settings }, assistant };
+    }
+    const texts = { "/api/profile/cards": "cards", "/api/profile/document": "profile" };
+    const saved = window.fetch;
+    window.fetch = async (path, options = {}) => {
+      const method = options.method ?? "GET";
+      const body = options.body ? JSON.parse(options.body) : null;
+      const [route] = path.split("?");
+      if (method !== "GET") {
+        home.writes.push({ method, path, body });
+        if (home.refuse[path]) {
+          const error = home.refuse[path];
+          delete home.refuse[path];
+          return Response.json({ error }, { status: 500 });
+        }
+        if (home.hold[path]) {
+          const held = home.hold[path];
+          delete home.hold[path];
+          await held;
+        }
+        if (home.meanwhile[path]) {
+          const elsewhere = home.meanwhile[path];
+          delete home.meanwhile[path];
+          elsewhere();
+        }
+      }
+      if (route === "/api/setup" && method === "GET") {
+        if (path.includes("after=")) home.check += 1;
+        else if (home.stale > 0) {
+          home.stale -= 1;
+          return Response.json({ state: home.state, checking: true, check: null, engines: [] });
+        }
+        return Response.json(overview());
+      }
+      if (route === "/api/setup") {
+        if (home.state === "first_run" || home.state === "offer" || body.outcome === "completed") home.state = body.outcome;
+        return Response.json({ state: home.state });
+      }
+      if (route === "/api/setup/session") return Response.json(method === "POST" ? { token: `t${home.tokens += 1}`, expires_in_secs: 900 } : {});
+      if (route === "/api/setup/agent") {
+        home.asked.push(body);
+        return Response.json(await (typeof home.answer === "function" ? home.answer(body) : home.answer));
+      }
+      if (route === "/api/settings") {
+        if (method === "PUT") {
+          // As the daemon: a change made from what was read is refused once that has moved.
+          const { set, base } = body.set && body.base ? body : { set: body, base: {} };
+          const moved = Object.keys(base).filter((key) => home.settings[key] !== base[key]);
+          if (moved.length > 0) {
+            const what = moved.map((key) => `\`${key}\` is now \`${home.settings[key]}\``).join(", ");
+            return Response.json({ error: `the settings changed: ${what}; reload them before saving` }, { status: 400 });
+          }
+          Object.assign(home.settings, set);
+        }
+        return Response.json({ settings: Object.entries(home.settings).map(([key, value]) => ({ key, value })) });
+      }
+      if (route === "/api/dictation") return Response.json(dictationStanding());
+      if (Object.hasOwn(texts, route)) {
+        const part = texts[route];
+        if (method === "GET") return Response.json({ text: home[part] });
+        if (body.base !== home[part]) {
+          const error = part === "cards" ? "the card preferences changed; reload them before saving" : "profile changed; reload it before saving";
+          return Response.json({ error }, { status: 400 });
+        }
+        home[part] = body.text;
+        return Response.json({});
+      }
+      return saved(path, options);
+    };
+    const rail = document.body.appendChild(document.createElement("aside"));
+    rail.className = "rail";
+    rail.append(Object.assign(document.createElement("div"), { className: "brand" }));
+    const hash = window.location.hash;
+    let setup = null;
+    // The app's router, for the steps: setup moves by the address.
+    const route = () => {
+      const [, name, id] = window.location.hash.split("/");
+      if (name === "setup") setup?.show(id ?? "");
+      else close();
+    };
+    function close() {
+      setup?.leave();
+      setup = null;
+    }
+    window.addEventListener("hashchange", route);
+    Object.assign(home, {
+      open(at = "") {
+        window.location.hash = `#/setup${at ? `/${at}` : ""}`;
+        setup = mountSetup(view, at);
+      },
+      async step(name) {
+        window.location.hash = `#/setup/${name}`;
+        await eventually(() => view.querySelector("article")?.dataset.step === name, `the ${name} step opens`);
+      },
+      press(label, within = view) {
+        const button = [...within.querySelectorAll("button")].find((each) =>
+          !each.disabled && (each.textContent.trim() === label || each.getAttribute("aria-label") === label));
+        assert(button, `there is a ${label} button to press`);
+        button.click();
+      },
+      /** The lines of the list on the page, as the operator reads them. */
+      lines: () => [...view.querySelectorAll(".lines textarea")].map((line) => line.value),
+      /** Types `text` into `field` as an operator would, and leaves it. */
+      type(field, text) {
+        field.value = text;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      wrote: (path, method = "PUT") => home.writes.filter((write) => write.path === path && write.method === method),
+      restore() {
+        close();
+        window.removeEventListener("hashchange", route);
+        rail.remove();
+        document.querySelector(".setup-aide")?.remove();
+        window.fetch = saved;
+        history.replaceState(null, "", hash || window.location.pathname);
+      },
+    });
+    return home;
+  }
 
   // Dictation: the microphone, the audio thread and the daemon's dictation routes, stood in for.
   const dictationParts = (program = 0, model = 0) => [
@@ -4276,6 +4429,433 @@
       assert(shot.disabled && shot.title.includes("asset_origin"), `it says what to set: ${shot.title}`);
       await serveImagesFrom(assetOrigin);
       await eventually(() => shot.querySelector("img[data-loaded]") && !shot.disabled, "the picture comes once there is an address");
+    },
+    setup_text_changes_keep_what_was_written() {
+      const kept = "Reply in British English.\nName the files you touched.";
+      const bullets = PROFILE_LINES.find((line) => line.id === "bullets").line;
+      assert(withLine(kept, bullets) === `${kept}\n${bullets}`, "a line is added as a line");
+      assert(withLine("Be brief.\n\nUse tables.", "Say why.") === "Be brief.\n\nUse tables.\n\nSay why.", "lines set apart stay set apart");
+      assert(withLine(kept, "  Name the files   you touched. ") === kept, "nothing is said twice");
+      assert(withLineAt(`${kept}\n\n${bullets}`, 1, "") === `Reply in British English.\n\n${bullets}`, "a line taken out takes only itself");
+      assert(withLineAt(kept, 0, "Reply in French.") === "Reply in French.\nName the files you touched.", "a line reworded leaves the others");
+      assert(withSentence("- brief\n- tables", "Use plain language.") === "- brief\n- tables\n- Use plain language.", "a list of the operator's own gets an item");
+      assert(withoutSentence(`${kept}\n${bullets}`, bullets) === kept, "and loses only that");
+      assert(linesOf(kept).length === 2 && linesOf("") .length === 0, "a text of plain lines is a list");
+      assert(linesOf("# Rules\n\n- Be brief.") === null && linesOf(Array.from({ length: 9 }, (_, n) => `Line ${n}.`).join("\n")) === null,
+        "one with Markdown or many lines is not, and is edited as text");
+      assert(linesOf(starting("cards")).length === CARD_LINES.filter((line) => line.starts).length && linesOf(starting("profile")).length === 3, "a new home starts from a short list");
+      // The example on the page follows what a line asks for, also in other words.
+      const asked = (lines, text) => lines.filter((known) => asks(text, known)).map((known) => known.id).join();
+      for (const lines of [CARD_LINES, PROFILE_LINES]) {
+        for (const known of lines) assert(asked(lines, known.line) === known.id, `a suggested line asks for one thing: ${known.line} -> ${asked(lines, known.line)}`);
+      }
+      assert(asked(PROFILE_LINES, "Keep replies short and in plain language, easy to read on a phone.") === "plain", "a line reworded still shapes the example");
+      assert(asked(CARD_LINES, "I am not technical. Keep cards simple.") === "plain" && asked(PROFILE_LINES, "Do not use bullet points.") === "",
+        "and one that asks for the opposite does not");
+      assert(asked(PROFILE_LINES, kept) === "", "a line of the operator's own about something else shapes nothing");
+      const settings = { orchestrator_engine: "codex", orchestrator_model: "m", orchestrator_effort: "low" };
+      const form = fields({ ...settings, cards: kept, profile: "# Rules\n\n- Be brief." });
+      assert(form.card_lines.length === 2 && form.profile_lines === null, "the assistant reads a list, and nothing of a text in another shape");
+      assert(fields({ ...settings, cards: "Use `code` marks.", profile: "" }).card_lines === null, "nor a line it could not write back");
+      const changed = applied({ cards: kept, profile: "# Rules" }, { card_lines: ["Be brief."], profile_add: "Say why." });
+      assert(changed.draft.cards === "Be brief." && changed.draft.profile === "# Rules\n\nSay why." && changed.step === 3, "its answer replaces a list and adds to a text");
+      assert(changed.names.join() === "Card preferences,Profile", "and each change is named");
+      const theirs = "Reply in British English.\nMention the weather.";
+      const mine = withLine(kept, bullets);
+      const merged = rebased(kept, mine, theirs);
+      assert(merged.includes("Mention the weather.") && merged.includes(bullets) && !merged.includes("Name the files"),
+        `a change made elsewhere stays, with this one made to it: ${merged}`);
+      let refused = false;
+      try {
+        applied({ cards: "", profile: "" }, { max_agents: "9" });
+      } catch {
+        refused = true;
+      }
+      assert(refused, "a field the page does not have is not applied");
+    },
+    async setup_saves_only_what_changed_and_records_the_finish() {
+      const home = setupHome();
+      try {
+        home.open();
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "the logins found are shown as ready");
+        assert(document.body.classList.contains("in-setup") && document.querySelector(".rail .setup-steps"), "the rail lists the steps");
+        assert(view.querySelector(".dos").textContent.includes("Don’t"), "a step says what to do and what not to");
+        await home.step("orchestrator");
+        assert(view.querySelector(".pick").textContent.includes("In use") && view.querySelector(".intro").textContent.includes("agent you talk to"),
+          "a step says what its part of Aeon does and starts from the suggestion");
+        await home.step("inbox");
+        const [lead, plain, risk, evidence] = CARD_LINES.map((line) => line.line);
+        assert(home.lines().join("\n") === starting("cards"), `a new home starts from lines that suit most people: ${home.lines()}`);
+        assert(view.querySelector(".sample").textContent.includes("0.8 s"), "the example card shows what they ask for");
+        home.press(`Remove: ${evidence}`);
+        assert(!view.querySelector(".sample").textContent.includes("0.8 s") && home.lines().length === 3, "a line taken out is gone from the list and the example");
+        home.press("Technical detail");
+        assert(view.querySelector(".sample").textContent.includes("tests passed"), "a line offered is added with a click");
+        home.type(view.querySelector(".lines textarea"), "Start with the decision.");
+        home.type(view.querySelector("[data-key=cards-add]"), "  Show a screenshot of interface changes ");
+        view.querySelector(".lines form").requestSubmit();
+        const cards = ["Start with the decision.", plain, risk, CARD_LINES.find((line) => line.id === "technical").line, "Show a screenshot of interface changes"];
+        assert(home.lines().join("\n") === cards.join("\n"), `a line is reworded in place and one of the operator's own is added: ${home.lines()}`);
+        home.press("Edit as text");
+        assert(view.querySelector("[data-key=cards-text]").value === cards.join("\n"), "the list is the text agents read");
+        home.press("Edit as a list");
+        await home.step("profile");
+        assert(home.lines().join("\n") === starting("profile") && view.querySelector(".sample").textContent.includes("One test was skipped"), "the profile starts the same way");
+        home.press("Bullet points");
+        assert(view.querySelector(".sample ul"), "and its example reply follows");
+        home.press("Back to suggested");
+        home.press(`Remove: ${PROFILE_LINES[2].line}`);
+        await home.step("review");
+        assert(home.writes.length === 0, `nothing is written before the last step: ${JSON.stringify(home.writes)}`);
+        assert(view.querySelectorAll(".review .read li").length === cards.length + 2, "the review shows every line that will be saved");
+        home.press("Save and finish");
+        await eventually(() => window.location.hash === "#/chat", "a first run ends in Chat");
+        assert(home.wrote("/api/settings").length === 0, "settings that are as they were are not written");
+        assert(home.cards === cards.join("\n") && home.profile === PROFILE_LINES.slice(0, 2).map((line) => line.line).join("\n"), "the two texts are saved as reviewed");
+        assert(home.writes.at(-1).path === "/api/setup" && home.writes.at(-1).body.outcome === "completed" && home.state === "completed",
+          "and the home records the finish last");
+        await eventually(() => !document.body.classList.contains("in-setup") && !document.querySelector(".setup-steps"), "the rail is the app's again");
+      } finally {
+        home.restore();
+      }
+    },
+    async setup_waits_for_a_login_and_skipping_moves_agents_to_one_that_works() {
+      const home = setupHome({ signedIn: [] });
+      try {
+        home.open("review");
+        await eventually(() => view.querySelectorAll(".accounts .button").length === 3, "each account offers its sign-in");
+        assert(view.querySelector("article").dataset.step === "accounts", "a later step does not open without a login");
+        const next = [...view.querySelectorAll("footer button")].find((each) => each.textContent.trim() === "Continue");
+        assert(next.disabled, "and neither does Continue");
+        const aide = document.querySelector(".setup-aide");
+        assert(aide.querySelector("h2").textContent === "Start with a login" && aide.querySelector("form").hidden, "the assistant waits for a login too");
+        home.press("Sign in", view.querySelectorAll(".accounts > div")[1]);
+        const dialog = view.querySelector("dialog");
+        assert(dialog.open && dialog.querySelector("code").textContent === "codex login", "the dialog names the provider's own command");
+        home.signedIn = ["codex"];
+        home.press("Check again", dialog);
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 1 && !next.isConnected, "the new login is found");
+        assert(aide.querySelector(".advice").textContent.includes("Claude Code") && aide.querySelector("form").hidden, "the assistant says why it stays off");
+        home.press("Skip setup");
+        assert(dialog.open && dialog.textContent.includes("Codex · gpt-6.3-astra · high"), `skipping says where the agents move: ${dialog.textContent}`);
+        home.press("Skip setup", dialog);
+        await eventually(() => window.location.hash === "#/chat", "skipping leaves setup");
+        assert(home.settings.orchestrator_engine === "codex" && home.settings.card_model === "gpt-6.1-terra", "the agents can run");
+        assert(home.state === "skipped" && home.cards === "" && home.profile === "", "and nothing else was written");
+      } finally {
+        home.restore();
+      }
+    },
+    async skipping_never_writes_over_a_setting_changed_while_it_asked() {
+      const home = setupHome({ signedIn: ["codex"] });
+      const toasts = document.querySelector("#toasts");
+      try {
+        home.open("accounts");
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 1, "the one login is found");
+        home.press("Skip setup");
+        const dialog = view.querySelector("dialog");
+        assert(dialog.open && dialog.textContent.includes("the orchestrator to Codex · gpt-6.3-astra · high") && !dialog.querySelector("[role=alert]"),
+          `skipping says where the agents move: ${dialog.textContent}`);
+        // Elsewhere, as `aeon config` or another browser would, while the question is open.
+        home.settings.orchestrator_effort = "low";
+        // The accounts were checked a while ago: the daemon checks them again before it answers.
+        home.stale = 1;
+        home.press("Skip setup", dialog);
+        await eventually(() => dialog.querySelector("[role=alert]"), "the question is put again");
+        assert(home.settings.orchestrator_effort === "low" && home.settings.orchestrator_engine === "claude-code", `nothing was written over: ${JSON.stringify(home.settings)}`);
+        assert(home.state === "first_run" && window.location.hash.startsWith("#/setup") && dialog.open, "and setup is not over");
+        const [first] = home.wrote("/api/settings");
+        assert(first.body.base.orchestrator_effort === "high" && first.body.set.orchestrator_engine === "codex", "the move was written from what the question was worked out for");
+        const told = dialog.querySelector("[role=alert]").textContent;
+        assert(told.includes("A setting changed elsewhere") && told.includes("the orchestrator’s thinking level is now low") && told.includes("Nothing was written over"),
+          `it says what changed: ${told}`);
+        assert(dialog.textContent.includes("Skipping now moves the orchestrator to Codex · gpt-6.3-astra · high and the card agent to Codex · gpt-6.1-terra · low"),
+          `and what skipping would do now: ${dialog.textContent}`);
+
+        // Changed again before the second answer, now so that the orchestrator can run.
+        Object.assign(home.settings, { orchestrator_engine: "codex", orchestrator_model: "gpt-6.1-terra" });
+        home.press("Skip setup", dialog);
+        await eventually(() => dialog.querySelector("[role=alert]")?.textContent.includes("engine is now Codex"), "it asks again each time");
+        assert(dialog.querySelector("[role=alert]").textContent.startsWith("Settings changed elsewhere"), "two settings are named as two");
+        assert(dialog.textContent.includes("Skipping now moves the card agent to Codex · gpt-6.1-terra · low") && !dialog.textContent.includes("the orchestrator to"),
+          `only the agent that cannot run still moves: ${dialog.textContent}`);
+        assert(home.settings.card_engine === "claude-code" && home.state === "first_run", "still nothing is written");
+
+        // The move goes in, but the home cannot record the skip: trying again does not write the move twice.
+        home.refuse["/api/setup"] = "the disk is full";
+        home.press("Skip setup", dialog);
+        await eventually(() => toasts.lastChild?.textContent.includes("the disk is full"), "the failure is shown");
+        assert(home.settings.card_engine === "codex" && home.state === "first_run" && dialog.open && !dialog.querySelector("[role=alert]:empty"), "the move is in and the question stays");
+        const moves = home.wrote("/api/settings").length;
+        home.press("Skip setup", dialog);
+        await eventually(() => window.location.hash === "#/chat", "skipping leaves setup");
+        assert(home.wrote("/api/settings").length === moves && moves === 3, `a move that is in is not made again: ${home.wrote("/api/settings").length}`);
+        assert(home.state === "skipped", "and the skip is recorded");
+        const kept = home.settings;
+        assert(kept.orchestrator_engine === "codex" && kept.orchestrator_model === "gpt-6.1-terra" && kept.orchestrator_effort === "low" && kept.card_model === "gpt-6.1-terra",
+          `what was chosen elsewhere is kept, and the card agent can run: ${JSON.stringify(kept)}`);
+        assert(home.wrote("/api/settings").every((write) => write.body.set && write.body.base), "every move names what it was made from");
+      } finally {
+        home.restore();
+      }
+    },
+    async setup_shows_a_text_changed_elsewhere_and_repeats_only_failed_writes() {
+      const profile = "Reply in British English.\nName the files you touched.";
+      const bullets = PROFILE_LINES.find((line) => line.id === "bullets").line;
+      const home = setupHome({ state: "completed", profile, cards: "" });
+      try {
+        home.open();
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "setup opens again from Profile");
+        assert([...view.querySelectorAll(".topbar button")].some((each) => each.textContent === "Cancel"), "a second run is cancelled, not skipped");
+        await home.step("orchestrator");
+        home.press("medium");
+        assert(view.querySelector(".pick").textContent.includes("Use this"), "the suggestion stays within reach");
+        await home.step("inbox");
+        assert(home.lines().length === 0 && view.textContent.includes("Nothing here yet"), "a home in use is not given lines it did not ask for");
+        home.press("Use the suggested lines");
+        assert(home.lines().join("\n") === starting("cards"), "they are one click away");
+        await home.step("profile");
+        assert(home.lines().join("\n") === profile && !view.querySelector(".sample"), "what was saved is what is edited, with no example of lines it does not hold");
+        home.press("Bullet points");
+        assert(view.querySelector(".sample ul"), "the example is back with a line it knows");
+        await home.step("review");
+        assert([...view.querySelectorAll(".changes .add")].some((line) => line.textContent.includes(bullets)), "a text that was there shows what changes");
+        home.profile = "Reply in British English.\nMention the weather.";
+        home.refuse["/api/profile/cards"] = "disk full";
+        home.press("Save and finish");
+        await eventually(() => view.querySelector("footer").textContent.includes("Save again"), "a save that is not all in stays on the page");
+        assert(view.textContent.includes("disk full") && view.textContent.includes("changed while setup was open"), "each part says how it went");
+        assert(home.profile.includes("weather") && !home.profile.includes("bullet"), "the text changed elsewhere is not written over unseen");
+        assert([...view.querySelectorAll(".changes")].some((text) => text.textContent.includes("Mention the weather.")), "it is shown with this run's change made to it");
+        assert(home.state === "completed" && home.wrote("/api/setup").length === 0, "and no finish is recorded yet");
+        home.press("Save again");
+        await eventually(() => window.location.hash === "#/profile", "a second run ends where it began");
+        assert(home.wrote("/api/settings").length === 1 && home.settings.orchestrator_effort === "medium", "the write that was in is not repeated");
+        assert(home.wrote("/api/profile/cards").length === 2 && home.cards === starting("cards"), "the one that failed is");
+        assert(home.profile === `Reply in British English.\nMention the weather.\n${bullets}`, `both changes are in the profile: ${home.profile}`);
+      } finally {
+        home.restore();
+      }
+    },
+    async setup_edits_a_text_with_a_shape_of_its_own_as_text() {
+      const profile = "# How I work\n\n- Reply in British English.\n- Name the files you touched.";
+      const home = setupHome({ state: "completed", profile, answer: { reply: "Added.", patch: { profile_add: "Say why." } } });
+      try {
+        home.open("profile");
+        await eventually(() => view.querySelector("[data-key=profile-text]"), "a profile with headings opens as text");
+        assert(view.querySelector("[data-key=profile-text]").value === profile && !view.querySelector(".lines") && view.querySelector(".hint").textContent.includes("shape of its own"),
+          "as it was written, with why there is no list");
+        const aide = document.querySelector(".setup-aide");
+        const field = aide.querySelector("textarea");
+        await eventually(() => !aide.querySelector("form").hidden, "the assistant is there");
+        field.value = "Ask for reasons";
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => aide.querySelector(".answer:not(.waiting)"), "it answers");
+        assert(home.asked[0].fields.profile_lines === null && home.asked[0].fields.card_lines.length === 0, "the assistant is not sent that text");
+        assert(view.querySelector("[data-key=profile-text]").value === `${profile}\n- Say why.`, "and can only add to it, in the shape it has");
+        home.press("Cancel");
+        home.press("Discard edits", view.querySelector("dialog"));
+        await eventually(() => window.location.hash === "#/profile", "a second run is left without saving");
+        assert(home.profile === profile && home.wrote("/api/profile/document").length === 0, "and the text is as it was");
+      } finally {
+        home.restore();
+      }
+    },
+    async the_setup_assistant_changes_the_form_only_and_can_be_undone() {
+      const asked = ["Lead with the result, then say what you need from me.", "Explain each step as you go."];
+      const home = setupHome({ answer: { reply: "I’ll explain as I go.", patch: { orchestrator_effort: "medium", profile_lines: asked } } });
+      try {
+        home.open();
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "setup opens");
+        const aide = document.querySelector(".setup-aide");
+        const field = aide.querySelector("textarea");
+        await eventually(() => !aide.querySelector("form").hidden && aide.querySelectorAll(".suggestions button").length === 3, "the assistant offers what to ask");
+        field.value = "I’m learning. Explain as you go";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => aide.querySelector(".answer:not(.waiting)"), "it answers");
+        const [first] = home.asked;
+        assert(first.token === "t1" && first.step === "accounts" && first.fields.orchestrator_effort === "high", "it is asked with the page's fields");
+        assert(first.fields.profile_lines.join("\n") === starting("profile") && first.fields.card_lines.join("\n") === starting("cards"),
+          "the two lists among them, as the page shows them");
+        assert(Object.keys(first.fields).length === 5, `and nothing else: ${Object.keys(first.fields)}`);
+        await eventually(() => view.querySelector("article").dataset.step === "orchestrator", "the page opens where the change is");
+        assert(aide.querySelector(".changed").textContent === "Changed: Thinking level, Profile", "the changes are named");
+        await home.step("profile");
+        assert(home.lines().join("\n") === asked.join("\n"), "and are in the draft");
+        assert(home.writes.every((write) => write.path.startsWith("/api/setup/")), `nothing is saved by it: ${JSON.stringify(home.writes)}`);
+        home.press("Undo", aide);
+        assert(home.lines().join("\n") === starting("profile") && !aide.querySelector(".answer"), "undoing takes the change and the answer back");
+        home.answer = { reply: "Done.", patch: { max_agents: "9" } };
+        field.value = "Run nine agents";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => aide.querySelector(".answer [data-tone=error]"), "a change to a field the page does not have is an error");
+        home.answer = { unavailable: "The assistant could not be started without its tools." };
+        field.value = "Use plain language";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => aide.querySelector("form").hidden, "an assistant that is turned off takes no more questions");
+        assert(aide.querySelector(".advice").textContent.includes("without its tools") && home.lines().join("\n") === starting("profile"), "and the form is as it was");
+        home.press("Skip setup");
+        home.press("Skip setup", view.querySelector("dialog"));
+        await eventually(() => window.location.hash === "#/chat", "setup can still be left");
+        // The page closes its session as it is taken down, a moment after the address changes.
+        await eventually(() => home.wrote("/api/setup/session", "DELETE").length === 1, "and its session is closed");
+      } finally {
+        home.restore();
+      }
+    },
+    async undoing_the_assistant_takes_back_its_change_and_keeps_what_was_changed_since() {
+      const [first, second, third] = starting("profile").split("\n");
+      const home = setupHome({ answer: { reply: "Changed.", patch: { orchestrator_effort: "medium", profile_lines: [first, "Say why."] } } });
+      try {
+        home.open("profile");
+        await eventually(() => view.querySelector(".lines textarea"), "the profile step opens");
+        const aide = document.querySelector(".setup-aide");
+        const ask = async (text) => {
+          aide.querySelector("textarea").value = text;
+          aide.querySelector("form").requestSubmit();
+          await eventually(() => aide.querySelector(".answer:not(.waiting) .changed"), "the assistant answers with a change");
+        };
+        await ask("Say why");
+        // Two changes by hand after the assistant's: another thinking level, and a line retyped.
+        await home.step("orchestrator");
+        home.press("low");
+        await home.step("profile");
+        assert(home.lines().join("|") === [first, "Say why."].join("|"), `the assistant's list is on the page: ${home.lines()}`);
+        home.type(view.querySelectorAll(".lines textarea")[1], "My own edit.");
+        home.press("Undo", aide);
+        assert(home.lines().join("|") === [first, second, third, "My own edit."].join("|"),
+          `the lines it took out are back in their places and the retyped line stays: ${home.lines().join(" | ")}`);
+        assert(!aide.querySelector(".answer"), "its answer is taken back with it");
+        await home.step("review");
+        assert(view.querySelector(".review:nth-of-type(2) p, .review p")?.isConnected && view.textContent.includes("opus · low"),
+          `a thinking level chosen since is not put back: ${view.querySelector("article").textContent}`);
+        // With nothing changed since, undoing leaves the draft exactly as it was.
+        const before = view.querySelector("article").textContent;
+        await ask("Say why again");
+        assert(view.querySelector("article").textContent !== before && view.textContent.includes("opus · medium"), "the second change is on the page");
+        home.press("Undo", aide);
+        assert(view.querySelector("article").textContent === before, "and is gone again, whole");
+        assert(home.writes.every((write) => write.path.startsWith("/api/setup/")), "none of it was saved");
+      } finally {
+        home.restore();
+      }
+    },
+    async saving_waits_for_an_answer_on_its_way_and_nothing_changes_the_draft_while_it_is_saved() {
+      let answer;
+      let written;
+      const home = setupHome({ answer: () => new Promise((resolve) => { answer = resolve; }) });
+      try {
+        home.open("review");
+        await eventually(() => view.querySelector(".review"), "the review opens");
+        const aide = document.querySelector(".setup-aide");
+        const field = aide.querySelector("textarea");
+        const save = () => [...view.querySelectorAll("footer button")].find((each) => /^Sav/.test(each.textContent.trim()));
+        await eventually(() => !aide.querySelector("form").hidden, "the assistant is there");
+        field.value = "Say why";
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => home.asked.length === 1, "an answer is on its way");
+        // What is saved is what was read: the answer may still change it, so saving waits.
+        assert(save().disabled && view.querySelector("footer [role=status]").textContent.includes("still answering"),
+          `Save waits and says why: ${view.querySelector("footer").textContent}`);
+        save().click();
+        await new Promise((resolve) => window.setTimeout(resolve, 30));
+        assert(home.writes.every((write) => write.path.startsWith("/api/setup/")), `nothing is written meanwhile: ${JSON.stringify(home.writes)}`);
+        answer({ reply: "Changed.", patch: { profile_lines: ["Say why."] } });
+        await eventually(() => aide.querySelector(".answer:not(.waiting)") && !save().disabled, "the answer is in and Save is back");
+        assert(!view.querySelector("footer [role=status]") && [...view.querySelectorAll(".review .read li")].some((line) => line.textContent === "Say why."),
+          "with the change on the page to be read first");
+
+        // While the save is under way, nothing can change what is being saved.
+        home.hold["/api/profile/cards"] = new Promise((resolve) => { written = resolve; });
+        home.press("Save and finish");
+        await eventually(() => home.wrote("/api/profile/cards").length === 1, "the save is under way");
+        const undo = [...aide.querySelectorAll("button")].find((each) => each.textContent === "Undo");
+        assert(field.disabled && undo.disabled && [...aide.querySelectorAll(".suggestions button")].every((each) => each.disabled),
+          "the assistant takes no question and nothing back");
+        field.value = "And another thing";
+        aide.querySelector("form").requestSubmit();
+        undo.click();
+        assert([...document.querySelectorAll(".setup-steps button")].every((each) => each.disabled) && save().disabled,
+          "the steps and Save are held too");
+        window.location.hash = "#/setup/profile";
+        await new Promise((resolve) => window.setTimeout(resolve, 30));
+        assert(view.querySelector("article").dataset.step === "review" && window.location.hash === "#/setup/review", "also against the browser's Back");
+        assert(home.asked.length === 1, "no second question went out");
+        written();
+        await eventually(() => window.location.hash === "#/chat", "the save finishes");
+        assert(home.state === "completed" && home.profile === "Say why." && home.cards === starting("cards"),
+          `everything that was read is saved: ${home.state} ${home.profile}`);
+        assert(home.wrote("/api/setup").length === 1 && home.wrote("/api/profile/document").length === 1, "each part once, and the finish");
+      } finally {
+        answer?.({ reply: "", patch: {} });
+        written?.();
+        home.restore();
+      }
+    },
+    async a_setting_changed_between_the_look_and_the_write_is_shown_and_not_written_over() {
+      // Elsewhere, someone changes a setting just as the save's write arrives.
+      const open = async () => {
+        const home = setupHome({ state: "completed" });
+        home.open("orchestrator");
+        await eventually(() => view.querySelector(".pick"), "the orchestrator step opens");
+        home.press("medium");
+        await home.step("review");
+        return home;
+      };
+      let home = await open();
+      try {
+        // The same setting: both values are shown, and the one saved elsewhere stays.
+        home.meanwhile["/api/settings"] = () => { home.settings.orchestrator_effort = "low"; };
+        home.press("Save and finish");
+        await eventually(() => view.querySelector("footer").textContent.includes("Save again"), "the save stops at the change");
+        const [write] = home.wrote("/api/settings");
+        assert(write.body.set.orchestrator_effort === "medium" && write.body.base.orchestrator_effort === "high" && Object.keys(write.body.base).length === 6,
+          `the write names what it was made from: ${JSON.stringify(write.body)}`);
+        assert(home.settings.orchestrator_effort === "low", `the change made elsewhere is not written over: ${home.settings.orchestrator_effort}`);
+        const note = view.querySelector(".review .problem").textContent;
+        assert(note.includes("Changed elsewhere") && note.includes("thinking level is now low") && note.includes("you chose medium"), `both values are shown: ${note}`);
+        assert(view.textContent.includes("opus · medium") && view.textContent.includes("Was Claude Code · opus · low"), "the draft keeps the choice, beside what is saved");
+        assert(home.wrote("/api/setup").length === 0, "and setup is not finished yet");
+        home.press("Save again");
+        await eventually(() => window.location.hash === "#/profile", "saving again uses the choice, knowingly");
+        assert(home.settings.orchestrator_effort === "medium" && home.wrote("/api/settings").length === 2, "with one more write");
+        home.restore();
+
+        // Another setting: the write is made again from a fresh look, and both changes stand.
+        home = await open();
+        home.meanwhile["/api/settings"] = () => { home.settings.card_effort = "medium"; };
+        home.press("Save and finish");
+        await eventually(() => window.location.hash === "#/profile", "the save goes through");
+        assert(home.settings.card_effort === "medium" && home.settings.orchestrator_effort === "medium",
+          `neither change is lost: ${JSON.stringify(home.settings)}`);
+        const writes = home.wrote("/api/settings");
+        assert(writes.length === 2 && !Object.hasOwn(writes[1].body.set, "card_effort") && writes[1].body.base.card_effort === "medium",
+          `the second write leaves the other setting alone: ${JSON.stringify(writes[1].body)}`);
+      } finally {
+        home.restore();
+      }
+    },
+    async profile_offers_setup_once_to_a_home_in_use() {
+      const home = setupHome({ state: "offer" });
+      try {
+        learnedSetup("offer");
+        unmount = mountProfile(view);
+        const offer = view.querySelector(".setup-offer");
+        assert(!offer.hidden && offer.querySelector("a").getAttribute("href") === "#/setup", "a home in use is offered setup on Profile");
+        home.press("Dismiss", offer);
+        await eventually(() => offer.hidden, "dismissing takes the offer away");
+        assert(home.state === "dismissed", "for good");
+        unmount();
+        unmount = mountProfile(view);
+        assert(view.querySelector(".setup-offer").hidden, "it is not offered again");
+        const run = [...view.querySelectorAll("a.button")].find((each) => each.textContent.trim() === "Run setup");
+        assert(run?.getAttribute("href") === "#/setup", "and setup stays within reach");
+      } finally {
+        home.restore();
+      }
     },
   };
 

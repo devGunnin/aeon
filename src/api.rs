@@ -28,7 +28,7 @@ use crate::orchestrator::{self, stream_message};
 use crate::origin::{self, is_loopback_host};
 use crate::profile::MODE;
 use crate::store::{SETTINGS, SettingsWrite, setting};
-use crate::{assets, cards, chat, dictation, diff, quota, web};
+use crate::{assets, cards, chat, dictation, diff, quota, setup, web};
 
 const ERROR_BYTES: usize = 4096;
 const REPLAY_PAGE: i64 = 1000;
@@ -117,6 +117,9 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/usage", get(usage))
         .route("/api/settings", get(settings).put(settings_set))
         .route("/api/engines", get(engines))
+        .route("/api/setup", get(setup_overview).put(setup_settle))
+        .route("/api/setup/session", post(setup_open).delete(setup_close))
+        .route("/api/setup/agent", post(setup_ask))
         .route("/api/ws", get(ws))
         .layer(middleware::from_fn(json_errors))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_caller))
@@ -211,12 +214,18 @@ async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Respo
 }
 
 /// What an agent changes here would pass for the operator's word. Reading is open to it.
+/// The setup assistant is closed to everyone where an agent cannot be told from the
+/// operator: there, it would be an agent's to ask.
 async fn check_caller(
     State(ctx): Shared,
     ConnectInfo(link): ConnectInfo<Link>,
     request: Request,
     next: Next,
 ) -> Response {
+    if !ctx.knows_agents && request.uri().path().starts_with("/api/setup/") {
+        let body = Json(json!({ "error": caller::UNTOLD }));
+        return (StatusCode::FORBIDDEN, body).into_response();
+    }
     if !request.method().is_safe()
         && let Err(err) = only_operator(&ctx, link).await
     {
@@ -381,8 +390,27 @@ async fn settings(State(ctx): Shared) -> Reply {
     Ok(Json(settings_body(&ctx)?))
 }
 
-/// Changes the named settings together, or none; answers like `GET /api/settings`.
-async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, String>>) -> Reply {
+fn pairs(map: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
+    map.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect()
+}
+
+/// Changes the named settings together, or none; answers like `GET /api/settings`. A body
+/// of `{"set", "base"}` changes them only while the settings in `base` hold those values.
+async fn settings_set(State(ctx): Shared, Json(body): Json<Value>) -> Reply {
+    type Pairs = BTreeMap<String, String>;
+    let conditional = body.get("set").is_some_and(Value::is_object) && body.get("base").is_some();
+    let (changes, base): (Pairs, Pairs) = if conditional {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct From {
+            set: Pairs,
+            base: Pairs,
+        }
+        let from: From = serde_json::from_value(body).context("unexpected settings to change")?;
+        (from.set, from.base)
+    } else {
+        (serde_json::from_value(body).context("settings are names with text values")?, Pairs::new())
+    };
     if changes.is_empty() {
         return Err(anyhow::anyhow!("name at least one setting to change").into());
     }
@@ -393,20 +421,68 @@ async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, S
             anyhow::anyhow!("`{key}` is read at startup: change it with `aeon config`").into()
         );
     }
-    let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    ctx.store.set_settings(&pairs)?;
+    ctx.store.set_settings_from(&pairs(&changes), &pairs(&base))?;
     settings_body(&ctx).map(Json)
 }
 
-async fn engines(State(ctx): Shared) -> Reply {
+/// `after` names the last check the caller has seen, to ask for a later one.
+#[derive(Deserialize)]
+struct ChecksQuery {
+    after: Option<u64>,
+}
+
+async fn engines(State(ctx): Shared, Query(query): Query<ChecksQuery>) -> Reply {
     let path = orchestrator::agent_path(&ctx)?;
     let mut checks = ctx.engine_checks.lock().expect("engine checks lock");
-    let Some(result) = checks.poll(&ctx.tau, path)? else {
-        return Ok(Json(json!({ "checking": true, "engines": [], "catalog_error": null })));
+    let Some((check, result)) = checks.poll(&ctx.tau, path, query.after)? else {
+        return Ok(Json(json!({
+            "checking": true, "check": null, "engines": [], "catalog_error": null,
+        })));
     };
     Ok(Json(json!({
-        "checking": false, "engines": result.engines, "catalog_error": result.catalog_error,
+        "checking": false, "check": check, "engines": result.engines,
+        "catalog_error": result.catalog_error,
     })))
+}
+
+/// Guided setup is the operator's alone: an agent may not even read where it stands.
+async fn setup_overview(
+    State(ctx): Shared,
+    ConnectInfo(link): ConnectInfo<Link>,
+    Query(query): Query<ChecksQuery>,
+) -> Response {
+    if let Err(err) = only_operator(&ctx, link).await {
+        let body = Json(json!({ "error": format!("{err:#}") }));
+        return (StatusCode::FORBIDDEN, body).into_response();
+    }
+    setup::overview(&ctx, query.after).map(Json).map_err(ApiError).into_response()
+}
+
+#[derive(Deserialize)]
+struct SetupOutcome {
+    outcome: setup::Standing,
+}
+
+async fn setup_settle(State(ctx): Shared, Json(body): Json<SetupOutcome>) -> Reply {
+    Ok(Json(json!({ "state": ctx.store.settle_setup(body.outcome)? })))
+}
+
+async fn setup_open(State(ctx): Shared) -> Reply {
+    Ok(Json(setup::open(&ctx)?))
+}
+
+#[derive(Deserialize)]
+struct SetupToken {
+    token: String,
+}
+
+async fn setup_close(State(ctx): Shared, Json(body): Json<SetupToken>) -> Reply {
+    setup::close(&ctx, &body.token);
+    Ok(Json(json!({})))
+}
+
+async fn setup_ask(State(ctx): Shared, Json(question): Json<setup::Question>) -> Reply {
+    Ok(Json(setup::ask(&ctx, question).await?))
 }
 
 #[derive(Deserialize)]

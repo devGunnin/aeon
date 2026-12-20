@@ -25,6 +25,7 @@ pub mod planner;
 pub mod profile;
 pub mod quota;
 pub mod redact;
+pub mod setup;
 pub mod shell;
 pub mod ship;
 pub mod store;

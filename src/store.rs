@@ -104,6 +104,11 @@ CREATE TABLE IF NOT EXISTS orchestrator_spend (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, engine TEXT NOT NULL,
   tokens INTEGER NOT NULL, cost_usd REAL);
 CREATE INDEX IF NOT EXISTS orchestrator_spend_by_time ON orchestrator_spend (at);
+CREATE TABLE IF NOT EXISTS setup (
+  id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS setup_spend (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, engine TEXT NOT NULL,
+  tokens INTEGER NOT NULL, cost_usd REAL);
 CREATE TABLE IF NOT EXISTS wakeups (
   id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL, due_at INTEGER NOT NULL,
   every_secs INTEGER, created_at INTEGER NOT NULL);
@@ -191,7 +196,14 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // A home that was in use before guided setup existed already has its tables.
+        let in_use: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings')",
+            [],
+            |row| row.get(0),
+        )?;
         conn.execute_batch(SCHEMA).context("could not create the schema")?;
+        crate::setup::remember_home(&conn, in_use)?;
         let profile_dir = path.parent().unwrap_or(Path::new("")).join("profile");
         Ok(Store { conn: Mutex::new(conn), profile_dir, redactor: Redactor::default() })
     }
@@ -228,6 +240,16 @@ impl Store {
     /// one transaction or none does. An engine and model that cannot go together are
     /// refused, judged on the values the batch would leave.
     pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
+        self.set_settings_from(changes, &[])
+    }
+
+    /// As [`Store::set_settings`], but only while each setting in `seen` still holds the
+    /// value its caller read: one that changed since is named and nothing is written. The
+    /// look and the write are one transaction, so no change can slip in between them.
+    pub fn set_settings_from(&self, changes: &[(&str, &str)], seen: &[(&str, &str)]) -> Result<()> {
+        for (key, _) in seen {
+            ensure!(SETTINGS.iter().any(|(name, _, _)| name == key), "unknown setting `{key}`");
+        }
         let stored = changes
             .iter()
             .map(|(key, value)| validate_setting(key, value))
@@ -241,6 +263,19 @@ impl Store {
         };
         let refusal = self
             .write(|tx| {
+                let mut moved = Vec::new();
+                for (key, value) in seen {
+                    let now = setting(tx, key)?;
+                    if now != *value {
+                        moved.push(format!("`{key}` is now `{now}`"));
+                    }
+                }
+                if !moved.is_empty() {
+                    let moved = moved.join(", ");
+                    return Ok(Some(format!(
+                        "the settings changed: {moved}; reload them before saving"
+                    )));
+                }
                 let current = |key| match asked(key) {
                     Some(value) => Ok(value.to_owned()),
                     None => setting(tx, key),

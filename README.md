@@ -46,6 +46,9 @@ aeon serve
 Open <http://127.0.0.1:7420> or run `aeon chat "Summarize the web repository"`
 in a second terminal. Use `--delivery local` during setup to keep work local.
 
+A new home opens in [setup](#setup), which checks your agent logins and takes a few
+minutes. You can skip it.
+
 State lives in one directory, `$AEON_HOME` (default `~/.local/share/aeon`): the SQLite
 file `aeon.db`, Tau's private `bus.jsonl` journal, the items' worktrees and the
 orchestrator's working directory. Keep the journal private. It contains raw prompts,
@@ -577,12 +580,65 @@ only the API below.
 - **Memory** lists saved facts and decisions and lets you forget them. **Directives** lists
   temporary instructions and lets you add and clear them.
 - **Profile** shows and edits global and repository preferences and sets their approval mode.
-  Select a repository for its Vision, pending diffs and revision history.
+  Select a repository for its Vision, pending diffs and revision history. **Run setup**
+  opens [setup](#setup) again.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
   runs out before the reset, and spend and limits over the last 7 or 30 days (see below).
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
   blockers and decisions in chat. Agent activity, details and motion stay the same.
   The system’s reduced motion preference stops animation.
+
+### Setup
+
+![Setup on a new home](docs/screenshots/setup/after/first-run-1360-light.webp)
+
+The first time you open a new home, the web app starts with six short steps:
+
+1. **Accounts** checks the Claude Code, Codex and agy logins on the computer running
+   Aeon. For one that is missing it shows the provider's own sign-in command. Aeon never
+   asks for a key or a password.
+2. **Orchestrator** says what the agent you talk to does and starts on the engine, model
+   and thinking level suggested for the logins it found.
+3. **Voice** installs dictation and lets you try it. It is optional.
+4. **Inbox** explains cards and starts with a short list of card preferences that suit
+   most people. An example card follows the list as you change it.
+5. **Profile** does the same for how Aeon works with you in every project, with an
+   example reply.
+6. **Review** shows the exact text agents will follow. Nothing is saved before
+   **Save and finish**.
+
+The preferences are plain sentences. Remove one, reword it in place, add your own, pick
+from a few more ideas, or switch to editing the whole text. A new home starts from the
+suggested lines; a home with saved texts starts from those.
+
+Each step says what to do and what to avoid. The panel on the right explains the step,
+and with a Claude Code login you can tell it about yourself in a sentence ("I’m new to
+coding and mostly check in from my phone") and it rewrites the lists to fit, with
+**Undo**. It only fills in the form. The model's tools are disabled and its prompt
+includes the form's choices and preference lines. The Claude Code CLI and any managed
+hooks that run share Aeon's same-user trust model and have the permissions of the account
+running Aeon. You review everything before saving. Its small cost shows on **Usage**.
+With only Codex or agy signed in the panel explains each step and you fill in the form
+yourself. The same holds where an organization manages Claude Code on the computer, since
+its policy can run hooks that setup cannot switch off, and on non-Linux systems for now:
+the panel says why, and every step works by hand.
+
+Saving goes through the same settings and profile as editing by hand. Each part is saved
+by itself, so one that fails can be tried again, and a text changed elsewhere in the
+meantime is shown to you with your change made to it, never written over. A setting
+changed elsewhere, even in the moment of saving, is shown beside your choice and kept
+until you save again. While the assistant is still answering, **Save and finish** waits,
+so nothing is saved that you have not seen.
+
+**Skip setup** keeps the defaults. If the default agents use an engine that is not signed
+in, skipping moves them to one that is, so Chat works. It says where it moves them before
+you confirm; if one of their settings was changed elsewhere meanwhile, nothing is written
+and it asks again with the change shown. A home that was in use before
+setup existed is never sent there: **Profile** offers it once, and **Run setup** on
+Profile opens it at any time with your saved values filled in.
+
+No agent hears of setup. Its state is kept apart from the settings, and nothing about it
+appears in a prompt.
 
 ### Images in chat
 

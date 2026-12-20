@@ -19,7 +19,8 @@ use crate::shell::without_provider_keys;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const FRESH_FOR: Duration = Duration::from_secs(10);
 /// Engine ids as Tau knows them, with the CLI each one runs.
-const ENGINES: [(&str, &str); 3] = [("claude-code", "claude"), ("codex", "codex"), ("agy", "agy")];
+pub(crate) const ENGINES: [(&str, &str); 3] =
+    [("claude-code", "claude"), ("codex", "codex"), ("agy", "agy")];
 /// Claude Code takes these short names for its newest model of each kind.
 const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
 
@@ -63,21 +64,36 @@ pub struct Detection {
 pub(crate) struct Checks {
     task: JoinSet<(Instant, Detection)>,
     latest: Option<(Instant, Detection)>,
+    /// How many checks have finished: the number of the latest one.
+    finished: u64,
 }
 
 impl Checks {
+    /// What the last finished check found, however old.
+    pub fn latest(&self) -> Option<&Detection> {
+        self.latest.as_ref().map(|(_, detection)| detection)
+    }
+
+    /// The latest check with its number, while it is fresh. Otherwise a check is started,
+    /// unless one is running, and nothing is returned until it ends. Naming the last check
+    /// seen as `after` asks for a later one, so that an answer given to "check again" is
+    /// never the answer already on screen.
     pub fn poll(
         &mut self,
         tau: &Path,
         path: OsString,
-    ) -> Result<Option<&Detection>, tokio::task::JoinError> {
+        after: Option<u64>,
+    ) -> Result<Option<(u64, &Detection)>, tokio::task::JoinError> {
         if let Some(result) = self.task.try_join_next() {
             self.latest = Some(result?);
+            self.finished += 1;
         }
+        let seen = after.is_some_and(|after| after >= self.finished);
         if let Some((at, detection)) = &self.latest
             && at.elapsed() < FRESH_FOR
+            && !seen
         {
-            return Ok(Some(detection));
+            return Ok(Some((self.finished, detection)));
         }
         if self.task.is_empty() {
             let tau = tau.to_owned();
@@ -112,7 +128,7 @@ async fn detect(tau: &Path, path: &OsStr) -> Detection {
     Detection { engines, catalog_error }
 }
 
-type Verdict = (Availability, Option<String>);
+pub(crate) type Verdict = (Availability, Option<String>);
 /// Engine id -> its suggested models and efforts.
 type Catalog = HashMap<String, (Vec<String>, Vec<String>)>;
 
@@ -149,34 +165,8 @@ fn parse_catalog(text: &str) -> Catalog {
 /// Runs a probe in its own process group and kills the whole group when it times out or
 /// when the caller is dropped, so a CLI behind a wrapper script leaves no children.
 async fn run(mut command: Command, deadline: Duration) -> Result<std::process::Output, String> {
-    without_provider_keys(&mut command);
-    // Match Tau's additional overrides for subscription-only runs.
-    command
-        .env_remove("ANTHROPIC_AUTH_TOKEN")
-        .env_remove("CLAUDE_CODE_USE_BEDROCK")
-        .env_remove("CLAUDE_CODE_USE_VERTEX")
-        .env_remove("CLAUDE_CODE_USE_FOUNDRY");
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    // SAFETY: only async-signal-safe system calls between fork and exec.
-    #[cfg(target_os = "linux")]
-    unsafe {
-        // A daemon that dies without running destructors still takes the probe with it.
-        let parent = std::process::id() as libc::pid_t;
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
+    command.stdin(Stdio::null());
+    contain(&mut command);
     let child = command.spawn().map_err(|err| format!("could not run: {err}"))?;
     let pgid = child.id().expect("a child that was just spawned has a pid") as libc::pid_t;
     let mut waiting = std::pin::pin!(child.wait_with_output());
@@ -192,9 +182,38 @@ async fn run(mut command: Command, deadline: Duration) -> Result<std::process::O
     }
 }
 
+/// Prepares a CLI to run on the subscription login alone, with piped output, as the leader
+/// of its own process group, and to die with this process. Hold a [`GroupKill`] for the
+/// group while the child runs.
+pub(crate) fn contain(command: &mut Command) {
+    without_provider_keys(command);
+    // Match Tau's additional overrides for subscription-only runs.
+    command
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env_remove("CLAUDE_CODE_USE_BEDROCK")
+        .env_remove("CLAUDE_CODE_USE_VERTEX")
+        .env_remove("CLAUDE_CODE_USE_FOUNDRY");
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).kill_on_drop(true);
+    // SAFETY: only async-signal-safe system calls between fork and exec.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // A daemon that dies without running destructors still takes the child with it.
+        let parent = std::process::id() as libc::pid_t;
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Kills a process group unless disarmed. The leader is unreaped while it is armed, so its
 /// pid cannot belong to another group yet.
-struct GroupKill(Option<libc::pid_t>);
+pub(crate) struct GroupKill(pub(crate) Option<libc::pid_t>);
 
 impl Drop for GroupKill {
     fn drop(&mut self) {
@@ -209,7 +228,7 @@ impl Drop for GroupKill {
     }
 }
 
-async fn find_on_path(program: &str, path: &OsStr) -> Result<PathBuf, Verdict> {
+pub(crate) async fn find_on_path(program: &str, path: &OsStr) -> Result<PathBuf, Verdict> {
     use std::os::unix::fs::PermissionsExt;
     let mut problem = None;
     for dir in std::env::split_paths(path) {
@@ -277,8 +296,11 @@ fn claude_login(output: &std::process::Output) -> Verdict {
     match (output.status.code(), report["loggedIn"].as_bool()) {
         (Some(0), Some(true)) => {
             match (report["authMethod"].as_str(), report["apiProvider"].as_str()) {
-                // Tau 0.1.0 refuses `oauth_token` (CLAUDE_CODE_OAUTH_TOKEN), so it is not ready.
-                (Some("claude.ai"), Some("firstParty")) => (Availability::Ready, None),
+                // As Tau reads it: a setup token (CLAUDE_CODE_OAUTH_TOKEN) is a subscription
+                // login too, but only on Anthropic's own API.
+                (Some("claude.ai" | "oauth_token"), Some("firstParty")) => {
+                    (Availability::Ready, None)
+                }
                 (Some(_), Some(_)) => subscription_required("Claude"),
                 _ => unreadable("claude", output),
             }
@@ -367,8 +389,11 @@ mod tests {
     fn only_subscription_logins_are_ready() {
         let key = r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#;
         let token = r#"{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty"}"#;
-        // Tau 0.1.0 refuses a CLAUDE_CODE_OAUTH_TOKEN login on every run.
-        let (state, why) = claude_login(&output(0, token, ""));
+        // A setup token is a subscription login, as it is to Tau, which runs the agents.
+        assert_eq!(claude_login(&output(0, token, "")), (Availability::Ready, None));
+        // The same token against a cloud provider is not.
+        let cloud = token.replace("firstParty", "bedrock");
+        let (state, why) = claude_login(&output(0, &cloud, ""));
         assert_eq!(state, Availability::NotSignedIn);
         assert!(why.unwrap().contains("subscription login"));
         assert_eq!(

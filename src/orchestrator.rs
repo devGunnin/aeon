@@ -32,6 +32,9 @@ const PART_CHARS: usize = 4000;
 const MAX_PARTS: usize = 50;
 /// Set for every agent Aeon starts: the `aeon` command reads it to know who calls.
 pub const AGENT_ENV: &str = "AEON_AGENT";
+/// What [`AGENT_ENV`] holds in the run of the setup assistant, which Aeon starts without Tau.
+/// It is an agent to the API and has no `aeon` command: it only answers.
+pub(crate) const SETUP_ROLE: &str = "setup";
 /// Holds the pid of the orchestrator's run, so a restarted daemon can stop a stale one.
 pub const PID_FILE: &str = "orchestrator.pid";
 
