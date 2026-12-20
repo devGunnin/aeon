@@ -617,11 +617,17 @@ coding and mostly check in from my phone") and it rewrites the lists to fit, wit
 **Undo**. It only fills in the form. It sees the choices and preference lines on the
 page and nothing else: it has no tools and cannot read your files or your chat, and you
 review everything before saving. Its small cost shows on **Usage**. With only Codex or
-agy signed in the panel explains each step and you fill in the form yourself.
+agy signed in the panel explains each step and you fill in the form yourself. The same
+holds where an organization manages Claude Code on the computer, since its policy can run
+hooks that setup cannot switch off, and on macOS for now: the panel says why, and every
+step works by hand.
 
 Saving goes through the same settings and profile as editing by hand. Each part is saved
 by itself, so one that fails can be tried again, and a text changed elsewhere in the
-meantime is shown to you with your change made to it, never written over.
+meantime is shown to you with your change made to it, never written over. A setting
+changed elsewhere, even in the moment of saving, is shown beside your choice and kept
+until you save again. While the assistant is still answering, **Save and finish** waits,
+so nothing is saved that you have not seen.
 
 **Skip setup** keeps the defaults. If the default agents use an engine that is not signed
 in, skipping moves them to one that is, so Chat works. A home that was in use before
