@@ -84,7 +84,24 @@ impl Done {
     pub fn cost(&self) -> Option<f64> {
         self.total_cost_usd.or(self.cost_usd)
     }
+
+    /// The warning to record on item `id`, with a way forward when Tau stopped the worker's jobs.
+    pub(crate) fn item_warning(&self, id: i64) -> Option<String> {
+        let warning = self.warning.as_deref()?;
+        if !warning.contains(STOPPED_JOBS) {
+            return Some(warning.to_string());
+        }
+        // First, so that the clipped chat line keeps it.
+        Some(format!(
+            "the result may be incomplete: `aeon retry {id} --message TEXT` can have the worker \
+             rerun what Tau stopped and wait for it. Tau: {warning}"
+        ))
+    }
 }
+
+/// Part of Tau's report that cleanup stopped processes left running outside the CLI's session.
+/// Tau does not know which of them the agent's commands started.
+const STOPPED_JOBS: &str = "still running outside the CLI's session";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -409,6 +426,36 @@ mod tests {
     use tokio::io::{AsyncRead, ReadBuf};
 
     use super::*;
+
+    #[test]
+    fn stopped_jobs_get_a_way_forward_and_other_warnings_pass_through() {
+        let done = |warning: &str| Done { warning: Some(warning.into()), ..Done::default() };
+        // Tau says whether the run was stopped, whether cleanup succeeded, and whether the
+        // agent was asked.
+        for (after, cleanup, what, asked) in [
+            ("after the CLI exited", "stopped", "1 process", "agent was asked"),
+            ("after the CLI exited", "stopped", "2 processes", "agent was not asked"),
+            ("after the run was stopped", "tried to stop", "1 process", "agent was not asked"),
+        ] {
+            let tau = format!(
+                "{after}, cleanup {cleanup} {what} still running outside the CLI's session \
+                 ({asked}): 4242 ./bench --all; 4243 sleep 30"
+            );
+            let warning = done(&tau).item_warning(7).unwrap();
+            let retry = "the result may be incomplete: `aeon retry 7 --message TEXT`";
+            assert!(warning.starts_with(retry), "{warning}");
+            assert!(warning.ends_with(&format!("Tau: {tau}")), "{warning}");
+            // Codex's usage warning stays last, so Aeon still recognizes cumulative counts.
+            let usage = "token counts include the session's earlier runs";
+            let both = done(&format!("{tau}. {usage}"));
+            assert!(both.includes_prior_turns(), "{tau}");
+            let both = both.item_warning(7).unwrap();
+            assert!(both.starts_with(retry) && both.ends_with(usage), "{both}");
+        }
+        let other = "token counts include the session's earlier runs";
+        assert_eq!(done(other).item_warning(7).as_deref(), Some(other));
+        assert_eq!(Done::default().item_warning(7), None);
+    }
 
     /// Serves `data` in short reads and records the largest buffer it was offered.
     struct Source {

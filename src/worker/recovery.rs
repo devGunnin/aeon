@@ -75,8 +75,8 @@ async fn ship_recovered(ctx: &Ctx, item: &Item, mut done: Done, run: Live) -> Re
     assert!(run.tokens >= 0, "negative recovered token count");
     done.total_tokens = Some(run.tokens);
     done.total_cost_usd = run.cost_usd;
-    if let Some(warning) = &done.warning {
-        ctx.store.append_warning(item.id, warning)?;
+    if let Some(warning) = done.item_warning(item.id) {
+        ctx.store.append_warning(item.id, &warning)?;
     }
     ctx.store.append_log(item.id, "note", &ending(&done))?;
     match begin_shipping(ctx, item, &done, None).await {

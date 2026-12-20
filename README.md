@@ -63,6 +63,10 @@ On Linux, Aeon adds `--cleanup tree`. Tau kills and reaps remaining descendants
 when each engine exits, including background servers in new sessions. This
 requires `/proc/thread-self/children` in the current PID namespace.
 See the [process cleanup regression](docs/process-cleanup.md).
+With a Tau that has the stop hook, a worker that ends its turn while processes
+outside its CLI's session are still running is shown them once and asked to
+wait for any it needs. If cleanup then stops some, the item keeps its work and
+the orchestrator's warning names them and suggests `aeon retry ID --message TEXT`.
 
 On macOS, Tau uses process groups. Detached processes can outlive a run,
 and a daemon crash may leave Tau running. Stop Aeon with Ctrl-C before

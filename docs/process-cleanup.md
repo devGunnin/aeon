@@ -11,6 +11,23 @@ kills and waits for its adopted children until none remain. It does this before
 Tau publishes completion. Aeon also clears the client process group before
 reaping its leader. Neither component scans the host or signals the service cgroup.
 
+## Jobs left running at the end of a turn
+
+Cleanup also stops jobs a worker still needs, such as a benchmark it started in
+the background before ending its turn. Tau's stop hook ([Tau PR #26](https://github.com/devGunnin/tau/pull/26))
+lists the processes still running outside the CLI's session once, and asks the
+agent to wait for any that are its own and whose results it needs. Tau does not
+guess which processes the agent's commands started, so a hook or MCP server
+outside that session can cost the agent one short turn. When cleanup stops such
+processes, Tau names them in `done.warning` and says whether the run was stopped
+and whether the agent had been asked. Aeon keeps the item's work and puts a way
+forward first in the warning: `aeon retry ID --message TEXT` can have the worker
+rerun them and wait.
+`a_job_the_worker_left_running_keeps_the_work_and_tells_the_orchestrator`
+checks both the asked and unasked cases with the command below. The capped chat
+warning includes a stopped PID and whether the agent was asked, and the item's
+log retains the full warning. It fails with Tau v0.1.1, which reports no warning.
+
 ## Evidence from 2026-12-14
 
 Before: Aeon `7f87c70` with `tests/process_lifetime.rs` and `tests/fake/claude` from
