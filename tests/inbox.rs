@@ -1453,3 +1453,59 @@ async fn force_pushing_back_to_an_approved_head_does_not_revive_the_card() {
     assert!(kept.merged_at.is_none());
     daemon.stop().await.unwrap();
 }
+
+/// Re-review #682: the author superseded head A with its own later delivery B (say, to fix what a
+/// second review found). Someone force-pushes the PR back to A. A review that finished before B
+/// still names A. Without a card, nothing should let that old review merge A.
+async fn r682_force_push_back_with(name: &str, standing: bool) {
+    let world = onto_a_pull_request(name);
+    let daemon = world.start().await;
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    let approved = first.commit_sha.clone().unwrap();
+    // An early review says A is merge-ready.
+    world.queue("Early review", &format!("SAY: Merge-ready at {approved}"), |_| {});
+    let review = world.wait_item(2, ItemState::Succeeded).await;
+    assert!(common::worker_notes(review.result.as_deref().unwrap()).contains(&approved));
+    // The author supersedes A with B on the same PR.
+    let (ok, said) =
+        world.aeon(&["retry", "1", "--message", &commit_brief("fix-after-review.txt")]);
+    assert!(ok, "{said}");
+    let second = world.wait_item(1, ItemState::Succeeded).await;
+    assert_ne!(second.commit_sha.as_deref(), Some(approved.as_str()));
+    // A branch move takes the PR back to A.
+    git(&world.repo, &["fetch", "origin", "feature"]);
+    git(&world.repo, &["push", "--force", "origin", &format!("{approved}:feature")]);
+    let mut args = vec!["merge", "1", "--reviewed-by", "2"];
+    let asked = "Merge item #1 at the reviewed head";
+    if standing {
+        let grant = "## Standing merge authority\nMerge without asking: yes\n";
+        world.store().set_profile(Some("demo"), grant, None).unwrap();
+    } else {
+        world.store().post_chat("operator", asked, true).unwrap();
+        args.extend(["--asked", asked]);
+    }
+    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+    let log = world.gh_log();
+    assert!(!ok, "merged a head the author superseded: {said}\n{log}");
+    assert!(said.contains("item #2 finished before item #1 last recorded its delivery"), "{said}");
+    assert!(said.contains(&format!("queue a review of {approved}")), "{said}");
+    assert!(!log.contains("pr merge "), "{log}");
+    // What the refusal names unblocks it: a review of A after B.
+    world.queue("Fresh review", &format!("SAY: Merge-ready at {approved}"), |_| {});
+    world.wait_item(3, ItemState::Succeeded).await;
+    args[3] = "3";
+    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+    assert!(ok, "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {approved}")));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn r682_superseded_head_is_not_revived_by_an_old_review_under_standing_authority() {
+    r682_force_push_back_with("r682-back-standing", true).await;
+}
+
+#[tokio::test]
+async fn r682_superseded_head_is_not_revived_by_an_old_review_with_a_quote() {
+    r682_force_push_back_with("r682-back-quote", false).await;
+}

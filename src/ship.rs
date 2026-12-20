@@ -482,6 +482,7 @@ pub async fn merge(
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
     let repo = store.repo(&item.repo)?;
     let authored_head = item.commit_sha.clone();
+    let mut evidence = None;
     if let Some(review_id) = reviewed_by {
         let url =
             item.pr_url.as_deref().context("--reviewed-by requires a recorded pull request")?;
@@ -490,21 +491,42 @@ pub async fn merge(
         let review = store.item(review_id).with_context(|| {
             format!("merge refused: cannot read review item #{review_id}; queue a review of {head}")
         })?;
+        let matched = if review.commit_sha.as_deref() == Some(head.as_str()) {
+            Some(format!("recorded commit {head}"))
+        } else {
+            review
+                .result
+                .as_deref()
+                .and_then(worker_report)
+                .and_then(|report| {
+                    report.lines().find(|line| {
+                        line.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == head)
+                    })
+                })
+                .map(|line| format!("worker report: {line}"))
+        };
         ensure!(
             review.id != id
                 && review.repo == item.repo
                 && review.state == ItemState::Succeeded
-                && (review.commit_sha.as_deref() == Some(head.as_str())
-                    || review.result.as_deref().and_then(worker_report).is_some_and(|report| {
-                        report.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == head)
-                    })),
+                && matched.is_some(),
             "merge refused: item #{review_id} is not a succeeded independent review in this repo naming the full head {head}; queue a review of {head}"
         );
+        // A review that finished before the author's latest delivery predates what superseded
+        // the head it names, as when the PR is force-pushed back to an earlier head.
+        ensure!(
+            item.commit_sha.as_deref() == Some(head.as_str())
+                || store.succeeded_after(review_id, id)?,
+            "merge refused: item #{review_id} finished before item #{id} last recorded its \
+             delivery, so it cannot vouch for {head}; queue a review of {head}"
+        );
+        evidence = matched
+            .map(|matched| format!("head {head}, review item #{review_id} matched {matched}"));
         item.commit_sha = Some(head);
     }
     let changed = item.commit_sha != authored_head;
     let consent = consent(store, &item, asked, changed)?;
-    let merged = match route(&repo, &item)? {
+    let mut merged = match route(&repo, &item)? {
         Route::PullRequest(url) => {
             merge_pr(store, shell, &item, url, &consent, authored_head.as_deref()).await?
         }
@@ -517,6 +539,9 @@ pub async fn merge(
         }
     };
     store.set_merged(id, &consent.quote, reviewed_by.zip(item.commit_sha.as_deref()))?;
+    if let Some(evidence) = evidence {
+        merged.push_str(&format!("\n{evidence}"));
+    }
     Ok(merged)
 }
 

@@ -355,6 +355,16 @@ impl Store {
         })
     }
 
+    /// Whether item `later` last succeeded after item `earlier` last did.
+    pub(crate) fn succeeded_after(&self, later: i64, earlier: i64) -> Result<bool> {
+        self.read(|conn| {
+            let sql = "SELECT MAX(id) FROM events WHERE item_id = ?1 AND kind = 'item'
+                       AND json_extract(data, '$.what') = 'succeeded'";
+            let last = |id: i64| conn.query_row(sql, [id], |row| row.get::<_, Option<i64>>(0));
+            Ok(last(later)?.zip(last(earlier)?).is_some_and(|(later, earlier)| later > earlier))
+        })
+    }
+
     /// Moves a finished run on to shipping. `false`: a cancel was asked for meanwhile,
     /// and the item is cancelled instead.
     pub fn set_shipping(&self, id: i64, report: &str) -> Result<bool> {

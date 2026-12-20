@@ -269,6 +269,13 @@ async fn an_independently_reviewed_head_can_merge_without_an_author_rerun() {
 
     let (ok, said) = world.aeon(&[&args[..], &["--asked", ASKED]].concat());
     assert!(ok, "{said}");
+    assert!(
+        said.contains(&format!(
+            "head {reviewed}, review item #{} matched worker report: Merge-ready at `{reviewed}`",
+            review.id
+        )),
+        "{said}"
+    );
     assert!(world.gh_log().contains(&format!("--match-head-commit {reviewed}")));
     let store = world.store();
     let merged = store.item(item.id).unwrap();
@@ -390,6 +397,13 @@ async fn merging_a_reviewers_recorded_head_marks_both_deliveries_merged() {
     assert!(ok, "{said}");
     assert!(store.item(item.id).unwrap().merged_at.is_some());
     assert!(store.item(review.id).unwrap().merged_at.is_some());
+    assert!(
+        said.contains(&format!(
+            "head {head}, review item #{} matched recorded commit {head}",
+            review.id
+        )),
+        "{said}"
+    );
 }
 
 #[tokio::test]
@@ -525,4 +539,39 @@ async fn review_readiness_forwarded_into_chat_is_not_operator_consent() {
     }
     assert!(!world.gh_log().contains("pr merge "));
     assert!(store.item(item.id).unwrap().merged_at.is_none());
+}
+
+/// Re-review #682, documents a limit by design: a review whose own words only quote another
+/// item's delivery note, and say the head was not reviewed, still passes Aeon's SHA check.
+/// Only the orchestrator's reading of the verdict stands between it and a merge.
+#[tokio::test]
+async fn r682_a_report_quoting_another_items_note_passes_the_sha_check() {
+    let world = World::new("r682-quoted-note", Delivery::Pr);
+    let (item, authored) = merge_setup(&world, "OPEN", false);
+    let grant = "## Standing merge authority\nMerge without asking: yes\n";
+    world.store().set_profile(Some("demo"), grant, None).unwrap();
+    let pushed = commit(&world);
+    let status = json!({"state": "OPEN", "headRefOid": pushed, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    let report = format!(
+        "Hold. I reviewed {authored} only. `aeon show 1` says: \"Not pushed: pull request \
+         {PR_URL} is at {pushed}, not {authored}.\" I have not reviewed {pushed}."
+    );
+    let review = world.queue("Independent review", "Review this PR", |_| {});
+    let store = world.store();
+    assert!(store.start_item(review.id).unwrap());
+    let result = format!("No new commit.\n\n### Worker report\n\n{report}");
+    let outcome = Outcome { result: Some(result), ..Outcome::default() };
+    store.finish_item(review.id, ItemState::Succeeded, &outcome).unwrap();
+    let (ok, said) = world.aeon(&["merge", "1", "--reviewed-by", &review.id.to_string()]);
+    assert!(ok, "{said}");
+    assert!(
+        said.contains(&format!(
+            "head {pushed}, review item #{} matched worker report: {report}",
+            review.id
+        )),
+        "{said}"
+    );
+    assert!(world.gh_log().contains(&format!("--match-head-commit {pushed}")));
+    assert!(world.store().item(item.id).unwrap().merged_at.is_some());
 }
