@@ -355,6 +355,16 @@ impl Store {
         })
     }
 
+    /// Whether item `later` last succeeded after item `earlier` last did.
+    pub(crate) fn succeeded_after(&self, later: i64, earlier: i64) -> Result<bool> {
+        self.read(|conn| {
+            let sql = "SELECT MAX(id) FROM events WHERE item_id = ?1 AND kind = 'item'
+                       AND json_extract(data, '$.what') = 'succeeded'";
+            let last = |id: i64| conn.query_row(sql, [id], |row| row.get::<_, Option<i64>>(0));
+            Ok(last(later)?.zip(last(earlier)?).is_some_and(|(later, earlier)| later > earlier))
+        })
+    }
+
     /// Moves a finished run on to shipping. `false`: a cancel was asked for meanwhile,
     /// and the item is cancelled instead.
     pub fn set_shipping(&self, id: i64, report: &str) -> Result<bool> {
@@ -662,12 +672,30 @@ impl Store {
         })
     }
 
-    pub fn set_merged(&self, id: i64, asked: &str) -> Result<()> {
+    pub fn set_merged(&self, id: i64, asked: &str, review: Option<(i64, &str)>) -> Result<()> {
         self.write(|tx| {
             let sql = "UPDATE items SET merged_at = ?2 WHERE id = ?1 AND state = 'succeeded'";
             ensure!(tx.execute(sql, params![id, now()])? == 1, "item #{id} has not succeeded");
             tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
-            append_event(tx, "merge", Some(id), json!({ "asked": asked }))
+            let mut data = json!({ "asked": asked });
+            if let Some((review_id, head)) = review {
+                data["reviewed_head"] = json!(head);
+                data["reviewed_by"] = json!(review_id);
+                // Other successful deliveries of this exact PR head landed in the same merge.
+                let sql = "UPDATE items SET merged_at = ?2 WHERE id != ?1 AND state = 'succeeded'
+                    AND merged_at IS NULL AND commit_sha = ?3
+                    AND repo = (SELECT repo FROM items WHERE id = ?1)
+                    AND pr_url = (SELECT pr_url FROM items WHERE id = ?1) RETURNING id";
+                let mut query = tx.prepare(sql)?;
+                let landed = query
+                    .query_map(params![id, now(), head], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for other in &landed {
+                    tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [other])?;
+                }
+                data["also_merged"] = json!(landed);
+            }
+            append_event(tx, "merge", Some(id), data)
         })
     }
 }

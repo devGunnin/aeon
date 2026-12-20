@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
 
 use aeon::cards::State;
+use aeon::items::Outcome;
 use aeon::model::{Delivery, ItemState};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -588,6 +589,74 @@ async fn an_answer_merges_into_the_branch_the_card_showed_and_no_other() {
     let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
     assert!(ok, "{said}");
     daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reviewed_head_needs_operator_authority_for_that_commit() {
+    for answer_label in ["Merge", "Not yet"] {
+        let world = onto_a_pull_request(&format!("inbox-reviewed-head-{answer_label}"));
+        let daemon = world.start().await;
+        let item = world.wait_item(1, ItemState::Succeeded).await;
+        ask_to_merge(&world, "1");
+        choose(daemon.addr, 1, answer_label).await;
+
+        git(&world.repo, &["fetch", "origin", "feature"]);
+        git(&world.repo, &["checkout", "-q", "--detach", "origin/feature"]);
+        git(&world.repo, &["commit", "--allow-empty", "-qm", "review fix"]);
+        git(&world.repo, &["push", "origin", "HEAD:feature"]);
+        let reviewed = git(&world.repo, &["rev-parse", "HEAD"]);
+        assert_ne!(item.commit_sha.as_deref(), Some(reviewed.as_str()));
+
+        daemon.stop().await.unwrap();
+        let store = world.store();
+        let review = world.queue("Independent review", "Review the PR", |_| {});
+        assert!(store.start_item(review.id).unwrap());
+        store
+            .finish_item(
+                review.id,
+                ItemState::Succeeded,
+                &Outcome {
+                    result: Some(format!(
+                        "No new commit.\n\n### Worker report\n\nMerge-ready at {reviewed}"
+                    )),
+                    ..Outcome::default()
+                },
+            )
+            .unwrap();
+        let daemon = world.start().await;
+        let args = ["merge", "1", "--reviewed-by", "2"];
+        if answer_label == "Merge" {
+            // Reproduce the unanswerable merge card after the reviewer's push.
+            ask_to_merge(&world, "1");
+            let shown = settled_card(daemon.addr, 2).await;
+            let answer =
+                json!({ "choice": { "label": "Merge", "revision": shown["card"]["revision"] } });
+            let (status, _) = http(daemon.addr, "POST", "/api/cards/2/resolve", Some(answer)).await;
+            assert_eq!(status, 400);
+            let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+            assert!(!ok && said.contains("no merge card") && said.contains("--asked"), "{said}");
+            assert!(!said.contains("aeon ask --merge"), "{said}");
+        } else {
+            store
+                .set_profile(
+                    Some("demo"),
+                    "## Standing merge authority\nMerge without asking: yes\n",
+                    None,
+                )
+                .unwrap();
+            let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+            assert!(!ok && said.contains("Not yet") && said.contains("--asked"), "{said}");
+        }
+        assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+
+        let asked = "Merge item #1 at the reviewed head";
+        world.store().post_chat("operator", asked, true).unwrap();
+        let (ok, said) =
+            as_agent(&world, "orchestrator", &[&args[..], &["--asked", asked]].concat(), "");
+        assert!(ok, "{said}");
+        assert!(world.gh_log().contains(&format!("--match-head-commit {reviewed}")));
+        daemon.stop().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1278,5 +1347,215 @@ async fn a_page_drawn_for_an_item_that_does_not_run_reaches_the_open_card() {
         }
     };
     assert!(shelf.iter().any(|asset| asset["path"] == *page), "{page} came first: {shelf:?}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_delivery_note_is_not_review_evidence() {
+    let world = onto_a_pull_request("r666-note-evidence");
+    let daemon = world.start().await;
+    let author = world.wait_item(1, ItemState::Succeeded).await;
+    // The reviewer reviews the author's head. Meanwhile someone else pushes to the PR, stood
+    // in for here by a push from the reviewer's worktree that the reviewer then drops.
+    let brief = "RUN: git commit --allow-empty -qm 'concurrent push' && git push -q origin HEAD:feature && git reset -q --hard HEAD~1\nSAY: Merge-ready.";
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let work = ["--title", "Review it", "--brief", brief, "--onto", "#12"];
+    let (ok, said) = world.aeon(&[&["queue", "--repo", "demo"][..], &model, &work].concat());
+    assert!(ok, "{said}");
+    let review = world.wait_item(2, ItemState::Succeeded).await;
+    let moved = git(&world.remote, &["rev-parse", "refs/heads/feature"]);
+    assert_ne!(Some(moved.as_str()), author.commit_sha.as_deref());
+    assert_eq!(review.commit_sha, author.commit_sha, "the reviewer saw the author's head only");
+    let result = review.result.as_deref().unwrap();
+    assert!(result.contains(&format!("is at {moved}")), "{result}");
+    assert_eq!(common::worker_notes(result), "Merge-ready.");
+    let grant = "## Standing merge authority\nMerge without asking: yes\n";
+    world.store().set_profile(Some("demo"), grant, None).unwrap();
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1", "--reviewed-by", "2"], "");
+    assert!(!ok && said.contains(&format!("queue a review of {moved}")), "{said}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(author.id).unwrap().merged_at.is_none());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_not_yet_on_the_reviewers_delivery_holds() {
+    let world = onto_a_pull_request("r666-reviewer-not-yet");
+    let daemon = world.start().await;
+    world.wait_item(1, ItemState::Succeeded).await;
+    let brief = commit_brief("fix.txt");
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let work = ["--title", "Review and fix", "--brief", &brief, "--onto", "#12"];
+    let (ok, said) = world.aeon(&[&["queue", "--repo", "demo"][..], &model, &work].concat());
+    assert!(ok, "{said}");
+    let review = world.wait_item(2, ItemState::Succeeded).await;
+    let head = git(&world.remote, &["rev-parse", "refs/heads/feature"]);
+    assert_eq!(review.commit_sha.as_deref(), Some(head.as_str()));
+    ask_to_merge(&world, "2");
+    choose(daemon.addr, 1, "Not yet").await;
+    let grant = "## Standing merge authority\nMerge without asking: yes\n";
+    world.store().set_profile(Some("demo"), grant, None).unwrap();
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1", "--reviewed-by", "2"], "");
+    assert!(!ok && said.contains("Not yet"), "{said}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_quote_older_than_not_yet_is_refused_on_a_reviewed_head() {
+    let world = onto_a_pull_request("r666-old-quote");
+    let daemon = world.start().await;
+    world.wait_item(1, ItemState::Succeeded).await;
+    let early = "Please merge item #1 once it is reviewed";
+    world.store().post_chat("operator", early, true).unwrap();
+    ask_to_merge(&world, "1");
+    choose(daemon.addr, 1, "Not yet").await;
+    let brief = commit_brief("fix.txt");
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let work = ["--title", "Review and fix", "--brief", &brief, "--onto", "#12"];
+    let (ok, said) = world.aeon(&[&["queue", "--repo", "demo"][..], &model, &work].concat());
+    assert!(ok, "{said}");
+    world.wait_item(2, ItemState::Succeeded).await;
+    let args = ["merge", "1", "--reviewed-by", "2", "--asked", early];
+    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+    assert!(!ok && said.contains("Not yet"), "{said}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn force_pushing_back_to_an_approved_head_does_not_revive_the_card() {
+    let world = onto_a_pull_request("reviewed-force-push-back");
+    let daemon = world.start().await;
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    let approved = first.commit_sha.as_deref().unwrap();
+    ask_to_merge(&world, "1");
+    choose(daemon.addr, 1, "Merge").await;
+
+    let (ok, said) = world.aeon(&["retry", "1", "--message", &commit_brief("follow-up.txt")]);
+    assert!(ok, "{said}");
+    let second = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(second.attempt, first.attempt + 1);
+    assert_ne!(second.commit_sha.as_deref(), Some(approved));
+    git(&world.repo, &["fetch", "origin", "feature"]);
+    git(&world.repo, &["push", "--force", "origin", &format!("{approved}:feature")]);
+    // A separate review acknowledges the returned head without recording a new PR delivery.
+    world.queue("Independent review", &format!("SAY: Merge-ready at {approved}"), |_| {});
+    let review = world.wait_item(2, ItemState::Succeeded).await;
+    assert!(review.commit_sha.is_none());
+    assert!(common::worker_notes(review.result.as_deref().unwrap()).contains(approved));
+
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1", "--reviewed-by", "2"], "");
+    assert!(!ok && said.contains("superseding recorded delivery"), "{said}");
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    let kept = world.store().item(first.id).unwrap();
+    assert_eq!(kept.commit_sha, second.commit_sha);
+    assert!(kept.merged_at.is_none());
+    daemon.stop().await.unwrap();
+}
+
+/// Re-review #682: the author superseded head A with its own later delivery B (say, to fix what a
+/// second review found). Someone force-pushes the PR back to A. A review that finished before B
+/// still names A. Without a card, nothing should let that old review merge A.
+async fn r682_force_push_back_with(name: &str, standing: bool) {
+    let world = onto_a_pull_request(name);
+    let daemon = world.start().await;
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    let approved = first.commit_sha.clone().unwrap();
+    // An early review says A is merge-ready.
+    world.queue("Early review", &format!("SAY: Merge-ready at {approved}"), |_| {});
+    let review = world.wait_item(2, ItemState::Succeeded).await;
+    assert!(common::worker_notes(review.result.as_deref().unwrap()).contains(&approved));
+    // The author supersedes A with B on the same PR.
+    let (ok, said) =
+        world.aeon(&["retry", "1", "--message", &commit_brief("fix-after-review.txt")]);
+    assert!(ok, "{said}");
+    let second = world.wait_item(1, ItemState::Succeeded).await;
+    assert_ne!(second.commit_sha.as_deref(), Some(approved.as_str()));
+    // A branch move takes the PR back to A.
+    git(&world.repo, &["fetch", "origin", "feature"]);
+    git(&world.repo, &["push", "--force", "origin", &format!("{approved}:feature")]);
+    let mut args = vec!["merge", "1", "--reviewed-by", "2"];
+    let asked = "Merge item #1 at the reviewed head";
+    if standing {
+        let grant = "## Standing merge authority\nMerge without asking: yes\n";
+        world.store().set_profile(Some("demo"), grant, None).unwrap();
+    } else {
+        world.store().post_chat("operator", asked, true).unwrap();
+        args.extend(["--asked", asked]);
+    }
+    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+    let log = world.gh_log();
+    assert!(!ok, "merged a head the author superseded: {said}\n{log}");
+    assert!(said.contains("item #2 finished before item #1 last recorded its delivery"), "{said}");
+    assert!(said.contains(&format!("queue a review of {approved}")), "{said}");
+    assert!(!log.contains("pr merge "), "{log}");
+    // What the refusal names unblocks it: a review of A after B.
+    world.queue("Fresh review", &format!("SAY: Merge-ready at {approved}"), |_| {});
+    world.wait_item(3, ItemState::Succeeded).await;
+    args[3] = "3";
+    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+    assert!(ok, "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {approved}")));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn r682_superseded_head_is_not_revived_by_an_old_review_under_standing_authority() {
+    r682_force_push_back_with("r682-back-standing", true).await;
+}
+
+#[tokio::test]
+async fn r682_superseded_head_is_not_revived_by_an_old_review_with_a_quote() {
+    r682_force_push_back_with("r682-back-quote", false).await;
+}
+
+/// Re-review #687, the #559 pattern: a review on its own branch pushes fix A to the PR and records
+/// A as its own commit, with no pull request of its own. The author supersedes A with B. Asked to
+/// look again, the review holds at B and pushes nothing, yet its worktree is still at A, so the
+/// follow-up records A again, now after the author's delivery.
+#[tokio::test]
+async fn r687_a_separate_branch_review_holding_at_b_does_not_vouch_for_a() {
+    let world = onto_a_pull_request("r687-separate-branch");
+    let daemon = world.start().await;
+    world.wait_item(1, ItemState::Succeeded).await;
+    let brief = "RUN: git fetch -q origin feature && git reset -q --hard FETCH_HEAD && echo fix > review-fix.txt && git add review-fix.txt && git commit -qm fix && git push -q origin HEAD:feature\nSAY: Fixed it on the PR. Merge-ready.";
+    world.queue("Review and fix", brief, |_| {});
+    let review = world.wait_item(2, ItemState::Succeeded).await;
+    let a = review.commit_sha.clone().unwrap();
+    assert_eq!(review.pr_url, None);
+    let brief = format!(
+        "RUN: git pull -q --rebase origin feature\n{}",
+        commit_brief("fix-after-review.txt")
+    );
+    let (ok, said) = world.aeon(&["retry", "1", "--message", &brief]);
+    assert!(ok, "{said}");
+    let second = world.wait_item(1, ItemState::Succeeded).await;
+    let b = second.commit_sha.clone().unwrap();
+    assert_ne!(a, b, "{second:#?}");
+    let (ok, said) = world.aeon(&["retry", "2", "--message", &format!("SAY: Hold at {b}.")]);
+    assert!(ok, "{said}");
+    let again = world.wait_item(2, ItemState::Succeeded).await;
+    assert_eq!(again.commit_sha.as_deref(), Some(a.as_str()));
+    assert_eq!(again.pr_url, None);
+    assert!(
+        common::worker_notes(again.result.as_deref().unwrap()).contains(&format!("Hold at {b}"))
+    );
+    git(&world.repo, &["fetch", "origin", "feature"]);
+    git(&world.repo, &["push", "--force", "origin", &format!("{a}:feature")]);
+    let grant = "## Standing merge authority\nMerge without asking: yes\n";
+    world.store().set_profile(Some("demo"), grant, None).unwrap();
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1", "--reviewed-by", "2"], "");
+    let log = world.gh_log();
+    assert!(!ok, "merged a head the author superseded: {said}\n{log}");
+    assert!(said.contains(&format!("queue a review of {a}")), "{said}");
+    assert!(!log.contains("pr merge "), "{log}");
+    // What the refusal names unblocks it: a review of A after B.
+    world.queue("Fresh review", &format!("SAY: Merge-ready at {a}"), |_| {});
+    world.wait_item(3, ItemState::Succeeded).await;
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1", "--reviewed-by", "3"], "");
+    assert!(ok, "{said}");
+    assert!(said.contains(&format!("matched worker report: Merge-ready at {a}")), "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {a}")));
     daemon.stop().await.unwrap();
 }
