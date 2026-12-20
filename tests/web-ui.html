@@ -784,6 +784,15 @@
       assert(text({}, { state: "not_installed" }).includes("codex is not installed"), "an unavailable engine is named");
       assert(text({}, { state: "unknown", reason: "Installed; Aeon cannot check its sign-in." }).includes("could not confirm"),
         "an unknown state is not called ready or missing");
+      assert(text({}, { state: "not_signed_in" }).includes("before the orchestrator can answer"), "with no stand-in, a signed-out engine stops the orchestrator");
+      const standby = { for: "codex", engine: "claude-code", model: "opus", effort: "high" };
+      const standing = text({ standby }, { state: "not_signed_in" });
+      assert(standing.includes("codex needs a subscription login, so the orchestrator answers on claude-code · opus · high for now"),
+        `a stand-in is named as the one that answers: ${standing}`);
+      assert(!standing.includes("can answer") && !standing.includes("cannot answer"), "and the orchestrator is not said to be unable to answer");
+      assert(text({ standby }, { state: "ready" }).includes("codex is ready again and takes the next turn"), "a recovered engine is said to take over");
+      assert(text({ standby: { ...standby, for: "agy" } }, { state: "not_signed_in" }).includes("before the orchestrator can answer"),
+        "a stand-in for another engine says nothing about this one");
     },
     async item_brief_and_focus_survive_agents_update() {
       const loaded = new Promise((resolve) => {

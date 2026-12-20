@@ -68,6 +68,13 @@ function unready(who, name, engine) {
   return [];
 }
 
+/** Who answers while the selected engine is out, in place of a line that says nobody can. */
+function standingIn(name, engine, standby) {
+  if (engine?.state === "ready") return `${name} is ready again and takes the next turn. ${label(standby)} answered while it was not available.`;
+  const why = { not_installed: "is not installed", not_signed_in: "needs a subscription login" }[engine?.state] ?? "is not available";
+  return `${name} ${why}, so the orchestrator answers on ${label(standby)} for now. It moves back by itself once ${name} is ready.`;
+}
+
 /** When a change to the card agent applies: every card has a conversation of its own. */
 export function cardStatement({ engine: name }, effect, engine) {
   return [...unready("card agent", name, engine),
@@ -78,7 +85,8 @@ export function cardStatement({ engine: name }, effect, engine) {
 /** When a change applies and what the next turn does, in the daemon's own terms. */
 export function statement(selected, effect, engine) {
   const name = selected.engine;
-  const lines = unready("orchestrator", name, engine);
+  const standby = effect.standby?.for === name ? effect.standby : null;
+  const lines = standby ? [standingIn(name, engine, standby)] : unready("orchestrator", name, engine);
   if (effect.busy) {
     const { running } = effect;
     if (!running) lines.push("A turn is starting and will use this choice.");

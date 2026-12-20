@@ -349,6 +349,19 @@ with the reason, and any model or effort name may be typed. A change applies fro
 next turn: a turn in flight finishes as it began. A model or effort change continues the
 conversation; an engine change starts a fresh session from the saved state.
 
+The orchestrator keeps answering when its engine is signed out or missing. A turn that
+fails before using a tool makes Aeon check the engines, the same check the Chat header
+shows. If the selected engine is confirmed signed out or not installed and another engine
+is signed in, that engine runs the turn with its general-purpose model (`opus`,
+`gpt-6.3-astra` or `gemini-4-neon`), at the same effort or the closest one it lists. It
+starts from the saved state, as after any engine change. A system line in chat says so
+once, and the Chat header names the engine that answers. Before each later turn Aeon
+checks again, and the selected engine takes over as soon as it is ready, which chat says
+once too. If the stand-in is out as well, any other engine that is ready takes its place.
+A turn runs on each engine at most once, so a login that comes and goes during the turn
+cannot use it up while another engine is ready. An inconclusive check changes nothing,
+and selecting another engine ends it.
+
 ## Helpers and messages
 
 The orchestrator and workers share Tau's bus. Address them as `orchestrator`
