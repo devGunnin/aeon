@@ -296,9 +296,15 @@ whatever Claude Code kept of it is removed however the run ends: answered, faile
 timed out or cut off. A run that started a hook, used a tool, ran another session, kept any
 history, wrote where it ran or saw a policy arrive turns the helper off until the daemon restarts.
 
+That check comes after the run, so the run is never taken for the operator meanwhile. It is
+started as an agent of this home (`AEON_AGENT=setup`), with no Tau bus. A request to this API
+from it, or from anything it starts, such as a hook that arrived with a policy as it started,
+is an agent's: every route the operator alone may use answers `403`, whether or not the run
+is believed afterwards. The `aeon` command refuses that run as well.
+
 | Request | Reply |
 |---|---|
-| `GET /api/setup[?after=N]` | While the logins are being checked: `{"state", "checking": true, "check": null, "engines": []}`. Then `{"state", "checking": false, "check", "engines", "catalog_error", "advice", "repair", "assistant"}`. `state` is `first_run` (a new home), `offer` (a home in use before setup existed), `completed`, `skipped` or `dismissed`. `engines`, `check` and `after` are as in `GET /api/engines`. `advice` is `{"orchestrator", "card"}`, each `{"engine", "model", "effort", "why"}` on a signed-in engine or `null` when none is. `repair` holds the settings to write so that both agents can run when their engine cannot, and is empty when they can. `assistant` is `{"available": true, "engine", "model", "effort"}` or `{"available": false, "reason", "needs_login"}`. |
+| `GET /api/setup[?after=N]` | While the logins are being checked: `{"state", "checking": true, "check": null, "engines": []}`. Then `{"state", "checking": false, "check", "engines", "catalog_error", "advice", "repair", "repair_base", "assistant"}`. `state` is `first_run` (a new home), `offer` (a home in use before setup existed), `completed`, `skipped` or `dismissed`. `engines`, `check` and `after` are as in `GET /api/engines`. `advice` is `{"orchestrator", "card"}`, each `{"engine", "model", "effort", "why"}` on a signed-in engine or `null` when none is. `repair` holds the settings to write so that both agents can run when their engine cannot, and is empty when they can. `repair_base` holds the agents' six settings as they were when `repair` was worked out: write the repair with `PUT /api/settings` `{"set": repair, "base": repair_base}`, so that a setting changed since is not written over. `assistant` is `{"available": true, "engine", "model", "effort"}` or `{"available": false, "reason", "needs_login"}`. |
 | `PUT /api/setup` `{"outcome"}` | Records how setup ended and returns `{"state"}`. `completed` always counts. `skipped` and `dismissed` settle only a home still at `first_run` or `offer`, so leaving a later run does not undo a finish. |
 | `POST /api/setup/session` | Opens the helper for one page: `{"token", "expires_in_secs"}` (30 minutes). A new session ends the one before it. `400` while the logins are unchecked. |
 | `DELETE /api/setup/session` `{"token"}` | Ends that session and stops an answer under way. |

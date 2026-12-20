@@ -630,7 +630,9 @@ until you save again. While the assistant is still answering, **Save and finish*
 so nothing is saved that you have not seen.
 
 **Skip setup** keeps the defaults. If the default agents use an engine that is not signed
-in, skipping moves them to one that is, so Chat works. A home that was in use before
+in, skipping moves them to one that is, so Chat works. It says where it moves them before
+you confirm; if one of their settings was changed elsewhere meanwhile, nothing is written
+and it asks again with the change shown. A home that was in use before
 setup existed is never sent there: **Profile** offers it once, and **Run setup** on
 Profile opens it at any time with your saved values filled in.
 

@@ -96,6 +96,20 @@ write, low stays, and both values are shown until the operator saves again.
 | --- | --- |
 | ![written over](before/setting-changed-1360-light.webp) | ![shown](after/setting-changed-1360-light.webp) |
 
+## Skipping while a setting changes elsewhere
+
+In this section before is the web app of the commit under review (`51e6c84`) on the same
+daemon. Only Codex is signed in, so skipping moves both agents to it. While the question was
+open, `aeon config orchestrator_effort low` was run in a terminal. Before, skipping wrote the
+move it had shown: high went over low without a word, and setup was over. After, the daemon
+refuses the move, low stays, and the question is put again with what changed and what
+skipping would do now.
+
+| | Before: skipped, low is gone | After: asked again, nothing written over |
+| --- | --- | --- |
+| Skip confirmed after the change | ![written over](before/skip-changed-1360-light.webp) | ![asked again](after/skip-changed-1360-light.webp) |
+| Phone | ![written over](before/skip-changed-390-light.webp) | ![asked again](after/skip-changed-390-light.webp) |
+
 ## Claude Code under an organization's policy
 
 Such a policy can run hooks that setup cannot switch off, so the assistant is not started and
