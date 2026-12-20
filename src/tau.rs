@@ -428,13 +428,23 @@ mod tests {
 
     #[test]
     fn stopped_jobs_get_a_way_forward_and_other_warnings_pass_through() {
-        let tau = "the agent's turn ended after Tau asked the agent once to wait while a process \
-                   that its commands started was still running, and the run's cleanup stopped \
-                   it: 4242 ./bench --all";
         let done = |warning: &str| Done { warning: Some(warning.into()), ..Done::default() };
-        let warning = done(tau).item_warning(7).unwrap();
-        assert!(warning.starts_with("the result may be incomplete: `aeon retry 7 --message TEXT`"));
-        assert!(warning.ends_with(&format!("Tau: {tau}")), "{warning}");
+        // Tau says whether the agent was asked, whether the run was stopped, and whether
+        // cleanup succeeded.
+        for (ended, cleanup) in [
+            ("the agent's turn ended after Tau asked the agent once to wait", "stopped"),
+            ("the agent's turn ended", "stopped"),
+            ("the run was stopped", "tried to stop"),
+        ] {
+            let tau = format!(
+                "{ended} while a process that its commands started was still running, and the \
+                 run's cleanup {cleanup} it: 4242 ./bench --all"
+            );
+            let warning = done(&tau).item_warning(7).unwrap();
+            let retry = "the result may be incomplete: `aeon retry 7 --message TEXT`";
+            assert!(warning.starts_with(retry), "{warning}");
+            assert!(warning.ends_with(&format!("Tau: {tau}")), "{warning}");
+        }
         let other = "token counts include the session's earlier runs";
         assert_eq!(done(other).item_warning(7).as_deref(), Some(other));
         assert_eq!(Done::default().item_warning(7), None);
