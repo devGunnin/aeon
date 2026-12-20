@@ -25,10 +25,19 @@ impl Connected<IncomingStream<'_, TcpListener>> for Link {
 pub(crate) use linux::is_agent;
 
 /// Only Linux tells which process holds a connection without another program's help.
+/// Elsewhere every caller passes for the operator: see [`KNOWS_AGENTS`].
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn is_agent(_home: &std::path::Path, _link: Link) -> anyhow::Result<bool> {
     Ok(false)
 }
+
+/// Whether [`is_agent`] can find an agent on this system. Where it cannot, what must never
+/// be an agent's to use, such as the setup assistant, is nobody's.
+pub(crate) const KNOWS_AGENTS: bool = cfg!(target_os = "linux");
+
+/// The refusal of a system that cannot tell who is asking.
+pub(crate) const UNTOLD: &str = "this is off on this system: Aeon cannot yet tell here whether \
+     the operator or one of its agents is asking";
 
 #[cfg(target_os = "linux")]
 mod linux {

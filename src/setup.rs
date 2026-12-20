@@ -9,15 +9,16 @@
 
 mod assistant;
 mod patch;
+mod policy;
 
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::daemon::Ctx;
 use crate::engines::{Availability, Engine};
@@ -293,6 +294,12 @@ pub(crate) fn overview(ctx: &Ctx, after: Option<u64>) -> Result<Value> {
     })?;
     let advice = advise(&engines);
     let off = ctx.setup.lock().expect("setup lock").off.clone();
+    let mut assistant = assistant_standing(&engines, off.as_deref());
+    if assistant["available"] == true
+        && let Some(reason) = barred(ctx)
+    {
+        assistant = json!({ "available": false, "reason": reason });
+    }
     Ok(json!({
         "state": standing,
         "checking": false,
@@ -301,8 +308,27 @@ pub(crate) fn overview(ctx: &Ctx, after: Option<u64>) -> Result<Value> {
         "catalog_error": catalog_error,
         "advice": advice,
         "repair": repair(&current, &engines, &advice),
-        "assistant": assistant_standing(&engines, off.as_deref()),
+        "assistant": assistant,
     }))
+}
+
+/// Why the assistant may not be started on this computer, whatever is signed in: a policy
+/// for Claude Code that could run hooks in its run, or callers that cannot be told apart.
+fn barred(ctx: &Ctx) -> Option<String> {
+    if !ctx.knows_agents {
+        return Some(
+            "The assistant is off on this system: Aeon cannot yet tell here whether you or \
+             one of its agents is asking. You can set everything here yourself."
+                .to_owned(),
+        );
+    }
+    match ctx.claude_dir() {
+        Ok(claude_dir) => policy::here(&claude_dir, ctx.claude_policy_dir.as_deref()),
+        Err(err) => Some(format!(
+            "The assistant is off: Claude Code's own directory could not be found ({err:#}). \
+             You can set everything here yourself."
+        )),
+    }
 }
 
 /// Whether the assistant can run here, and on what. It runs on the first ready engine that
@@ -381,15 +407,15 @@ pub(crate) struct Question {
 }
 
 /// Clears `busy` when an answer ends, however it ends.
-struct Turn<'a> {
-    desk: &'a Mutex<Desk>,
-    token: &'a str,
+struct Turn {
+    ctx: Arc<Ctx>,
+    token: String,
 }
 
-impl Drop for Turn<'_> {
+impl Drop for Turn {
     fn drop(&mut self) {
-        let mut desk = self.desk.lock().expect("setup lock");
-        if let Some(session) = desk.session.as_mut().filter(|s| same(&s.token, self.token)) {
+        let mut desk = self.ctx.setup.lock().expect("setup lock");
+        if let Some(session) = desk.session.as_mut().filter(|s| same(&s.token, &self.token)) {
             session.busy = false;
         }
     }
@@ -398,8 +424,12 @@ impl Drop for Turn<'_> {
 /// One question to the assistant. The answer is `{"reply", "patch"}`: words for the
 /// operator and the fields to change in the page's draft, each checked against what the
 /// form accepts. `{"unavailable": why}` says the assistant is off; nothing is ever saved.
-pub(crate) async fn ask(ctx: &Ctx, question: Question) -> Result<Value> {
-    let text = question.text.trim();
+///
+/// The run is a task of its own. A page that stops waiting, or goes away, stops the run,
+/// but the task still ends it properly: what the run kept is removed, and a run that
+/// could act turns the assistant off although nobody is waiting for its answer.
+pub(crate) async fn ask(ctx: &Arc<Ctx>, question: Question) -> Result<Value> {
+    let text = question.text.trim().to_owned();
     ensure!(!text.is_empty(), "say what you would like");
     ensure!(text.chars().count() <= REQUEST_CHARS, "keep it under {REQUEST_CHARS} characters");
     ensure!(STEPS.contains(&question.step.as_str()), "unknown setup step `{}`", question.step);
@@ -408,9 +438,13 @@ pub(crate) async fn ask(ctx: &Ctx, question: Question) -> Result<Value> {
         checks.latest().map(|found| found.engines.clone())
     };
     let engines = engines.context("check the agent accounts first")?;
+    let ready = engines.iter().filter(|engine| engine.state == Availability::Ready);
+    let adapter = ready.clone().find_map(|engine| assistant::Adapter::of(engine.id).ok());
+    // Looked for before anything is started: a policy's hooks could run with the CLI.
+    let barred = adapter.and_then(|_| barred(ctx));
     let mut stop = {
         let mut desk = ctx.setup.lock().expect("setup lock");
-        if let Some(reason) = &desk.off {
+        if let Some(reason) = desk.off.clone().or(barred) {
             return Ok(json!({ "unavailable": reason }));
         }
         let live = |session: &&mut Session| {
@@ -424,10 +458,8 @@ pub(crate) async fn ask(ctx: &Ctx, question: Question) -> Result<Value> {
         session.turns += 1;
         session.stop.subscribe()
     };
-    let _turn = Turn { desk: &ctx.setup, token: &question.token };
-    let ready = engines.iter().filter(|engine| engine.state == Availability::Ready);
-    let Some(adapter) = ready.clone().find_map(|engine| assistant::Adapter::of(engine.id).ok())
-    else {
+    let turn = Turn { ctx: Arc::clone(ctx), token: question.token.clone() };
+    let Some(adapter) = adapter else {
         let standing = assistant_standing(&engines, None);
         return Ok(json!({ "unavailable": standing["reason"] }));
     };
@@ -438,27 +470,44 @@ pub(crate) async fn ask(ctx: &Ctx, question: Question) -> Result<Value> {
         "choices": choices.describe(&advise(&engines)),
     })
     .to_string();
-    let run = assistant::run(ctx, adapter, PROMPT, &message);
-    let outcome = tokio::select! {
-        outcome = run => outcome,
-        _ = stop.wait_for(|stop| *stop) => bail!("the assistant was stopped"),
-    };
-    let answer = match outcome {
-        Ok(answer) => answer,
-        Err(assistant::Failure::Unproven(why)) => {
-            let reason = format!(
-                "The assistant is off: {why}. Nothing it said was used. You can set everything here yourself."
-            );
-            eprintln!("aeon: the setup assistant is off until restart: {why}");
-            ctx.setup.lock().expect("setup lock").off = Some(reason.clone());
-            return Ok(json!({ "unavailable": reason }));
-        }
-        Err(assistant::Failure::Failed(why)) => bail!("the assistant did not answer: {why}"),
-    };
-    if let Err(err) = ctx.store.record_setup_spend(adapter.engine(), answer.usage) {
-        eprintln!("aeon: could not record the setup assistant's usage: {err:#}");
-    }
-    Ok(patch::read(&answer.text, &fields, &choices, &ctx.store.redactor))
+    let (mut answered, answer) = oneshot::channel();
+    let ctx = Arc::clone(ctx);
+    tokio::spawn(async move {
+        let turn = turn;
+        let stopped = async {
+            tokio::select! {
+                // The session was closed or replaced, which also drops the sender.
+                _ = stop.wait_for(|stop| *stop) => {}
+                // The request was dropped: the page stopped waiting.
+                () = answered.closed() => {}
+            }
+        };
+        let outcome = assistant::run(&turn.ctx, adapter, PROMPT, &message, stopped).await;
+        let reply = match outcome {
+            Ok(answer) => {
+                if let Err(err) = ctx.store.record_setup_spend(adapter.engine(), answer.usage) {
+                    eprintln!("aeon: could not record the setup assistant's usage: {err:#}");
+                }
+                Ok(patch::read(&answer.text, &fields, &choices, &ctx.store.redactor))
+            }
+            Err(assistant::Failure::Unproven(why)) => {
+                let reason = format!(
+                    "The assistant is off: {why}. Nothing it said was used. You can set everything here yourself."
+                );
+                eprintln!("aeon: the setup assistant is off until restart: {why}");
+                ctx.setup.lock().expect("setup lock").off = Some(reason.clone());
+                Ok(json!({ "unavailable": reason }))
+            }
+            Err(assistant::Failure::Failed(why)) => {
+                Err(anyhow::anyhow!("the assistant did not answer: {why}"))
+            }
+            Err(assistant::Failure::Stopped) => Err(anyhow::anyhow!("the assistant was stopped")),
+        };
+        // The turn ends before the answer is out, so the page can ask again at once.
+        drop(turn);
+        let _ = answered.send(reply);
+    });
+    answer.await.unwrap_or_else(|_| bail!("the assistant did not answer"))
 }
 
 #[cfg(test)]

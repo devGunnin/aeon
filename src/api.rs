@@ -214,12 +214,18 @@ async fn check_origin(State(ctx): Shared, request: Request, next: Next) -> Respo
 }
 
 /// What an agent changes here would pass for the operator's word. Reading is open to it.
+/// The setup assistant is closed to everyone where an agent cannot be told from the
+/// operator: there, it would be an agent's to ask.
 async fn check_caller(
     State(ctx): Shared,
     ConnectInfo(link): ConnectInfo<Link>,
     request: Request,
     next: Next,
 ) -> Response {
+    if !ctx.knows_agents && request.uri().path().starts_with("/api/setup/") {
+        let body = Json(json!({ "error": caller::UNTOLD }));
+        return (StatusCode::FORBIDDEN, body).into_response();
+    }
     if !request.method().is_safe()
         && let Err(err) = only_operator(&ctx, link).await
     {

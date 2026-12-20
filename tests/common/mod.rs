@@ -76,6 +76,8 @@ pub struct World {
     pub remote: PathBuf,
     pub bin: PathBuf,
     pub tau: PathBuf,
+    /// Start the daemon as on a system that cannot tell an agent from the operator.
+    pub callers_untold: bool,
 }
 
 impl World {
@@ -91,6 +93,7 @@ impl World {
             remote: root.join("remote.git"),
             bin: root.join("bin"),
             tau: fake_dir().join("tau"),
+            callers_untold: false,
             root,
         };
         for dir in [&world.home, &world.bin, &world.remote] {
@@ -229,6 +232,8 @@ exec git "$@"
             web_dir,
             allow_origins: None,
             claude_dir: Some(self.home.join("claude")),
+            claude_policy_dir: Some(self.home.join("claude-policy")),
+            callers_untold: self.callers_untold,
             usage_every: None,
             pulls_every: Duration::from_millis(100),
         };

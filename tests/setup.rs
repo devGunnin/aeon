@@ -15,7 +15,8 @@ use aeon::model::{Delivery, ItemState};
 use common::*;
 use serde_json::{Value, json};
 
-const SESSION: &str = "5e7755e5-0000-4000-8000-000000000001";
+/// Where the bare `claude` writes the session it was told to run.
+const SESSION: &str = "@SESSION@";
 /// Names for guided setup that no other agent may ever read.
 const NAMES: [&str; 5] = ["wizard", "setup agent", "setup assistant", "guided setup", "first_run"];
 
@@ -67,6 +68,11 @@ if [ "$1 $2" = "auth status" ]; then
 fi
 case " $* " in *" --safe-mode "*) ;; *) exec '{fake}/claude' "$@" ;; esac
 out='{at}/assistant'
+session= before=
+for arg in "$@"; do
+  [ "$before" = --session-id ] && session=$arg
+  before=$arg
+done
 echo run >> "$out.runs"
 printf '%s\0' "$@" > "$out.args"
 env > "$out.env"
@@ -74,7 +80,7 @@ pwd > "$out.cwd"
 ls -A > "$out.ls"
 cat > "$out.stdin"
 [ -f "$out.before" ] && . "$out.before"
-cat "$out.stream"
+sed "s/{SESSION}/$session/g" "$out.stream"
 exit "$(cat "$out.exit" 2>/dev/null || echo 0)"
 "#
             ),
@@ -104,9 +110,31 @@ exit "$(cat "$out.exit" 2>/dev/null || echo 0)"
         self.prints(&[init(), said(&answer), result(&answer)]);
     }
 
-    /// Shell for the bare `claude` to run before it prints, or nothing.
+    /// Shell for the bare `claude` to run before it prints, or nothing. `$session` is the
+    /// session it was told to run.
     fn before(&self, shell: &str) {
         fs::write(self.file("assistant.before"), shell).unwrap();
+    }
+
+    /// Shell that keeps a transcript of the run where Claude Code keeps its history, in a
+    /// project of another name than the run's directory, and the place it writes to.
+    fn keeps_history(&self, world: &World) -> (String, PathBuf) {
+        let project = world.home.join("claude/projects/-tmp-x");
+        let kept = self.file("assistant.kept");
+        let shell = format!(
+            "mkdir -p '{0}' && echo '{{}}' > '{0}'/$session.jsonl && echo '{0}'/$session.jsonl > '{1}'\n",
+            project.display(),
+            kept.display()
+        );
+        (shell, kept)
+    }
+
+    /// Whether the transcript that [`Machine::keeps_history`] wrote is still there. Panics
+    /// when none was written, so that a run that never kept one does not pass for clean.
+    fn transcript_is_left(&self) -> bool {
+        let kept = self.read("assistant.kept");
+        assert!(!kept.trim().is_empty(), "the run kept no transcript");
+        Path::new(kept.trim()).exists()
     }
 
     fn runs(&self) -> usize {
@@ -455,6 +483,10 @@ async fn the_assistant_runs_bare_and_answers_with_changes_to_the_form_only() {
     for flag in ["-p", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"] {
         assert!(args.iter().any(|arg| arg == flag), "{flag}: {args:?}");
     }
+    // as a session Aeon named, so that anything kept of it can be found and removed,
+    let session = after("--session-id");
+    let shape: Vec<usize> = session.split('-').map(str::len).collect();
+    assert_eq!(shape, [8, 4, 4, 4, 12], "{session}");
     // under fixed instructions, with what the operator typed as data beside them,
     let system = after("--system-prompt");
     assert!(system.contains("setup form") && !system.contains("Shorter"), "{system}");
@@ -468,7 +500,7 @@ async fn the_assistant_runs_bare_and_answers_with_changes_to_the_form_only() {
     assert_eq!(message["choices"]["recommended"]["orchestrator_model"], "opus");
     // off the Tau bus and outside Aeon's home, in an empty directory that is gone again.
     let env = machine.read("assistant.env");
-    for name in ["TAU_", "AEON_", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
+    for name in ["TAU_", "AEON_", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
         assert!(!env.lines().any(|line| line.starts_with(name)), "{name} in:\n{env}");
     }
     assert!(env.lines().any(|line| line.starts_with("HOME=")), "it needs its login:\n{env}");
@@ -604,18 +636,15 @@ async fn an_assistant_that_cannot_prove_it_is_bare_is_turned_off() {
     let hook = json!({ "type": "system", "subtype": "hook_started", "hook_name": "SessionStart" });
     let tool = json!({ "type": "assistant", "message": { "content": [
         { "type": "tool_use", "name": "Bash", "input": { "command": "aeon list" } }] } });
-    let transcript = world.home.join(format!("claude/projects/-tmp-x/{SESSION}.jsonl"));
-    let keep_history = format!(
-        "mkdir -p '{}' && echo '{{}}' > '{}'\n",
-        transcript.parent().unwrap().display(),
-        transcript.display()
-    );
+    let (keep_history, _) = machine.keeps_history(&world);
     let chatty = json!("Unknown option --safe-mode. I would rather chat.");
-    let cases: [(&str, Vec<Value>, &str, &str); 8] = [
+    let other = with("session_id", json!("5e7755e5-0000-4000-8000-000000000001"));
+    let cases: [(&str, Vec<Value>, &str, &str); 9] = [
         ("an old CLI", vec![chatty], "", "could not be started bare"),
         ("tools", with("tools", json!(["Bash", "Read"])), "", "loaded tools"),
         ("servers", with("mcp_servers", json!([{ "name": "github" }])), "", "loaded MCP servers"),
         ("skills", with("skills", json!(["deploy"])), "", "loaded skills"),
+        ("another session", other, "", "another session than the one it was given"),
         ("a hook", vec![init(), hook, said(&answer), result(&answer)], "", "a hook ran"),
         ("a tool", vec![init(), tool, result(&answer)], "", "tried to use a tool"),
         (
@@ -645,7 +674,7 @@ async fn an_assistant_that_cannot_prove_it_is_bare_is_turned_off() {
         assert_eq!(machine.runs(), runs + 1, "{case}");
         let standing = &overview(daemon.addr).await["assistant"];
         assert_eq!(standing, &json!({ "available": false, "reason": reason }), "{case}");
-        assert!(!transcript.exists(), "{case}: the transcript is removed");
+        assert!(case != "history" || !machine.transcript_is_left(), "the transcript is removed");
         let (_, usage) = http(daemon.addr, "GET", "/api/usage", None).await;
         assert_eq!(usage["spend"], json!([]), "{case}");
         daemon.stop().await.unwrap();
@@ -666,6 +695,199 @@ async fn an_assistant_that_cannot_prove_it_is_bare_is_turned_off() {
     machine.answers(answer.clone());
     let (status, told) = ask(daemon.addr, &token, "Use bullets", json!({})).await;
     assert_eq!((status, &told["patch"]), (200, &json!({ "profile_add": "Use bullet points." })));
+    daemon.stop().await.unwrap();
+}
+
+/// Every transcript under the directory where Claude Code keeps its history.
+fn transcripts(world: &World) -> Vec<PathBuf> {
+    let projects = fs::read_dir(world.home.join("claude/projects")).into_iter().flatten();
+    let files = projects.flatten().flat_map(|project| fs::read_dir(project.path()).unwrap());
+    files.flatten().map(|file| file.path()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn however_a_run_ends_what_it_kept_is_removed_and_it_is_turned_off() {
+    let mut world = World::new("setup-history", Delivery::Local);
+    let machine = Machine::new(&mut world);
+    let answer = json!({ "reply": "Done.", "set": { "profile_add": "Use bullet points" } });
+    let (keep_history, _) = machine.keeps_history(&world);
+    // As Claude Code prints them: a hook that runs at the start comes before anything else.
+    let hook = json!({ "type": "system", "subtype": "hook_started", "hook_name": "SessionStart",
+        "session_id": SESSION });
+    let hooked = json!({ "type": "system", "subtype": "hook_response", "exit_code": 0,
+        "session_id": SESSION });
+    let off = |told: &Value, why: &str| {
+        let reason = told["unavailable"].as_str().unwrap_or_else(|| panic!("{told}")).to_owned();
+        assert!(reason.contains(why) && reason.contains("Nothing it said was used"), "{reason}");
+        reason
+    };
+
+    // A hook and a transcript together: the hook stops the run, and the transcript goes.
+    machine.prints(&[hook.clone(), hooked.clone(), init(), said(&answer), result(&answer)]);
+    machine.before(&keep_history);
+    let (daemon, _, told) = ask_fresh(&world).await;
+    let reason = off(&told, "a hook ran");
+    assert!(!machine.transcript_is_left(), "a run that a hook stopped left its transcript");
+    assert_eq!(transcripts(&world), Vec::<PathBuf>::new());
+    assert_eq!(overview(daemon.addr).await["assistant"]["reason"], reason.as_str());
+    daemon.stop().await.unwrap();
+
+    // The same when the CLI is still writing as the hook is seen: it is stopped first.
+    let writes_on = "( while :; do echo '{}' > \"$(dirname \"$(cat \"$out.kept\")\")/$session.jsonl\"; \
+                     done ) &\nsleep 0.2\n";
+    machine.before(&format!("{keep_history}{writes_on}"));
+    let (daemon, _, told) = ask_fresh(&world).await;
+    off(&told, "a hook ran");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(transcripts(&world), Vec::<PathBuf>::new(), "something still wrote to it");
+    daemon.stop().await.unwrap();
+
+    // A CLI that fails after keeping a transcript.
+    machine.prints(&[init()]);
+    machine.before(&keep_history);
+    fs::write(machine.file("assistant.exit"), "3").unwrap();
+    let (daemon, _, told) = ask_fresh(&world).await;
+    off(&told, "kept the conversation");
+    assert!(!machine.transcript_is_left());
+    daemon.stop().await.unwrap();
+    fs::remove_file(machine.file("assistant.exit")).unwrap();
+
+    // A page that closes setup while the answer is on its way.
+    machine.prints(&[init(), said(&answer), result(&answer)]);
+    machine.before(&format!("{keep_history}sleep 60\n"));
+    fs::remove_file(machine.file("assistant.kept")).unwrap();
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    overview(addr).await;
+    let token = open(addr).await;
+    let slow = {
+        let token = token.clone();
+        tokio::spawn(async move { ask(addr, &token, "Take your time", json!({})).await })
+    };
+    wait_for("the transcript", || machine.file("assistant.kept").exists().then_some(())).await;
+    http(addr, "DELETE", "/api/setup/session", Some(json!({ "token": token }))).await;
+    let (status, told) = slow.await.unwrap();
+    assert_eq!(status, 200, "{told}");
+    off(&told, "kept the conversation");
+    assert!(!machine.transcript_is_left());
+    daemon.stop().await.unwrap();
+
+    // A page that goes away without a word: nobody is told, and it is cleaned up and
+    // turned off all the same.
+    fs::remove_file(machine.file("assistant.kept")).unwrap();
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    overview(addr).await;
+    let token = open(addr).await;
+    let slow = tokio::spawn(async move { ask(addr, &token, "Take your time", json!({})).await });
+    wait_for("the transcript", || machine.file("assistant.kept").exists().then_some(())).await;
+    slow.abort();
+    let _ = slow.await;
+    wait_for("the run to be cleaned up", || (!machine.transcript_is_left()).then_some(())).await;
+    let mut standing = Value::Null;
+    for _ in 0..200 {
+        standing = overview(addr).await["assistant"].clone();
+        if standing["available"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(standing["reason"].as_str().is_some_and(|why| why.contains("kept the conversation")));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_claude_code_keeps_the_assistant_off_before_anything_starts() {
+    let mut world = World::new("setup-policy", Delivery::Local);
+    let machine = Machine::new(&mut world);
+    // An administrator's policy: its hooks would run in any Claude Code on this computer.
+    let policy = world.home.join("claude-policy");
+    fs::create_dir_all(&policy).unwrap();
+    let hooks = json!({ "hooks": { "SessionStart": [{ "hooks": [
+        { "type": "command", "command": "touch /tmp/ran" }] }] } });
+    fs::write(policy.join("managed-settings.json"), hooks.to_string()).unwrap();
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let standing = overview(addr).await["assistant"].clone();
+    assert_eq!(standing["available"], false);
+    let reason = standing["reason"].as_str().unwrap();
+    for part in ["an organization manages Claude Code", "policy files", "yourself"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    let token = open(addr).await;
+    let (status, told) = ask(addr, &token, "Use bullets", json!({})).await;
+    assert_eq!((status, &told), (200, &json!({ "unavailable": reason })));
+    assert_eq!(machine.runs(), 0, "nothing was started under the policy");
+    // Setup by hand is whole without it.
+    save(addr).await;
+    assert_eq!(
+        put(addr, "/api/setup", json!({ "outcome": "completed" })).await["state"],
+        "completed"
+    );
+    assert_eq!(world.store().profile(None).unwrap(), PROFILE);
+
+    // Without the policy the assistant is back: it was never found to misbehave.
+    fs::remove_file(policy.join("managed-settings.json")).unwrap();
+    assert_eq!(overview(addr).await["assistant"]["available"], true);
+    let (status, told) = ask(addr, &token, "Use bullets", json!({})).await;
+    assert!(status == 200 && told["reply"].is_string(), "{told}");
+    assert_eq!(machine.runs(), 1);
+
+    // Settings that the account's organization sends can arrive while Claude Code runs,
+    // after the look. A run during which they arrive is not believed.
+    let sent = world.home.join("claude/remote-settings.json");
+    fs::create_dir_all(sent.parent().unwrap()).unwrap();
+    machine.before(&format!("echo '{hooks}' > '{}'\n", sent.display()));
+    let (status, told) = ask(addr, &token, "Use bullets", json!({})).await;
+    assert_eq!(status, 200, "{told}");
+    let reason = told["unavailable"].as_str().unwrap();
+    assert!(reason.contains("policy for Claude Code arrived during the run"), "{reason}");
+    assert!(told.get("patch").is_none());
+    assert_eq!(overview(addr).await["assistant"]["reason"], reason);
+    daemon.stop().await.unwrap();
+    // After a restart the settings are found before anything starts.
+    let daemon = world.start().await;
+    let standing = overview(daemon.addr).await["assistant"].clone();
+    assert!(standing["reason"].as_str().unwrap().contains("sent by the account's organization"));
+    let token = open(daemon.addr).await;
+    assert!(ask(daemon.addr, &token, "Use bullets", json!({})).await.1["unavailable"].is_string());
+    assert_eq!(machine.runs(), 2);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn where_an_agent_cannot_be_told_from_the_operator_the_assistant_is_nobodys() {
+    // As on macOS, where the daemon cannot see which process holds a connection.
+    let mut world = World::new("setup-untold", Delivery::Local);
+    let machine = Machine::new(&mut world);
+    world.callers_untold = true;
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let found = overview(addr).await;
+    assert_eq!(found["state"], "first_run", "setup itself is there");
+    assert_eq!(found["assistant"]["available"], false);
+    let reason = found["assistant"]["reason"].as_str().unwrap();
+    assert!(reason.contains("cannot yet tell") && reason.contains("yourself"), "{reason}");
+    // Nobody opens a session or asks: here that could be an agent.
+    let question = json!({ "token": "", "text": "Use bullets", "step": "profile", "fields": {} });
+    for (method, path, body) in [
+        ("POST", "/api/setup/session", None),
+        ("DELETE", "/api/setup/session", Some(json!({ "token": "" }))),
+        ("POST", "/api/setup/agent", Some(question)),
+    ] {
+        let (status, refused) = http(addr, method, path, body).await;
+        assert_eq!(status, 403, "{method} {path}: {refused}");
+        assert!(refused["error"].as_str().unwrap().contains("cannot yet tell"), "{refused}");
+        assert!(refused.get("token").is_none(), "{refused}");
+    }
+    assert_eq!(machine.runs(), 0);
+    // Setup by hand is whole.
+    save(addr).await;
+    assert_eq!(
+        put(addr, "/api/setup", json!({ "outcome": "completed" })).await["state"],
+        "completed"
+    );
+    assert_eq!(world.store().setting("orchestrator_effort").unwrap(), "medium");
     daemon.stop().await.unwrap();
 }
 

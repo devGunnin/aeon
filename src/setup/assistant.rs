@@ -1,8 +1,10 @@
 //! Runs an engine's CLI for one answer with nothing to act with, and proves it had nothing:
 //! no tools, no hooks, no project context, no history, no Tau bus. A run that cannot prove
-//! it is thrown away, and the caller turns the assistant off.
+//! it is thrown away, and the caller turns the assistant off. However a run ends, what is
+//! left of it is stopped and any history it kept is removed.
 
 use std::ffi::OsStr;
+use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,17 +17,21 @@ use tokio::process::Command;
 use crate::daemon::Ctx;
 use crate::engines::{GroupKill, contain, find_on_path};
 use crate::orchestrator;
+use crate::setup::policy;
 use crate::usage::Usage;
 
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 /// More than any answer needs: a run that prints on and on is stopped.
 const OUTPUT_BYTES: usize = 512 * 1024;
 
+#[derive(Debug, PartialEq)]
 pub(crate) enum Failure {
     /// The run could not show that it had nothing to act with. Nothing it said is used.
     Unproven(String),
     /// The run was contained but gave no answer: worth another try.
     Failed(String),
+    /// The caller stopped waiting.
+    Stopped,
 }
 
 #[derive(Debug)]
@@ -69,9 +75,10 @@ impl Adapter {
         "low"
     }
 
-    /// Claude Code with every source of tools, settings, hooks and memory turned off, and
-    /// its stream asked to show any hook that runs all the same.
-    fn arguments(self, system: &str) -> Vec<String> {
+    /// Claude Code with every source of tools, settings, hooks and memory turned off, its
+    /// stream asked to show any hook that runs all the same, and its session named by the
+    /// caller, who can then remove what the session kept however the run ends.
+    fn arguments(self, system: &str, session: &str) -> Vec<String> {
         let fixed = [
             "-p",
             "--safe-mode",
@@ -82,6 +89,8 @@ impl Adapter {
             "",
             "--disable-slash-commands",
             "--no-session-persistence",
+            "--session-id",
+            session,
             "--no-chrome",
             "--permission-mode",
             "dontAsk",
@@ -103,7 +112,7 @@ impl Adapter {
 /// What the run may inherit: enough to find its login and reach the network. Everything
 /// else stays behind, the Tau bus and Aeon's home among it.
 fn inherits(name: &OsStr) -> bool {
-    const KEPT: [&str; 22] = [
+    const KEPT: [&str; 23] = [
         "HOME",
         "USER",
         "LOGNAME",
@@ -126,6 +135,8 @@ fn inherits(name: &OsStr) -> bool {
         "SSL_CERT_DIR",
         "NODE_EXTRA_CA_CERTS",
         "DBUS_SESSION_BUS_ADDRESS",
+        // The subscription login of a computer that signs in with a setup token.
+        "CLAUDE_CODE_OAUTH_TOKEN",
     ];
     let Some(name) = name.to_str() else { return false };
     KEPT.iter().any(|kept| name.eq_ignore_ascii_case(kept)) || name.starts_with("LC_")
@@ -134,9 +145,14 @@ fn inherits(name: &OsStr) -> bool {
 /// An empty directory of the run's own, removed when the run is over.
 struct Room(PathBuf);
 
+/// The name of the room called `name`, which no other directory ends in.
+fn room_name(name: &str) -> String {
+    format!("aeon-{name}")
+}
+
 impl Room {
     fn new(name: &str) -> std::io::Result<Room> {
-        let path = std::env::temp_dir().join(format!("aeon-{name}"));
+        let path = std::env::temp_dir().join(room_name(name));
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Room(path))
     }
@@ -154,10 +170,10 @@ impl Drop for Room {
     }
 }
 
-/// What Claude Code's stream has shown so far.
-#[derive(Default)]
+/// What Claude Code's stream has shown so far of the session it was told to run.
 struct Proof {
-    session: Option<String>,
+    session: String,
+    started: bool,
     answer: Option<Answer>,
 }
 
@@ -166,6 +182,10 @@ fn unproven<T>(why: impl Into<String>) -> Result<T, Failure> {
 }
 
 impl Proof {
+    fn of(session: &str) -> Proof {
+        Proof { session: session.to_owned(), started: false, answer: None }
+    }
+
     /// Reads one line of the stream. The first event must say that the run has no tools,
     /// servers, commands or skills; after it, no hook may run and no tool may be used.
     fn see(&mut self, line: &str) -> Result<(), Failure> {
@@ -174,7 +194,7 @@ impl Proof {
         let subtype = event["subtype"].as_str().unwrap_or_default();
         match (kind, subtype) {
             ("system", "init") => {
-                if self.session.is_some() {
+                if self.started {
                     return unproven("Claude Code started twice");
                 }
                 let parts = [
@@ -190,15 +210,13 @@ impl Proof {
                         None => return unproven(format!("Claude Code did not report its {name}")),
                     }
                 }
-                let session = event["session_id"].as_str().unwrap_or_default();
-                let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-                if !(8..=64).contains(&session.len()) || !session.chars().all(plain) {
-                    return unproven("Claude Code did not name its session");
+                if event["session_id"].as_str() != Some(self.session.as_str()) {
+                    return unproven("Claude Code ran another session than the one it was given");
                 }
-                self.session = Some(session.to_owned());
+                self.started = true;
             }
             ("system", hook) if hook.starts_with("hook") => return unproven("a hook ran"),
-            ("assistant" | "user" | "result", _) if self.session.is_none() => {
+            ("assistant" | "user" | "result", _) if !self.started => {
                 return unproven("Claude Code answered before reporting what it could use");
             }
             ("assistant", _) => {
@@ -245,45 +263,159 @@ impl Proof {
     }
 }
 
-/// Removes any transcript Claude Code kept for `session`, and says whether there was one.
-async fn forget_history(claude_dir: &Path, session: &str) -> bool {
-    let Ok(mut projects) = tokio::fs::read_dir(claude_dir.join("projects")).await else {
-        return false;
-    };
-    let mut kept = false;
-    while let Ok(Some(project)) = projects.next_entry().await {
-        let transcript = project.path().join(format!("{session}.jsonl"));
-        if tokio::fs::try_exists(&transcript).await.unwrap_or(false) {
-            kept = true;
-            if let Err(err) = tokio::fs::remove_file(&transcript).await {
-                eprintln!("aeon: could not remove {}: {err}", transcript.display());
+/// What Claude Code may keep of one run under its own directory: the transcript of the
+/// run's session, and a project named for the run's room. Dropping this removes them, so
+/// that no way out of a run leaves them behind.
+struct History {
+    projects: PathBuf,
+    session: String,
+    room: String,
+    looked: bool,
+}
+
+impl History {
+    fn of(claude_dir: &Path, session: &str, room: &str) -> History {
+        let projects = claude_dir.join("projects");
+        History { projects, session: session.to_owned(), room: room.to_owned(), looked: false }
+    }
+
+    /// Removes what was kept, and says whether there was anything.
+    fn forget(&mut self) -> bool {
+        self.looked = true;
+        let Ok(projects) = std::fs::read_dir(&self.projects) else { return false };
+        let mut kept = false;
+        let gone = |removed: std::io::Result<()>, path: &Path| {
+            if let Err(err) = removed {
+                eprintln!("aeon: could not remove {}: {err}", path.display());
+            }
+        };
+        for project in projects.flatten().map(|project| project.path()) {
+            // Claude Code names a project after the directory it ran in.
+            let of_room = project
+                .file_name()
+                .is_some_and(|name| name.to_str().is_some_and(|name| name.ends_with(&self.room)));
+            if of_room {
+                kept = true;
+                gone(std::fs::remove_dir_all(&project), &project);
+                continue;
+            }
+            let transcript = project.join(format!("{}.jsonl", self.session));
+            let beside = project.join(&self.session);
+            if transcript.symlink_metadata().is_ok() {
+                kept = true;
+                gone(std::fs::remove_file(&transcript), &transcript);
+            }
+            if beside.symlink_metadata().is_ok() {
+                kept = true;
+                gone(std::fs::remove_dir_all(&beside), &beside);
             }
         }
+        kept
     }
-    kept
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        if !self.looked {
+            self.forget();
+        }
+    }
 }
 
 fn failed(why: impl std::fmt::Display) -> Failure {
     Failure::Failed(why.to_string())
 }
 
+/// A session id of the caller's own, as Claude Code takes one: a random UUID.
+fn session_id(random: &str) -> Result<String, Failure> {
+    let hex = |text: &str| text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex(random) {
+        return Err(failed("no random name for the session"));
+    }
+    let (a, b, c, d, e) =
+        (&random[..8], &random[8..12], &random[13..16], &random[17..20], &random[20..]);
+    Ok(format!("{a}-{b}-4{c}-8{d}-{e}"))
+}
+
+/// Ends what is left of a run: its whole process group is killed and waited for, so that
+/// nothing of it writes after the clean-up. `group` is armed while the leader is unreaped.
+async fn end(child: &mut tokio::process::Child, group: &mut GroupKill) {
+    let Some(pgid) = group.0.take() else { return };
+    let signal = |signal| {
+        // SAFETY: killpg only sends a signal, and the unreaped leader still holds the id.
+        unsafe { libc::killpg(pgid, signal) == 0 }
+    };
+    signal(libc::SIGKILL);
+    if let Err(err) = child.wait().await {
+        eprintln!("aeon: could not wait for the setup assistant to end: {err}");
+    }
+    // The others in the group got the same signal. They are not this process's to wait for.
+    for _ in 0..200 {
+        if !signal(0) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    eprintln!("aeon: something of the setup assistant's run outlived it");
+}
+
+/// What one run is started with, apart from what it is asked.
+struct Start {
+    program: PathBuf,
+    path: std::ffi::OsString,
+    claude_dir: PathBuf,
+    /// Where an administrator's policy is looked for instead of the system's own places.
+    policy_dir: Option<PathBuf>,
+    /// A random name for the run's directory, and one for its session.
+    name: String,
+    session: String,
+    within: Duration,
+}
+
 /// One answer from `adapter`'s CLI to `message` under the instructions `system`. The CLI
 /// runs in an empty directory with a bare environment, is watched as it goes, and is
 /// killed with its whole process group at the first sign that it could act, when it takes
-/// too long, or when the caller stops waiting.
+/// too long, or when `stopped` resolves.
+///
+/// Once the CLI is started, every way out goes through the same end: what is left of the
+/// run is stopped, and what it kept is removed and counted against it. Await this to its
+/// end, in a task of its own, so that a caller who leaves does not cut that short.
 pub(crate) async fn run(
     ctx: &Ctx,
     adapter: Adapter,
     system: &str,
     message: &str,
+    stopped: impl Future<Output = ()>,
 ) -> Result<Answer, Failure> {
     let path = orchestrator::agent_path(ctx).map_err(failed)?;
     let program = find_on_path(adapter.program(), &path)
         .await
         .map_err(|(_, why)| failed(why.unwrap_or_else(|| "its CLI is missing".into())))?;
-    let room = Room::new(&ctx.store.random_name().map_err(failed)?).map_err(failed)?;
+    let start = Start {
+        program,
+        path,
+        claude_dir: ctx.claude_dir().map_err(failed)?,
+        policy_dir: ctx.claude_policy_dir.clone(),
+        name: ctx.store.random_name().map_err(failed)?,
+        session: session_id(&ctx.store.random_name().map_err(failed)?)?,
+        within: ANSWER_WITHIN,
+    };
+    run_from(start, adapter, system, message, stopped).await
+}
+
+async fn run_from(
+    start: Start,
+    adapter: Adapter,
+    system: &str,
+    message: &str,
+    stopped: impl Future<Output = ()>,
+) -> Result<Answer, Failure> {
+    let Start { program, path, claude_dir, policy_dir, name, session, within } = start;
+    let room = Room::new(&name).map_err(failed)?;
+    // Declared before the child, so it is dropped after the run is killed.
+    let mut history = History::of(&claude_dir, &session, &room_name(&name));
     let mut command = Command::new(program);
-    command.args(adapter.arguments(system)).current_dir(&room.0).env_clear();
+    command.args(adapter.arguments(system, &session)).current_dir(&room.0).env_clear();
     command.envs(std::env::vars_os().filter(|(name, _)| inherits(name))).env("PATH", &path);
     contain(&mut command);
     command.stdin(Stdio::piped()).stderr(Stdio::null());
@@ -293,7 +425,7 @@ pub(crate) async fn run(
     let mut group = GroupKill(Some(pgid));
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
-    let mut proof = Proof::default();
+    let mut proof = Proof::of(&session);
     let watch = async {
         // A CLI that never reads its input is cut off by the deadline around this.
         stdin.write_all(message.as_bytes()).await.map_err(failed)?;
@@ -309,22 +441,39 @@ pub(crate) async fn run(
         }
         child.wait().await.map_err(failed)
     };
-    let status = match tokio::time::timeout(ANSWER_WITHIN, watch).await {
-        Ok(status) => status?,
-        Err(_) => return Err(failed(format!("no answer within {}s", ANSWER_WITHIN.as_secs()))),
+    let ended = tokio::select! {
+        watched = tokio::time::timeout(within, watch) => watched.unwrap_or_else(|_| {
+            Err(failed(format!("no answer within {}s", within.as_secs())))
+        }),
+        () = stopped => Err(Failure::Stopped),
     };
-    group.0 = None;
-    let Some(session) = proof.session else {
+    if ended.is_ok() {
+        // The CLI ended by itself and was waited for: its group id is no longer its own.
+        group.0 = None;
+    }
+    end(&mut child, &mut group).await;
+    let kept = history.forget();
+    let managed = policy::here(&claude_dir, policy_dir.as_deref());
+    let left = if kept {
+        Some("Claude Code kept the conversation in its history")
+    } else if !room.is_empty() {
+        Some("something wrote files where Claude Code ran")
+    } else if managed.is_some() {
+        Some("an organization's policy for Claude Code arrived during the run")
+    } else {
+        None
+    };
+    // What the run showed of itself comes first, then what it left behind: either turns
+    // the assistant off, also for a run that was stopped or gave no answer.
+    let status = match (ended, left) {
+        (Err(Failure::Unproven(why)), _) => return unproven(why),
+        (_, Some(left)) => return unproven(left),
+        (ended, None) => ended?,
+    };
+    if !proof.started {
         return unproven(format!(
             "this Claude Code could not be started bare ({status}); it may need an update"
         ));
-    };
-    let history = ctx.claude_dir().map_err(failed)?;
-    if forget_history(&history, &session).await {
-        return unproven("Claude Code kept the conversation in its history");
-    }
-    if !room.is_empty() {
-        return unproven("something wrote files where Claude Code ran");
     }
     if !status.success() {
         return Err(failed(format!("Claude Code ended with {status}")));
@@ -341,13 +490,16 @@ mod tests {
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"{}"}]}}"#;
     const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"permission_denials":[],"result":"{\"reply\":\"ok\"}","total_cost_usd":0.0002,"usage":{"input_tokens":2,"cache_read_input_tokens":644,"cache_creation_input_tokens":0,"output_tokens":9}}"#;
 
+    const SESSION: &str = "6f7e468f-4de5-494b-97b8-80378faff7d7";
+
     fn watch(lines: &[&str]) -> Result<Proof, String> {
-        let mut proof = Proof::default();
+        let mut proof = Proof::of(SESSION);
         for line in lines {
             match proof.see(line) {
                 Ok(()) => {}
                 Err(Failure::Unproven(why)) => return Err(format!("unproven: {why}")),
                 Err(Failure::Failed(why)) => return Err(format!("failed: {why}")),
+                Err(Failure::Stopped) => return Err("stopped".into()),
             }
         }
         Ok(proof)
@@ -372,7 +524,8 @@ mod tests {
             with("skills", r#""skills":["deploy"]"#),
             // Saying nothing about a part is no proof that it is empty.
             with("tools", r#""other":[]"#),
-            INIT.replace("6f7e468f-4de5-494b-97b8-80378faff7d7", "../../etc"),
+            // A session other than the one it was told to run: its history could not be found.
+            INIT.replace(SESSION, "6f7e468f-4de5-494b-97b8-80378faff7d8"),
         ];
         for init in &loaded {
             let outcome = watch(&[init, SAID, RESULT]);
@@ -412,19 +565,142 @@ mod tests {
     fn only_claude_code_has_a_bare_way_to_run_and_its_environment_is_bare() {
         assert_eq!(Adapter::of("claude-code"), Ok(Adapter::ClaudeCode));
         assert!(Adapter::of("codex").is_err() && Adapter::of("agy").is_err());
-        let arguments = Adapter::ClaudeCode.arguments("fixed");
+        let arguments = Adapter::ClaudeCode.arguments("fixed", SESSION);
         for flag in ["--safe-mode", "--strict-mcp-config", "--no-session-persistence"] {
             assert!(arguments.iter().any(|argument| argument == flag), "{flag}");
         }
+        let at = arguments.iter().position(|argument| argument == "--session-id").unwrap();
+        assert_eq!(arguments[at + 1], SESSION);
         let empty_after = |flag: &str| {
             let at = arguments.iter().position(|argument| argument == flag).unwrap();
             arguments[at + 1].is_empty()
         };
         assert!(empty_after("--tools") && empty_after("--setting-sources"));
-        for kept in ["HOME", "PATH_NOT", "LC_ALL", "https_proxy", "CLAUDE_CONFIG_DIR"] {
+        let kept = [
+            "HOME",
+            "PATH_NOT",
+            "LC_ALL",
+            "https_proxy",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ];
+        for kept in kept {
             assert_eq!(inherits(OsStr::new(kept)), kept != "PATH_NOT", "{kept}");
         }
         let left = ["TAU_BUS", "TAU_NAME", "AEON_HOME", "AEON_AGENT", "ANTHROPIC_API_KEY"];
         assert!(left.iter().all(|name| !inherits(OsStr::new(name))));
+    }
+
+    #[test]
+    fn a_session_is_named_before_the_run_and_what_it_kept_is_removed_whatever_happens() {
+        let session = session_id("0123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(session, "01234567-89ab-4def-8123-456789abcdef");
+        assert!(session_id("../../etc").is_err() && session_id("").is_err());
+
+        let dir = std::env::temp_dir().join(format!("aeon-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects");
+        let (elsewhere, room) = (projects.join("-home-me-work"), projects.join("-tmp-aeon-abc"));
+        for project in [&elsewhere, &room] {
+            std::fs::create_dir_all(project.join(&session)).unwrap();
+            std::fs::write(project.join(format!("{session}.jsonl")), "{}").unwrap();
+        }
+        // Someone else's conversation, and a project that only looks like the room's.
+        std::fs::write(elsewhere.join("another.jsonl"), "{}").unwrap();
+        std::fs::create_dir_all(projects.join("-tmp-aeon-abcd")).unwrap();
+        let mut history = History::of(&dir, &session, "aeon-abc");
+        assert!(history.forget());
+        assert!(!room.exists() && projects.join("-tmp-aeon-abcd").exists());
+        let left: Vec<_> = std::fs::read_dir(&elsewhere).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(!history.forget(), "nothing is left to find");
+
+        // A run that never reaches its end, such as one cut off with the daemon, still
+        // leaves nothing: dropping the history removes it.
+        std::fs::write(elsewhere.join(format!("{session}.jsonl")), "{}").unwrap();
+        drop(History::of(&dir, &session, "aeon-abc"));
+        assert!(!elsewhere.join(format!("{session}.jsonl")).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `claude` that keeps a transcript of its session, starts a child of its own, says
+    /// that it started bare and then never answers.
+    const SLOW: &str = r#"#!/bin/sh
+session= before=
+for arg in "$@"; do
+  [ "$before" = --session-id ] && session=$arg
+  before=$arg
+done
+own=$(dirname "$0")/claude
+mkdir -p "$own/projects/-work"
+[ -e "$own/keeps" ] && echo '{}' > "$own/projects/-work/$session.jsonl"
+sleep 60 &
+echo $! > "$own/child"
+printf '{"type":"system","subtype":"init","session_id":"%s","tools":[],"mcp_servers":[],"slash_commands":[],"skills":[]}\n' "$session"
+wait
+"#;
+
+    fn is_gone(pid: &str) -> bool {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        // Reaped, or dead and waiting for whoever adopted it.
+        stat.map_or(true, |stat| stat.rsplit(") ").next().is_some_and(|s| s.starts_with('Z')))
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn a_run_that_is_cut_off_leaves_no_history_and_nothing_running() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aeon-cut-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("claude")).unwrap();
+        let program = dir.join("claude-cli");
+        std::fs::write(&program, SLOW).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let transcripts = || {
+            let project = std::fs::read_dir(dir.join("claude/projects/-work")).unwrap();
+            project.flatten().count()
+        };
+        let start = |name: &str, within| Start {
+            program: program.clone(),
+            path: std::env::var_os("PATH").unwrap(),
+            claude_dir: dir.join("claude"),
+            policy_dir: Some(dir.join("policy")),
+            name: format!("cut-off-{name}-{}", std::process::id()),
+            session: SESSION.to_owned(),
+            within,
+        };
+        let never = std::future::pending::<()>();
+        let short = Duration::from_millis(400);
+
+        // The deadline passes: no answer, and the child the CLI started is gone with it.
+        let late = run_from(start("late", short), Adapter::ClaudeCode, "", "{}", never).await;
+        assert_eq!(late.err(), Some(Failure::Failed("no answer within 0s".into())));
+        assert!(is_gone(&std::fs::read_to_string(dir.join("claude/child")).unwrap()));
+        assert_eq!(transcripts(), 0);
+
+        // The same with a transcript kept: it is removed, and the run counts as unproven.
+        std::fs::write(dir.join("claude/keeps"), "").unwrap();
+        std::fs::write(dir.join("claude/child"), "").unwrap();
+        let never = std::future::pending::<()>();
+        let kept = run_from(start("kept", short), Adapter::ClaudeCode, "", "{}", never).await;
+        assert!(
+            matches!(&kept, Err(Failure::Unproven(why)) if why.contains("history")),
+            "{kept:?}"
+        );
+        assert_eq!(transcripts(), 0);
+
+        // The caller stops waiting, long before the deadline.
+        std::fs::write(dir.join("claude/child"), "").unwrap();
+        let started = async {
+            while std::fs::read_to_string(dir.join("claude/child")).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let long = Duration::from_secs(60);
+        let stopped = run_from(start("stop", long), Adapter::ClaudeCode, "", "{}", started).await;
+        assert!(matches!(&stopped, Err(Failure::Unproven(why)) if why.contains("history")));
+        assert!(is_gone(&std::fs::read_to_string(dir.join("claude/child")).unwrap()));
+        assert_eq!(transcripts(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

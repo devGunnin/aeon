@@ -507,6 +507,8 @@ async fn serve(
         web_dir,
         allow_origins: serve_origins(allow_origin)?,
         claude_dir: None,
+        claude_policy_dir: None,
+        callers_untold: false,
         usage_every,
         pulls_every: PULLS_EVERY,
     };

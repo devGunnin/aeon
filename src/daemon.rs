@@ -58,6 +58,12 @@ pub struct Config {
     pub allow_origins: Option<Vec<AllowedOrigin>>,
     /// Claude Code's own directory; when omitted, the one its CLI would use.
     pub claude_dir: Option<PathBuf>,
+    /// Where an administrator's policy for Claude Code is looked for; when omitted, the
+    /// system's own places.
+    pub claude_policy_dir: Option<PathBuf>,
+    /// Behave as on a system that cannot tell an agent's request from the operator's. It
+    /// only ever closes what such a system closes.
+    pub callers_untold: bool,
     /// How often to record subscription usage; `None` records it only when asked.
     pub usage_every: Option<Duration>,
     /// How often to ask GitHub about the pull requests of open cards.
@@ -73,6 +79,9 @@ pub struct Ctx {
     pub aeon_dir: PathBuf,
     pub web_dir: Option<PathBuf>,
     claude_dir: Option<PathBuf>,
+    pub(crate) claude_policy_dir: Option<PathBuf>,
+    /// Whether an agent's request can be told from the operator's here.
+    pub(crate) knows_agents: bool,
     pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub(crate) site: Site,
     pub session: Mutex<Session>,
@@ -259,6 +268,8 @@ impl Daemon {
             aeon_dir: config.aeon_dir.clone(),
             web_dir: config.web_dir.clone(),
             claude_dir: config.claude_dir.clone(),
+            claude_policy_dir: config.claude_policy_dir.clone(),
+            knows_agents: crate::caller::KNOWS_AGENTS && !config.callers_untold,
             allow_origins,
             site,
             session: Mutex::new(Session::default()),
