@@ -240,6 +240,16 @@ impl Store {
     /// one transaction or none does. An engine and model that cannot go together are
     /// refused, judged on the values the batch would leave.
     pub fn set_settings(&self, changes: &[(&str, &str)]) -> Result<()> {
+        self.set_settings_from(changes, &[])
+    }
+
+    /// As [`Store::set_settings`], but only while each setting in `seen` still holds the
+    /// value its caller read: one that changed since is named and nothing is written. The
+    /// look and the write are one transaction, so no change can slip in between them.
+    pub fn set_settings_from(&self, changes: &[(&str, &str)], seen: &[(&str, &str)]) -> Result<()> {
+        for (key, _) in seen {
+            ensure!(SETTINGS.iter().any(|(name, _, _)| name == key), "unknown setting `{key}`");
+        }
         let stored = changes
             .iter()
             .map(|(key, value)| validate_setting(key, value))
@@ -253,6 +263,19 @@ impl Store {
         };
         let refusal = self
             .write(|tx| {
+                let mut moved = Vec::new();
+                for (key, value) in seen {
+                    let now = setting(tx, key)?;
+                    if now != *value {
+                        moved.push(format!("`{key}` is now `{now}`"));
+                    }
+                }
+                if !moved.is_empty() {
+                    let moved = moved.join(", ");
+                    return Ok(Some(format!(
+                        "the settings changed: {moved}; reload them before saving"
+                    )));
+                }
                 let current = |key| match asked(key) {
                     Some(value) => Ok(value.to_owned()),
                     None => setting(tx, key),

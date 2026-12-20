@@ -384,8 +384,27 @@ async fn settings(State(ctx): Shared) -> Reply {
     Ok(Json(settings_body(&ctx)?))
 }
 
-/// Changes the named settings together, or none; answers like `GET /api/settings`.
-async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, String>>) -> Reply {
+fn pairs(map: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
+    map.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect()
+}
+
+/// Changes the named settings together, or none; answers like `GET /api/settings`. A body
+/// of `{"set", "base"}` changes them only while the settings in `base` hold those values.
+async fn settings_set(State(ctx): Shared, Json(body): Json<Value>) -> Reply {
+    type Pairs = BTreeMap<String, String>;
+    let conditional = body.get("set").is_some_and(Value::is_object) && body.get("base").is_some();
+    let (changes, base): (Pairs, Pairs) = if conditional {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct From {
+            set: Pairs,
+            base: Pairs,
+        }
+        let from: From = serde_json::from_value(body).context("unexpected settings to change")?;
+        (from.set, from.base)
+    } else {
+        (serde_json::from_value(body).context("settings are names with text values")?, Pairs::new())
+    };
     if changes.is_empty() {
         return Err(anyhow::anyhow!("name at least one setting to change").into());
     }
@@ -396,8 +415,7 @@ async fn settings_set(State(ctx): Shared, Json(changes): Json<BTreeMap<String, S
             anyhow::anyhow!("`{key}` is read at startup: change it with `aeon config`").into()
         );
     }
-    let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    ctx.store.set_settings(&pairs)?;
+    ctx.store.set_settings_from(&pairs(&changes), &pairs(&base))?;
     settings_body(&ctx).map(Json)
 }
 

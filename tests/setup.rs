@@ -647,6 +647,51 @@ async fn an_assistant_that_cannot_prove_it_is_bare_is_turned_off() {
     daemon.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_saved_from_what_a_page_read_never_overwrite_a_later_change() {
+    let mut world = World::new("setup-settings", Delivery::Local);
+    let _machine = Machine::new(&mut world);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    let store = world.store();
+    let read = json!({ "orchestrator_model": "opus", "orchestrator_effort": "high" });
+    // Nothing changed since the page read them: the change is made.
+    let change = json!({ "set": { "orchestrator_effort": "low" }, "base": read });
+    put(addr, "/api/settings", change).await;
+    assert_eq!(store.setting("orchestrator_effort").unwrap(), "low");
+    // The page still holds `high` and wants `medium`, with a model; meanwhile it is `low`.
+    let change = json!({
+        "set": { "orchestrator_effort": "medium", "orchestrator_model": "sonnet" },
+        "base": read,
+    });
+    let (status, refused) = http(addr, "PUT", "/api/settings", Some(change)).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "the settings changed: `orchestrator_effort` is now `low`; reload them before saving"
+    );
+    assert_eq!(store.setting("orchestrator_effort").unwrap(), "low", "the later change stays");
+    assert_eq!(store.setting("orchestrator_model").unwrap(), "opus", "none of it is written");
+    // Only what the page names as read is compared.
+    let change = json!({ "set": { "orchestrator_model": "sonnet" },
+        "base": { "orchestrator_model": "opus" } });
+    put(addr, "/api/settings", change).await;
+    assert_eq!(store.setting("orchestrator_model").unwrap(), "sonnet");
+    for odd in [
+        json!({ "set": { "orchestrator_effort": "high" }, "base": { "setup": "x" } }),
+        json!({ "set": { "orchestrator_effort": "high" }, "base": {}, "force": true }),
+        json!({ "set": {}, "base": {} }),
+    ] {
+        let (status, error) = http(addr, "PUT", "/api/settings", Some(odd.clone())).await;
+        assert!(status == 400 && error["error"].is_string(), "{odd}: {error}");
+    }
+    // A change that names no base is made as before.
+    let plain = json!({ "orchestrator_effort": "high" });
+    put(addr, "/api/settings", plain).await;
+    assert_eq!(store.setting("orchestrator_effort").unwrap(), "high");
+    daemon.stop().await.unwrap();
+}
+
 /// The bus's own list of runs, as `tau peers` reads it.
 async fn peers(world: &World) -> Value {
     let server = fs::read_to_string(world.home.join("bus.server")).unwrap();
