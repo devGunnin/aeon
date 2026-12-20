@@ -241,7 +241,12 @@ fn review_report(world: &World, head: &str) -> Item {
         .finish_item(
             review.id,
             ItemState::Succeeded,
-            &Outcome { result: Some(format!("Merge-ready at `{head}`")), ..Outcome::default() },
+            &Outcome {
+                result: Some(format!(
+                    "No new commit.\n\n### Worker report\n\nMerge-ready at `{head}`"
+                )),
+                ..Outcome::default()
+            },
         )
         .unwrap()
 }
@@ -323,7 +328,12 @@ Merge without asking: yes
         .finish_item(
             failed.id,
             ItemState::Failed,
-            &Outcome { result: Some(format!("Merge-ready at {pushed}")), ..Outcome::default() },
+            &Outcome {
+                result: Some(format!(
+                    "No new commit.\n\n### Worker report\n\nMerge-ready at {pushed}"
+                )),
+                ..Outcome::default()
+            },
         )
         .unwrap();
     let mut other_repo = store.repo("demo").unwrap();
@@ -336,7 +346,12 @@ Merge without asking: yes
         .finish_item(
             other.id,
             ItemState::Succeeded,
-            &Outcome { result: Some(format!("Merge-ready at {pushed}")), ..Outcome::default() },
+            &Outcome {
+                result: Some(format!(
+                    "No new commit.\n\n### Worker report\n\nMerge-ready at {pushed}"
+                )),
+                ..Outcome::default()
+            },
         )
         .unwrap();
     for id in [item.id, review.id, pending.id, failed.id, other.id, 999] {
@@ -489,5 +504,25 @@ async fn changing_the_registered_base_cannot_redirect_a_local_merge() {
     let result = merge(&world, &item).await;
     assert_eq!(git(&world.repo, &["rev-parse", "release"]), item.start_sha.unwrap());
     assert!(result.unwrap_err().to_string().contains("base"));
+    assert!(store.item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn review_readiness_forwarded_into_chat_is_not_operator_consent() {
+    let world = World::new("r666-readiness", Delivery::Pr);
+    let (item, _) = merge_setup(&world, "OPEN", false);
+    let store = world.store();
+    let head = commit(&world);
+    let status = json!({"state": "OPEN", "headRefOid": head, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    let review = review_report(&world, &head);
+    let report = review.result.clone().unwrap();
+    store.post_chat("orchestrator", &report, true).unwrap();
+    for asked in [report.as_str(), "Merge-ready at"] {
+        let id = review.id.to_string();
+        let (ok, said) = world.aeon(&["merge", "1", "--reviewed-by", &id, "--asked", asked]);
+        assert!(!ok && said.contains("operator"), "{said}");
+    }
+    assert!(!world.gh_log().contains("pr merge "));
     assert!(store.item(item.id).unwrap().merged_at.is_none());
 }

@@ -16,6 +16,7 @@ use crate::store::Store;
 
 const NOTE_CHARS: usize = 300;
 const MIN_QUOTE_CHARS: usize = 8;
+const WORKER_REPORT_SEPARATOR: &str = "\n\n### Worker report\n\n";
 
 /// What the worker left when its run ended. Missing delivery steps are notes, not failures.
 #[derive(Debug, Default, PartialEq)]
@@ -77,7 +78,7 @@ impl Shipped {
             text.push_str(&format!(" Worktree kept at {worktree}."));
         }
         if !notes.trim().is_empty() {
-            text.push_str("\n\n### Worker report\n\n");
+            text.push_str(WORKER_REPORT_SEPARATOR);
             text.push_str(notes);
         }
         text
@@ -462,6 +463,12 @@ pub(crate) async fn pull_end(shell: &Shell, dir: &Path, url: &str) -> Result<Opt
     }
 }
 
+/// The worker's own words in an item's result, without Aeon's delivery summary, whose notes
+/// can name a pull request head the worker never saw.
+fn worker_report(result: &str) -> Option<&str> {
+    result.split_once(WORKER_REPORT_SEPARATOR).map(|(_, report)| report)
+}
+
 /// Merges a shipped item, only when the operator authorized it.
 pub async fn merge(
     store: &Store,
@@ -488,7 +495,7 @@ pub async fn merge(
                 && review.repo == item.repo
                 && review.state == ItemState::Succeeded
                 && (review.commit_sha.as_deref() == Some(head.as_str())
-                    || review.result.as_deref().is_some_and(|report| {
+                    || review.result.as_deref().and_then(worker_report).is_some_and(|report| {
                         report.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == head)
                     })),
             "merge refused: item #{review_id} is not a succeeded independent review in this repo naming the full head {head}; queue a review of {head}"
@@ -728,9 +735,8 @@ async fn read_pr_status(shell: &Shell, dir: &Path, url: &str) -> Result<PullRequ
     let pr: PullRequestStatus =
         serde_json::from_str(&output).context("could not read pull request status from gh")?;
     ensure!(
-        matches!(pr.head_ref_oid.len(), 40 | 64)
-            && pr.head_ref_oid.bytes().all(|c| c.is_ascii_hexdigit()),
-        "pull request {url} has no valid full head commit; check the PR on GitHub"
+        !pr.head_ref_oid.is_empty(),
+        "pull request {url} has no reported head commit; check the PR on GitHub"
     );
     Ok(pr)
 }
