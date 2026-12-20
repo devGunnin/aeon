@@ -320,8 +320,8 @@ impl WorkerRun<'_> {
             }
             Event::Done(done) => {
                 self.received_result = true;
-                if let Some(warning) = &done.warning {
-                    ctx.store.append_warning(item.id, warning)?;
+                if let Some(warning) = done.item_warning(item.id) {
+                    ctx.store.append_warning(item.id, &warning)?;
                 }
                 if let Some(id) = &done.session {
                     self.session(item, id);

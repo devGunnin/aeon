@@ -100,3 +100,23 @@ async fn failure_and_live_spend_stop_drain_descendants() {
     daemon.stop().await.unwrap();
     assert!(leaked.is_empty(), "surviving descendants: {leaked:?}");
 }
+
+#[tokio::test]
+#[ignore = "needs AEON_TEST_TAU with the stop hook"]
+async fn a_job_the_worker_left_running_keeps_the_work_and_tells_the_orchestrator() {
+    let mut world = World::new("bus-left-job", Delivery::Local);
+    world.tau = std::env::var_os("AEON_TEST_TAU").unwrap().into();
+    let brief = "RUN: setsid sleep 30 </dev/null >/dev/null 2>&1 &\nSAY: started the bench";
+    let item = world.queue("Bench", brief, |_| {});
+    let daemon = world.start().await;
+    let done = world.wait_item(item.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(common::worker_notes(done.result.as_deref().unwrap()), "started the bench");
+    let chat = world.store().chat(Some(0), 100).unwrap();
+    let line = chat.iter().find(|message| message.text.starts_with(&format!("#{} ", item.id)));
+    let line = &line.expect("the item's outcome reaches the orchestrator").text;
+    let retry =
+        format!("Warning: the result may be incomplete: `aeon retry {} --message TEXT`", item.id);
+    assert!(line.contains(&retry), "{line}");
+    assert!(line.contains("sleep 30"), "{line}");
+}
