@@ -197,6 +197,42 @@ export function rebased(base, mine, theirs) {
   return text;
 }
 
+/** The lines of `now` without what took the list `before` to the list `after`: a line that
+ *  was put in is taken out where it still stands, a line that was taken out is back in its
+ *  place, and every line changed or added since stays. */
+function linesWithout(now, before, after) {
+  const lines = now.filter((line) => before.includes(line) || !after.includes(line));
+  let top = 0;
+  before.forEach((line, index) => {
+    if (after.includes(line) || lines.includes(line)) return;
+    // After the nearest line above it that is still there; else among the first.
+    const above = before.slice(0, index).findLast((had) => lines.includes(had));
+    const at = above === undefined ? top : lines.indexOf(above) + 1;
+    if (above === undefined) top += 1;
+    lines.splice(at, 0, line);
+  });
+  return lines.join("\n");
+}
+
+const ORCHESTRATOR = AGENT_KEYS.filter((key) => key.startsWith("orchestrator_"));
+
+/** `now` without the one change that took `before` to `after`. What the operator changed
+ *  since stays: a choice of agent goes back only while it is still the one that change
+ *  made, and a text loses and regains only the words that change put in and took out. */
+export function reverted(now, before, after) {
+  const next = { ...now };
+  const chosen = ORCHESTRATOR.filter((key) => before[key] !== after[key]);
+  if (chosen.every((key) => now[key] === after[key])) for (const key of chosen) next[key] = before[key];
+  for (const part of ["cards", "profile"]) {
+    if (before[part] === after[part]) continue;
+    const lists = [now[part], before[part], after[part]].map(linesOf);
+    if (now[part] === after[part]) next[part] = before[part];
+    else if (lists.every(Boolean)) next[part] = linesWithout(...lists);
+    else next[part] = rebased(after[part], before[part], now[part]);
+  }
+  return next;
+}
+
 /** The agent settings that differ between two sets of them. */
 export function changedSettings(from, to) {
   return Object.fromEntries(AGENT_KEYS.filter((key) => from[key] !== to[key]).map((key) => [key, to[key]]));

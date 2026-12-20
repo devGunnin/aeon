@@ -76,6 +76,9 @@ body.in-setup #view {scroll-padding-bottom: 112px}
 .setup footer .button {min-height: 40px; padding-inline: 17px; font-size: 14px}
 .setup footer .quiet {margin-left: -14px}
 .setup footer small {font-size: 13px}
+.setup footer .button {flex: none; white-space: nowrap}
+.setup footer .row {min-width: 0}
+.setup footer [role=status] {text-align: right; text-wrap: balance}
 .setup footer .primary svg {transition: transform 200ms var(--ease)}
 .setup footer .primary:hover:enabled svg {transform: translateX(2px)}
 .setup .segmented {color: var(--muted)}
@@ -274,6 +277,9 @@ nav a[data-offer]::before {content: ""; order: 3; margin-left: auto; width: 6px;
   .setup .line {padding-left: 11px; gap: 9px}
   .setup .row.wrap {gap: 7px}
   .setup footer {padding: 14px 0 18px}
+  .setup footer:has([role=status]) {flex-wrap: wrap}
+  .setup footer:has([role=status]) .row {display: contents}
+  .setup footer [role=status] {order: -1; flex-basis: 100%; text-align: left}
   .setup .review {grid-template-columns: 1fr auto; gap: 5px}
   .setup .review > div {grid-row: 2; grid-column: 1 / -1}
   .setup .sample {padding: 15px}

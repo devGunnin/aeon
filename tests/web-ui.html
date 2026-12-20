@@ -370,7 +370,9 @@
       state: "first_run", check: 1, signedIn: ["claude-code", "codex"], cards: "", profile: "",
       settings: { orchestrator_engine: "claude-code", orchestrator_model: "opus", orchestrator_effort: "high", card_engine: "claude-code", card_model: "haiku", card_effort: "low" },
       // The next write of a path is refused with this.
-      refuse: {}, answer: { reply: "Nothing to change.", patch: {} }, asked: [], writes: [], tokens: 0, ...more,
+      refuse: {}, answer: { reply: "Nothing to change.", patch: {} }, asked: [], writes: [], tokens: 0,
+      // By path: a promise the next write waits for, and what happens elsewhere as it arrives.
+      hold: {}, meanwhile: {}, ...more,
     };
     const picks = { "claude-code": [["opus", "high"], ["haiku", "low"]], codex: [["gpt-6.3-astra", "high"], ["gpt-6.1-terra", "low"]] };
     function overview() {
@@ -402,6 +404,16 @@
           delete home.refuse[path];
           return Response.json({ error }, { status: 500 });
         }
+        if (home.hold[path]) {
+          const held = home.hold[path];
+          delete home.hold[path];
+          await held;
+        }
+        if (home.meanwhile[path]) {
+          const elsewhere = home.meanwhile[path];
+          delete home.meanwhile[path];
+          elsewhere();
+        }
       }
       if (route === "/api/setup" && method === "GET") {
         if (path.includes("after=")) home.check += 1;
@@ -414,10 +426,19 @@
       if (route === "/api/setup/session") return Response.json(method === "POST" ? { token: `t${home.tokens += 1}`, expires_in_secs: 900 } : {});
       if (route === "/api/setup/agent") {
         home.asked.push(body);
-        return Response.json(typeof home.answer === "function" ? home.answer(body) : home.answer);
+        return Response.json(await (typeof home.answer === "function" ? home.answer(body) : home.answer));
       }
       if (route === "/api/settings") {
-        if (method === "PUT") Object.assign(home.settings, body);
+        if (method === "PUT") {
+          // As the daemon: a change made from what was read is refused once that has moved.
+          const { set, base } = body.set && body.base ? body : { set: body, base: {} };
+          const moved = Object.keys(base).filter((key) => home.settings[key] !== base[key]);
+          if (moved.length > 0) {
+            const what = moved.map((key) => `\`${key}\` is now \`${home.settings[key]}\``).join(", ");
+            return Response.json({ error: `the settings changed: ${what}; reload them before saving` }, { status: 400 });
+          }
+          Object.assign(home.settings, set);
+        }
         return Response.json({ settings: Object.entries(home.settings).map(([key, value]) => ({ key, value })) });
       }
       if (route === "/api/dictation") return Response.json(dictationStanding());
@@ -4620,7 +4641,140 @@
         home.press("Skip setup");
         home.press("Skip setup", view.querySelector("dialog"));
         await eventually(() => window.location.hash === "#/chat", "setup can still be left");
-        assert(home.wrote("/api/setup/session", "DELETE").length === 1, "and its session is closed");
+        // The page closes its session as it is taken down, a moment after the address changes.
+        await eventually(() => home.wrote("/api/setup/session", "DELETE").length === 1, "and its session is closed");
+      } finally {
+        home.restore();
+      }
+    },
+    async undoing_the_assistant_takes_back_its_change_and_keeps_what_was_changed_since() {
+      const [first, second, third] = starting("profile").split("\n");
+      const home = setupHome({ answer: { reply: "Changed.", patch: { orchestrator_effort: "medium", profile_lines: [first, "Say why."] } } });
+      try {
+        home.open("profile");
+        await eventually(() => view.querySelector(".lines textarea"), "the profile step opens");
+        const aide = document.querySelector(".setup-aide");
+        const ask = async (text) => {
+          aide.querySelector("textarea").value = text;
+          aide.querySelector("form").requestSubmit();
+          await eventually(() => aide.querySelector(".answer:not(.waiting) .changed"), "the assistant answers with a change");
+        };
+        await ask("Say why");
+        // Two changes by hand after the assistant's: another thinking level, and a line retyped.
+        await home.step("orchestrator");
+        home.press("low");
+        await home.step("profile");
+        assert(home.lines().join("|") === [first, "Say why."].join("|"), `the assistant's list is on the page: ${home.lines()}`);
+        home.type(view.querySelectorAll(".lines textarea")[1], "My own edit.");
+        home.press("Undo", aide);
+        assert(home.lines().join("|") === [first, second, third, "My own edit."].join("|"),
+          `the lines it took out are back in their places and the retyped line stays: ${home.lines().join(" | ")}`);
+        assert(!aide.querySelector(".answer"), "its answer is taken back with it");
+        await home.step("review");
+        assert(view.querySelector(".review:nth-of-type(2) p, .review p")?.isConnected && view.textContent.includes("opus · low"),
+          `a thinking level chosen since is not put back: ${view.querySelector("article").textContent}`);
+        // With nothing changed since, undoing leaves the draft exactly as it was.
+        const before = view.querySelector("article").textContent;
+        await ask("Say why again");
+        assert(view.querySelector("article").textContent !== before && view.textContent.includes("opus · medium"), "the second change is on the page");
+        home.press("Undo", aide);
+        assert(view.querySelector("article").textContent === before, "and is gone again, whole");
+        assert(home.writes.every((write) => write.path.startsWith("/api/setup/")), "none of it was saved");
+      } finally {
+        home.restore();
+      }
+    },
+    async saving_waits_for_an_answer_on_its_way_and_nothing_changes_the_draft_while_it_is_saved() {
+      let answer;
+      let written;
+      const home = setupHome({ answer: () => new Promise((resolve) => { answer = resolve; }) });
+      try {
+        home.open("review");
+        await eventually(() => view.querySelector(".review"), "the review opens");
+        const aide = document.querySelector(".setup-aide");
+        const field = aide.querySelector("textarea");
+        const save = () => [...view.querySelectorAll("footer button")].find((each) => /^Sav/.test(each.textContent.trim()));
+        await eventually(() => !aide.querySelector("form").hidden, "the assistant is there");
+        field.value = "Say why";
+        aide.querySelector("form").requestSubmit();
+        await eventually(() => home.asked.length === 1, "an answer is on its way");
+        // What is saved is what was read: the answer may still change it, so saving waits.
+        assert(save().disabled && view.querySelector("footer [role=status]").textContent.includes("still answering"),
+          `Save waits and says why: ${view.querySelector("footer").textContent}`);
+        save().click();
+        await new Promise((resolve) => window.setTimeout(resolve, 30));
+        assert(home.writes.every((write) => write.path.startsWith("/api/setup/")), `nothing is written meanwhile: ${JSON.stringify(home.writes)}`);
+        answer({ reply: "Changed.", patch: { profile_lines: ["Say why."] } });
+        await eventually(() => aide.querySelector(".answer:not(.waiting)") && !save().disabled, "the answer is in and Save is back");
+        assert(!view.querySelector("footer [role=status]") && [...view.querySelectorAll(".review .read li")].some((line) => line.textContent === "Say why."),
+          "with the change on the page to be read first");
+
+        // While the save is under way, nothing can change what is being saved.
+        home.hold["/api/profile/cards"] = new Promise((resolve) => { written = resolve; });
+        home.press("Save and finish");
+        await eventually(() => home.wrote("/api/profile/cards").length === 1, "the save is under way");
+        const undo = [...aide.querySelectorAll("button")].find((each) => each.textContent === "Undo");
+        assert(field.disabled && undo.disabled && [...aide.querySelectorAll(".suggestions button")].every((each) => each.disabled),
+          "the assistant takes no question and nothing back");
+        field.value = "And another thing";
+        aide.querySelector("form").requestSubmit();
+        undo.click();
+        assert([...document.querySelectorAll(".setup-steps button")].every((each) => each.disabled) && save().disabled,
+          "the steps and Save are held too");
+        window.location.hash = "#/setup/profile";
+        await new Promise((resolve) => window.setTimeout(resolve, 30));
+        assert(view.querySelector("article").dataset.step === "review" && window.location.hash === "#/setup/review", "also against the browser's Back");
+        assert(home.asked.length === 1, "no second question went out");
+        written();
+        await eventually(() => window.location.hash === "#/chat", "the save finishes");
+        assert(home.state === "completed" && home.profile === "Say why." && home.cards === starting("cards"),
+          `everything that was read is saved: ${home.state} ${home.profile}`);
+        assert(home.wrote("/api/setup").length === 1 && home.wrote("/api/profile/document").length === 1, "each part once, and the finish");
+      } finally {
+        answer?.({ reply: "", patch: {} });
+        written?.();
+        home.restore();
+      }
+    },
+    async a_setting_changed_between_the_look_and_the_write_is_shown_and_not_written_over() {
+      // Elsewhere, someone changes a setting just as the save's write arrives.
+      const open = async () => {
+        const home = setupHome({ state: "completed" });
+        home.open("orchestrator");
+        await eventually(() => view.querySelector(".pick"), "the orchestrator step opens");
+        home.press("medium");
+        await home.step("review");
+        return home;
+      };
+      let home = await open();
+      try {
+        // The same setting: both values are shown, and the one saved elsewhere stays.
+        home.meanwhile["/api/settings"] = () => { home.settings.orchestrator_effort = "low"; };
+        home.press("Save and finish");
+        await eventually(() => view.querySelector("footer").textContent.includes("Save again"), "the save stops at the change");
+        const [write] = home.wrote("/api/settings");
+        assert(write.body.set.orchestrator_effort === "medium" && write.body.base.orchestrator_effort === "high" && Object.keys(write.body.base).length === 6,
+          `the write names what it was made from: ${JSON.stringify(write.body)}`);
+        assert(home.settings.orchestrator_effort === "low", `the change made elsewhere is not written over: ${home.settings.orchestrator_effort}`);
+        const note = view.querySelector(".review .problem").textContent;
+        assert(note.includes("Changed elsewhere") && note.includes("thinking level is now low") && note.includes("you chose medium"), `both values are shown: ${note}`);
+        assert(view.textContent.includes("opus · medium") && view.textContent.includes("Was Claude Code · opus · low"), "the draft keeps the choice, beside what is saved");
+        assert(home.wrote("/api/setup").length === 0, "and setup is not finished yet");
+        home.press("Save again");
+        await eventually(() => window.location.hash === "#/profile", "saving again uses the choice, knowingly");
+        assert(home.settings.orchestrator_effort === "medium" && home.wrote("/api/settings").length === 2, "with one more write");
+        home.restore();
+
+        // Another setting: the write is made again from a fresh look, and both changes stand.
+        home = await open();
+        home.meanwhile["/api/settings"] = () => { home.settings.card_effort = "medium"; };
+        home.press("Save and finish");
+        await eventually(() => window.location.hash === "#/profile", "the save goes through");
+        assert(home.settings.card_effort === "medium" && home.settings.orchestrator_effort === "medium",
+          `neither change is lost: ${JSON.stringify(home.settings)}`);
+        const writes = home.wrote("/api/settings");
+        assert(writes.length === 2 && !Object.hasOwn(writes[1].body.set, "card_effort") && writes[1].body.base.card_effort === "medium",
+          `the second write leaves the other setting alone: ${JSON.stringify(writes[1].body)}`);
       } finally {
         home.restore();
       }

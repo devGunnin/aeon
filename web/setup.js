@@ -10,7 +10,7 @@ import { KEY, dictation } from "./dictation.js";
 import { createAssistant, mark } from "./setup-assistant.js";
 import {
   AGENT_KEYS, CARD_LINES, ENGINE_NAMES, KNOWN_LINES, PROFILE_LINES, STEPS, STEP_NAMES, agentLabel, applied, fields,
-  asks, lineChanges, linesOf, normalize, starting,
+  asks, lineChanges, linesOf, normalize, reverted, starting,
 } from "./setup-draft.js";
 import { lineList } from "./setup-lines.js";
 import { newWork, save, settingsOf } from "./setup-save.js";
@@ -152,12 +152,16 @@ export function mountSetup(view, at) {
         fresh = { line: "all", ids: moved.map((line) => line.id) };
         paint();
       }
+      // Taking it back undoes this change alone: what was typed or chosen since stays.
       return { names: change.names, step: target, undo: () => {
-        setDraft(before);
+        setDraft(reverted(data.draft, before, change.draft));
+        fresh = { line: "all", ids: [] };
         paint();
       } };
     },
     show: (target) => go(target),
+    // An answer may change the draft: what is saved is what was read, so saving waits.
+    answering: () => paintFooter(),
   });
   view.after(aide.element);
 
@@ -176,7 +180,8 @@ export function mountSetup(view, at) {
 
   /** What the logins suggest, taken until the operator chooses for themselves. */
   function follow() {
-    if (!data || !found) return;
+    // A draft that is being saved stays as it is.
+    if (!data || !found || saving) return;
     const draft = { ...data.draft };
     const take = (role, pick) => {
       if (!pick?.model) return;
@@ -658,11 +663,16 @@ export function mountSetup(view, at) {
       await go(1);
       return article.querySelector("#setup-model")?.focus();
     }
-    work ??= newWork(data.base, data.draft);
+    // An answer on its way could change what the operator has read here.
+    if (aide.answering()) return;
+    // The save keeps hold of its own work: nothing that happens meanwhile takes it away.
+    const job = (work ??= newWork(data.base, data.draft));
     saving = true;
-    const done = await save(work, () => {
-      data.draft = work.draft;
-      data.base = work.base;
+    const done = await save(job, () => {
+      if (!data) return;
+      data.draft = job.draft;
+      data.base = job.base;
+      work = job;
       paint();
     });
     saving = false;
@@ -684,7 +694,7 @@ export function mountSetup(view, at) {
       }
       if (index === step) button.setAttribute("aria-current", "step");
       else button.removeAttribute("aria-current");
-      button.disabled = index > 0 && (locked || !data || !found);
+      button.disabled = saving || (index > 0 && (locked || !data || !found));
       bars[index].classList.toggle("filled", index <= step);
       bars[index].disabled = button.disabled;
     });
@@ -699,10 +709,13 @@ export function mountSetup(view, at) {
       ? h("small.row", {}, icon("queued", 16), "2–3 minutes")
       : h("button.button.quiet", { type: "button", disabled: saving, dataset: { key: "back" }, onclick: () => go(step - 1) }, icon("back", 15), "Back");
     let next;
+    let waiting = null;
     if (step === 5) {
       const again = work && Object.values(work.state).some((state) => state === "failed" || state === "changed");
-      next = h("button.button.primary", { type: "button", disabled: saving, dataset: { key: "next" }, onclick: finishSave },
+      const answering = aide.answering();
+      next = h("button.button.primary", { type: "button", disabled: saving || answering, dataset: { key: "next" }, onclick: finishSave },
         saving ? "Saving…" : again ? "Save again" : "Save and finish", !saving && icon("check"));
+      if (answering) waiting = h("small.muted", { role: "status" }, "The assistant is still answering. Save when its answer is in, or stop it.");
     } else if (editing) {
       next = h("button.button.primary", { type: "button", dataset: { key: "next" }, onclick: () => go(5) }, "Back to review", icon("arrow"));
     } else {
@@ -711,7 +724,7 @@ export function mountSetup(view, at) {
         later ? "Set up later" : "Continue", !later && icon("arrow"));
     }
     const focused = footer.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    footer.replaceChildren(back, h("div.row", {}, next));
+    footer.replaceChildren(back, h("div.row", {}, waiting, next));
     if (focused) footer.querySelector(`[data-key="${focused}"]:enabled`)?.focus({ preventScroll: true });
   }
 
@@ -720,7 +733,7 @@ export function mountSetup(view, at) {
     crumb.textContent = STEP_NAMES[step];
     document.title = `${STEP_NAMES[step]} · Setup · Aeon`;
     leaveButton.textContent = found && !firstRun() ? "Cancel" : "Skip setup";
-    leaveButton.disabled = !found && !failure;
+    leaveButton.disabled = saving || (!found && !failure);
     const waiting = !data || !found;
     const focused = article.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const build = [accounts, orchestrator, voiceStep, inbox, profile, review][waiting ? 0 : step];
@@ -735,7 +748,7 @@ export function mountSetup(view, at) {
     if (wantedFocus) article.querySelector(`[data-key="${CSS.escape(wantedFocus)}"]:not(:disabled)`)?.focus({ preventScroll: true });
     paintRail();
     paintFooter();
-    aide.update(step, { assistant: found?.assistant ?? null, engines: engines(), engine: data?.draft.orchestrator_engine ?? "" });
+    aide.update(step, { assistant: found?.assistant ?? null, engines: engines(), engine: data?.draft.orchestrator_engine ?? "", saving });
   }
 
   /** Opens step `index` by its address, so that the browser's Back returns to the last one. */
@@ -754,6 +767,11 @@ export function mountSetup(view, at) {
     if (index > 0 && ready().length === 0) {
       index = 0;
       window.history.replaceState(null, "", "#/setup/accounts");
+    }
+    // Review stays open while it is being saved, also against the browser's Back.
+    if (saving && index !== 5) {
+      index = 5;
+      window.history.replaceState(null, "", "#/setup/review");
     }
     const from = step;
     if (tryBox && index !== 2) {

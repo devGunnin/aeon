@@ -120,7 +120,8 @@ function orbit() {
 
 /**
  * `page` is how the panel reaches the form: `fields()` gives its values, `apply(patch)` makes
- * a change and returns `{ names, step, undo }`, and `show(step)` opens a step.
+ * a change and returns `{ names, step, undo }`, `show(step)` opens a step, and
+ * `answering(busy)` tells it when an answer is on its way and when it is in.
  */
 export function createAssistant(page) {
   const art = orbit();
@@ -145,6 +146,8 @@ export function createAssistant(page) {
   let context = { engines: [], engine: "" };
   let token = null;
   let pending = null;
+  /** The form is being saved: nothing is asked or taken back until it is. */
+  let held = false;
   /** `{ question, reply, tone, names, step, undo }`, oldest first. */
   const said = [];
 
@@ -156,7 +159,7 @@ export function createAssistant(page) {
     words.textContent = text;
     guide.hidden = said.length > 0 || pending !== null;
     offers.replaceChildren(...(usable() ? prompts(step, context) : []).map((text, index) => {
-      const offer = h("button", { type: "button", disabled: pending !== null, onclick: () => ask(text) }, text, icon("arrow", 15));
+      const offer = h("button", { type: "button", disabled: pending !== null || held, onclick: () => ask(text) }, text, icon("arrow", 15));
       offer.style.setProperty("--i", index + 2);
       return offer;
     }));
@@ -179,7 +182,8 @@ export function createAssistant(page) {
           open(false);
           page.show(target);
         } }, "See draft"),
-        h("button.inline.muted", { type: "button", onclick: () => {
+        h("button.inline.muted", { type: "button", disabled: held, onclick: () => {
+          if (held) return;
           said.pop();
           undo();
           paint();
@@ -203,8 +207,9 @@ export function createAssistant(page) {
     closed.textContent = standing?.needs_login
       ? "Sign in using the provider’s own window. Never paste your login details here."
       : standing?.reason ?? "";
-    field.disabled = pending !== null;
-    send.disabled = pending !== null || field.value.trim() === "";
+    field.disabled = pending !== null || held;
+    field.placeholder = held ? "Saving your setup…" : "Ask, or say how you like to work…";
+    send.disabled = pending !== null || held || field.value.trim() === "";
     runs.textContent = usable() ? `${standing.model} · ${ENGINE_NAMES[standing.engine] ?? standing.engine}` : "";
     art.think(pending !== null);
     if (said.length > 0 || pending) body.scrollTop = body.scrollHeight;
@@ -225,11 +230,12 @@ export function createAssistant(page) {
 
   async function ask(text) {
     const question = text.trim().slice(0, 600);
-    if (!question || pending || !usable()) return;
+    if (!question || pending || held || !usable()) return;
     const stop = new AbortController();
     pending = { question, stop };
     field.value = "";
     paint();
+    page.answering(true);
     const entry = { question, reply: "", tone: "note", names: [], step, undo: null };
     try {
       const result = await answer(question, stop);
@@ -250,6 +256,7 @@ export function createAssistant(page) {
     if (!live) return;
     said.push(entry);
     paint();
+    page.answering(false);
     if (!window.matchMedia("(pointer: coarse)").matches && usable()) field.focus({ preventScroll: true });
   }
 
@@ -272,7 +279,7 @@ export function createAssistant(page) {
     ask(field.value);
   });
   field.addEventListener("input", () => {
-    send.disabled = pending !== null || field.value.trim() === "";
+    send.disabled = pending !== null || held || field.value.trim() === "";
   });
   field.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
@@ -290,9 +297,13 @@ export function createAssistant(page) {
 
   return {
     element,
-    /** Shows the panel for `to`, a step's index, with what the page knows about the logins. */
+    /** Whether an answer is on its way. */
+    answering: () => pending !== null,
+    /** Shows the panel for `to`, a step's index, with what the page knows about the logins,
+     *  and holds it still while the page is `saving`. */
     update(to, found) {
       const fresh = to !== step || (found.assistant?.available ?? null) !== (standing?.available ?? null);
+      held = found.saving === true;
       step = to;
       standing = found.assistant ?? standing;
       context = { engines: found.engines, engine: found.engine };

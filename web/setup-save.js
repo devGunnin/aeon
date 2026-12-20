@@ -1,7 +1,8 @@
 // Saving what setup holds, through the endpoints any edit by hand goes through. Each write is
 // tried by itself and remembered once it is in, so trying again repeats only what failed. A
 // setting or text that changed elsewhere while setup was open is never written over unseen:
-// the operator's changes are made to the new text, shown, and saved on the next press.
+// each write names what it was made from, and the daemon refuses it when that is no longer
+// what is saved. Both values are then shown, and the next press saves the operator's.
 
 import { get, put } from "./api.js";
 import { assert } from "./dom.js";
@@ -23,24 +24,36 @@ export function settingsOf(list) {
 }
 
 const worded = (key, value) => (key.endsWith("_engine") ? ENGINE_NAMES[value] ?? value : value);
+const SETTING_NAMES = { engine: "engine", model: "model", effort: "thinking level" };
+const settingName = (key) => `the ${key.startsWith("card_") ? "card agent’s" : "orchestrator’s"} ${SETTING_NAMES[key.split("_")[1]]}`;
+/** How often a write is made again from a fresh look when the settings moved under it. */
+const LOOKS = 3;
 
 async function writeSettings(work) {
-  const wanted = changedSettings(work.base.settings, work.draft);
-  const now = settingsOf((await get("/api/settings")).settings);
-  const moved = Object.keys(wanted).filter((key) => now[key] !== work.base.settings[key] && now[key] !== wanted[key]);
-  // What the operator left alone follows what is saved now, so it is not put back.
-  const untouched = AGENT_KEYS.filter((key) => !Object.hasOwn(wanted, key));
-  work.draft = { ...work.draft, ...Object.fromEntries(untouched.map((key) => [key, now[key]])) };
-  work.base.settings = now;
-  if (moved.length > 0) {
-    const what = moved.map((key) => `${key.replace("_", " ")} is now ${worded(key, now[key])}`).join(", ");
-    work.notes.settings = `Changed elsewhere while setup was open: ${what}. Save again to use your choice.`;
-    return "changed";
+  for (let look = 1; ; look += 1) {
+    const wanted = changedSettings(work.base.settings, work.draft);
+    const now = settingsOf((await get("/api/settings")).settings);
+    const moved = Object.keys(wanted).filter((key) => now[key] !== work.base.settings[key] && now[key] !== wanted[key]);
+    // What the operator left alone follows what is saved now, so it is not put back.
+    const untouched = AGENT_KEYS.filter((key) => !Object.hasOwn(wanted, key));
+    work.draft = { ...work.draft, ...Object.fromEntries(untouched.map((key) => [key, now[key]])) };
+    work.base.settings = now;
+    if (moved.length > 0) {
+      const what = moved.map((key) => `${settingName(key)} is now ${worded(key, now[key])}, and you chose ${worded(key, wanted[key])}`).join("; ");
+      work.notes.settings = `Changed elsewhere while setup was open: ${what}. Nothing was written over. Save again to use your choice, or edit it to keep what is saved.`;
+      return "changed";
+    }
+    const left = changedSettings(now, work.draft);
+    if (Object.keys(left).length === 0) return "saved";
+    try {
+      // Made from what was just read: the daemon refuses it when a setting moved since.
+      await put("/api/settings", { set: left, base: now });
+      work.base.settings = { ...now, ...left };
+      return "saved";
+    } catch (err) {
+      if (!CONFLICT.test(err.message) || look === LOOKS) throw err;
+    }
   }
-  const left = changedSettings(now, work.draft);
-  if (Object.keys(left).length > 0) await put("/api/settings", left);
-  work.base.settings = { ...now, ...left };
-  return "saved";
 }
 
 async function writeText(work, part) {
