@@ -203,12 +203,18 @@ pub fn selected(store: &Store) -> Result<Choice> {
 pub fn takes_effect(ctx: &Ctx, engine: &str, max_turns: u32) -> Value {
     let profile = profile_for_prompt(&ctx.store, None);
     let session = ctx.session.lock().expect("session lock");
+    let standby = session.standby.as_ref().filter(|standby| standby.for_engine == engine);
+    let next_engine = standby.map_or(engine, |standby| &standby.choice.engine);
     json!({
         "busy": session.turn_started_at.is_some(),
         "running": session.running,
+        "standby": standby.map(|standby| {
+            let Choice { engine, model, effort } = &standby.choice;
+            json!({ "for": standby.for_engine, "engine": engine, "model": model, "effort": effort })
+        }),
         "turns": session.turns,
         "max_turns": max_turns,
-        "fresh_because": session.fresh_because(engine, &profile, max_turns),
+        "fresh_because": session.fresh_because(next_engine, &profile, max_turns),
     })
 }
 
@@ -313,7 +319,7 @@ async fn attempt_turn(
         session.running = Some(selected.clone());
         session.turn_started_at = Some(now());
     }
-    let choice = standby::before_turn(ctx, selected).await;
+    let mut choice = standby::before_turn(ctx, &selected).await;
     ctx.session.lock().expect("session lock").running = Some(choice.clone());
     tokio::time::timeout(Duration::from_secs(6), crate::bus::consume_before_turn(ctx))
         .await
@@ -327,13 +333,17 @@ async fn attempt_turn(
         ctx.session.lock().expect("session lock").id = None;
         turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     }
-    if retry(&turn)
-        && let Some(other) = standby::after_failure(ctx, &choice, &mut turn.done).await
-        && cancel.reason().is_none()
-    {
-        // The engine itself is signed out or missing: another one takes the turn.
-        ctx.session.lock().expect("session lock").running = Some(other.clone());
-        turn = run_turn(ctx, inbox, cancel, event_batch, other).await?;
+    // An engine that is signed out or missing hands the turn to another, and that one
+    // to the next: each engine is tried at most once.
+    for _ in 1..crate::engines::ENGINES.len() {
+        if !retry(&turn) {
+            break;
+        }
+        let other = standby::after_failure(ctx, &selected, &choice, &mut turn.done).await;
+        let Some(other) = other.filter(|_| cancel.reason().is_none()) else { break };
+        choice = other;
+        ctx.session.lock().expect("session lock").running = Some(choice.clone());
+        turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     }
     Ok(turn)
 }

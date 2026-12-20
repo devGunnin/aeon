@@ -349,11 +349,13 @@ conversation; an engine change starts a fresh session from the saved state.
 The orchestrator keeps answering when its engine is signed out or missing. A turn that
 fails before using a tool makes Aeon check the engines, the same check the Chat header
 shows. If the selected engine is confirmed signed out or not installed and another engine
-is signed in, that engine runs the turn with the first model `tau models` lists for it,
-at the same effort when it has it and else at its highest. It starts from the saved state,
-as after any engine change. A system line in chat says so once. Before each later turn
-Aeon checks again, and the selected engine takes over as soon as it is ready, which chat
-says once too. An inconclusive check changes nothing, and selecting another engine ends it.
+is signed in, that engine runs the turn with its general-purpose model (`opus`,
+`gpt-6.3-astra` or `gemini-4-neon`), at the same effort or the closest one it lists. It
+starts from the saved state, as after any engine change. A system line in chat says so
+once, and the Chat header names the engine that answers. Before each later turn Aeon
+checks again, and the selected engine takes over as soon as it is ready, which chat says
+once too. If the stand-in is out as well, any other engine that is ready takes its place.
+An inconclusive check changes nothing, and selecting another engine ends it.
 
 ## Helpers and messages
 
