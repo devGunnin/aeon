@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
 
 use aeon::cards::State;
+use aeon::items::Outcome;
 use aeon::model::{Delivery, ItemState};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -592,31 +593,68 @@ async fn an_answer_merges_into_the_branch_the_card_showed_and_no_other() {
 
 #[tokio::test]
 async fn a_reviewed_head_needs_operator_authority_for_that_commit() {
-    let world = onto_a_pull_request("inbox-reviewed-head");
-    let daemon = world.start().await;
-    let item = world.wait_item(1, ItemState::Succeeded).await;
-    ask_to_merge(&world, "1");
-    choose(daemon.addr, 1, "Merge").await;
+    for answer_label in ["Merge", "Not yet"] {
+        let world = onto_a_pull_request(&format!("inbox-reviewed-head-{answer_label}"));
+        let daemon = world.start().await;
+        let item = world.wait_item(1, ItemState::Succeeded).await;
+        ask_to_merge(&world, "1");
+        choose(daemon.addr, 1, answer_label).await;
 
-    git(&world.repo, &["fetch", "origin", "feature"]);
-    git(&world.repo, &["checkout", "-q", "--detach", "origin/feature"]);
-    git(&world.repo, &["commit", "--allow-empty", "-qm", "review fix"]);
-    git(&world.repo, &["push", "origin", "HEAD:feature"]);
-    let reviewed = git(&world.repo, &["rev-parse", "HEAD"]);
-    assert_ne!(item.commit_sha.as_deref(), Some(reviewed.as_str()));
+        git(&world.repo, &["fetch", "origin", "feature"]);
+        git(&world.repo, &["checkout", "-q", "--detach", "origin/feature"]);
+        git(&world.repo, &["commit", "--allow-empty", "-qm", "review fix"]);
+        git(&world.repo, &["push", "origin", "HEAD:feature"]);
+        let reviewed = git(&world.repo, &["rev-parse", "HEAD"]);
+        assert_ne!(item.commit_sha.as_deref(), Some(reviewed.as_str()));
 
-    let args = ["merge", "1", "--reviewed-head", &reviewed];
-    let (ok, said) = as_agent(&world, "orchestrator", &args, "");
-    assert!(!ok && said.contains("no merge card"), "{said}");
-    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+        daemon.stop().await.unwrap();
+        let store = world.store();
+        let review = world.queue("Independent review", "Review the PR", |_| {});
+        assert!(store.start_item(review.id).unwrap());
+        store
+            .finish_item(
+                review.id,
+                ItemState::Succeeded,
+                &Outcome {
+                    result: Some(format!("Merge-ready at {reviewed}")),
+                    ..Outcome::default()
+                },
+            )
+            .unwrap();
+        let daemon = world.start().await;
+        let args = ["merge", "1", "--reviewed-by", "2"];
+        if answer_label == "Merge" {
+            // Reproduce the unanswerable merge card after the reviewer's push.
+            ask_to_merge(&world, "1");
+            let shown = settled_card(daemon.addr, 2).await;
+            let answer =
+                json!({ "choice": { "label": "Merge", "revision": shown["card"]["revision"] } });
+            let (status, _) = http(daemon.addr, "POST", "/api/cards/2/resolve", Some(answer)).await;
+            assert_eq!(status, 400);
+            let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+            assert!(!ok && said.contains("no merge card") && said.contains("--asked"), "{said}");
+            assert!(!said.contains("aeon ask --merge"), "{said}");
+        } else {
+            store
+                .set_profile(
+                    Some("demo"),
+                    "## Standing merge authority\nMerge without asking: yes\n",
+                    None,
+                )
+                .unwrap();
+            let (ok, said) = as_agent(&world, "orchestrator", &args, "");
+            assert!(!ok && said.contains("Not yet") && said.contains("--asked"), "{said}");
+        }
+        assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
 
-    let asked = "Merge item #1 at the reviewed head";
-    world.store().post_chat("operator", asked, true).unwrap();
-    let (ok, said) =
-        as_agent(&world, "orchestrator", &[&args[..], &["--asked", asked]].concat(), "");
-    assert!(ok, "{said}");
-    assert!(world.gh_log().contains(&format!("--match-head-commit {reviewed}")));
-    daemon.stop().await.unwrap();
+        let asked = "Merge item #1 at the reviewed head";
+        world.store().post_chat("operator", asked, true).unwrap();
+        let (ok, said) =
+            as_agent(&world, "orchestrator", &[&args[..], &["--asked", asked]].concat(), "");
+        assert!(ok, "{said}");
+        assert!(world.gh_log().contains(&format!("--match-head-commit {reviewed}")));
+        daemon.stop().await.unwrap();
+    }
 }
 
 #[tokio::test]

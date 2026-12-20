@@ -85,9 +85,9 @@ enum Command {
         /// while they approve the "Standing merge authority" section of the repo's profile
         #[arg(long)]
         asked: Option<String>,
-        /// Full PR head SHA named merge-ready by an independent review
-        #[arg(long, value_name = "SHA")]
-        reviewed_head: Option<String>,
+        /// Succeeded independent review item naming the current full PR head SHA
+        #[arg(long, value_name = "ID")]
+        reviewed_by: Option<i64>,
     },
     /// Put a question in the operator's inbox. Say what it is about; a card agent does the rest
     Ask(card::AskArgs),
@@ -369,19 +369,16 @@ async fn run_tool(command: Command, home: &Path, store: Store) -> Result<()> {
             let item = retry(&store, id, fresh, message, &operator, caller.as_deref())?;
             println!("{}", line(&item));
         }
-        Command::Merge { id, asked, reviewed_head } => {
+        Command::Merge { id, asked, reviewed_by } => {
             ensure!(!is_agent, "only the orchestrator merges");
             let _lock = delivery_lock(home, id)?;
+            let _review_lock = reviewed_by
+                .filter(|review| *review != id)
+                .map(|review| delivery_lock(home, review))
+                .transpose()?;
             println!(
                 "{}",
-                ship::merge(
-                    &store,
-                    &Shell::default(),
-                    id,
-                    asked.as_deref(),
-                    reviewed_head.as_deref()
-                )
-                .await?
+                ship::merge(&store, &Shell::default(), id, asked.as_deref(), reviewed_by).await?
             )
         }
         Command::Ask(args) => {

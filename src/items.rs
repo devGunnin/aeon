@@ -662,14 +662,28 @@ impl Store {
         })
     }
 
-    pub fn set_merged(&self, id: i64, asked: &str, reviewed_head: Option<&str>) -> Result<()> {
+    pub fn set_merged(&self, id: i64, asked: &str, review: Option<(i64, &str)>) -> Result<()> {
         self.write(|tx| {
             let sql = "UPDATE items SET merged_at = ?2 WHERE id = ?1 AND state = 'succeeded'";
             ensure!(tx.execute(sql, params![id, now()])? == 1, "item #{id} has not succeeded");
             tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
             let mut data = json!({ "asked": asked });
-            if let Some(head) = reviewed_head {
+            if let Some((review_id, head)) = review {
                 data["reviewed_head"] = json!(head);
+                data["reviewed_by"] = json!(review_id);
+                // Other successful deliveries of this exact PR head landed in the same merge.
+                let sql = "UPDATE items SET merged_at = ?2 WHERE id != ?1 AND state = 'succeeded'
+                    AND merged_at IS NULL AND commit_sha = ?3
+                    AND repo = (SELECT repo FROM items WHERE id = ?1)
+                    AND pr_url = (SELECT pr_url FROM items WHERE id = ?1) RETURNING id";
+                let mut query = tx.prepare(sql)?;
+                let landed = query
+                    .query_map(params![id, now(), head], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for other in &landed {
+                    tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [other])?;
+                }
+                data["also_merged"] = json!(landed);
             }
             append_event(tx, "merge", Some(id), data)
         })

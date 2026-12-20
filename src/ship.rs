@@ -468,26 +468,38 @@ pub async fn merge(
     shell: &Shell,
     id: i64,
     asked: Option<&str>,
-    reviewed_head: Option<&str>,
+    reviewed_by: Option<i64>,
 ) -> Result<String> {
     let mut item = store.item(id)?;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
-    if let Some(head) = reviewed_head {
-        ensure!(item.pr_url.is_some(), "--reviewed-head requires a recorded pull request");
-        ensure!(
-            matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit()),
-            "--reviewed-head needs the full commit SHA named by the review"
-        );
-        // The orchestrator attests to the independent review. Evaluate operator consent
-        // against that exact commit too, so an earlier merge card cannot authorize it.
-        item.commit_sha = Some(head.to_ascii_lowercase());
-    }
-    let consent = consent(store, &item, asked)?;
     let repo = store.repo(&item.repo)?;
+    let authored_head = item.commit_sha.clone();
+    if let Some(review_id) = reviewed_by {
+        let url =
+            item.pr_url.as_deref().context("--reviewed-by requires a recorded pull request")?;
+        let pr = read_pr_status(shell, Path::new(&repo.path), url).await?;
+        let head = pr.head_ref_oid;
+        let review = store.item(review_id).with_context(|| {
+            format!("merge refused: cannot read review item #{review_id}; queue a review of {head}")
+        })?;
+        ensure!(
+            review.id != id
+                && review.repo == item.repo
+                && review.state == ItemState::Succeeded
+                && (review.commit_sha.as_deref() == Some(head.as_str())
+                    || review.result.as_deref().is_some_and(|report| {
+                        report.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == head)
+                    })),
+            "merge refused: item #{review_id} is not a succeeded independent review in this repo naming the full head {head}; queue a review of {head}"
+        );
+        item.commit_sha = Some(head);
+    }
+    let changed = item.commit_sha != authored_head;
+    let consent = consent(store, &item, asked, changed)?;
     let merged = match route(&repo, &item)? {
         Route::PullRequest(url) => {
-            merge_pr(store, shell, &item, url, &consent, reviewed_head.is_some()).await?
+            merge_pr(store, shell, &item, url, &consent, authored_head.as_deref()).await?
         }
         Route::Local => {
             check_local_base(store, &repo, &item)?;
@@ -497,7 +509,7 @@ pub async fn merge(
             merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
         }
     };
-    store.set_merged(id, &consent.quote, reviewed_head)?;
+    store.set_merged(id, &consent.quote, reviewed_by.zip(item.commit_sha.as_deref()))?;
     Ok(merged)
 }
 
@@ -543,7 +555,7 @@ impl Consent {
 
 /// The operator's answer to a card about this very commit, else words in `asked` that they said,
 /// else the repo's standing authority. The last answered card wins over everything before it.
-fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
+fn consent(store: &Store, item: &Item, asked: Option<&str>, changed: bool) -> Result<Consent> {
     let id = item.id;
     let refused = match store.merge_verdict(item)? {
         Some(MergeVerdict::Granted { card, shown }) => {
@@ -553,7 +565,7 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
         Some(MergeVerdict::Refused(refusal)) => Some(refusal),
         None => None,
     };
-    let standing_refusal = refused.as_ref().filter(|no| no.this_commit);
+    let standing_refusal = refused.as_ref().filter(|no| no.this_commit || changed);
     // Words older than the item's own request, or already answered by a merge before it
     // existed, are not about this item.
     let mut recent = store.operator_words_about(id, refused.as_ref().map_or(0, |no| no.after))?;
@@ -564,6 +576,13 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
         return Ok(quote(asked));
     }
     if let Some(no) = standing_refusal {
+        if changed {
+            bail!(
+                "merge refused: card c{} was answered \"{}\"; quote the operator's subsequent approval with --asked",
+                no.card,
+                no.said
+            );
+        }
         bail!(
             "merge refused: card c{} asked about this commit and was answered \"{}\"; only words \
              the operator said since, or a new card (`aeon ask --merge --item {id}`), overrule it",
@@ -575,6 +594,11 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>) -> Result<Consent> {
         Ok(authority) => return Ok(quote(&authority)),
         Err(why) => why,
     };
+    if changed {
+        bail!(
+            "merge refused: no merge card for the reviewed commit of item #{id} was approved, and {no_standing}; obtain the operator's approval and quote it with --asked"
+        );
+    }
     match asked {
         Some(_) => bail!(
             "merge refused: --asked must quote the operator asking for this merge, word for \
@@ -632,19 +656,21 @@ async fn merge_pr(
     item: &Item,
     url: &str,
     consent: &Consent,
-    reviewed: bool,
+    authored_head: Option<&str>,
 ) -> Result<String> {
     let repo = store.repo(&item.repo)?;
     let dir = Path::new(&repo.path).to_owned();
     let shipped = item.commit_sha.as_deref().context("the item recorded no commit")?;
     // A force-push back to a superseded SHA must not revive an implicit delivery.
-    // An explicit independent review attests to a specific head, which may have
-    // been pushed outside the author's worktree and never recorded by shipping.
+    // A review may have pushed the new head outside the author's worktree,
+    // leaving shipping at the authored head. A third recorded head needs reconciliation.
     let latest = store.shipped_pr_head(url)?;
     ensure!(
-        (reviewed && consent.shown.is_none()) || latest.as_deref().is_none_or(|sha| sha == shipped),
-        "pull request {url} moved since item #{} recorded {shipped}; merge the item that \
-         recorded its current head, or pass the independently reviewed SHA with --reviewed-head",
+        latest.as_deref().is_none_or(
+            |sha| sha == shipped || Some(sha) == authored_head && consent.shown.is_none()
+        ),
+        "pull request {url} has a superseding recorded delivery; item #{} cannot merge {shipped}. \
+         Queue a review onto the PR to record its current head, or merge the item that already recorded it",
         item.id
     );
     let pr = pr_status(shell, &dir, item.id, url, shipped).await?;
@@ -685,17 +711,26 @@ async fn pr_status(
     url: &str,
     shipped: &str,
 ) -> Result<PullRequestStatus> {
+    let pr = read_pr_status(shell, dir, url).await?;
+    ensure!(
+        pr.head_ref_oid == shipped,
+        "pull request {url} is at {}, not the recorded {shipped}; queue a review of {} and pass its item ID with --reviewed-by, or have the worker push and record its \
+         head again with `aeon retry {id} --message TEXT`",
+        pr.head_ref_oid,
+        pr.head_ref_oid
+    );
+    Ok(pr)
+}
+
+async fn read_pr_status(shell: &Shell, dir: &Path, url: &str) -> Result<PullRequestStatus> {
     let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
     let output = shell.run("gh", dir, &view).await?;
     let pr: PullRequestStatus =
         serde_json::from_str(&output).context("could not read pull request status from gh")?;
-    ensure!(!pr.head_ref_oid.is_empty(), "pull request {url} has no reported head commit");
     ensure!(
-        pr.head_ref_oid == shipped,
-        "pull request {url} is at {}, not the recorded {shipped}; review the current head \
-         and pass its full SHA with --reviewed-head, or have the worker push and record its \
-         head again with `aeon retry {id} --message TEXT`",
-        pr.head_ref_oid
+        matches!(pr.head_ref_oid.len(), 40 | 64)
+            && pr.head_ref_oid.bytes().all(|c| c.is_ascii_hexdigit()),
+        "pull request {url} has no valid full head commit; check the PR on GitHub"
     );
     Ok(pr)
 }

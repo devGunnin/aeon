@@ -233,6 +233,19 @@ async fn an_already_merged_pr_with_a_different_head_is_refused() {
     merge_refused("merge-merged-stale", "MERGED", true, "not the recorded").await;
 }
 
+fn review_report(world: &World, head: &str) -> Item {
+    let review = world.queue("Independent review", "Review this PR", |_| {});
+    let store = world.store();
+    assert!(store.start_item(review.id).unwrap());
+    store
+        .finish_item(
+            review.id,
+            ItemState::Succeeded,
+            &Outcome { result: Some(format!("Merge-ready at `{head}`")), ..Outcome::default() },
+        )
+        .unwrap()
+}
+
 #[tokio::test]
 async fn an_independently_reviewed_head_can_merge_without_an_author_rerun() {
     let world = World::new("merge-reviewed-head", Delivery::Pr);
@@ -242,7 +255,9 @@ async fn an_independently_reviewed_head_can_merge_without_an_author_rerun() {
     let status = json!({"state": "OPEN", "headRefOid": reviewed, "baseRefName": BASE});
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
 
-    let args = ["merge", "1", "--reviewed-head", &reviewed];
+    let review = review_report(&world, &reviewed);
+    let review_id = review.id.to_string();
+    let args = ["merge", "1", "--reviewed-by", &review_id];
     let (ok, said) = world.aeon(&args);
     assert!(!ok && said.contains("no merge card"), "{said}");
     assert!(!world.gh_log().contains("pr merge "));
@@ -258,6 +273,7 @@ async fn an_independently_reviewed_head_can_merge_without_an_author_rerun() {
     let event = store.events(0, 100).unwrap().into_iter().find(|e| e.kind == "merge").unwrap();
     assert_eq!(event.item_id, Some(item.id));
     assert_eq!(event.data["reviewed_head"], reviewed);
+    assert_eq!(event.data["reviewed_by"], review.id);
     assert_eq!(event.data["asked"], ASKED);
 }
 
@@ -266,13 +282,15 @@ async fn a_head_changed_after_review_is_refused_without_touching_the_delivery() 
     let world = World::new("merge-stale-review", Delivery::Pr);
     let (item, authored) = merge_setup(&world, "OPEN", false);
     let reviewed = commit(&world);
+    let review = review_report(&world, &reviewed);
     let changed = commit(&world);
     let status = json!({"state": "OPEN", "headRefOid": changed, "baseRefName": BASE});
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
 
-    let (ok, said) = world.aeon(&["merge", "1", "--reviewed-head", &reviewed, "--asked", ASKED]);
-    assert!(!ok && said.contains(&changed) && said.contains(&reviewed), "{said}");
-    assert!(said.contains("review the current head"), "{said}");
+    let (ok, said) =
+        world.aeon(&["merge", "1", "--reviewed-by", &review.id.to_string(), "--asked", ASKED]);
+    assert!(!ok && said.contains(&changed), "{said}");
+    assert!(said.contains("queue a review of"), "{said}");
     assert!(!world.gh_log().contains("pr merge "));
     let kept = world.store().item(item.id).unwrap();
     assert!(kept.merged_at.is_none());
@@ -281,13 +299,82 @@ async fn a_head_changed_after_review_is_refused_without_touching_the_delivery() 
 }
 
 #[tokio::test]
-async fn a_review_must_name_a_full_sha() {
-    let world = World::new("merge-short-review", Delivery::Pr);
+async fn standing_authority_cannot_merge_an_unreviewed_head_copied_from_a_refusal() {
+    let world = World::new("repro-unreviewed", Delivery::Pr);
     let (item, _) = merge_setup(&world, "OPEN", false);
-    let (ok, said) = world.aeon(&["merge", "1", "--reviewed-head", "abcdef0", "--asked", ASKED]);
-    assert!(!ok && said.contains("full commit SHA"), "{said}");
+    let grant = "# Repo profile: demo
+
+## Standing merge authority
+
+Merge without asking: yes
+";
+    world.store().set_profile(Some("demo"), grant, None).unwrap();
+    let pushed = commit(&world);
+    let status = json!({"state": "OPEN", "headRefOid": pushed, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    let (ok, said) = world.aeon(&["merge", "1"]);
+    assert!(!ok && said.contains(&pushed) && said.contains("queue a review of"), "{said}");
+    let review = review_report(&world, &pushed[..7]);
+    let pending = world.queue("Pending review", "Review the PR", |_| {});
+    let failed = world.queue("Failed review", "Review the PR", |_| {});
+    let store = world.store();
+    assert!(store.start_item(failed.id).unwrap());
+    store
+        .finish_item(
+            failed.id,
+            ItemState::Failed,
+            &Outcome { result: Some(format!("Merge-ready at {pushed}")), ..Outcome::default() },
+        )
+        .unwrap();
+    let mut other_repo = store.repo("demo").unwrap();
+    other_repo.name = "other".into();
+    store.add_repo(&other_repo).unwrap();
+    let other =
+        world.queue("Wrong repo review", "Review the PR", |item| item.repo = "other".into());
+    assert!(store.start_item(other.id).unwrap());
+    store
+        .finish_item(
+            other.id,
+            ItemState::Succeeded,
+            &Outcome { result: Some(format!("Merge-ready at {pushed}")), ..Outcome::default() },
+        )
+        .unwrap();
+    for id in [item.id, review.id, pending.id, failed.id, other.id, 999] {
+        let (ok, said) = world.aeon(&["merge", "1", "--reviewed-by", &id.to_string()]);
+        assert!(!ok && said.contains("queue a review of") && said.contains(&pushed), "{said}");
+    }
+    let (ok, _) = world.aeon(&["merge", "1", "--reviewed-head", &pushed]);
+    assert!(!ok);
     assert!(!world.gh_log().contains("pr merge "));
     assert!(world.store().item(item.id).unwrap().merged_at.is_none());
+}
+
+#[tokio::test]
+async fn merging_a_reviewers_recorded_head_marks_both_deliveries_merged() {
+    let world = World::new("merge-reviewed-delivery", Delivery::Pr);
+    let (item, _) = merge_setup(&world, "OPEN", false);
+    let head = commit(&world);
+    let review = world.queue("Independent review", "Review the PR", |_| {});
+    let store = world.store();
+    assert!(store.start_item(review.id).unwrap());
+    store
+        .finish_item(
+            review.id,
+            ItemState::Succeeded,
+            &Outcome {
+                commit_sha: Some(head.clone()),
+                pr_url: Some(PR_URL.into()),
+                ..Outcome::default()
+            },
+        )
+        .unwrap();
+    let status = json!({"state": "OPEN", "headRefOid": head, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    let (ok, said) =
+        world.aeon(&["merge", "1", "--reviewed-by", &review.id.to_string(), "--asked", ASKED]);
+    assert!(ok, "{said}");
+    assert!(store.item(item.id).unwrap().merged_at.is_some());
+    assert!(store.item(review.id).unwrap().merged_at.is_some());
 }
 
 #[tokio::test]
