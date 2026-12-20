@@ -193,12 +193,50 @@ function wireDialogue(log, scroll, jump, assets) {
     jump.hidden = true;
   };
 
+  function restoreReader(place) {
+    // A finished reply replaced its parts: the same distance down is the closest there is.
+    if (!returnToPlace(scroll, "id", place)) scroll.scrollTop = place.top;
+  }
+
+  // History restoration can move the scroller after pageshow, before the next paint.
+  // Keep the original reading place across overlapping page and visibility events.
+  let suspended = false;
+  let suspendedPlace = null;
+  let resumeFrame = 0;
+  const suspend = () => {
+    if (!suspended && !following) suspendedPlace = readingPlace(scroll, "id");
+    suspended = true;
+    cancelAnimationFrame(resumeFrame);
+  };
+  const restorePosition = () => {
+    if (following) toBottom();
+    else restoreReader(suspendedPlace);
+  };
+  const resume = () => {
+    if (document.hidden) return;
+    suspend();
+    restorePosition();
+    resumeFrame = requestAnimationFrame(() => {
+      restorePosition();
+      suspendedPlace = null;
+      suspended = false;
+    });
+  };
+  const visibility = () => document.hidden ? suspend() : resume();
+  document.addEventListener("visibilitychange", visibility);
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", resume);
+
   jump.addEventListener("click", toBottom);
   scroll.addEventListener("scroll", () => {
+    if (suspended || document.hidden) return;
     // Content can grow before this event lands: only moving up from the newest message counts.
     following = (following && scroll.scrollTop >= newestTop) ||
       scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR_BOTTOM_PX;
-    if (following) jump.hidden = true;
+    if (following) {
+      newestTop = scroll.scrollTop;
+      jump.hidden = true;
+    }
   });
 
   function append(messages, fresh) {
@@ -215,8 +253,7 @@ function wireDialogue(log, scroll, jump, assets) {
     const place = leftAt;
     toBottom();
     if (place === null) return;
-    // A finished reply replaced its parts: the same distance down is the closest there is.
-    if (!returnToPlace(scroll, "id", place)) scroll.scrollTop = place.top;
+    restoreReader(place);
     following = false;
     jump.hidden = state.messages.at(-1) === place.newest && samePart(state.stream.at(-1), place.written);
   }
@@ -234,8 +271,16 @@ function wireDialogue(log, scroll, jump, assets) {
     append,
     restore,
     leave() {
+      cancelAnimationFrame(resumeFrame);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", resume);
       resized.disconnect();
-      leftAt = following ? null : { ...readingPlace(scroll, "id"), newest: state.messages.at(-1), written: state.stream.at(-1) };
+      leftAt = following ? null : {
+        ...(suspendedPlace ?? readingPlace(scroll, "id")),
+        newest: state.messages.at(-1),
+        written: state.stream.at(-1),
+      };
     },
   };
 }
