@@ -1,16 +1,18 @@
 // Setup: six short steps that check the agent logins, choose the orchestrator, offer voice,
 // shape the Inbox cards and the profile, and save it all at the end through the same
-// endpoints as any edit by hand. Nothing is written before the last step, and leaving early
-// changes nothing that worked.
+// endpoints as any edit by hand. Each step says what that part of Aeon does and starts from
+// a choice that suits most people, to keep or to change. Nothing is written before the last
+// step, and leaving early changes nothing that worked.
 
 import { del, get, post, put } from "./api.js";
 import { assert, h, icon, signal, still, toast } from "./dom.js";
 import { KEY, dictation } from "./dictation.js";
 import { createAssistant, mark } from "./setup-assistant.js";
 import {
-  AGENT_KEYS, CARD_STYLES, ENGINE_NAMES, STEPS, STEP_NAMES, SWITCHES, agentLabel, applied, fields,
-  lineChanges, nameIn, normalize, styleOf, withName, withStyle, withSwitch,
+  AGENT_KEYS, CARD_LINES, ENGINE_NAMES, KNOWN_LINES, PROFILE_LINES, STEPS, STEP_NAMES, agentLabel, applied, fields,
+  asks, lineChanges, linesOf, normalize, starting,
 } from "./setup-draft.js";
+import { lineList } from "./setup-lines.js";
 import { newWork, save, settingsOf } from "./setup-save.js";
 import { learned, settle } from "./setup-standing.js";
 
@@ -36,10 +38,15 @@ const ADVICE = [
   ["Sign in with the provider’s own CLI.", "Paste keys or passwords into Aeon."],
   ["Give it your strongest model.", "Default to the highest effort."],
   ["Check names and numbers first.", "Dictate passwords or keys."],
-  ["Pick what helps you decide fast.", "Turn everything on."],
+  ["Keep the lines that help you decide.", "Add a rule for one project here."],
   ["Describe lasting habits.", "Write a task here. Use Chat."],
   ["Read the text agents will follow.", "Aim for perfect. Edit it later."],
 ];
+const LABEL_NOTES = {
+  Engine: "The signed-in account it runs on.",
+  Model: "Stronger models plan and check work better.",
+  "Thinking level": "How long it reasons before it answers.",
+};
 
 /** What an open setup holds, kept while the operator looks elsewhere in the app. */
 let kept = null;
@@ -94,6 +101,10 @@ export function mountSetup(view, at) {
   let editing = false;
   let custom = false;
   let fresh = null;
+  /** What to focus once the page is painted again, when that is not what had the focus. */
+  let focusNext = null;
+  /** The texts the operator chose to edit as text, by part. */
+  const asText = { cards: false, profile: false };
   let work = null;
   let saving = false;
   let looking = 0;
@@ -133,8 +144,14 @@ export function mountSetup(view, at) {
       setDraft(change.draft);
       if (Object.keys(patch).some((key) => key.startsWith("orchestrator_"))) data.touched = true;
       const target = change.step ?? step;
+      // A list the assistant rewrote shows as new, with the parts of the example that follow it.
+      const moved = ["cards", "profile"].flatMap((part) =>
+        KNOWN_LINES[part].filter((line) => asks(before[part], line) !== asks(change.draft[part], line)));
       if (step !== 5 && target !== step) go(target);
-      else paint();
+      else {
+        fresh = { line: "all", ids: moved.map((line) => line.id) };
+        paint();
+      }
       return { names: change.names, step: target, undo: () => {
         setDraft(before);
         paint();
@@ -226,8 +243,11 @@ export function mountSetup(view, at) {
   /** Both the settings and the logins are in: the draft can start from them. */
   function settled() {
     if (data && found) {
-      if (data.fresh && firstRun() && data.draft.cards.trim() === "") {
-        data.draft = { ...data.draft, cards: CARD_STYLES.high_level };
+      // A new home starts from lines that suit most people. A home in use keeps its texts.
+      if (data.fresh && firstRun()) {
+        for (const part of ["cards", "profile"]) {
+          if (data.draft[part].trim() === "") data.draft = { ...data.draft, [part]: starting(part) };
+        }
       }
       data.fresh = false;
       follow();
@@ -356,8 +376,8 @@ export function mountSetup(view, at) {
       h("div.accounts", { "aria-busy": String(checking) }, rows),
       failure && h("p.problem", { role: "alert" }, failure),
       found && hint(count > 0
-        ? `Aeon found ${words[count] ?? count} compatible login${count === 1 ? "" : "s"} on this host. Plan limits and model access can vary.`
-        : "Use a subscription login. Keep API keys and passwords out of chat."),
+        ? `Aeon found ${words[count] ?? count} login${count === 1 ? "" : "s"} on this computer. It works through ${count === 1 ? "it" : "them"} on your own plan and never sees a key or a password.`
+        : "Aeon works through the agent programs on this computer, on your own plan. It never sees a key or a password."),
       found && count === 0 && h("div.advice.margin", {}, "Choose ", h("b", {}, "Sign in"), " for terminal instructions, then check again."),
       dos(0),
     ];
@@ -408,30 +428,34 @@ export function mountSetup(view, at) {
         pick?.engine === engine.id && pick.model === name ? `${name}   ·   Recommended` : name)),
       h("option", { value: "" }, "Other model…"))];
     const suggested = pick?.model && !(pick.engine === draft.orchestrator_engine && pick.model === draft.orchestrator_model && pick.effort === draft.orchestrator_effort);
+    const label = (name, more = {}) => h(`${more.for ? "label" : "div"}.label${more.margin ? ".margin" : ""}`, more.for ? { for: more.for } : {},
+      name, h("small", {}, LABEL_NOTES[name]));
     return [
       h("h1", { tabindex: "-1" }, "Choose your orchestrator"),
-      h("p.intro", {}, "This is the agent you talk to in Chat. It plans the work, delegates tasks and checks the results."),
-      h("div.label", {}, "Engine"),
+      h("p.intro", {}, "The orchestrator is the agent you talk to in Chat. It turns what you ask into tasks, hands them to worker agents, checks their results and brings you the decisions. You can change it at any time from the top of Chat."),
+      pick?.model && h("div.advice.pick", { dataset: { on: String(!suggested) } },
+        h("div.grow", {}, h("b", {}, "Suggested for this computer"),
+          h("p.sub", {}, h("span.what", {}, [ENGINE_NAMES[pick.engine], pick.model, pick.effort].join(" · ")), pick.why ? ` ${pick.why}` : "")),
+        suggested
+          ? h("button.button", { type: "button", dataset: { key: "suggested" }, onclick: () => {
+            data.picks = {};
+            choose({ orchestrator_engine: pick.engine, orchestrator_model: pick.model, orchestrator_effort: pick.effort });
+          } }, "Use this")
+          : h("small.row.ok", { dataset: { key: "suggested-on" } }, icon("succeeded", 18), "In use")),
+      label("Engine", { margin: Boolean(pick?.model) }),
       h("div.segmented", { role: "group", "aria-label": "Engine" }, engines().map((option) => h("button", {
         type: "button", "aria-pressed": String(option.id === draft.orchestrator_engine), dataset: { key: `engine-${option.id}` },
         disabled: option.state !== "ready" && option.id !== draft.orchestrator_engine, onclick: () => chooseEngine(option),
       }, ENGINE_NAMES[option.id] ?? option.id, option.state !== "ready" && ` · ${wait[option.state]}`))),
       engine && engine.state !== "ready" && h("p.problem", {}, `${ENGINE_NAMES[engine.id]} can’t run here yet, so the orchestrator won’t answer on it. ${engine.reason ?? ""}`),
-      h("label.label.margin", { for: "setup-model" }, "Model"), ...model,
+      label("Model", { for: "setup-model", margin: true }), ...model,
       found.catalog_error && models.length === 0 && h("p.hint", {}, "Aeon could not list this engine’s models. Type the name of one your plan includes."),
-      h("div.label.margin", {}, "Thinking level"),
+      label("Thinking level", { margin: true }),
       h("div.segmented", { role: "group", "aria-label": "Thinking level" }, efforts.map((effort) => h("button", {
         type: "button", "aria-pressed": String(effort === draft.orchestrator_effort), dataset: { key: `effort-${effort}` },
         onclick: () => choose({ orchestrator_effort: effort }),
       }, effort))),
       h("p.hint", {}, EFFORT_NOTES[draft.orchestrator_effort] ?? ""),
-      pick?.model && h("div.advice.margin", {}, h("b", {}, `${ENGINE_NAMES[pick.engine]} is ready.`),
-        ` We suggest ${pick.model} with ${pick.effort} effort for planning. `,
-        suggested && h("button.ref", { type: "button", dataset: { key: "suggested" }, onclick: () => {
-          data.picks = {};
-          choose({ orchestrator_engine: pick.engine, orchestrator_model: pick.model, orchestrator_effort: pick.effort });
-        } }, "Use recommendation")),
-      hint("Change this later in Chat. Switching engines starts a fresh conversation on the next turn."),
       dos(1),
     ];
   }
@@ -477,7 +501,7 @@ export function mountSetup(view, at) {
     }
     return [
       h("h1", { tabindex: "-1" }, "Speak your next message"),
-      h("p.intro", {}, "Dictate in Chat or reply to an Inbox card. Aeon adds the words to your draft so you can edit them before sending."),
+      h("p.intro", {}, "Talk instead of typing. Dictate a message in Chat or an answer on an Inbox card, and the words land in your draft to edit before you send. It is optional, and off until you install it."),
       h("div.voice", {}, wave, ...panel),
       h("h3.margin", {}, "How to use it"),
       h("p.hint", {}, "Tap the mic or press ", h("kbd", {}, KEY), " to start and again to stop. Hold to talk. Press ", h("kbd", {}, "Esc"), " to discard."),
@@ -486,101 +510,103 @@ export function mountSetup(view, at) {
     ];
   }
 
-  function toggle(key, label) {
-    const on = data.draft[key.startsWith("card_") ? "cards" : "profile"].includes(SWITCHES[key]);
-    return h("button.toggle", { type: "button", "aria-pressed": String(on), dataset: { key, fresh: String(fresh === key) }, onclick: () => {
-      fresh = key;
-      setDraft(withSwitch(data.draft, key, !on));
-      paint();
-    } }, h("span.box", {}, on && icon("check", 14)), label);
-  }
-
-  function inbox() {
-    const draft = data.draft;
-    const style = styleOf(draft.cards);
-    const on = (key) => draft.cards.includes(SWITCHES[key]);
-    const appears = (key) => ({ dataset: { fresh: String(fresh === key) } });
-    const option = (id, title, line, recommended) => h("button.choice", {
-      type: "button", "aria-pressed": String(style === id), dataset: { key: `style-${id}` }, onclick: () => {
-        fresh = "style";
-        setDraft({ ...data.draft, cards: withStyle(data.draft.cards, id) });
+  /** The list editor of one text, and what a change to it does to the page. */
+  function preferences(part, name) {
+    return lineList({
+      part, name, read: () => data.draft[part], suggest: firstRun() || data.draft[part].trim() === "",
+      fresh: fresh?.line ?? null, asText: asText[part],
+      change(text, about) {
+        const known = KNOWN_LINES[part];
+        const moved = known.filter((line) => asks(data.draft[part], line) !== asks(text, line));
+        fresh = { line: about.fresh ?? null, ids: moved.map((line) => line.id) };
+        focusNext = about.focus ?? null;
+        setDraft({ ...data.draft, [part]: text });
         paint();
       },
-    }, h("div.between", {}, h("b", {}, title), recommended && tag()), h("small", {}, line));
-    const text = h("textarea.field", { rows: "4", "aria-label": "Card preferences", spellcheck: "false", dataset: { key: "cards-text" }, oninput: (event) => {
-      data.draft = { ...data.draft, cards: event.target.value };
-      work = null;
-    }, onchange: () => paint() });
-    text.value = draft.cards;
+      retype(text) {
+        data.draft = { ...data.draft, [part]: text };
+        work = null;
+      },
+      mode(on) {
+        asText[part] = on;
+        focusNext = `${part}-mode`;
+        paint();
+      },
+    });
+  }
+
+  /** Whether the example has something to show: a text that asks for nothing it can show
+   *  gets none. */
+  const exemplified = (part) => data.draft[part].trim() === "" || KNOWN_LINES[part].some((line) => asks(data.draft[part], line));
+
+  /** Marks a part of an example that a change just now gave its shape. */
+  const shaped = (...ids) => ({ dataset: { fresh: String(ids.some((id) => fresh?.ids.includes(id))) } });
+
+  function inbox() {
+    const has = (id) => asks(data.draft.cards, CARD_LINES.find((line) => line.id === id));
+    const says = has("plain")
+      ? ["Show the 20 most recent projects first.", "The app opens faster, and older projects are still a click away."]
+      : ["Fetch the latest 20 projects on launch and defer the rest.", "Cold start falls from 2.4 s to 0.8 s."];
     return [
       h("h1", { tabindex: "-1" }, "What makes a useful card?"),
-      h("p.intro", {}, "Your Inbox is where you decide what happens next. Choose an option, ask a question or answer in your own words."),
-      h("div.pair", {}, option("high_level", "High-level", "Lead with the decision.", true), option("technical", "Technical", "Include implementation and tests.", false)),
-      h("div.row.wrap.toggles", {}, toggle("card_visual", "Visual"), toggle("card_pros_cons", "Pros and cons"), toggle("card_before_after", "Before and after")),
-      h("div.sample.margin", {},
-        h("div.between", {}, h("small.row", {}, icon("direction", 15), "Direction · Sample card"), h("small.mono", {}, "#24")),
-        h("h2", {}, "Load recent projects first?"),
-        h("p", { dataset: { fresh: String(fresh === "style") } }, style === "technical"
-          ? "Fetch the latest 20 projects on launch and defer the rest. The cold-start test fell from 2.4 s to 0.8 s."
-          : "Show the 20 most recent projects first. The app opens faster, and older projects are still a click away."),
-        on("card_visual") && h("div.figure", appears("card_visual"),
-          h("div.mini", { role: "img", "aria-label": "Sample load times for seven runs before and seven after" },
+      h("p.intro", {}, "When work needs you, it comes to your Inbox as a card: a plan to approve, a choice between options, a change to merge. A small agent writes each card from the work itself, and these preferences tell it how to write for you."),
+      exemplified("cards") && h("div.sample", { "aria-label": "Example card", dataset: { wide: String(has("evidence")) } },
+        h("div.between", {}, h("small.row", {}, icon("direction", 15), "Direction · Example card"), h("small.mono", {}, "#24")),
+        h("div.told", {},
+          h("h2", shaped("lead"), has("lead") ? "Load recent projects first?" : "Loading the project list"),
+          h("p", shaped("plain", "short"), says.slice(0, has("short") ? 1 : 2).join(" ")),
+          has("technical") && h("p.sub.mono", shaped("technical"), "projects.rs  +38 −12   ·   42 tests passed"),
+          has("table") && h("p.sub", shaped("table"), h("b", {}, "Recent first"), "  0.8 s, one more click for old work\n", h("b", {}, "Keep all"), "  2.4 s, nothing changes"),
+          has("risk") && h("p.sub", shaped("risk"), h("b", {}, "Risk"), "  Older projects take one more click. Easy to undo."),
+          h("div.row.wrap.options", shaped("lead"), has("lead") ? tag("Recent first · Recommended") : h("small", {}, "Recent first"), h("small", {}, "Keep all projects"))),
+        has("evidence") && h("div.figure", shaped("evidence"),
+          h("div.mini", { role: "img", "aria-label": "Example load times for seven runs before and seven after" },
             [90, 82, 88, 97, 80, 84, 86, 33, 24, 31, 25, 28, 34, 25].map((height, bar) => {
               const el = h("i");
               el.style.height = `${height}%`;
               el.style.setProperty("--i", bar);
               return el;
             })),
-          h("div.between", {}, h("small", {}, "All projects · 2.4 s"), h("small.accent", {}, "Recent first · 0.8 s"))),
-        on("card_pros_cons") && h("p.sub", appears("card_pros_cons"), h("b", {}, "Pro"), "  Faster startup   ·   ", h("b", {}, "Con"), "  One extra click for older work"),
-        on("card_before_after") && h("p.sub", appears("card_before_after"), "Before   All projects → After   20 recent projects"),
-        h("div.row.wrap.options", {}, tag("Recent first · Recommended"), h("small", {}, "Keep all projects"))),
-      h("details.own", {}, h("summary", {}, "Edit the text the card agent reads"), text),
-      hint("Only card agents see these preferences. Keep project rules in the project profile."),
+          h("div.between", {}, h("small", {}, "Before · 2.4 s"), h("small.accent", {}, "After · 0.8 s")))),
+      exemplified("cards") && h("p.caption", {}, "An example of what lines like these do. Your real cards follow every line, your own included."),
+      ...preferences("cards", "Card preferences"),
+      hint("Only the card agent reads these. Rules for one project belong in that project’s profile."),
       dos(3),
     ];
   }
 
   function profile() {
-    const name = h("input", { type: "text", "aria-label": "What Aeon should call you", placeholder: "your name", maxlength: "40", autocomplete: "off",
-      dataset: { key: "name" }, oninput: () => {
-        setDraft({ ...data.draft, profile: withName(data.draft.profile, name.value) });
-        sync(name);
-      } });
-    const text = h("textarea.field", { id: "setup-profile", rows: "4", placeholder: "Lead with the result. Flag anything I need to decide.",
-      spellcheck: "true", dataset: { key: "profile-text" }, oninput: () => {
-        setDraft({ ...data.draft, profile: text.value });
-        sync(text);
-      } });
-    const called = h("label.toggle.named", {}, h("span.box", {}), "Call me", name);
-    const chips = [["profile_concise", "Concise"], ["profile_bullets", "Bullet points"], ["profile_plain", "Plain language"]];
-    const row = h("div.row.wrap.toggles", {});
-    /** The chips and the boxes show one text: whichever was typed in stays as typed. */
-    function sync(typed) {
-      row.replaceChildren(...chips.map(([key, label]) => toggle(key, label)), called);
-      const known = nameIn(data.draft.profile);
-      if (typed !== name) name.value = known;
-      if (typed !== text) text.value = data.draft.profile;
-      called.dataset.on = String(known !== "");
-      called.querySelector(".box").replaceChildren(...(known ? [icon("check", 14)] : []));
-      paintFooter();
-    }
-    sync(null);
+    const has = (id) => asks(data.draft.profile, PROFILE_LINES.find((line) => line.id === id));
+    const done = has("plain")
+      ? `The export button now saves a CSV file${has("terms") ? ", a plain table that any spreadsheet opens" : ""}.`
+      : `CSV export is implemented behind the toolbar action, with a streaming serializer and RFC 4180 quoting${has("terms") ? " (the rules for commas and quotes in such files)" : ""}.`;
+    const how = has("plain")
+      ? "I looked at how export works, added the new format and tried it on a large project."
+      : "I traced the export pipeline, added the serializer and covered it with twelve tests, among them a 50 MB fixture.";
+    const need = has("result") ? "I need one thing from you: approve the merge in your Inbox." : "The merge is waiting in your Inbox.";
+    const said = [...(has("result") ? [done, need] : [how, done, need]),
+      ...(has("recommend") ? ["I would merge it today: nothing else depends on it."] : []),
+      ...(has("honest") ? ["One test was skipped because it needs a network connection."] : [])];
+    const marks = shaped("result", "plain", "honest", "bullets", "terms", "recommend");
     return [
-      h("h1", { tabindex: "-1" }, "How should Aeon reply?"),
-      h("p.intro", {}, "Set the tone across all projects. Pick a phrase or write a few words of your own. You can leave this blank."),
-      row,
-      h("label.label.margin", { for: "setup-profile" }, "Global profile"), text,
-      hint("Keep it short. Leave out secrets, temporary requests and rules for a single project."),
-      h("div.advice.margin", {}, h("b", {}, "Later changes"),
-        h("p.sub", {}, "The orchestrator can suggest new preferences. You’ll review those in the Inbox when Profile updates is set to “Ask for approval”.")),
+      h("h1", { tabindex: "-1" }, "How should Aeon work with you?"),
+      h("p.intro", {}, "Your profile is a short note that the orchestrator reads before every reply, in every project. It is the place for habits that should always hold, such as how to answer you."),
+      exemplified("profile") && h("div.sample.reply", { "aria-label": "Example reply" },
+        h("small.row", {}, icon("chat", 15), "Chat · Example reply"),
+        has("bullets") ? h("ul", marks, said.map((sentence) => h("li", {}, sentence))) : h("p", marks, said.join(" "))),
+      exemplified("profile") && h("p.caption", {}, "An example of what lines like these do. Real replies follow every line, your own included."),
+      ...preferences("profile", "Profile"),
+      hint("Later, the orchestrator can suggest a line when it learns a habit of yours. You approve each one in your Inbox."),
       dos(4),
     ];
   }
 
   /** A text as it will be saved, or its lines against the saved one where that has words. */
   function textOrChanges(before, after, empty) {
-    if (normalize(before).trim() === "" || normalize(before) === after) return h("p", {}, after || empty);
+    if (normalize(before).trim() === "" || normalize(before) === after) {
+      const lines = linesOf(after);
+      return lines?.length > 0 ? h("ul.read", {}, lines.map((line) => h("li", {}, line))) : h("p", {}, after || empty);
+    }
     return h("div.changes", {}, lineChanges(before, after).map(({ text, kind }) =>
       h(`div${kind === "same" ? "" : `.${kind}`}`, {}, kind === "remove" && h("span.sr", {}, "Removed: "),
         kind === "add" && h("span.sr", {}, "Added: "), text || " ")));
@@ -604,12 +630,12 @@ export function mountSetup(view, at) {
       ["Accounts", [h("p", {}, ready().map((engine) => ENGINE_NAMES[engine.id]).join(", ") || "No login")]],
       ["Orchestrator", [h("p", {}, agentLabel(draft, "orchestrator")), was("orchestrator"), ...status("settings")]],
       ["Voice", [h("p", {}, voiceLine())]],
-      ["Inbox", [textOrChanges(base.cards, draft.cards, "No preferences"), h("p", {}, `Card agent · ${draft.card_model} · ${draft.card_effort}`), was("card"), ...status("cards")]],
+      ["Inbox", [textOrChanges(base.cards, draft.cards, "No preferences"), h("p.muted", {}, `Written by the card agent · ${draft.card_model} · ${draft.card_effort}`), was("card"), ...status("cards")]],
       ["Profile", [textOrChanges(base.profile, draft.profile, "No preferences"), ...status("profile")]],
     ];
     return [
       h("h1", { tabindex: "-1" }, "Review your setup"),
-      h("p.intro", {}, "Save these choices for future work. You can run setup again from Profile."),
+      h("p.intro", {}, "This is everything setup will save, word for word. Nothing has been saved yet, and every part can be changed later in Chat and Profile."),
       ...rows.map(([label, content], index) => {
         const row = h("div.review", {}, h("b", {}, label), h("div", {}, content),
           h("button.ref", { type: "button", "aria-label": `Edit ${label}`, disabled: saving, dataset: { key: `edit-${index}` }, onclick: () => {
@@ -697,16 +723,16 @@ export function mountSetup(view, at) {
     leaveButton.disabled = !found && !failure;
     const waiting = !data || !found;
     const focused = article.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    const open = article.querySelector("details.own")?.open;
     const build = [accounts, orchestrator, voiceStep, inbox, profile, review][waiting ? 0 : step];
     const parts = build().flat().filter(Boolean);
     parts.forEach((part, index) => part.style.setProperty("--i", Math.min(index, 7)));
     article.replaceChildren(...parts);
     article.className = entering && !still() ? `enter ${entering}` : "";
     article.dataset.step = STEPS[step];
-    if (open) article.querySelector("details.own").open = true;
     fresh = null;
-    if (focused) article.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    const wantedFocus = focusNext ?? focused;
+    focusNext = null;
+    if (wantedFocus) article.querySelector(`[data-key="${CSS.escape(wantedFocus)}"]:not(:disabled)`)?.focus({ preventScroll: true });
     paintRail();
     paintFooter();
     aide.update(step, { assistant: found?.assistant ?? null, engines: engines(), engine: data?.draft.orchestrator_engine ?? "" });

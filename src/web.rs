@@ -79,6 +79,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("setup.js"),
     embed!("setup-assistant.js"),
     embed!("setup-draft.js"),
+    embed!("setup-lines.js"),
     embed!("setup-save.js"),
     embed!("setup-standing.js"),
 ];

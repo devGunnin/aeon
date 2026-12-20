@@ -12,30 +12,32 @@ const ENDED = /setup session has ended/;
 
 /** Per step: what the panel says, and what it offers to ask. */
 const GUIDES = [
-  ["Let’s set things up.", "Tell me how you like to work. I can fill in the next steps for you, and you’ll review everything before saving."],
-  ["A little more time to think", "High effort gives the orchestrator more room to plan. If you mostly need quick answers, try medium."],
+  ["Let’s set things up.", "Every step starts from a choice that suits most people. Tell me a little about how you work and I’ll adjust them for you. You review everything before saving."],
+  ["The agent you talk to", "The suggestion fits the logins on this computer. Ask for quicker answers or more careful planning and I’ll change it."],
   ["Your voice, your draft", "Try a message like “Show me what’s waiting for my approval.” Check names and numbers before sending."],
-  ["Try a different angle", "The example changes as you choose. Add visuals for design work or ask for trade-offs when comparing options."],
-  ["Make it sound like you", "A single sentence is often enough. I can draft a preference you can read and change."],
-  ["Ready when you are", "Read the card and profile text closely. Only the preferences you save carry over. This conversation stays here."],
+  ["Cards that fit how you decide", "The lines on the left suit most people. Tell me what you need to see before you say yes, and I’ll rewrite them."],
+  ["Make it sound like you", "A sentence about how you work is enough. I’ll turn it into lines you can read and change."],
+  ["Ready when you are", "Read the card and profile text closely. Only what you save carries over. This conversation stays here."],
 ];
 /** The same without an assistant to talk to: only the steps that mention it differ. */
 const ALONE = {
-  0: ["Let’s set things up.", "Each step explains one choice and suggests a starting point. You’ll review everything before saving."],
-  4: ["Make it sound like you", "A single sentence is often enough. Write it the way you would say it."],
-  5: ["Ready when you are", "Read the card and profile text closely. Only the preferences you save carry over."],
+  0: ["Let’s set things up.", "Every step explains one part of Aeon and starts from a choice that suits most people. Keep it or change it. You review everything before saving."],
+  1: ["The agent you talk to", "The suggestion fits the logins on this computer. Pick medium for quicker answers, or a higher level for more careful planning."],
+  3: ["Cards that fit how you decide", "The lines on the left suit most people. Take out what you don’t need, reword a line, or add one of your own."],
+  4: ["Make it sound like you", "A line or two is enough. Write each one the way you would say it."],
+  5: ["Ready when you are", "Read the card and profile text closely. Only what you save carries over."],
 };
 const NO_LOGIN = ["Start with a login", "Choose an account on the left. Once you sign in, I can fill in your settings. You can always set them yourself."];
 
 function prompts(step, { engines, engine }) {
   const other = engines.find(({ id, state }) => state === "ready" && id !== engine);
   return [
-    ["Use the recommended settings", "Give me technical cards", "Keep replies short and in bullets"],
-    [other ? `Use ${ENGINE_NAMES[other.id]} with medium effort` : "Use medium effort", "Favor faster replies", "Why high effort?"],
+    ["I’m new to coding", "I’m an experienced developer", "I mostly check in from my phone"],
+    ["Favor quicker answers", other ? `Use ${ENGINE_NAMES[other.id]} instead` : "Plan more carefully", "Why this model?"],
     ["How private is dictation?", "What if I skip voice?"],
-    ["Show visuals and pros and cons", "Technical with before and after", "Use high-level cards"],
-    ["Call me Captain", "Be concise and use bullets"],
-    ["Keep replies short", "Add visuals to cards"],
+    ["I’m not technical. Keep cards simple", "Show me the technical detail", "Make cards as short as you can"],
+    ["Be brief and direct", "I’m learning. Explain as you go", "Always tell me the risks"],
+    ["Make everything shorter", "What will agents read?"],
   ][step];
 }
 
@@ -128,7 +130,7 @@ export function createAssistant(page) {
   const talk = h("div.talk", { "aria-live": "polite" });
   const offers = h("div.suggestions");
   const body = h("div.body", {}, guide, talk, offers);
-  const field = h("textarea", { rows: "2", "aria-label": "Message setup assistant", placeholder: "Ask or describe a preference…" });
+  const field = h("textarea", { rows: "2", "aria-label": "Message setup assistant", placeholder: "Ask, or say how you like to work…" });
   const runs = h("small");
   const send = h("button.icon-button", { type: "submit", "aria-label": "Send", disabled: true }, icon("up", 18));
   const form = h("form.ask", {}, field, h("div.between", {}, runs, send));

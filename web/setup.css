@@ -2,6 +2,8 @@
 body.in-setup {grid-template-columns: var(--rail-width) minmax(0,1fr) clamp(318px,26vw,450px); overflow: hidden}
 body.in-setup :is(#shelf, #shelf-toggle, #calm, nav[aria-label="Workspace"]) {display: none !important}
 body.in-setup .rail {gap: 18px}
+/* What gets the focus stays clear of the footer, which stays in place over the page. */
+body.in-setup #view {scroll-padding-bottom: 112px}
 .railname {margin: 34px 12px -18px; letter-spacing: .04em; text-transform: uppercase; font: 11px/1.6 var(--mono); color: var(--muted)}
 .setup-steps {margin: 12px 0 auto; gap: 5px; position: relative; isolation: isolate}
 .setup-steps button {
@@ -84,34 +86,58 @@ body.in-setup .rail {gap: 18px}
 .setup input.field + .ref {margin-top: 8px; font-size: 13px}
 .setup kbd {border: 1px solid var(--edge); border-radius: 5px; padding: 1px 5px; color: var(--ink); font: 12px var(--mono)}
 .setup .tag {display: inline-flex; padding: 3px 7px; border-radius: 6px; color: var(--accent-ink); background: var(--tint); font-size: 11px; font-weight: 550; letter-spacing: -.01em}
-.setup .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 10px}
-.setup .choice {border: 1px solid var(--edge); border-radius: 12px; padding: 14px; text-align: left; display: block}
-.setup .choice[aria-pressed=true] {border-color: var(--accent); box-shadow: inset 0 0 0 .5px var(--accent)}
-.setup .choice b {font-size: 14px}
-.setup .choice small {display: block; font-size: 13px; margin-top: 5px}
-.setup .choice:hover, .setup .toggle:hover {background: var(--soft); border-color: var(--edge)}
-.setup .toggles {margin-top: 14px}
-.setup .toggle {min-height: 38px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); font-size: 13px; display: inline-flex; align-items: center; gap: 8px}
-.setup .box {width: 16px; height: 16px; display: grid; place-items: center; border: 1px solid var(--edge); border-radius: 5px; transition: background-color 180ms, border-color 180ms}
-.setup :is(.toggle[aria-pressed=true], .named[data-on=true]) .box {background: var(--accent); border-color: var(--accent); color: white}
-.setup .toggle[data-fresh=true] .box svg {animation: setup-pop 260ms var(--ease)}
-.setup .named {cursor: text}
-.setup .named input {width: 9ch; outline: none; border-bottom: 1px solid var(--edge); padding: 0 2px; field-sizing: content; min-width: 9ch; max-width: 22ch}
-.setup .named:focus-within {border-color: var(--muted)}
+.setup .label small {font-weight: 400; font-size: 13px; color: var(--muted)}
+.setup .pick {display: flex; align-items: center; gap: 14px; border: 1px solid transparent; transition: border-color 260ms, background-color 260ms}
+.setup .pick[data-on=true] {background: none; border-color: var(--line)}
+.setup .pick .sub {margin-top: 3px}
+.setup .pick .what {color: var(--ink); font-weight: 600; margin-right: 6px}
+.setup .pick .button {flex: none}
+.setup .pick .ok {flex: none}
+.setup .lines {border: 1px solid var(--line); border-radius: 14px; overflow: hidden}
+.setup .line {display: flex; align-items: flex-start; gap: 11px; padding: 9px 8px 9px 14px; margin: 0; transition: background-color 160ms}
+.setup .line + .line {border-top: 1px solid var(--line)}
+.setup .line:focus-within {background: var(--soft)}
+.setup .line > i {width: 18px; height: 18px; margin-top: 3px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--tint); color: var(--accent-ink)}
+.setup .line.add > i {background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--edge)}
+.setup .line textarea, .setup .line input {flex: 1; min-width: 0; padding: 2px 0; font-size: 14px; line-height: 1.45; outline: 0; resize: none; overflow: hidden; field-sizing: content; color: var(--ink); background: none; border: 0}
+.setup .line input::placeholder {color: var(--muted)}
+.setup .line .icon-button {width: 26px; height: 26px; margin-top: -1px; color: var(--muted); opacity: .55; flex: none}
+.setup .line:is(:hover, :focus-within) .icon-button, .setup .line .icon-button:focus-visible {opacity: 1}
+.setup .line .button {margin: -3px 0; flex: none}
+.setup .line.none {padding: 12px 14px; color: var(--muted); font-size: 13px}
+.setup .line[data-fresh=true], .setup .lines[data-fresh=true] .line {animation: setup-enter 320ms var(--ease) both}
+.setup .line[data-fresh=true] > i svg {animation: setup-pop 320ms var(--ease) 120ms both}
+.setup .ideas {margin-top: 12px; gap: 7px}
+.setup .ideas small {font-size: 13px; margin-right: 3px}
+.setup .idea {display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 11px 4px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; color: var(--muted); transition: color 160ms, border-color 160ms, background-color 160ms, transform 160ms var(--ease)}
+.setup .idea:hover:enabled {color: var(--ink); border-color: var(--edge); background: var(--soft)}
+.setup .idea:active:enabled {transform: scale(.97)}
+.setup .idea:disabled {opacity: .5}
+.setup .caption {font-size: 12px; color: var(--muted); margin: 9px 2px 0}
+.setup .caption + .heading {margin-top: 20px}
+.setup .heading .row {gap: 14px}
+.setup .heading .inline {display: inline-flex; align-items: center; gap: 5px}
 .setup .sample {border: 1px solid var(--line); border-radius: 16px; padding: 17px 20px; box-shadow: var(--shadow)}
 .setup .sample h2 {margin: 9px 0 5px}
 .setup .sample p {font-size: 13px; line-height: 1.6}
 .setup .sample .row {gap: 6px}
 .setup .sample .options {margin-top: 14px}
 .setup .sample [data-fresh=true] {animation: setup-enter 320ms var(--ease)}
+.setup .sample.reply p, .setup .sample.reply ul {margin: 9px 0 0; font-size: 14px; line-height: 1.6}
+.setup .sample.reply ul {padding-left: 18px}
+.setup .sample .mono {font: 12px/1.6 var(--mono)}
+.setup .sample[data-wide=true] {display: grid; grid-template-columns: minmax(0, 1fr) 196px; column-gap: 22px; align-items: end}
+.setup .sample[data-wide=true] > .between {grid-column: 1 / -1}
+.setup .sample .figure .mini {margin-top: 0}
+.setup .sample .figure small {font-size: 12px}
+.setup .review .read {list-style: none; padding: 0; margin: 0 0 6px; display: grid; gap: 5px}
+.setup .review .read li {padding-left: 14px; position: relative}
+.setup .review .read li::before {content: ""; position: absolute; left: 0; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent)}
 .setup .mini {display: flex; height: 56px; align-items: end; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--line); margin: 12px 0}
 .setup .mini i {flex: 1; border-radius: 3px; background: var(--hover); transform-origin: bottom}
 .setup .mini i:nth-child(n+8) {background: var(--accent)}
 .setup [data-fresh=true] .mini i {animation: setup-grow 460ms var(--ease) calc(var(--i) * 22ms) both}
 .setup .sub {margin: 10px 0 0; color: var(--muted); font-size: 13px; white-space: pre-wrap}
-.setup .own {margin-top: 16px; font-size: 13px}
-.setup .own summary {color: var(--muted); width: fit-content}
-.setup .own textarea {margin-top: 10px; font: 13px/1.6 var(--mono)}
 .setup .review {display: grid; grid-template-columns: 128px 1fr auto; align-items: start; padding: 15px 0; gap: 12px; border-top: 1px solid var(--line)}
 .setup .review p {white-space: pre-line}
 .setup .review b, .setup .review .ref {font-size: 13px}
@@ -243,15 +269,16 @@ nav a[data-offer]::before {content: ""; order: 3; margin-left: auto; width: 6px;
   .setup .accounts .button {padding: 6px 9px}
   .setup .logo {width: 32px}
   .setup .accounts small {font-size: 12px}
-  .setup .choice {padding: 12px}
-  .setup .choice small {font-size: 12px}
-  .setup .choice .tag {display: none}
+  .setup .label small {display: none}
+  .setup .pick .what {display: block; margin: 0 0 2px}
+  .setup .line {padding-left: 11px; gap: 9px}
   .setup .row.wrap {gap: 7px}
-  .setup .toggle {font-size: 12px; padding: 7px 9px}
   .setup footer {padding: 14px 0 18px}
   .setup .review {grid-template-columns: 1fr auto; gap: 5px}
   .setup .review > div {grid-row: 2; grid-column: 1 / -1}
   .setup .sample {padding: 15px}
+  .setup .sample[data-wide=true] {display: block}
+  .setup .sample .figure .mini {margin-top: 12px}
   .setup .topbar .button {padding: 7px; margin-right: 0}
   .setup .topbar .quiet {padding-right: 0}
   .setup .label.margin {margin-top: 19px}
@@ -261,5 +288,5 @@ nav a[data-offer]::before {content: ""; order: 3; margin-left: auto; width: 6px;
   .setup .flow {margin-bottom: 22px; flex-wrap: nowrap}
   .setup .intro.led {margin-bottom: 14px}
   .setup .flow small {display: none}
-  .setup .field, .setup textarea, .setup-aide .ask textarea, .setup .named input {font-size: 16px}
+  .setup .field, .setup textarea, .setup-aide .ask textarea, .setup .line input {font-size: 16px}
 }
