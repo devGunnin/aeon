@@ -433,28 +433,13 @@ mod tests {
         // Tau says whether the run was stopped, whether cleanup succeeded, and whether the
         // agent was asked.
         for (after, cleanup, what, asked) in [
-            (
-                "after the CLI exited",
-                "stopped",
-                "1 process",
-                "Tau had asked the agent once whether to wait for processes still running",
-            ),
-            (
-                "after the CLI exited",
-                "stopped",
-                "2 processes",
-                "Tau had not asked the agent whether to wait",
-            ),
-            (
-                "after the run was stopped",
-                "tried to stop",
-                "1 process",
-                "Tau had not asked the agent whether to wait",
-            ),
+            ("after the CLI exited", "stopped", "1 process", "agent was asked"),
+            ("after the CLI exited", "stopped", "2 processes", "agent was not asked"),
+            ("after the run was stopped", "tried to stop", "1 process", "agent was not asked"),
         ] {
             let tau = format!(
-                "{after}, the run's cleanup {cleanup} {what} still running outside the CLI's \
-                 session: 4242 ./bench --all; 4243 sleep 30. {asked}"
+                "{after}, cleanup {cleanup} {what} still running outside the CLI's session \
+                 ({asked}): 4242 ./bench --all; 4243 sleep 30"
             );
             let warning = done(&tau).item_warning(7).unwrap();
             let retry = "the result may be incomplete: `aeon retry 7 --message TEXT`";

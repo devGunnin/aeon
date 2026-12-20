@@ -24,8 +24,9 @@ and whether the agent had been asked. Aeon keeps the item's work and puts a way
 forward first in the warning: `aeon retry ID --message TEXT` can have the worker
 rerun them and wait.
 `a_job_the_worker_left_running_keeps_the_work_and_tells_the_orchestrator`
-checks this with the command below. It fails with Tau v0.1.1, which reports
-no warning.
+checks both the asked and unasked cases with the command below. The capped chat
+warning includes a stopped PID and whether the agent was asked, and the item's
+log retains the full warning. It fails with Tau v0.1.1, which reports no warning.
 
 ## Evidence from 2026-12-14
 
