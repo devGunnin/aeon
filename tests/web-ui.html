@@ -2261,15 +2261,18 @@
         unmount = mountChat(host);
       };
       addMessages(Array.from({ length: 40 }, (_, index) => said(7000 + index)), { fresh: false });
-      try {
-        reopen();
-        assert(gap() < 2, "chat opens on the newest message");
+      const resumeWithStaleOffset = async () => {
         window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
         window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
         // The browser restores a stale offset after pageshow.
         scroller().scrollTop = 120;
         scroller().dispatchEvent(new Event("scroll"));
         await new Promise(requestAnimationFrame);
+      };
+      try {
+        reopen();
+        assert(gap() < 2, "chat opens on the newest message");
+        await resumeWithStaleOffset();
         assert(gap() < 2, "history restoration keeps a pinned conversation at the end");
         addMessages([said(7040)], { fresh: true });
         assert(gap() < 2, "and follows new ones");
@@ -2283,6 +2286,8 @@
         document.dispatchEvent(new Event("visibilitychange"));
         await new Promise(requestAnimationFrame);
         assert(offset() === before, "resuming leaves a reader in place");
+        await resumeWithStaleOffset();
+        assert(offset() === before, "a stale browser offset cannot move the message being read");
         unmount();
         unmount = undefined;
         addMessages([said(7041)], { fresh: true });

@@ -193,21 +193,33 @@ function wireDialogue(log, scroll, jump, assets) {
     jump.hidden = true;
   };
 
+  function restoreReader(place) {
+    // A finished reply replaced its parts: the same distance down is the closest there is.
+    if (!returnToPlace(scroll, "id", place)) scroll.scrollTop = place.top;
+  }
+
   // History restoration can move the scroller after pageshow, before the next paint.
-  // Keep the follow decision from before suspension through that scroll event.
+  // Keep the original reading place across overlapping page and visibility events.
   let suspended = false;
+  let suspendedPlace = null;
   let resumeFrame = 0;
   const suspend = () => {
+    if (!suspended && !following) suspendedPlace = readingPlace(scroll, "id");
     suspended = true;
     cancelAnimationFrame(resumeFrame);
+  };
+  const restorePosition = () => {
+    if (following) toBottom();
+    else restoreReader(suspendedPlace);
   };
   const resume = () => {
     if (document.hidden) return;
     suspend();
-    if (following) toBottom();
+    restorePosition();
     resumeFrame = requestAnimationFrame(() => {
+      restorePosition();
+      suspendedPlace = null;
       suspended = false;
-      if (following) toBottom();
     });
   };
   const visibility = () => document.hidden ? suspend() : resume();
@@ -241,8 +253,7 @@ function wireDialogue(log, scroll, jump, assets) {
     const place = leftAt;
     toBottom();
     if (place === null) return;
-    // A finished reply replaced its parts: the same distance down is the closest there is.
-    if (!returnToPlace(scroll, "id", place)) scroll.scrollTop = place.top;
+    restoreReader(place);
     following = false;
     jump.hidden = state.messages.at(-1) === place.newest && samePart(state.stream.at(-1), place.written);
   }
@@ -265,7 +276,11 @@ function wireDialogue(log, scroll, jump, assets) {
       window.removeEventListener("pagehide", suspend);
       window.removeEventListener("pageshow", resume);
       resized.disconnect();
-      leftAt = following ? null : { ...readingPlace(scroll, "id"), newest: state.messages.at(-1), written: state.stream.at(-1) };
+      leftAt = following ? null : {
+        ...(suspendedPlace ?? readingPlace(scroll, "id")),
+        newest: state.messages.at(-1),
+        written: state.stream.at(-1),
+      };
     },
   };
 }
