@@ -5,7 +5,7 @@ phone captures emulate touch at 390 × 844. Before is the web app of `main` (`--
 change, on the same daemon. Signed-out agents are the real CLIs behind a wrapper that answers their
 login check as signed out. The assistant's answers are real ones from Claude Code. Whisper was
 installed for real into the empty home, and Chromium's fake microphone played whisper.cpp's sample
-`jfk.wav`. The grey dot in the recording is a pointer drawn for the recording, not part of the app.
+`jfk.wav`. The still of the assistant is a frame of that recording. The grey dot in the recording is a pointer drawn for the recording, not part of the app.
 
 ## A new home, and a home in use
 
@@ -19,17 +19,39 @@ and keeps **Run setup**.
 
 ## The walk through
 
-![Two step changes and an answer from the assistant](after/motion.webp)
+![The list edited by hand, then a sentence to the assistant](after/motion.webp)
 
-The whole run, 56 seconds from a new home to Chat: [walkthrough.mp4](after/walkthrough.mp4).
+The whole run, 74 seconds from a new home to Chat: [walkthrough.mp4](after/walkthrough.mp4).
+It installs Whisper, dictates a sentence, takes a line out of the card preferences, adds one
+from the ideas and one typed by hand, and then tells the assistant "I'm new to coding and mostly
+check in from my phone".
 
-| Orchestrator | Voice | Inbox |
+Each step says what its part of Aeon does and starts from a choice that suits most people.
+
+| Orchestrator | Voice | Review |
 | --- | --- | --- |
-| ![orchestrator](after/orchestrator-1360-light.webp) | ![voice](after/voice-1360-light.webp) | ![inbox](after/inbox-1360-light.webp) |
+| ![orchestrator](after/orchestrator-1360-light.webp) | ![voice](after/voice-1360-light.webp) | ![review](after/review-1360-light.webp) |
 
-| Profile | Review | Review, run again with changes |
+Card preferences and the profile are short lists of plain sentences. A new home starts from
+lines that suit most people. The example above the list follows what the lines ask for.
+
+| Inbox, as a new home finds it | A line removed, one idea and one own line added | Profile |
 | --- | --- | --- |
-| ![profile step](after/profile-step-1360-light.webp) | ![review](after/review-1360-light.webp) | ![review of a home in use](after/rerun-review-1360-light.webp) |
+| ![inbox](after/inbox-1360-light.webp) | ![inbox edited](after/inbox-edited-1360-light.webp) | ![profile step](after/profile-step-1360-light.webp) |
+
+With a Claude Code login, a sentence to the assistant rewrites the lists. It changes the form
+only, names what it changed and can be undone.
+
+![the assistant's change on the Profile step](after/assistant-1360-light.webp)
+
+## A home in use
+
+Setup run again starts from what is saved and adds nothing by itself. A text with headings or
+Markdown of its own is edited as text and never turned into a list.
+
+| Saved card preferences | Review, with changes | A profile with headings |
+| --- | --- | --- |
+| ![inbox of a home in use](after/rerun-inbox-1360-light.webp) | ![review of a home in use](after/rerun-review-1360-light.webp) | ![profile as text](after/profile-text-1360-light.webp) |
 
 ## Logins
 
@@ -37,12 +59,13 @@ The whole run, 56 seconds from a new home to Chat: [walkthrough.mp4](after/walkt
 | --- | --- | --- |
 | ![no login](after/no-login-1360-light.webp) | ![sign in](after/sign-in-1360-light.webp) | ![codex only](after/codex-only-1360-light.webp) |
 
-Without Claude Code the assistant is off and says why. Setup suggests agents that can run, and
-skipping moves the two agents to them instead of leaving defaults that cannot start.
+Without Claude Code the assistant is off and says why, and the steps work the same by hand.
+Setup suggests agents that can run, and skipping moves the two agents to them instead of
+leaving defaults that cannot start.
 
-| Orchestrator with only Codex | Skip |
-| --- | --- |
-| ![codex orchestrator](after/codex-only-orchestrator-1360-light.webp) | ![skip](after/skip-1360-light.webp) |
+| Orchestrator with only Codex | Inbox with only Codex | Skip |
+| --- | --- | --- |
+| ![codex orchestrator](after/codex-only-orchestrator-1360-light.webp) | ![codex inbox](after/codex-only-inbox-1360-light.webp) | ![skip](after/skip-1360-light.webp) |
 
 ## A text changed elsewhere while setup was open
 
@@ -57,6 +80,10 @@ only on the second press. What was already saved is marked and not written again
 | --- | --- | --- |
 | ![dark](after/first-run-1360-dark.webp) | ![dark inbox](after/inbox-1360-dark.webp) | ![reduced motion](after/orchestrator-reduced-motion-1360-light.webp) |
 
-| Phone | Help | Inbox | Profile |
+| Phone | Help | Inbox | Inbox, the list |
 | --- | --- | --- | --- |
-| ![phone](after/first-run-390-light.webp) | ![help](after/help-390-light.webp) | ![phone inbox](after/inbox-390-light.webp) | ![phone profile](after/profile-390-light.webp) |
+| ![phone](after/first-run-390-light.webp) | ![help](after/help-390-light.webp) | ![phone inbox](after/inbox-390-light.webp) | ![phone inbox list](after/inbox-list-390-light.webp) |
+
+| Profile step | Profile page |
+| --- | --- |
+| ![phone profile step](after/profile-step-390-light.webp) | ![phone profile](after/profile-390-light.webp) |

@@ -597,19 +597,27 @@ The first time you open a new home, the web app starts with six short steps:
 1. **Accounts** checks the Claude Code, Codex and agy logins on the computer running
    Aeon. For one that is missing it shows the provider's own sign-in command. Aeon never
    asks for a key or a password.
-2. **Orchestrator** suggests an engine, model and thinking level from the logins it found.
+2. **Orchestrator** says what the agent you talk to does and starts on the engine, model
+   and thinking level suggested for the logins it found.
 3. **Voice** installs dictation and lets you try it. It is optional.
-4. **Inbox** picks how cards are written, with a sample that follows your choices.
-5. **Profile** sets how Aeon replies to you.
+4. **Inbox** explains cards and starts with a short list of card preferences that suit
+   most people. An example card follows the list as you change it.
+5. **Profile** does the same for how Aeon works with you in every project, with an
+   example reply.
 6. **Review** shows the exact text agents will follow. Nothing is saved before
    **Save and finish**.
 
+The preferences are plain sentences. Remove one, reword it in place, add your own, pick
+from a few more ideas, or switch to editing the whole text. A new home starts from the
+suggested lines; a home with saved texts starts from those.
+
 Each step says what to do and what to avoid. The panel on the right explains the step,
-and with a Claude Code login you can ask it in your own words ("call me Captain and use
-bullets"). It only fills in the form: it has no tools, cannot read your files or your
-chat, and you review everything before saving. Its small cost shows on **Usage**.
-With only Codex or agy signed in the panel explains each step and you fill in the form
-yourself.
+and with a Claude Code login you can tell it about yourself in a sentence ("I’m new to
+coding and mostly check in from my phone") and it rewrites the lists to fit, with
+**Undo**. It only fills in the form. It sees the choices and preference lines on the
+page and nothing else: it has no tools and cannot read your files or your chat, and you
+review everything before saving. Its small cost shows on **Usage**. With only Codex or
+agy signed in the panel explains each step and you fill in the form yourself.
 
 Saving goes through the same settings and profile as editing by hand. Each part is saved
 by itself, so one that fails can be tried again, and a text changed elsewhere in the
