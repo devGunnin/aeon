@@ -221,6 +221,10 @@ const paths = {
   page: "M3 4h18v16H3zM3 9h18M6 6.5h.5M9 6.5h.5",
   file: "M6 3h8l5 5v13H6zM14 3v5h5",
   pdf: "M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5",
+  again: "M20 11a8 8 0 1 0-2 6M20 5v6h-6",
+  arrow: "M4 12h16m-6-6 6 6-6 6",
+  info: "M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0M12 11v5m0-9v.5",
+  sliders: "M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
   terminal: "m4 6 6 6-6 6m8 0h8", branch: "M6 3v12m12-6c0 6-6 3-10 7m-5 2a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0Z",
 };
 

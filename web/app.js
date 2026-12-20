@@ -8,6 +8,9 @@ import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
 import { mountProfile } from "./profile.js";
 import { mountQueue } from "./queue.js";
+import { mountSetup } from "./setup.js";
+import { STEPS } from "./setup-draft.js";
+import { ask as askSetup, standing as setupStanding, watch as watchSetup } from "./setup-standing.js";
 import { mountShelf } from "./shelf.js";
 import { mountUsage } from "./usage.js";
 import { addMessages, start, state, subscribe } from "./state.js";
@@ -32,6 +35,7 @@ function parseRoute(hash) {
   if (name === "item" && id !== null) return { name, id };
   if (name === "inbox") return { name, id };
   if (name === "profile") return { name, id: arg === "cards" ? arg : null };
+  if (name === "setup") return { name, id: STEPS.includes(arg) ? arg : null };
   return { name: Object.hasOwn(ROUTES, name) ? name : "chat" };
 }
 
@@ -52,11 +56,15 @@ function selectSection(nav, section) {
 function mountRouter(view, nav) {
   const places = new Map();
   let unmount = () => {};
+  /** Setup while it is open: its steps change in place, with its draft and its assistant. */
+  let setup = null;
   function show() {
     const route = parseRoute(window.location.hash);
+    if (route.name === "setup" && setup) return setup.show(route.id);
     unmount();
-    selectSection(nav, route.name === "item" ? "queue" : route.name);
-    const leave = route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view, route.id);
+    setup = route.name === "setup" ? mountSetup(view, route.id) : null;
+    if (!setup) selectSection(nav, route.name === "item" ? "queue" : route.name);
+    const leave = setup?.leave ?? (route.name === "item" ? mountItem(view, route.id) : ROUTES[route.name](view, route.id));
     assert(view.firstElementChild, `the ${route.name} view has content`);
     assert(typeof leave === "function", `the ${route.name} view returns its unmount`);
     const key = route.name === "inbox" || !route.id ? route.name : `${route.name}/${route.id}`;
@@ -65,6 +73,7 @@ function mountRouter(view, nav) {
       places.set(key, stopRestoring());
       leave();
     };
+    return undefined;
   }
   window.addEventListener("hashchange", show);
   show();
@@ -171,8 +180,15 @@ async function boot() {
       h("button.button", { onclick: () => window.location.reload() }, "Reload")));
     return;
   }
+  // A new home opens setup once by itself; one that was in use is only told where it is.
+  if ((await askSetup()) === "first_run" && ["", "#/", "#/chat"].includes(window.location.hash)) {
+    window.history.replaceState(null, "", "#/setup");
+  }
   wireCalm(calm);
   wireNavigation(nav);
+  const offer = () => nav.querySelector('[data-route="profile"]').toggleAttribute("data-offer", setupStanding() === "offer");
+  watchSetup(offer);
+  offer();
   mountShelf(document.getElementById("shelf"), shelfToggle, view);
   window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", stopMotion);
   subscribe("online", (online) => {

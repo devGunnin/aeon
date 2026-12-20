@@ -164,7 +164,7 @@ nav a[href="#/agents"] small:not(:empty)::before {
 .page {padding: clamp(24px, 4 * var(--view), 60px) var(--gutter) 72px}
 .lanes {display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--lane)), 1fr)); column-gap: var(--gap); align-items: start}
 .page-title {display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 36px}
-.page-title .button {white-space: nowrap}
+.page-title .button {white-space: nowrap; flex: none}
 .page-title p {color: var(--muted); margin-top: 8px; max-width: var(--measure)}
 #toasts, #link-state {
   position: fixed; z-index: 5; left: 50%; transform: translateX(-50%); max-width: 86vw;

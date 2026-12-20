@@ -1,0 +1,310 @@
+// The panel beside setup: what the step is about, a few things to ask for, and a box to ask
+// in. An answer changes the form on the page and nothing else: the operator reads the change,
+// can take it back, and saves on the last step like every other choice.
+
+import { post } from "./api.js";
+import { assert, h, icon, signal, still } from "./dom.js";
+import { ENGINE_NAMES, STEPS } from "./setup-draft.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SESSION = "/api/setup/session";
+const ENDED = /setup session has ended/;
+
+/** Per step: what the panel says, and what it offers to ask. */
+const GUIDES = [
+  ["Let’s set things up.", "Tell me how you like to work. I can fill in the next steps for you, and you’ll review everything before saving."],
+  ["A little more time to think", "High effort gives the orchestrator more room to plan. If you mostly need quick answers, try medium."],
+  ["Your voice, your draft", "Try a message like “Show me what’s waiting for my approval.” Check names and numbers before sending."],
+  ["Try a different angle", "The example changes as you choose. Add visuals for design work or ask for trade-offs when comparing options."],
+  ["Make it sound like you", "A single sentence is often enough. I can draft a preference you can read and change."],
+  ["Ready when you are", "Read the card and profile text closely. Only the preferences you save carry over. This conversation stays here."],
+];
+/** The same without an assistant to talk to: only the steps that mention it differ. */
+const ALONE = {
+  0: ["Let’s set things up.", "Each step explains one choice and suggests a starting point. You’ll review everything before saving."],
+  4: ["Make it sound like you", "A single sentence is often enough. Write it the way you would say it."],
+  5: ["Ready when you are", "Read the card and profile text closely. Only the preferences you save carry over."],
+};
+const NO_LOGIN = ["Start with a login", "Choose an account on the left. Once you sign in, I can fill in your settings. You can always set them yourself."];
+
+function prompts(step, { engines, engine }) {
+  const other = engines.find(({ id, state }) => state === "ready" && id !== engine);
+  return [
+    ["Use the recommended settings", "Give me technical cards", "Keep replies short and in bullets"],
+    [other ? `Use ${ENGINE_NAMES[other.id]} with medium effort` : "Use medium effort", "Favor faster replies", "Why high effort?"],
+    ["How private is dictation?", "What if I skip voice?"],
+    ["Show visuals and pros and cons", "Technical with before and after", "Use high-level cards"],
+    ["Call me Captain", "Be concise and use bullets"],
+    ["Keep replies short", "Add visuals to cards"],
+  ][step];
+}
+
+export function mark(size) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [key, value] of Object.entries({ width: size, height: size, viewBox: "0 0 32 32", "aria-hidden": "true" })) {
+    svg.setAttribute(key, value);
+  }
+  svg.classList.add("mark");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M1 28 13.5 4h5L6 28zm9 0L20 9l11 19h-5.6L20 18l-5.2 10z");
+  const dot = document.createElementNS(SVG_NS, "circle");
+  for (const [key, value] of Object.entries({ cx: 20, cy: 26, r: 2.4 })) dot.setAttribute(key, value);
+  svg.append(path, dot);
+  return svg;
+}
+
+/** The illustration: rings that take one shape per step and drift slowly through the next.
+ *  It moves faster while an answer is on its way, and not at all where motion is unwanted. */
+function orbit() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [key, value] of Object.entries({ viewBox: "-100 -100 200 200", fill: "none", "aria-hidden": "true" })) {
+    svg.setAttribute(key, value);
+  }
+  svg.classList.add("orbit");
+  const rings = Array.from({ length: 48 }, (_, index) => {
+    const ring = document.createElementNS(SVG_NS, "ellipse");
+    ring.setAttribute("opacity", (0.45 + 0.43 * Math.sin((index * Math.PI) / 24 + 1)).toFixed(3));
+    return ring;
+  });
+  svg.append(...rings);
+  let [shape, aim, drift, pace, hurry, frame, last] = [0, 0, 0, 1, 1, 0, 0];
+
+  function draw(offset) {
+    rings.forEach((ring, index) => {
+      const r = (index * Math.PI) / 24;
+      ring.setAttribute("rx", (52 + 8 * Math.sin(3 * r + offset)).toFixed(2));
+      ring.setAttribute("ry", (24 + 10 * Math.cos(2 * r + offset)).toFixed(2));
+      ring.setAttribute("cx", (32 + 7 * Math.cos(3 * r)).toFixed(2));
+      ring.setAttribute("transform",
+        `rotate(${7.5 * index}) rotate(${(25 + 22 * Math.sin(2 * r + offset)).toFixed(2)} 32 0)`);
+    });
+  }
+
+  function tick(now) {
+    frame = 0;
+    if (!svg.isConnected || still()) return draw(aim);
+    frame = requestAnimationFrame(tick);
+    const passed = Math.min(now - (last || now), 100);
+    last = now;
+    // Out of sight, as behind Help on a phone, nothing is drawn.
+    if (svg.getClientRects().length === 0) return;
+    pace += (hurry - pace) * Math.min(1, passed / 500);
+    drift += passed * 0.00013 * pace;
+    shape += (aim - shape) * Math.min(1, passed / 280);
+    draw(shape + drift);
+  }
+
+  const run = () => {
+    if (!frame) frame = requestAnimationFrame(tick);
+  };
+  draw(0);
+  return {
+    element: svg,
+    /** The shape of `step`. */
+    turn(step) {
+      aim = step * 0.45;
+      run();
+    },
+    think(busy) {
+      hurry = busy ? 5 : 1;
+      run();
+    },
+    stop() {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    },
+  };
+}
+
+/**
+ * `page` is how the panel reaches the form: `fields()` gives its values, `apply(patch)` makes
+ * a change and returns `{ names, step, undo }`, and `show(step)` opens a step.
+ */
+export function createAssistant(page) {
+  const art = orbit();
+  const title = h("h2");
+  const words = h("p.muted");
+  const guide = h("div.guide", {}, art.element, title, words);
+  const talk = h("div.talk", { "aria-live": "polite" });
+  const offers = h("div.suggestions");
+  const body = h("div.body", {}, guide, talk, offers);
+  const field = h("textarea", { rows: "2", "aria-label": "Message setup assistant", placeholder: "Ask or describe a preference…" });
+  const runs = h("small");
+  const send = h("button.icon-button", { type: "submit", "aria-label": "Send", disabled: true }, icon("up", 18));
+  const form = h("form.ask", {}, field, h("div.between", {}, runs, send));
+  const closed = h("p.advice");
+  const hide = h("button.icon-button.compact", { type: "button", "aria-label": "Close assistant", onclick: () => open(false) }, icon("close"));
+  const element = h("aside.setup-aide", { "aria-label": "Setup assistant" },
+    h("div.topbar", {}, h("h3", {}, mark(20), "Setup assistant"), hide), body, form, closed);
+
+  let live = true;
+  let step = 0;
+  let standing = null;
+  let context = { engines: [], engine: "" };
+  let token = null;
+  let pending = null;
+  /** `{ question, reply, tone, names, step, undo }`, oldest first. */
+  const said = [];
+
+  const usable = () => standing?.available === true;
+
+  function paintGuide(fresh) {
+    const [head, text] = standing?.needs_login ? NO_LOGIN : (standing && !usable() && ALONE[step]) || GUIDES[step];
+    title.textContent = head;
+    words.textContent = text;
+    guide.hidden = said.length > 0 || pending !== null;
+    offers.replaceChildren(...(usable() ? prompts(step, context) : []).map((text, index) => {
+      const offer = h("button", { type: "button", disabled: pending !== null, onclick: () => ask(text) }, text, icon("arrow", 15));
+      offer.style.setProperty("--i", index + 2);
+      return offer;
+    }));
+    offers.hidden = !usable();
+    if (fresh && !still()) {
+      for (const part of [guide, offers]) {
+        part.classList.remove("enter");
+        void part.offsetWidth;
+        part.classList.add("enter");
+      }
+    }
+  }
+
+  function line({ question, reply, tone, names, step: target, undo }, latest) {
+    const answer = h("div", {}, h("p", { dataset: { tone } }, reply));
+    if (names.length > 0) answer.append(h("small.changed", {}, `Changed: ${names.join(", ")}`));
+    if (undo && latest) {
+      answer.append(h("div.row", {},
+        h("button.ref", { type: "button", onclick: () => {
+          open(false);
+          page.show(target);
+        } }, "See draft"),
+        h("button.inline.muted", { type: "button", onclick: () => {
+          said.pop();
+          undo();
+          paint();
+        } }, "Undo")));
+    }
+    return [h("div.mine", {}, question), h("div.answer", {}, mark(17), answer)];
+  }
+
+  function paint(fresh = false) {
+    if (!live) return;
+    paintGuide(fresh);
+    const lines = said.flatMap((entry, index) => line(entry, index === said.length - 1 && pending === null));
+    if (pending) {
+      lines.push(h("div.mine", {}, pending.question), h("div.answer.waiting", {}, mark(17),
+        h("div", {}, h("p.muted", {}, signal("thinking"), "Thinking…"),
+          h("button.inline.muted", { type: "button", onclick: () => pending?.stop.abort() }, "Stop"))));
+    }
+    talk.replaceChildren(...lines);
+    form.hidden = !usable();
+    closed.hidden = usable();
+    closed.textContent = standing?.needs_login
+      ? "Sign in using the provider’s own window. Never paste your login details here."
+      : standing?.reason ?? "";
+    field.disabled = pending !== null;
+    send.disabled = pending !== null || field.value.trim() === "";
+    runs.textContent = usable() ? `${standing.model} · ${ENGINE_NAMES[standing.engine] ?? standing.engine}` : "";
+    art.think(pending !== null);
+    if (said.length > 0 || pending) body.scrollTop = body.scrollHeight;
+  }
+
+  async function answer(question, stop) {
+    for (let attempt = 0; ; attempt += 1) {
+      token ??= (await post(SESSION, {}, { signal: stop.signal })).token;
+      try {
+        return await post("/api/setup/agent", { token, text: question, step: STEPS[step], fields: page.fields() },
+          { signal: stop.signal });
+      } catch (err) {
+        if (attempt > 0 || !ENDED.test(err.message)) throw err;
+        token = null;
+      }
+    }
+  }
+
+  async function ask(text) {
+    const question = text.trim().slice(0, 600);
+    if (!question || pending || !usable()) return;
+    const stop = new AbortController();
+    pending = { question, stop };
+    field.value = "";
+    paint();
+    const entry = { question, reply: "", tone: "note", names: [], step, undo: null };
+    try {
+      const result = await answer(question, stop);
+      if (typeof result.unavailable === "string") {
+        standing = { available: false, reason: result.unavailable };
+        entry.reply = "I can’t help in this session. Your choices on the page are as you left them.";
+      } else {
+        assert(typeof result.reply === "string" && result.patch && typeof result.patch === "object",
+          "the assistant answers with words and changes to the form");
+        entry.reply = result.reply;
+        if (Object.keys(result.patch).length > 0) Object.assign(entry, page.apply(result.patch));
+      }
+    } catch (err) {
+      entry.tone = "error";
+      entry.reply = stop.signal.aborted ? "Stopped. Nothing was changed." : `That didn’t work: ${err.message}.`;
+    }
+    pending = null;
+    if (!live) return;
+    said.push(entry);
+    paint();
+    if (!window.matchMedia("(pointer: coarse)").matches && usable()) field.focus({ preventScroll: true });
+  }
+
+  function open(shown) {
+    element.classList.toggle("open", shown);
+    if (shown) field.focus({ preventScroll: true });
+  }
+
+  function end() {
+    pending?.stop.abort();
+    if (token === null) return;
+    // The page may be going away: the request outlives it.
+    fetch(SESSION, { method: "DELETE", keepalive: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }) }).catch(() => {});
+    token = null;
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    ask(field.value);
+  });
+  field.addEventListener("input", () => {
+    send.disabled = pending !== null || field.value.trim() === "";
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    ask(field.value);
+  });
+  element.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && element.classList.contains("open")) open(false);
+  });
+  const outside = (event) => {
+    if (element.classList.contains("open") && !element.contains(event.target) && !event.target.closest("[data-help]")) open(false);
+  };
+  document.addEventListener("pointerdown", outside, true);
+  window.addEventListener("pagehide", end);
+
+  return {
+    element,
+    /** Shows the panel for `to`, a step's index, with what the page knows about the logins. */
+    update(to, found) {
+      const fresh = to !== step || (found.assistant?.available ?? null) !== (standing?.available ?? null);
+      step = to;
+      standing = found.assistant ?? standing;
+      context = { engines: found.engines, engine: found.engine };
+      art.turn(step);
+      paint(fresh);
+    },
+    open,
+    leave() {
+      live = false;
+      end();
+      art.stop();
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("pagehide", end);
+      element.remove();
+    },
+  };
+}

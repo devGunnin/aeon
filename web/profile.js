@@ -1,9 +1,10 @@
 import { get, put } from "./api.js";
-import { assert, h, pageTitle, toast } from "./dom.js";
+import { assert, h, icon, pageTitle, toast } from "./dom.js";
 import { openCards } from "./inbox.js";
 import { markdown } from "./markdown.js";
 import { mountCardAgent } from "./orchestrator.js";
 import { Vision } from "./vision.js";
+import { settle, standing as setupStanding, watch as watchSetup } from "./setup-standing.js";
 import { subscribe } from "./state.js";
 
 const PROFILE = "/api/profile";
@@ -305,6 +306,27 @@ function documents(editor, mode, pending) {
   };
 }
 
+/** The one offer of setup to a home that was in use before setup existed. */
+function setupOffer() {
+  const dismiss = h("button.button.quiet", { type: "button", onclick: async () => {
+    dismiss.disabled = true;
+    try {
+      await settle("dismissed");
+    } catch (err) {
+      dismiss.disabled = false;
+      toast(`Could not dismiss this: ${err.message}`, "error");
+    }
+  } }, "Dismiss");
+  const element = h("div.advice.setup-offer", {}, h("b", {}, "New to Aeon setup?"),
+    " Check your accounts and tailor your preferences in a few minutes.",
+    h("div.inline", {}, h("a.button.primary", { href: "#/setup" }, "Review settings"), dismiss));
+  const show = () => {
+    element.hidden = setupStanding() !== "offer";
+  };
+  show();
+  return { element, stop: watchSetup(show) };
+}
+
 /** `part` is `cards` when the operator came for the settings of the card agent. */
 export function mountProfile(root, part = null) {
   let live = true;
@@ -317,9 +339,11 @@ export function mountProfile(root, part = null) {
   const content = documents(editor, mode, pending);
   const cards = cardAgent();
   let sought = part === "cards";
+  const offer = setupOffer();
+  const runSetup = h("a.button", { href: "#/setup" }, icon("sliders", 17), "Run setup");
   root.replaceChildren(h("div.page.profile", {},
-    pageTitle("Profile", null, "Global preferences apply to every project. Choose a repository for its preferences and Vision."),
-    status, retry, content.element, cards.element));
+    pageTitle("Profile", runSetup, "Global preferences apply to every project. Choose a repository for its preferences and Vision."),
+    offer.element, status, retry, content.element, cards.element));
 
   async function refresh() {
     if (!live) return;
@@ -353,6 +377,7 @@ export function mountProfile(root, part = null) {
     content.leave();
     cards.leave();
     editor.live = false;
+    offer.stop();
     stops.forEach((stop) => stop());
   };
 }

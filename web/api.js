@@ -32,7 +32,7 @@ async function request(method, path, body, signal) {
 export const get = (path, { signal } = {}) => request("GET", path, undefined, signal);
 export const post = (path, body, { signal } = {}) => request("POST", path, body, signal);
 export const put = (path, body) => request("PUT", path, body);
-export const del = (path) => request("DELETE", path);
+export const del = (path, body) => request("DELETE", path, body);
 
 /** Keeps one WebSocket open, reconnecting with backoff; `after()` gives the last event
  *  id seen, so a reconnect replays exactly what was missed. Returns `{ reconnect }`. */
