@@ -77,6 +77,7 @@ pub struct Ctx {
     pub(crate) site: Site,
     pub session: Mutex<Session>,
     pub(crate) engine_checks: Mutex<crate::engines::Checks>,
+    pub(crate) setup: Mutex<crate::setup::Desk>,
     pub(crate) bus: Mutex<Bus>,
     /// Held while a worktree is added to or removed from a repository: git's own locks
     /// make two such commands at once fail.
@@ -262,6 +263,7 @@ impl Daemon {
             site,
             session: Mutex::new(Session::default()),
             engine_checks: Mutex::default(),
+            setup: Mutex::default(),
             bus: Mutex::default(),
             worktrees: tokio::sync::Mutex::new(()),
             live: broadcast::channel(1024).0,

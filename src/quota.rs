@@ -208,13 +208,17 @@ impl Store {
         })
     }
 
-    /// Engine-reported cost since `since`: a row per finished item and orchestrator turn.
+    /// Engine-reported cost since `since`: a row per finished item, orchestrator turn and
+    /// answer of the setup assistant.
     fn spend_since(&self, since: i64) -> Result<Vec<Value>> {
         self.read(|conn| {
             let sql = "SELECT finished_at AS at, engine, cost_usd, tokens, 'item' FROM items
                        WHERE finished_at >= ?1
                        UNION ALL
                        SELECT at, engine, cost_usd, tokens, 'orchestrator' FROM orchestrator_spend
+                       WHERE at >= ?1
+                       UNION ALL
+                       SELECT at, engine, cost_usd, tokens, 'setup' FROM setup_spend
                        WHERE at >= ?1 ORDER BY at";
             let mut query = conn.prepare_cached(sql)?;
             let rows = query.query_map([since], |row| {
