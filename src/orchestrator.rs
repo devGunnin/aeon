@@ -27,6 +27,8 @@ use crate::tau::{self, Cancel, Done, Event, RunSpec};
 use crate::usage::{Reading, SessionUsage, Usage};
 use crate::worker::Stop;
 
+mod standby;
+
 const ACTIVITY_CHARS: usize = 200;
 const PART_CHARS: usize = 4000;
 const MAX_PARTS: usize = 50;
@@ -55,6 +57,8 @@ pub struct Session {
     engine: String,
     /// What the running turn was started with; settings changed since apply from the next turn.
     running: Option<Choice>,
+    /// Set while another engine runs the turns because the selected one cannot.
+    standby: Option<standby::Standby>,
     own_usage: SessionUsage,
     pub tokens: i64,
     pub cost_usd: Option<f64>,
@@ -81,7 +85,10 @@ impl Session {
         let busy = self.turn_started_at.is_some();
         let Choice { engine, model, effort } = match &self.running {
             Some(running) if busy => running.clone(),
-            _ => selected,
+            _ => match &self.standby {
+                Some(standby) if standby.for_engine == selected.engine => standby.choice.clone(),
+                _ => selected,
+            },
         };
         let phase = match self.parts.last() {
             _ if !busy => "idle",
@@ -300,20 +307,33 @@ async fn attempt_turn(
     event_batch: Option<i64>,
 ) -> Result<Turn> {
     // A lost session may require a second run, but it is still the same turn.
-    let choice = selected(&ctx.store)?;
+    let selected = selected(&ctx.store)?;
     {
         let mut session = ctx.session.lock().expect("session lock");
-        session.running = Some(choice.clone());
+        session.running = Some(selected.clone());
         session.turn_started_at = Some(now());
     }
+    let choice = standby::before_turn(ctx, selected).await;
+    ctx.session.lock().expect("session lock").running = Some(choice.clone());
     tokio::time::timeout(Duration::from_secs(6), crate::bus::consume_before_turn(ctx))
         .await
         .context("timed out draining the orchestrator inbox")??;
-    let turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
-    if turn.done.status == "failed" && turn.resumed && !turn.acted && cancel.reason().is_none() {
-        // The session may be gone. Only retry before any tool could have acted.
+    let mut turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
+    // Only retry before any tool could have acted.
+    let retry =
+        |turn: &Turn| turn.done.status == "failed" && !turn.acted && cancel.reason().is_none();
+    if retry(&turn) && turn.resumed {
+        // The session may be gone.
         ctx.session.lock().expect("session lock").id = None;
-        return run_turn(ctx, inbox, cancel, event_batch, choice).await;
+        turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
+    }
+    if retry(&turn)
+        && let Some(other) = standby::after_failure(ctx, &choice, &mut turn.done).await
+        && cancel.reason().is_none()
+    {
+        // The engine itself is signed out or missing: another one takes the turn.
+        ctx.session.lock().expect("session lock").running = Some(other.clone());
+        turn = run_turn(ctx, inbox, cancel, event_batch, other).await?;
     }
     Ok(turn)
 }

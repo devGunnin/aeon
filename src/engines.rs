@@ -90,7 +90,8 @@ impl Checks {
     }
 }
 
-async fn detect(tau: &Path, path: &OsStr) -> Detection {
+/// One check of every engine, as `GET /api/engines` reports it.
+pub(crate) async fn detect(tau: &Path, path: &OsStr) -> Detection {
     let deadline = PROBE_TIMEOUT;
     let (catalog, claude, codex, agy) = tokio::join!(
         catalog(tau, deadline),
