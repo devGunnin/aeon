@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::context::{ContextParts, session_start};
 use crate::daemon::{Config, Daemon};
 use crate::model::{Delivery, Item, ItemState, NewItem, Repo};
-use crate::orchestrator::{AGENT_ENV, role_of};
+use crate::orchestrator::{AGENT_ENV, SETUP_ROLE, role_of};
 use crate::origin::AllowedOrigin;
 use crate::profile::{MODE, budget_note};
 use crate::shell::Shell;
@@ -326,6 +326,13 @@ fn agent_role() -> Option<String> {
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
+    // The setup assistant answers one question about a form. Nothing in its run acts for
+    // anyone, whatever started there: not a hook, not a helper.
+    ensure!(
+        std::env::var(AGENT_ENV).as_deref() != Ok(SETUP_ROLE),
+        "the setup assistant's run has no `aeon` command: it only answers questions about the \
+         setup form. Use `aeon` from a terminal of your own"
+    );
     let home = home_dir(cli.home)?;
     if let Command::Serve { port, tau, web, allow_origin, usage_every } = cli.command {
         let usage_every = (usage_every > 0).then(|| Duration::from_secs(usage_every * 60));

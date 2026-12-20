@@ -2,6 +2,10 @@
 //! no tools, no hooks, no project context, no history, no Tau bus. A run that cannot prove
 //! it is thrown away, and the caller turns the assistant off. However a run ends, what is
 //! left of it is stopped and any history it kept is removed.
+//!
+//! The proof comes after the run. So that nothing the run starts meanwhile can pass for the
+//! operator, the run is marked as an agent of this home, as [`crate::caller`] reads it:
+//! what only the operator may do is refused to it and to every process it starts.
 
 use std::ffi::OsStr;
 use std::future::Future;
@@ -16,7 +20,7 @@ use tokio::process::Command;
 
 use crate::daemon::Ctx;
 use crate::engines::{GroupKill, contain, find_on_path};
-use crate::orchestrator;
+use crate::orchestrator::{self, AGENT_ENV, SETUP_ROLE};
 use crate::setup::policy;
 use crate::usage::Usage;
 
@@ -110,7 +114,7 @@ impl Adapter {
 }
 
 /// What the run may inherit: enough to find its login and reach the network. Everything
-/// else stays behind, the Tau bus and Aeon's home among it.
+/// else stays behind, the Tau bus among it: of Aeon it gets only [`marked`].
 fn inherits(name: &OsStr) -> bool {
     const KEPT: [&str; 23] = [
         "HOME",
@@ -140,6 +144,13 @@ fn inherits(name: &OsStr) -> bool {
     ];
     let Some(name) = name.to_str() else { return false };
     KEPT.iter().any(|kept| name.eq_ignore_ascii_case(kept)) || name.starts_with("LC_")
+}
+
+/// Marks the run as an agent of the daemon at `home` that is not the operator. Processes it
+/// starts inherit the mark or descend from one that has it, so the daemon refuses them all
+/// what only the operator may change. It is given no bus: it can reach no other agent.
+fn marked(command: &mut Command, home: &Path) {
+    command.env(AGENT_ENV, SETUP_ROLE).env("AEON_HOME", home);
 }
 
 /// An empty directory of the run's own, removed when the run is over.
@@ -362,6 +373,8 @@ async fn end(child: &mut tokio::process::Child, group: &mut GroupKill) {
 /// What one run is started with, apart from what it is asked.
 struct Start {
     program: PathBuf,
+    /// Aeon's home, which the run is marked as an agent of.
+    home: PathBuf,
     path: std::ffi::OsString,
     claude_dir: PathBuf,
     /// Where an administrator's policy is looked for instead of the system's own places.
@@ -393,6 +406,7 @@ pub(crate) async fn run(
         .map_err(|(_, why)| failed(why.unwrap_or_else(|| "its CLI is missing".into())))?;
     let start = Start {
         program,
+        home: ctx.home.clone(),
         path,
         claude_dir: ctx.claude_dir().map_err(failed)?,
         policy_dir: ctx.claude_policy_dir.clone(),
@@ -410,13 +424,14 @@ async fn run_from(
     message: &str,
     stopped: impl Future<Output = ()>,
 ) -> Result<Answer, Failure> {
-    let Start { program, path, claude_dir, policy_dir, name, session, within } = start;
+    let Start { program, home, path, claude_dir, policy_dir, name, session, within } = start;
     let room = Room::new(&name).map_err(failed)?;
     // Declared before the child, so it is dropped after the run is killed.
     let mut history = History::of(&claude_dir, &session, &room_name(&name));
     let mut command = Command::new(program);
     command.args(adapter.arguments(system, &session)).current_dir(&room.0).env_clear();
     command.envs(std::env::vars_os().filter(|(name, _)| inherits(name))).env("PATH", &path);
+    marked(&mut command, &home);
     contain(&mut command);
     command.stdin(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn().map_err(|err| failed(format!("could not start: {err}")))?;
@@ -662,6 +677,7 @@ wait
         };
         let start = |name: &str, within| Start {
             program: program.clone(),
+            home: dir.join("home"),
             path: std::env::var_os("PATH").unwrap(),
             claude_dir: dir.join("claude"),
             policy_dir: Some(dir.join("policy")),
