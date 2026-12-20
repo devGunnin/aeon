@@ -2248,7 +2248,7 @@
       }
     },
 
-    chat_returns_to_the_newest_message_or_the_place_left() {
+    async chat_returns_to_the_newest_message_or_the_place_left() {
       const said = (id) => ({ id, role: "orchestrator", text: `Progress report ${id}`, at: now });
       const savedMessages = [...state.messages];
       const host = document.createElement("section");
@@ -2264,6 +2264,13 @@
       try {
         reopen();
         assert(gap() < 2, "chat opens on the newest message");
+        window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        // The browser restores a stale offset after pageshow.
+        scroller().scrollTop = 120;
+        scroller().dispatchEvent(new Event("scroll"));
+        await new Promise(requestAnimationFrame);
+        assert(gap() < 2, "history restoration keeps a pinned conversation at the end");
         addMessages([said(7040)], { fresh: true });
         assert(gap() < 2, "and follows new ones");
         reopen();
@@ -2273,6 +2280,9 @@
         scroller().scrollTop += offset();
         scroller().dispatchEvent(new Event("scroll"));
         const before = offset();
+        document.dispatchEvent(new Event("visibilitychange"));
+        await new Promise(requestAnimationFrame);
+        assert(offset() === before, "resuming leaves a reader in place");
         unmount();
         unmount = undefined;
         addMessages([said(7041)], { fresh: true });
@@ -2357,6 +2367,13 @@
         scrollTo(scroller.scrollHeight);
         write(47);
         assert(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2, "reaching the end follows again");
+        scrollTo(scroller.scrollTop - 300);
+        write(50);
+        scrollTo(scroller.scrollHeight);
+        scrollTo(scroller.scrollTop - 100);
+        const rereading = scroller.scrollTop;
+        write(51);
+        assert(scroller.scrollTop === rereading, "scrolling up from the new end pauses following again");
       } finally {
         unmount?.();
         unmount = undefined;

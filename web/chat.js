@@ -193,12 +193,38 @@ function wireDialogue(log, scroll, jump, assets) {
     jump.hidden = true;
   };
 
+  // History restoration can move the scroller after pageshow, before the next paint.
+  // Keep the follow decision from before suspension through that scroll event.
+  let suspended = false;
+  let resumeFrame = 0;
+  const suspend = () => {
+    suspended = true;
+    cancelAnimationFrame(resumeFrame);
+  };
+  const resume = () => {
+    if (document.hidden) return;
+    suspend();
+    if (following) toBottom();
+    resumeFrame = requestAnimationFrame(() => {
+      suspended = false;
+      if (following) toBottom();
+    });
+  };
+  const visibility = () => document.hidden ? suspend() : resume();
+  document.addEventListener("visibilitychange", visibility);
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", resume);
+
   jump.addEventListener("click", toBottom);
   scroll.addEventListener("scroll", () => {
+    if (suspended || document.hidden) return;
     // Content can grow before this event lands: only moving up from the newest message counts.
     following = (following && scroll.scrollTop >= newestTop) ||
       scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR_BOTTOM_PX;
-    if (following) jump.hidden = true;
+    if (following) {
+      newestTop = scroll.scrollTop;
+      jump.hidden = true;
+    }
   });
 
   function append(messages, fresh) {
@@ -234,6 +260,10 @@ function wireDialogue(log, scroll, jump, assets) {
     append,
     restore,
     leave() {
+      cancelAnimationFrame(resumeFrame);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", resume);
       resized.disconnect();
       leftAt = following ? null : { ...readingPlace(scroll, "id"), newest: state.messages.at(-1), written: state.stream.at(-1) };
     },
