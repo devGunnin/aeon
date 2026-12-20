@@ -74,6 +74,37 @@ only on the second press. What was already saved is marked and not written again
 
 ![conflict](after/conflict-1360-light.webp)
 
+## Saving while something else is happening
+
+In this section before is the web app of the commit under review (`14dd949`) on the same
+daemon.
+
+An answer from the assistant can change the form, so **Save and finish** waits for it and
+says so. Before, a save could start under a pending answer and break off half way.
+
+| | Before | After |
+| --- | --- | --- |
+| Review, answer on its way | ![save offered](before/review-answering-1360-light.webp) | ![save waits](after/review-answering-1360-light.webp) |
+| Phone | ![save offered](before/review-answering-390-light.webp) | ![save waits](after/review-answering-390-light.webp) |
+
+Another tab set the orchestrator's thinking level to low between this page's look at the
+settings and its write of high. The capture holds the page's write back until the other one
+is made. Before, high was written over it without a word. After, the daemon refuses the
+write, low stays, and both values are shown until the operator saves again.
+
+| Before: saved, the other change is gone | After: both values, nothing written over |
+| --- | --- |
+| ![written over](before/setting-changed-1360-light.webp) | ![shown](after/setting-changed-1360-light.webp) |
+
+## Claude Code under an organization's policy
+
+Such a policy can run hooks that setup cannot switch off, so the assistant is not started and
+says why. Every step works by hand. For this capture Claude Code's directory was a throwaway
+one holding settings sent by an organization, behind a wrapper that answers the login check as
+signed in. Without a policy the panel is the one in the first picture of this page.
+
+![the assistant is off and says why](after/managed-1360-light.webp)
+
 ## Dark, phones and reduced motion
 
 | Dark | Dark, Inbox | Reduced motion: nothing moves |
