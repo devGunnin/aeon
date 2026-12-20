@@ -797,18 +797,41 @@ be new or empty (default a new temporary one). Ctrl-C stops it. More pictures ar
 
 ### Open it from another device (tailnet)
 
-On the Aeon machine, replace `aeon.example.ts.net` with its full Tailscale DNS
-name. Run Aeon in one terminal and configure Tailscale Serve in another. [Tailscale Serve docs](https://tailscale.com/docs/reference/tailscale-cli/serve)
+Aeon has no login. Restrict [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+to trusted devices and **never use [Funnel](https://tailscale.com/docs/features/tailscale-funnel)**,
+which exposes the service to the public internet. Aeon listens on loopback. Agent-written
+pages need a separate origin so their scripts cannot use the app's API.
+
+For the app **and** assets, check `tailscale serve status` and choose two unused HTTPS
+ports. Check the local ports belong to Aeon before forwarding them (run `aeon serve`
+to see both addresses, then stop it). With the default local ports and HTTPS ports
+443 and 8443 free, run on the Aeon machine:
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:7420
+tailscale serve --bg --https=8443 http://127.0.0.1:17420
+aeon serve --tailscale
+```
+
+Open the printed app URL on your phone over the tailnet. If the routes already exist,
+only the last command is needed (add `--port 7430` for local ports 7430 and 17430).
+At each startup `--tailscale` reads `tailscale serve status --json` and uses those
+origins instead of saved origins or `AEON_ALLOW_ORIGIN`. It changes no settings or
+routes. It requires one dedicated HTTPS root proxy per bound address on the same
+`.ts.net` host. Targets can use `127.0.0.1` or `localhost`. If discovery fails, including
+when Funnel is enabled anywhere, Aeon logs the reason and serves this machine only.
+If the usual local asset port is taken, free it so the proxy can reach the right port.
+Restart Aeon to retry discovery or after changing routes.
+
+#### Manual origins or app only
+
+Replace `aeon.example.ts.net` with the machine's full Tailscale DNS name. Run Aeon in
+one terminal and configure Serve in another:
 
 ```sh
 aeon serve --allow-origin https://aeon.example.ts.net
 tailscale serve --bg 7420
 ```
-
-Open that HTTPS address from your phone while it is on the tailnet. Aeon still
-listens on 127.0.0.1. **Never use `tailscale funnel`.** Funnel exposes Aeon to the
-public internet, and Aeon has no login. Restrict Serve access to trusted devices.
-[Tailscale Funnel docs](https://tailscale.com/docs/features/tailscale-funnel)
 
 To see [assets](#assets) and images in chat there too, run `tailscale serve status` and
 pick an unused HTTPS port for the asset origin. Use `8443` if it is free, or `10000` if

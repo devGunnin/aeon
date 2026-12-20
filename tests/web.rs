@@ -143,6 +143,7 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
         .args(["serve", "--port", "0", "--tau"])
         .arg(&world.tau)
         .args(flags)
+        .env("PATH", world.path())
         .env("AEON_ALLOW_ORIGIN", env)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -172,6 +173,19 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     let result = timeout(EDGE_WAIT, get(asset_addr, "/")).await.unwrap();
     assert_eq!(result.0, 404, "the reported asset listener must serve HTTP");
     (child, addr)
+}
+
+#[tokio::test]
+async fn failed_tailscale_discovery_serves_only_this_machine() {
+    let world = World::new("web-tailscale", Delivery::Local);
+    world.store().set_setting("allow_origin", PROXY_ORIGIN).unwrap();
+    script(&world.bin.join("tailscale"), "#!/bin/sh\necho 'tailscaled stopped' >&2\nexit 1\n");
+    let env = "https://other.example.ts.net";
+    let (mut daemon, addr) = serve_cli(&world, &["--tailscale"], env).await;
+    assert_edge_status(addr, "localhost", "http://localhost:5173", 200).await;
+    assert_edge_status(addr, PROXY_HOST, PROXY_ORIGIN, 403).await;
+    assert_edge_status(addr, "other.example.ts.net", env, 403).await;
+    daemon.kill().await.unwrap();
 }
 
 #[tokio::test]

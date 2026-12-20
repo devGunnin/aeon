@@ -49,6 +49,9 @@ enum Command {
         /// Allow a reverse proxy origin (repeatable, overrides $AEON_ALLOW_ORIGIN and allow_origin)
         #[arg(long, value_name = "ORIGIN", value_parser = AllowedOrigin::parse)]
         allow_origin: Vec<AllowedOrigin>,
+        /// Discover both origins from private HTTPS Tailscale Serve routes, overriding saved origins
+        #[arg(long, conflicts_with = "allow_origin")]
+        tailscale: bool,
         /// Minutes between subscription usage checks for the Usage tab (0 = off)
         #[arg(long, value_name = "MINUTES", default_value_t = 15)]
         usage_every: u64,
@@ -337,9 +340,9 @@ pub async fn run(cli: Cli) -> Result<()> {
          setup form. Use `aeon` from a terminal of your own"
     );
     let home = home_dir(cli.home)?;
-    if let Command::Serve { port, tau, web, allow_origin, usage_every } = cli.command {
+    if let Command::Serve { port, tau, web, allow_origin, tailscale, usage_every } = cli.command {
         let usage_every = (usage_every > 0).then(|| Duration::from_secs(usage_every * 60));
-        return serve(home, port, tau, web, allow_origin, usage_every).await;
+        return serve(home, port, tau, web, allow_origin, tailscale, usage_every).await;
     }
     let store = Store::open(&home.join("aeon.db"))?;
     if let Ok(url) = std::env::var("TAU_BUS") {
@@ -508,6 +511,7 @@ async fn serve(
     tau: Option<PathBuf>,
     web_dir: Option<PathBuf>,
     allow_origin: Vec<AllowedOrigin>,
+    tailscale: bool,
     usage_every: Option<Duration>,
 ) -> Result<()> {
     let from_env = std::env::var_os("AEON_TAU").map(PathBuf::from);
@@ -522,7 +526,8 @@ async fn serve(
         path_prefix: Vec::new(),
         aeon_dir,
         web_dir,
-        allow_origins: serve_origins(allow_origin)?,
+        allow_origins: if tailscale { None } else { serve_origins(allow_origin)? },
+        tailscale,
         claude_dir: None,
         claude_policy_dir: None,
         callers_untold: false,

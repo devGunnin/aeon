@@ -231,6 +231,7 @@ exec git "$@"
             aeon_dir: aeon_bin().parent().unwrap().to_path_buf(),
             web_dir,
             allow_origins: None,
+            tailscale: false,
             claude_dir: Some(self.home.join("claude")),
             claude_policy_dir: Some(self.home.join("claude-policy")),
             callers_untold: self.callers_untold,
@@ -255,18 +256,22 @@ exec git "$@"
         self.store().queue_item(&new).unwrap().0
     }
 
-    /// Runs the real `aeon` binary against this world's home, with the fake `gh`.
-    pub fn aeon(&self, args: &[&str]) -> (bool, String) {
-        let path = std::env::join_paths(
+    pub fn path(&self) -> std::ffi::OsString {
+        std::env::join_paths(
             std::iter::once(self.bin.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        );
+        )
+        .unwrap()
+    }
+
+    /// Runs the real `aeon` binary against this world's home, with the fake `gh`.
+    pub fn aeon(&self, args: &[&str]) -> (bool, String) {
         // Act as the operator even when the suite itself runs inside an Aeon agent.
         let output = Command::new(aeon_bin())
             .arg("--home")
             .arg(&self.home)
             .args(args)
-            .env("PATH", path.unwrap())
+            .env("PATH", self.path())
             .env_remove("AEON_AGENT")
             .env_remove("TAU_BUS")
             .env_remove("TAU_RUN")
