@@ -99,8 +99,9 @@ impl Done {
     }
 }
 
-/// Part of Tau's report that cleanup stopped processes the agent's commands left running.
-const STOPPED_JOBS: &str = "that its commands started";
+/// Part of Tau's report that cleanup stopped processes left running outside the CLI's session.
+/// Tau does not know which of them the agent's commands started.
+const STOPPED_JOBS: &str = "still running outside the CLI's session";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -429,21 +430,42 @@ mod tests {
     #[test]
     fn stopped_jobs_get_a_way_forward_and_other_warnings_pass_through() {
         let done = |warning: &str| Done { warning: Some(warning.into()), ..Done::default() };
-        // Tau says whether the agent was asked, whether the run was stopped, and whether
-        // cleanup succeeded.
-        for (ended, cleanup) in [
-            ("the agent's turn ended after Tau asked the agent once to wait", "stopped"),
-            ("the agent's turn ended", "stopped"),
-            ("the run was stopped", "tried to stop"),
+        // Tau says whether the run was stopped, whether cleanup succeeded, and whether the
+        // agent was asked.
+        for (after, cleanup, what, asked) in [
+            (
+                "after the CLI exited",
+                "stopped",
+                "1 process",
+                "Tau had asked the agent once whether to wait for processes still running",
+            ),
+            (
+                "after the CLI exited",
+                "stopped",
+                "2 processes",
+                "Tau had not asked the agent whether to wait",
+            ),
+            (
+                "after the run was stopped",
+                "tried to stop",
+                "1 process",
+                "Tau had not asked the agent whether to wait",
+            ),
         ] {
             let tau = format!(
-                "{ended} while a process that its commands started was still running, and the \
-                 run's cleanup {cleanup} it: 4242 ./bench --all"
+                "{after}, the run's cleanup {cleanup} {what} still running outside the CLI's \
+                 session: 4242 ./bench --all; 4243 sleep 30. {asked}"
             );
             let warning = done(&tau).item_warning(7).unwrap();
             let retry = "the result may be incomplete: `aeon retry 7 --message TEXT`";
             assert!(warning.starts_with(retry), "{warning}");
             assert!(warning.ends_with(&format!("Tau: {tau}")), "{warning}");
+            // Codex's usage warning stays last, so Aeon still recognizes cumulative counts.
+            let usage = "token counts include the session's earlier runs";
+            let both = done(&format!("{tau}. {usage}"));
+            assert!(both.includes_prior_turns(), "{tau}");
+            let both = both.item_warning(7).unwrap();
+            assert!(both.starts_with(retry) && both.ends_with(usage), "{both}");
         }
         let other = "token counts include the session's earlier runs";
         assert_eq!(done(other).item_warning(7).as_deref(), Some(other));

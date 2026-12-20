@@ -14,12 +14,15 @@ reaping its leader. Neither component scans the host or signals the service cgro
 ## Jobs left running at the end of a turn
 
 Cleanup also stops jobs a worker still needs, such as a benchmark it started in
-the background before ending its turn. Tau's stop hook ([Tau PR #26](https://github.com/devGunnin/tau/pull/26)) asks the agent once to wait for processes its
-commands started. MCP servers, hooks and other CLI helpers do not count. If the
-agent ends its turn anyway, or the run is stopped, Tau names the processes that
-cleanup stopped in `done.warning`, and says whether the agent was asked. Aeon
-keeps the item's work and puts a way forward first in the warning:
-`aeon retry ID --message TEXT` can have the worker rerun them and wait.
+the background before ending its turn. Tau's stop hook ([Tau PR #26](https://github.com/devGunnin/tau/pull/26))
+lists the processes still running outside the CLI's session once, and asks the
+agent to wait for any that are its own and whose results it needs. Tau does not
+guess which processes the agent's commands started, so a hook or MCP server
+outside that session can cost the agent one short turn. When cleanup stops such
+processes, Tau names them in `done.warning` and says whether the run was stopped
+and whether the agent had been asked. Aeon keeps the item's work and puts a way
+forward first in the warning: `aeon retry ID --message TEXT` can have the worker
+rerun them and wait.
 `a_job_the_worker_left_running_keeps_the_work_and_tells_the_orchestrator`
 checks this with the command below. It fails with Tau v0.1.1, which reports
 no warning.
