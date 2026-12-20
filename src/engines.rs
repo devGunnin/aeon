@@ -296,8 +296,11 @@ fn claude_login(output: &std::process::Output) -> Verdict {
     match (output.status.code(), report["loggedIn"].as_bool()) {
         (Some(0), Some(true)) => {
             match (report["authMethod"].as_str(), report["apiProvider"].as_str()) {
-                // Tau 0.1.0 refuses `oauth_token` (CLAUDE_CODE_OAUTH_TOKEN), so it is not ready.
-                (Some("claude.ai"), Some("firstParty")) => (Availability::Ready, None),
+                // As Tau reads it: a setup token (CLAUDE_CODE_OAUTH_TOKEN) is a subscription
+                // login too, but only on Anthropic's own API.
+                (Some("claude.ai" | "oauth_token"), Some("firstParty")) => {
+                    (Availability::Ready, None)
+                }
                 (Some(_), Some(_)) => subscription_required("Claude"),
                 _ => unreadable("claude", output),
             }
@@ -386,8 +389,11 @@ mod tests {
     fn only_subscription_logins_are_ready() {
         let key = r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#;
         let token = r#"{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty"}"#;
-        // Tau 0.1.0 refuses a CLAUDE_CODE_OAUTH_TOKEN login on every run.
-        let (state, why) = claude_login(&output(0, token, ""));
+        // A setup token is a subscription login, as it is to Tau, which runs the agents.
+        assert_eq!(claude_login(&output(0, token, "")), (Availability::Ready, None));
+        // The same token against a cloud provider is not.
+        let cloud = token.replace("firstParty", "bedrock");
+        let (state, why) = claude_login(&output(0, &cloud, ""));
         assert_eq!(state, Availability::NotSignedIn);
         assert!(why.unwrap().contains("subscription login"));
         assert_eq!(

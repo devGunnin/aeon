@@ -61,7 +61,9 @@ echo 'Not logged in'; exit 1
                 r#"#!/bin/sh
 if [ "$1 $2" = "auth status" ]; then
   if [ -f '{at}/claude-out' ]; then echo '{{"loggedIn":false}}'; exit 1; fi
-  echo '{{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}}'; exit 0
+  method=claude.ai
+  [ -f '{at}/claude-token' ] && method=oauth_token
+  echo '{{"loggedIn":true,"authMethod":"'$method'","apiProvider":"firstParty"}}'; exit 0
 fi
 case " $* " in *" --safe-mode "*) ;; *) exec '{fake}/claude' "$@" ;; esac
 out='{at}/assistant'
@@ -351,6 +353,26 @@ async fn skipping_without_claude_moves_both_agents_to_the_login_that_works() {
         args.contains("gpt-6.1-terra").then_some(())
     })
     .await;
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_setup_token_login_is_signed_in_as_it_is_to_tau() {
+    let mut world = World::new("setup-token-login", Delivery::Local);
+    let machine = Machine::new(&mut world);
+    // Signed in with CLAUDE_CODE_OAUTH_TOKEN, as on a server or in a container.
+    fs::write(machine.file("claude-token"), "").unwrap();
+    let daemon = world.start().await;
+    let found = overview(daemon.addr).await;
+    assert_eq!(
+        found["engines"][0],
+        json!({ "id": "claude-code", "state": "ready",
+        "reason": null, "models": found["engines"][0]["models"],
+        "efforts": found["engines"][0]["efforts"] })
+    );
+    assert_eq!(found["advice"]["orchestrator"]["engine"], "claude-code");
+    assert_eq!(found["repair"], json!({}), "nothing is moved off a login that works");
+    assert_eq!(found["assistant"]["available"], true);
     daemon.stop().await.unwrap();
 }
 
