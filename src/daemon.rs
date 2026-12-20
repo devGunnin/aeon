@@ -243,9 +243,18 @@ impl Daemon {
         let asset_listener = asset_site::bind(config.port).await?;
         let asset_addr = asset_listener.local_addr()?;
         let (allow_origins, asset_origins) = if config.tailscale {
-            let (app, assets) = tailscale::discover(addr.port(), asset_addr.port()).await?;
-            eprintln!("aeon: Tailscale Serve app {app}, assets {assets}");
-            (vec![app], vec![assets])
+            match tailscale::discover(addr.port(), asset_addr.port()).await {
+                Ok((app, assets)) => {
+                    eprintln!("aeon: Tailscale Serve app {app}, assets {assets}");
+                    (vec![app], vec![assets])
+                }
+                Err(err) => {
+                    eprintln!(
+                        "aeon: --tailscale: {err:#}. Serving this machine only until restart."
+                    );
+                    (Vec::new(), Vec::new())
+                }
+            }
         } else {
             let allow_origins = match config.allow_origins {
                 Some(origins) => origins,

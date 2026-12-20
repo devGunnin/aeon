@@ -18,7 +18,7 @@ pub(super) async fn discover(app: u16, assets: u16) -> Result<(AllowedOrigin, Al
     ensure!(
         output.status.success(),
         "tailscale serve status failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.stderr).trim()
     );
     origins(&serde_json::from_slice(&output.stdout)?, app, assets)
 }
@@ -43,7 +43,11 @@ fn origins(status: &Value, app: u16, assets: u16) -> Result<(AllowedOrigin, Allo
     let web = status["Web"].as_object().context("no Tailscale Serve web routes")?;
     let route = |local: u16| -> Result<AllowedOrigin> {
         let target = format!("http://127.0.0.1:{local}");
-        let mut matches = web.iter().filter(|(_, site)| site["Handlers"]["/"]["Proxy"] == target);
+        let localhost = format!("http://localhost:{local}");
+        let mut matches = web.iter().filter(|(_, site)| {
+            let proxy = &site["Handlers"]["/"]["Proxy"];
+            proxy == &target || proxy == &localhost
+        });
         let (authority, site) =
             matches.next().with_context(|| format!("no Tailscale Serve root proxy to {target}"))?;
         ensure!(matches.next().is_none(), "multiple Tailscale Serve routes to {target}");
@@ -98,6 +102,10 @@ mod tests {
             assert!(resolve(&invalid).is_err());
         }
         let mut duplicate = status.clone();
+        duplicate["Web"]["aeon.example.ts.net:443"]["Handlers"]["/"]["Proxy"] =
+            json!("http://localhost:7430");
+        assert!(resolve(&duplicate).is_ok());
+        duplicate["TCP"]["8443"] = json!({"HTTPS":true});
         duplicate["Web"]["aeon.example.ts.net:8443"] =
             status["Web"]["aeon.example.ts.net:443"].clone();
         assert!(resolve(&duplicate).is_err());

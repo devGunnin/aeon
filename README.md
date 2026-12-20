@@ -818,8 +818,10 @@ only the last command is needed (add `--port 7430` for local ports 7430 and 1743
 At each startup `--tailscale` reads `tailscale serve status --json` and uses those
 origins instead of saved origins or `AEON_ALLOW_ORIGIN`. It changes no settings or
 routes. It requires one dedicated HTTPS root proxy per bound address on the same
-`.ts.net` host and refuses discovery if Funnel is enabled. Restart after route changes.
-If the usual local asset port is taken, free it before starting.
+`.ts.net` host. Targets can use `127.0.0.1` or `localhost`. If discovery fails, including
+when Funnel is enabled anywhere, Aeon logs the reason and serves this machine only.
+If the usual local asset port is taken, free it so the proxy can reach the right port.
+Restart Aeon to retry discovery or after changing routes.
 
 #### Manual origins or app only
 
