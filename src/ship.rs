@@ -463,14 +463,32 @@ pub(crate) async fn pull_end(shell: &Shell, dir: &Path, url: &str) -> Result<Opt
 }
 
 /// Merges a shipped item, only when the operator authorized it.
-pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -> Result<String> {
-    let item = store.item(id)?;
+pub async fn merge(
+    store: &Store,
+    shell: &Shell,
+    id: i64,
+    asked: Option<&str>,
+    reviewed_head: Option<&str>,
+) -> Result<String> {
+    let mut item = store.item(id)?;
     ensure!(item.state == ItemState::Succeeded, "item #{id} is {}", item.state.as_str());
     ensure!(item.merged_at.is_none(), "item #{id} is already merged");
+    if let Some(head) = reviewed_head {
+        ensure!(item.pr_url.is_some(), "--reviewed-head requires a recorded pull request");
+        ensure!(
+            matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit()),
+            "--reviewed-head needs the full commit SHA named by the review"
+        );
+        // The orchestrator attests to the independent review. Evaluate operator consent
+        // against that exact commit too, so an earlier merge card cannot authorize it.
+        item.commit_sha = Some(head.to_ascii_lowercase());
+    }
     let consent = consent(store, &item, asked)?;
     let repo = store.repo(&item.repo)?;
     let merged = match route(&repo, &item)? {
-        Route::PullRequest(url) => merge_pr(store, shell, &item, url, &consent).await?,
+        Route::PullRequest(url) => {
+            merge_pr(store, shell, &item, url, &consent, reviewed_head.is_some()).await?
+        }
         Route::Local => {
             check_local_base(store, &repo, &item)?;
             let tip = local_tip(shell, Path::new(&repo.path), &repo.base).await?;
@@ -479,7 +497,7 @@ pub async fn merge(store: &Store, shell: &Shell, id: i64, asked: Option<&str>) -
             merge_local(shell, &repo, &item, store.follow_up(id)?.is_some()).await?
         }
     };
-    store.set_merged(id, &consent.quote)?;
+    store.set_merged(id, &consent.quote, reviewed_head)?;
     Ok(merged)
 }
 
@@ -614,16 +632,19 @@ async fn merge_pr(
     item: &Item,
     url: &str,
     consent: &Consent,
+    reviewed: bool,
 ) -> Result<String> {
     let repo = store.repo(&item.repo)?;
     let dir = Path::new(&repo.path).to_owned();
     let shipped = item.commit_sha.as_deref().context("the item recorded no commit")?;
-    // A force-push back to a superseded SHA must not revive the old item's approval.
+    // A force-push back to a superseded SHA must not revive an implicit delivery.
+    // An explicit independent review attests to a specific head, which may have
+    // been pushed outside the author's worktree and never recorded by shipping.
     let latest = store.shipped_pr_head(url)?;
     ensure!(
-        latest.as_deref().is_none_or(|sha| sha == shipped),
+        (reviewed && consent.shown.is_none()) || latest.as_deref().is_none_or(|sha| sha == shipped),
         "pull request {url} moved since item #{} recorded {shipped}; merge the item that \
-         recorded its current head",
+         recorded its current head, or pass the independently reviewed SHA with --reviewed-head",
         item.id
     );
     let pr = pr_status(shell, &dir, item.id, url, shipped).await?;
@@ -671,8 +692,9 @@ async fn pr_status(
     ensure!(!pr.head_ref_oid.is_empty(), "pull request {url} has no reported head commit");
     ensure!(
         pr.head_ref_oid == shipped,
-        "pull request {url} is at {}, not the recorded {shipped}; have the worker push, \
-         then record its head again with `aeon retry {id} --message TEXT`",
+        "pull request {url} is at {}, not the recorded {shipped}; review the current head \
+         and pass its full SHA with --reviewed-head, or have the worker push and record its \
+         head again with `aeon retry {id} --message TEXT`",
         pr.head_ref_oid
     );
     Ok(pr)

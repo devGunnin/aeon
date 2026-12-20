@@ -29,6 +29,8 @@ Tools (aeon help, PATH=\"$AEON_PATH\")
 if blocked or guessing is costly. Add unique context. card withdraw ID if moot.
 - aeon merge ID if repo allows, with approved merge card, profile's approved \
 \"Standing merge authority\" or --asked QUOTE. Quote the operator asking for that merge. \
+For a PR, --reviewed-head SHA accepts the full commit SHA an independent review named merge-ready. \
+Verify the review verdict and SHA before passing it; a changed head requires a new review. \
 Readiness never suffices.
 - aeon wakeup in 30m|at 14:00|every 1h NOTE | wakeup list | wakeup cancel ID
 - Link `$AEON_HOME/assets/ID/FILE`.

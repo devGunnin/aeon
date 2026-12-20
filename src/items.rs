@@ -662,12 +662,16 @@ impl Store {
         })
     }
 
-    pub fn set_merged(&self, id: i64, asked: &str) -> Result<()> {
+    pub fn set_merged(&self, id: i64, asked: &str, reviewed_head: Option<&str>) -> Result<()> {
         self.write(|tx| {
             let sql = "UPDATE items SET merged_at = ?2 WHERE id = ?1 AND state = 'succeeded'";
             ensure!(tx.execute(sql, params![id, now()])? == 1, "item #{id} has not succeeded");
             tx.execute("DELETE FROM worker_follow_ups WHERE item_id = ?1", [id])?;
-            append_event(tx, "merge", Some(id), json!({ "asked": asked }))
+            let mut data = json!({ "asked": asked });
+            if let Some(head) = reviewed_head {
+                data["reviewed_head"] = json!(head);
+            }
+            append_event(tx, "merge", Some(id), data)
         })
     }
 }
