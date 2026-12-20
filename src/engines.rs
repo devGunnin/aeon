@@ -19,8 +19,7 @@ use crate::shell::without_provider_keys;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const FRESH_FOR: Duration = Duration::from_secs(10);
 /// Engine ids as Tau knows them, with the CLI each one runs.
-pub(crate) const ENGINES: [(&str, &str); 3] =
-    [("claude-code", "claude"), ("codex", "codex"), ("agy", "agy")];
+const ENGINES: [(&str, &str); 3] = [("claude-code", "claude"), ("codex", "codex"), ("agy", "agy")];
 /// Claude Code takes these short names for its newest model of each kind.
 const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
 

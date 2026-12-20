@@ -334,13 +334,13 @@ async fn attempt_turn(
         turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     }
     // An engine that is signed out or missing hands the turn to another, and that one
-    // to the next: each engine is tried at most once.
-    for _ in 1..crate::engines::ENGINES.len() {
-        if !retry(&turn) {
-            break;
-        }
-        let other = standby::after_failure(ctx, &selected, &choice, &mut turn.done).await;
+    // to the next. Only to an engine not yet tried in this turn, so it runs on each engine
+    // at most once, however often a login comes and goes meanwhile.
+    let mut tried = vec![choice.engine.clone()];
+    while retry(&turn) {
+        let other = standby::after_failure(ctx, &selected, &choice, &tried, &mut turn.done).await;
         let Some(other) = other.filter(|_| cancel.reason().is_none()) else { break };
+        tried.push(other.engine.clone());
         choice = other;
         ctx.session.lock().expect("session lock").running = Some(choice.clone());
         turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;

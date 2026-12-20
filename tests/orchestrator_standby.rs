@@ -306,3 +306,44 @@ async fn the_real_tau_refuses_a_signed_out_engine_and_another_takes_the_turn() {
     assert_eq!(notices(&world).len(), 1);
     daemon.stop().await.unwrap();
 }
+
+/// Review #683: within one turn Claude is signed out, Codex signs out as it starts while
+/// Claude looks ready again, and Claude would fail again. The turn must go to agy, which
+/// stayed ready, instead of spending its retries going back and forth.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_comes_and_goes_does_not_skip_an_untried_ready_engine() {
+    let mut world = World::new("standby-flapping", Delivery::Local);
+    engines_that_sign_out(&mut world);
+    let tau = std::fs::read_to_string(&world.tau).unwrap();
+    let needle = "  if grep -qx \"$engine\"";
+    let injected = tau.replace(
+        needle,
+        r#"  if [ "$engine" = codex ]; then
+    # Codex goes out and Claude looks ready again.
+    printf 'codex\n' > "$AEON_HOME/signed-out"
+    touch "$AEON_HOME/flapped"
+  elif [ "$engine" = claude-code ] && [ -f "$AEON_HOME/flapped" ]; then
+    # Claude's login is gone again by the time it runs.
+    printf 'claude-code\ncodex\n' > "$AEON_HOME/signed-out"
+  fi
+  if grep -qx "$engine""#,
+    );
+    assert_ne!(tau, injected);
+    script(&world.tau, &injected);
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+
+    sign_out(&world, &["claude-code"]);
+    let answer = say(&world, addr, "SAY: one").await;
+    assert_eq!((answer.role.as_str(), answer.text.as_str()), ("orchestrator", "one"));
+    assert_eq!(world.orchestrator_choices(), ["agy gemini-4-neon high resumed="]);
+    // Each engine was tried at most once: Claude was not run again after it failed.
+    assert_eq!(refused(&world), ["claude-code", "codex"]);
+    let told = notices(&world);
+    assert_eq!(told.len(), 2, "{told:?}");
+    for part in ["stand-in engine codex is not available", "Until claude-code is ready", "agy ("] {
+        assert!(told[1].contains(part), "{}", told[1]);
+    }
+    assert_eq!(shown_engine(addr).await, "agy");
+    daemon.stop().await.unwrap();
+}

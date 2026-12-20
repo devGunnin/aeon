@@ -30,31 +30,36 @@ pub(super) async fn before_turn(ctx: &Ctx, selected: &Choice) -> Choice {
         return selected.clone();
     }
     let Some(found) = check(ctx).await else { return standby.choice };
-    match next(&found, selected, &standby.choice) {
+    match next(&found, selected, &standby.choice, &[]) {
         Next::Run(choice) => apply(ctx, selected, &standby.choice, choice),
         Next::Stay | Next::Nobody(_) => standby.choice,
     }
 }
 
 /// After a turn on `failed` ended before using a tool: the choice to run it with instead,
-/// when the engine check confirms that its engine is out and another one is ready. When
-/// it is out and nothing can take over, `done` says so.
+/// when the engine check confirms that its engine is out and another one is ready that
+/// this turn has not `tried`. Never one it tried, so a turn runs on each engine at most
+/// once, however often a login comes and goes. When nothing can take over, `done` says so.
 pub(super) async fn after_failure(
     ctx: &Ctx,
     selected: &Choice,
     failed: &Choice,
+    tried: &[String],
     done: &mut Done,
 ) -> Option<Choice> {
     let found = check(ctx).await?;
-    match next(&found, selected, failed) {
+    match next(&found, selected, failed, tried) {
         Next::Run(choice) => Some(apply(ctx, selected, failed, choice)),
         Next::Stay => None,
         Next::Nobody(_) => {
             let failure = done.error.take().unwrap_or_else(|| done.status.clone());
-            done.error = Some(format!(
-                "{failure}. The engine check found no other engine signed in, so none could \
-                 take over"
-            ));
+            let why = if found.engines.iter().any(|entry| entry.state == Availability::Ready) {
+                "found no engine signed in that this turn had not already tried"
+            } else {
+                "found no other engine signed in"
+            };
+            done.error =
+                Some(format!("{failure}. The engine check {why}, so none could take over"));
             None
         }
     }
@@ -122,9 +127,13 @@ enum Next {
 
 /// Who runs the turns, given the check: the selected engine whenever it is ready, else
 /// the current one unless it is confirmed out, else the first other engine that is ready.
-fn next(found: &Detection, selected: &Choice, current: &Choice) -> Next {
+/// An engine the turn already `tried` is passed over, even when it looks ready again.
+fn next(found: &Detection, selected: &Choice, current: &Choice, tried: &[String]) -> Next {
     let entry = |engine: &str| found.engines.iter().find(|entry| entry.id == engine);
-    let ready = |engine: &str| entry(engine).is_some_and(|e| e.state == Availability::Ready);
+    let untried = |engine: &str| !tried.iter().any(|done| done == engine);
+    let ready = |engine: &str| {
+        untried(engine) && entry(engine).is_some_and(|e| e.state == Availability::Ready)
+    };
     if current.engine != selected.engine && ready(&selected.engine) {
         return Next::Run(Run { choice: selected.clone(), because: String::new() });
     }
@@ -134,11 +143,10 @@ fn next(found: &Detection, selected: &Choice, current: &Choice) -> Next {
     });
     let Some(out) = out else { return Next::Stay };
     let because = out.reason.clone().unwrap_or_else(|| "It cannot run.".into());
-    let other = found.engines.iter().find(|entry| {
-        entry.state == Availability::Ready
-            && entry.id != current.engine
-            && entry.id != selected.engine
-    });
+    let other = found
+        .engines
+        .iter()
+        .find(|entry| ready(entry.id) && entry.id != current.engine && entry.id != selected.engine);
     match other {
         Some(entry) => Next::Run(Run { choice: stand_in(entry, &selected.effort), because }),
         None => Next::Nobody(because),
@@ -213,18 +221,18 @@ mod tests {
         let selected = choice("claude-code", "opus", "high");
         let check = found([NotSignedIn, Ready, Ready]);
         assert_eq!(
-            next(&check, &selected, &selected),
+            next(&check, &selected, &selected, &[]),
             run("codex", "gpt-6.3-astra", "high", "claude-code is out.")
         );
         // An effort the other engine does not list becomes the closest one it has.
         let most = choice("claude-code", "opus", "max");
         assert_eq!(
-            next(&check, &most, &most),
+            next(&check, &most, &most, &[]),
             run("codex", "gpt-6.3-astra", "xhigh", "claude-code is out.")
         );
         let selected = choice("codex", "gpt-6.2-sol", "medium");
         assert_eq!(
-            next(&found([Ready, NotInstalled, Ready]), &selected, &selected),
+            next(&found([Ready, NotInstalled, Ready]), &selected, &selected, &[]),
             run("claude-code", "opus", "medium", "codex is out.")
         );
     }
@@ -234,17 +242,41 @@ mod tests {
         let selected = choice("claude-code", "opus", "high");
         let codex = choice("codex", "gpt-6.3-astra", "high");
         assert_eq!(
-            next(&found([NotSignedIn, NotSignedIn, Ready]), &selected, &codex),
+            next(&found([NotSignedIn, NotSignedIn, Ready]), &selected, &codex, &[]),
             run("agy", "gemini-4-neon", "high", "codex is out.")
         );
         // The selected engine comes first whenever it is ready, whatever the stand-in is.
         for stand_in in [Ready, NotSignedIn, Unknown] {
-            let back = next(&found([Ready, stand_in, Ready]), &selected, &codex);
+            let back = next(&found([Ready, stand_in, Ready]), &selected, &codex, &[]);
             assert_eq!(back, run("claude-code", "opus", "high", ""));
         }
         assert_eq!(
-            next(&found([NotSignedIn, NotSignedIn, NotInstalled]), &selected, &codex),
+            next(&found([NotSignedIn, NotSignedIn, NotInstalled]), &selected, &codex, &[]),
             Next::Nobody("codex is out.".into())
+        );
+    }
+
+    /// Review #683: a login that comes and goes within a turn must not use up the turn
+    /// while an engine it has not tried is ready.
+    #[test]
+    fn an_engine_the_turn_tried_is_passed_over_for_one_it_has_not() {
+        let selected = choice("claude-code", "opus", "high");
+        let codex = choice("codex", "gpt-6.3-astra", "high");
+        let tried = ["claude-code".to_string(), "codex".to_string()];
+        // Claude looks ready again after failing this turn: agy, untried, goes first.
+        assert_eq!(
+            next(&found([Ready, NotSignedIn, Ready]), &selected, &codex, &tried),
+            run("agy", "gemini-4-neon", "high", "codex is out.")
+        );
+        // With nothing untried ready, the turn ends rather than going round again.
+        assert_eq!(
+            next(&found([Ready, NotSignedIn, NotSignedIn]), &selected, &codex, &tried),
+            Next::Nobody("codex is out.".into())
+        );
+        // A turn that started on the stand-in may still go back to the selected engine.
+        assert_eq!(
+            next(&found([Ready, NotSignedIn, Ready]), &selected, &codex, &tried[1..]),
+            run("claude-code", "opus", "high", "")
         );
     }
 
@@ -254,11 +286,11 @@ mod tests {
         let codex = choice("codex", "gpt-6.3-astra", "high");
         // Unknown is not a confirmed outage, and an engine that is not confirmed ready
         // takes nothing over.
-        assert_eq!(next(&found([Unknown, Ready, Ready]), &selected, &selected), Next::Stay);
-        assert_eq!(next(&found([Unknown, Ready, Ready]), &selected, &codex), Next::Stay);
-        assert_eq!(next(&found([NotSignedIn, Unknown, Ready]), &selected, &codex), Next::Stay);
+        assert_eq!(next(&found([Unknown, Ready, Ready]), &selected, &selected, &[]), Next::Stay);
+        assert_eq!(next(&found([Unknown, Ready, Ready]), &selected, &codex, &[]), Next::Stay);
+        assert_eq!(next(&found([NotSignedIn, Unknown, Ready]), &selected, &codex, &[]), Next::Stay);
         assert_eq!(
-            next(&found([NotSignedIn, Unknown, Unknown]), &selected, &selected),
+            next(&found([NotSignedIn, Unknown, Unknown]), &selected, &selected, &[]),
             Next::Nobody("claude-code is out.".into())
         );
     }

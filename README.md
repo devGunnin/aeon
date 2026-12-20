@@ -355,7 +355,9 @@ starts from the saved state, as after any engine change. A system line in chat s
 once, and the Chat header names the engine that answers. Before each later turn Aeon
 checks again, and the selected engine takes over as soon as it is ready, which chat says
 once too. If the stand-in is out as well, any other engine that is ready takes its place.
-An inconclusive check changes nothing, and selecting another engine ends it.
+A turn runs on each engine at most once, so a login that comes and goes during the turn
+cannot use it up while another engine is ready. An inconclusive check changes nothing,
+and selecting another engine ends it.
 
 ## Helpers and messages
 
