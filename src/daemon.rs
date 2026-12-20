@@ -2,6 +2,7 @@
 //! and feeds the API's live stream. Tau owns the bus journal.
 
 mod snapshot;
+mod tailscale;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -56,6 +57,8 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// When omitted, use the allow_origin setting in this home's database.
     pub allow_origins: Option<Vec<AllowedOrigin>>,
+    /// Discover both origins from Tailscale Serve instead of reading settings.
+    pub tailscale: bool,
     /// Claude Code's own directory; when omitted, the one its CLI would use.
     pub claude_dir: Option<PathBuf>,
     /// Where an administrator's policy for Claude Code is looked for; when omitted, the
@@ -232,16 +235,6 @@ impl Daemon {
             // Suggestions announced before Aeon had an inbox.
             store.raise_profile_cards(tx)
         })?;
-        let allow_origins = match config.allow_origins {
-            Some(origins) => origins,
-            None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
-                .context("invalid allow_origin setting")?,
-        };
-        let asset_origins = AllowedOrigin::parse_list(&store.setting(origin::ASSET_SETTING)?)
-            .unwrap_or_else(|err| {
-                eprintln!("aeon: ignoring invalid asset_origin: {err:#}");
-                Vec::new()
-            });
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await;
         let listener =
             listener.with_context(|| format!("could not bind 127.0.0.1:{}", config.port))?;
@@ -249,6 +242,23 @@ impl Daemon {
         assert!(addr.ip().is_loopback(), "the API must only listen on loopback");
         let asset_listener = asset_site::bind(config.port).await?;
         let asset_addr = asset_listener.local_addr()?;
+        let (allow_origins, asset_origins) = if config.tailscale {
+            let (app, assets) = tailscale::discover(addr.port(), asset_addr.port()).await?;
+            eprintln!("aeon: Tailscale Serve app {app}, assets {assets}");
+            (vec![app], vec![assets])
+        } else {
+            let allow_origins = match config.allow_origins {
+                Some(origins) => origins,
+                None => AllowedOrigin::parse_list(&store.setting(origin::SETTING)?)
+                    .context("invalid allow_origin setting")?,
+            };
+            let asset_origins = AllowedOrigin::parse_list(&store.setting(origin::ASSET_SETTING)?)
+                .unwrap_or_else(|err| {
+                    eprintln!("aeon: ignoring invalid asset_origin: {err:#}");
+                    Vec::new()
+                });
+            (allow_origins, asset_origins)
+        };
         let site = Site::new(asset_addr.port(), addr.port(), asset_origins, &allow_origins);
         if !allow_origins.is_empty() && !site.has_proxy_origin() {
             eprintln!(

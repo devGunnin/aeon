@@ -231,6 +231,7 @@ exec git "$@"
             aeon_dir: aeon_bin().parent().unwrap().to_path_buf(),
             web_dir,
             allow_origins: None,
+            tailscale: false,
             claude_dir: Some(self.home.join("claude")),
             claude_policy_dir: Some(self.home.join("claude-policy")),
             callers_untold: self.callers_untold,
