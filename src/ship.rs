@@ -491,7 +491,11 @@ pub async fn merge(
         let review = store.item(review_id).with_context(|| {
             format!("merge refused: cannot read review item #{review_id}; queue a review of {head}")
         })?;
-        let matched = if review.commit_sha.as_deref() == Some(head.as_str()) {
+        // A recorded commit vouches only when the review recorded it on this PR. On its own
+        // branch, a follow-up records the worktree's unchanged HEAD again, whatever it said.
+        let matched = if review.commit_sha.as_deref() == Some(head.as_str())
+            && review.pr_url == item.pr_url
+        {
             Some(format!("recorded commit {head}"))
         } else {
             review
