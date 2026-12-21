@@ -26,7 +26,7 @@ use crate::chat_images::{MAX_MESSAGE_BYTES, Upload};
 use crate::daemon::Ctx;
 use crate::orchestrator::{self, stream_message};
 use crate::origin::{self, is_loopback_host};
-use crate::profile::MODE;
+use crate::profile::{MODE, pack};
 use crate::store::{SETTINGS, SettingsWrite, setting};
 use crate::{assets, cards, chat, dictation, diff, quota, setup, web};
 
@@ -112,6 +112,10 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/profile/cards", get(card_preferences).put(card_preferences_set))
         .route("/api/profile/mode", put(profile_mode))
         .route("/api/profile/suggestions/{id}", post(profile_resolve))
+        .route("/api/profile/pack", get(pack_export).post(pack_preview))
+        .route("/api/profile/pack/contents", get(pack_contents))
+        .route("/api/profile/import", get(import_standing).post(pack_import).delete(import_keep))
+        .route("/api/profile/import/undo", post(import_undo))
         .route("/api/events", get(events))
         .route("/api/repos", get(repos))
         .route("/api/usage", get(usage))
@@ -690,6 +694,101 @@ async fn profile_resolve(
 ) -> Reply {
     ctx.store.resolve_profile(id, body.approve)?;
     Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct PackKind {
+    kind: pack::Kind,
+}
+
+/// The profile as a pack file, to save.
+async fn pack_export(
+    State(ctx): Shared,
+    Query(query): Query<PackKind>,
+) -> Result<Response, ApiError> {
+    let (name, bytes) = ctx.store.export_pack(query.kind)?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/x-tar".to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+async fn pack_contents(State(ctx): Shared) -> Reply {
+    Ok(Json(json!(ctx.store.pack_contents()?)))
+}
+
+#[derive(Deserialize)]
+struct PackFile {
+    #[serde(default)]
+    name: String,
+    mode: Option<pack::Mode>,
+    fingerprint: Option<String>,
+}
+
+/// A pack's bytes, as sent. One larger than any profile is refused before it is read whole.
+async fn pack_bytes(headers: &HeaderMap, body: Body) -> Result<axum::body::Bytes, ApiError> {
+    let too_large = || anyhow::anyhow!("a pack may be up to {} MB", pack::MAX_PACK_BYTES >> 20);
+    let stated = headers.get(header::CONTENT_LENGTH).and_then(|length| length.to_str().ok());
+    if stated
+        .and_then(|length| length.parse::<usize>().ok())
+        .is_some_and(|n| n > pack::MAX_PACK_BYTES)
+    {
+        return Err(too_large().into());
+    }
+    axum::body::to_bytes(body, pack::MAX_PACK_BYTES).await.map_err(|err| {
+        let err = err.into_inner();
+        if err.is::<LengthLimitError>() {
+            return too_large().into();
+        }
+        anyhow::anyhow!("the pack could not be read in full: {err}").into()
+    })
+}
+
+/// What importing a pack would change, line by line. Changes nothing.
+async fn pack_preview(
+    State(ctx): Shared,
+    Query(file): Query<PackFile>,
+    headers: HeaderMap,
+    body: Body,
+) -> Reply {
+    let bytes = pack_bytes(&headers, body).await?;
+    let preview = tokio::task::spawn_blocking(move || ctx.store.preview_pack(&file.name, &bytes));
+    Ok(Json(json!(preview.await.context("reading the pack stopped")??)))
+}
+
+async fn pack_import(
+    State(ctx): Shared,
+    Query(file): Query<PackFile>,
+    headers: HeaderMap,
+    body: Body,
+) -> Reply {
+    let mode = file.mode.context("say how to import: mode=merge, overwrite or setup")?;
+    let bytes = pack_bytes(&headers, body).await?;
+    let imported = tokio::task::spawn_blocking(move || {
+        ctx.store.import_pack(&file.name, &bytes, mode, file.fingerprint.as_deref())
+    });
+    Ok(Json(json!(imported.await.context("the import stopped")??)))
+}
+
+async fn import_standing(State(ctx): Shared) -> Reply {
+    Ok(Json(json!({ "restore": ctx.store.restore_point()? })))
+}
+
+async fn import_keep(State(ctx): Shared) -> Reply {
+    ctx.store.keep_import()?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct UndoImport {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn import_undo(State(ctx): Shared, Json(body): Json<UndoImport>) -> Reply {
+    Ok(Json(json!(ctx.store.undo_import(body.force)?)))
 }
 
 async fn events(State(ctx): Shared, Query(page): Query<Page>) -> Reply {

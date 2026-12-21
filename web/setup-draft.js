@@ -5,8 +5,10 @@
 
 import { assert } from "./dom.js";
 
-export const STEPS = ["accounts", "orchestrator", "voice", "inbox", "profile", "review"];
-export const STEP_NAMES = ["Accounts", "Orchestrator", "Voice", "Inbox", "Profile", "Review"];
+export const STEPS = ["accounts", "start", "orchestrator", "voice", "inbox", "profile", "review"];
+export const STEP_NAMES = ["Accounts", "Starting point", "Orchestrator", "Voice", "Inbox", "Profile", "Review"];
+/** Each step's index by its name. */
+export const STEP = Object.freeze(Object.fromEntries(STEPS.map((name, index) => [name, index])));
 export const ENGINE_NAMES = { "claude-code": "Claude Code", codex: "Codex", agy: "agy" };
 export const AGENT_KEYS = [
   "orchestrator_engine", "orchestrator_model", "orchestrator_effort",
@@ -40,7 +42,7 @@ export const MAX_LINES = 8;
 export const LINE_CHARS = 240;
 
 /** Where each kind of change is made, to lead the operator to it. */
-const STEP_OF = { orchestrator: 1, card: 3, profile: 4 };
+const STEP_OF = { orchestrator: STEP.orchestrator, card: STEP.inbox, profile: STEP.profile };
 
 const STRUCTURE = /^\s*(?:[-*+]\s|\d+[.)]\s|#|>|\||```)/;
 const LIST = /^\s*[-*+]\s+/;
@@ -214,15 +216,15 @@ function linesWithout(now, before, after) {
   return lines.join("\n");
 }
 
-const ORCHESTRATOR = AGENT_KEYS.filter((key) => key.startsWith("orchestrator_"));
-
 /** `now` without the one change that took `before` to `after`. What the operator changed
- *  since stays: a choice of agent goes back only while it is still the one that change
+ *  since stays: an agent's settings go back only while they are still the ones that change
  *  made, and a text loses and regains only the words that change put in and took out. */
 export function reverted(now, before, after) {
   const next = { ...now };
-  const chosen = ORCHESTRATOR.filter((key) => before[key] !== after[key]);
-  if (chosen.every((key) => now[key] === after[key])) for (const key of chosen) next[key] = before[key];
+  for (const role of ["orchestrator", "card"]) {
+    const chosen = AGENT_KEYS.filter((key) => key.startsWith(`${role}_`) && before[key] !== after[key]);
+    if (chosen.every((key) => now[key] === after[key])) for (const key of chosen) next[key] = before[key];
+  }
   for (const part of ["cards", "profile"]) {
     if (before[part] === after[part]) continue;
     const lists = [now[part], before[part], after[part]].map(linesOf);

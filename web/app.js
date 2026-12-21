@@ -6,6 +6,7 @@ import { assert, EASE, h, icon, iconButton, pageTitle, restoreScroll, still, toa
 import { mountInbox, openCards } from "./inbox.js";
 import { mountItem } from "./item.js";
 import { mountDirectives, mountMemory } from "./notes.js";
+import { mountImport } from "./packs.js";
 import { mountProfile } from "./profile.js";
 import { mountQueue } from "./queue.js";
 import { mountSetup } from "./setup.js";
@@ -22,7 +23,7 @@ const ROUTES = {
   queue: mountQueue,
   memory: mountMemory,
   directives: mountDirectives,
-  profile: mountProfile,
+  profile: (view, part) => (part === "import" ? mountImport(view) : mountProfile(view, part)),
   usage: mountUsage,
 };
 
@@ -34,7 +35,7 @@ function parseRoute(hash) {
   const id = /^\d+$/.test(arg) && Number(arg) > 0 && Number.isSafeInteger(Number(arg)) ? Number(arg) : null;
   if (name === "item" && id !== null) return { name, id };
   if (name === "inbox") return { name, id };
-  if (name === "profile") return { name, id: arg === "cards" ? arg : null };
+  if (name === "profile") return { name, id: ["cards", "import"].includes(arg) ? arg : null };
   if (name === "setup") return { name, id: STEPS.includes(arg) ? arg : null };
   return { name: Object.hasOwn(ROUTES, name) ? name : "chat" };
 }

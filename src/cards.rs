@@ -40,7 +40,7 @@ pub(crate) use evidence::evidence;
 pub use frontend::Frontend;
 pub use kind::{Effect, Kind};
 use patch::Patch;
-pub(crate) use preferences::{Author, MAX_BYTES as PREFERENCES_BYTES};
+pub(crate) use preferences::{Author, EVENT as PREFERENCES_EVENT, MAX_BYTES as PREFERENCES_BYTES};
 use proof::{Source, Sources};
 pub(crate) use pulls::watch as watch_pulls;
 use record::{Record, Seen, Waiting};
@@ -559,6 +559,18 @@ impl Store {
                 Ok(Resolution { label: Some(choice.label), words: None, effect: choice.effect })
             }
         }
+    }
+
+    /// Takes back a card in the caller's transaction, if it is still open. Whether it was.
+    pub(crate) fn withdraw_open_card(&self, tx: &Transaction, id: i64, why: &str) -> Result<bool> {
+        let sql = "SELECT state = 'open' FROM cards WHERE id = ?1";
+        let open: Option<bool> = tx.query_row(sql, [id], |row| row.get(0)).optional()?;
+        if open != Some(true) {
+            return Ok(false);
+        }
+        settle(tx, id, State::Withdrawn, None, Some(why))?;
+        self.card_changed(tx, id)?;
+        Ok(true)
     }
 
     pub fn withdraw_card(&self, id: i64, why: Option<&str>) -> Result<Card> {

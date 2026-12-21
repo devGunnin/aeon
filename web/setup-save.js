@@ -6,10 +6,12 @@
 
 import { get, put } from "./api.js";
 import { assert } from "./dom.js";
+import { importPack } from "./packs.js";
 import { AGENT_KEYS, ENGINE_NAMES, changedSettings, normalize, rebased } from "./setup-draft.js";
 import { settle } from "./setup-standing.js";
 
-export const PARTS = ["settings", "cards", "profile"];
+/** The writes, in order; `pack` only when setup started from one. */
+export const PARTS = ["settings", "cards", "profile", "pack"];
 const PATHS = { cards: "/api/profile/cards", profile: "/api/profile/document" };
 const NAMES = { cards: "card preferences", profile: "profile" };
 /** How the daemon refuses a text whose saved version is not the one the edit began with. */
@@ -79,17 +81,30 @@ async function writeText(work, part) {
   return "changed";
 }
 
-/** A save to run and run again: what was loaded, what is wanted, and how far each write got. */
-export function newWork(base, draft) {
-  return { base, draft, state: Object.fromEntries(PARTS.map((part) => [part, "todo"])), notes: {} };
+/** What the pack brings besides the two texts and the agents, which are in the draft: its
+ *  repository preferences, taste settings, Vision proposals and memories. */
+async function writePack(work) {
+  await importPack(work.pack, "setup");
+  return "saved";
+}
+
+/** A save to run and run again: what was loaded, what is wanted, the pack file setup started
+ *  from or null, and how far each write got. */
+export function newWork(base, draft, pack = null) {
+  assert(pack === null || pack instanceof Blob, "a pack is a chosen file");
+  const parts = PARTS.filter((part) => part !== "pack" || pack !== null);
+  return { base, draft, pack, state: Object.fromEntries(parts.map((part) => [part, "todo"])), notes: {} };
 }
 
 /** Does the writes that are not in yet, calling `painted` as each starts and ends. True once
  *  all are in and the home has recorded that setup is done. */
 export async function save(work, painted) {
-  const write = { settings: writeSettings, cards: (job) => writeText(job, "cards"), profile: (job) => writeText(job, "profile") };
+  const write = {
+    settings: writeSettings, cards: (job) => writeText(job, "cards"), profile: (job) => writeText(job, "profile"), pack: writePack,
+  };
+  const parts = Object.keys(work.state);
   delete work.notes.standing;
-  for (const part of PARTS) {
+  for (const part of parts) {
     if (work.state[part] === "saved") continue;
     work.state[part] = "saving";
     delete work.notes[part];
@@ -102,7 +117,7 @@ export async function save(work, painted) {
     }
     painted();
   }
-  if (!PARTS.every((part) => work.state[part] === "saved")) return false;
+  if (!parts.every((part) => work.state[part] === "saved")) return false;
   try {
     await settle("completed");
   } catch (err) {

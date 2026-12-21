@@ -1,6 +1,8 @@
 //! The "Standing merge authority" section of a repo's profile. The file is writable by agents,
 //! so the section counts only while it reads as the operator last approved it.
 
+use std::ops::Range;
+
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -91,6 +93,11 @@ fn approved(conn: &Connection, repo: &str) -> Result<Option<String>> {
 /// The section, if it opens with the line that grants. Anything that could mean otherwise, such
 /// as a second line with the title, a second answer, or a section in a code block, grants nothing.
 pub(super) fn granted(profile: &str) -> Option<String> {
+    grant(profile).map(|(section, _)| section)
+}
+
+/// As [`granted`], with the lines of `profile` the section spans.
+pub(super) fn grant(profile: &str) -> Option<(String, Range<usize>)> {
     let lines: Vec<&str> = profile.lines().map(str::trim_end).collect();
     let mut titled = (0..lines.len()).filter(|&at| opens_with(lines[at], TITLE));
     let (start, None) = (titled.next()?, titled.next()) else { return None };
@@ -103,8 +110,33 @@ pub(super) fn granted(profile: &str) -> Option<String> {
     let body = &body[..body.iter().position(ends).unwrap_or(body.len())];
     let first = body.iter().find(|line| !line.is_empty())?;
     let answers = body.iter().filter(|line| opens_with(line, "merge without asking")).count();
+    let section = [&[lines[start]], body].concat().join("\n").trim_end().to_string();
     (first.eq_ignore_ascii_case(GRANT) && answers == 1)
-        .then(|| [&[lines[start]], body].concat().join("\n").trim_end().to_string())
+        .then(|| (section, start..start + 1 + body.len()))
+}
+
+/// `text` with nothing that speaks to merge authority: each section under the title, whole, and
+/// any other line that names it or answers it. Also whether there was any.
+pub(super) fn without_authority(text: &str) -> (String, bool) {
+    let mut kept = String::with_capacity(text.len());
+    let mut removed = false;
+    let mut inside: Option<usize> = None;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end();
+        if let Some(level) = inside {
+            if !heading(bare).is_some_and(|(other, _)| other <= level) {
+                continue;
+            }
+            inside = None;
+        }
+        if opens_with(bare, TITLE) || opens_with(bare, "merge without asking") {
+            removed = true;
+            inside = heading(bare).map(|(level, _)| level);
+            continue;
+        }
+        kept.push_str(line);
+    }
+    (kept, removed)
 }
 
 /// Whether a line says `words` first, whatever marks it as a heading, list item or emphasis.

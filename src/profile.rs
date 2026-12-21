@@ -2,6 +2,7 @@
 
 pub(crate) mod authority;
 mod files;
+pub(crate) mod pack;
 #[cfg(test)]
 mod tests;
 

@@ -106,6 +106,8 @@ CREATE TABLE IF NOT EXISTS orchestrator_spend (
 CREATE INDEX IF NOT EXISTS orchestrator_spend_by_time ON orchestrator_spend (at);
 CREATE TABLE IF NOT EXISTS setup (
   id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS profile_restore (
+  id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL, point TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS setup_spend (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, engine TEXT NOT NULL,
   tokens INTEGER NOT NULL, cost_usd REAL);
@@ -678,7 +680,7 @@ fn check_choice(key: &str, value: &str) -> Result<()> {
 }
 
 /// Rejects an unknown key, or a value its setting cannot take. Returns the value to store.
-fn validate_setting(key: &str, value: &str) -> Result<String> {
+pub(crate) fn validate_setting(key: &str, value: &str) -> Result<String> {
     ensure!(SETTINGS.iter().any(|(name, _, _)| *name == key), "unknown setting `{key}`");
     if matches!(key, origin::SETTING | origin::ASSET_SETTING) {
         AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;

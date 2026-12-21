@@ -3,7 +3,7 @@
 // list, as one with headings, is edited as the text it is.
 
 import { h, icon } from "./dom.js";
-import { KNOWN_LINES, LINE_CHARS, MAX_LINES, linesOf, starting, withLine, withLineAt } from "./setup-draft.js";
+import { KNOWN_LINES, LINE_CHARS, MAX_LINES, linesOf, normalize, starting, withLine, withLineAt } from "./setup-draft.js";
 
 const GROWS = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
 
@@ -20,14 +20,20 @@ function fit(area) {
  * again: `about.fresh` is the line that is new and `about.focus` the key to focus.
  * `retype(text)` takes one while the operator types, without painting. `suggest` offers the
  * lines a new home starts from in one click, `fresh` is the line added last, and `asText`
- * with `mode(asText)` is whether the operator edits the text itself.
+ * with `mode(asText)` is whether the operator edits the text itself. `imported` is the text as
+ * the pack named `origin` started it, to go back to; both are null without a pack.
  */
-export function lineList({ part, name, read, change, retype, suggest, fresh, asText, mode }) {
+export function lineList({ part, name, read, change, retype, suggest, fresh, asText, mode, origin = null, imported = null }) {
   const text = read();
   const lines = linesOf(text);
   const known = KNOWN_LINES[part];
   const tools = h("div.row");
-  const head = h("div.between.heading.margin", {}, h("h3", {}, name), tools);
+  const head = h("div.between.heading.margin", {},
+    h("h3", {}, name, origin !== null && h("small.origin", {}, "Started from ", h("span.mono", {}, origin))), tools);
+  if (imported !== null && normalize(text).trimEnd() !== normalize(imported).trimEnd()) {
+    tools.append(h("button.inline.muted", { type: "button", dataset: { key: `${part}-imported` },
+      onclick: () => change(imported, { fresh: "all" }) }, icon("again", 14), "Back to imported"));
+  }
 
   if (lines === null || asText) {
     const area = h("textarea.field", { rows: "7", "aria-label": name, spellcheck: "true", dataset: { key: `${part}-text` },

@@ -11,7 +11,7 @@ use crate::store::{Store, append_event};
 
 /// Every card agent reads all of it at every turn.
 pub(crate) const MAX_BYTES: usize = 16 * 1024;
-const EVENT: &str = "card_preferences";
+pub(crate) const EVENT: &str = "card_preferences";
 const FILE: &str = "cards.md";
 const START: &str = "# The operator's card preferences";
 const END: &str = "(End of the operator's card preferences.)";
@@ -24,7 +24,7 @@ pub(crate) enum Author {
 }
 
 impl Store {
-    fn card_preferences_path(&self) -> PathBuf {
+    pub(crate) fn card_preferences_path(&self) -> PathBuf {
         self.profile_dir.join(FILE)
     }
 

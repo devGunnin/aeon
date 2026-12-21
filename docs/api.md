@@ -259,6 +259,13 @@ Ids only grow, so a client can resume from the last one it saw.
 | `PUT /api/profile/cards` `{"text", "base"}` | Saves it and returns `{}`. Empty clears it. `base` works as above. `400` when it is longer than `max_bytes`. |
 | `PUT /api/profile/mode` `{"mode": "ask" or "auto"}` | Sets how future suggestions are applied and returns `{}`. |
 | `POST /api/profile/suggestions/{id}` `{"approve": true or false}` | Approves or rejects a pending suggestion and returns `{}`. Approval fails if the profile has changed since the diff was made. |
+| `GET /api/profile/pack?kind=share` or `kind=migration` | The profile as a [pack](#profile-packs): an `application/x-tar` file named in `Content-Disposition`. |
+| `GET /api/profile/pack/contents` | What a pack exported now would hold: `{"names": {"share", "migration"}, "global", "repos", "cards", "visions", "settings", "engines", "memories"}`. |
+| `POST /api/profile/pack?name=FILE` | A pack file as the body. What importing it would change, in each mode; writes nothing. See [profile packs](#profile-packs). |
+| `POST /api/profile/import?name=FILE&mode=MODE&fingerprint=F` | A pack file as the body. Imports it: `{"restore", "sums", "proposals"}`. |
+| `GET /api/profile/import` | `{"restore": {"at", "name", "mode", "sums", "proposals"}}` for the last import, or `null` when there is none to undo. |
+| `DELETE /api/profile/import` | Keeps the last import: its restore point ends. `{}` |
+| `POST /api/profile/import/undo` `{"force"}` | Puts the profile back as it was before the last import and withdraws the Vision proposals it sent. `{"undone", "at", "conflicts"}`. |
 | `GET /api/settings` | `{"settings": [{"key", "value", "default", "about"}], "orchestrator": {"busy", "running", "turns", "max_turns", "fresh_because"}}`. `running` is the `{engine, model, effort}` a turn in flight began with, else `null`. `fresh_because` says why the next turn starts a fresh session (`no conversation is open`, `the engine changed`, `the session reached its turn limit` or `the profile changed`), else `null`: the next turn continues the conversation. |
 | `PUT /api/settings` `{"KEY": "value", ...}` | Sets known settings, all or none, and returns the `GET` body. A failed write or verification rolls back the batch and returns `500`. `400` for an unknown key, an invalid value or a startup-only setting (`allow_origin` or `asset_origin`; use `aeon config` and restart). A model or effort is trimmed and must pass what Tau checks in a run, so a bad one is refused now and not on every turn: no leading `-`, no control characters, at most 128 characters, and an effort of one word (letters, digits, `_`, `-`). Any other name is accepted, listed or not; the engine must be `claude-code`, `codex` or `agy`. One pairing is refused with `400`: a Claude alias (`opus`, `sonnet`, `haiku`) with any engine but `claude-code`, for the orchestrator (`orchestrator_*`) as for the card agent (`card_*`), judged on the engine and model the write would leave, so change both in one request. The reply holds the values as stored. A page that saves what it showed sends `{"set": {"KEY": "value", ...}, "base": {"KEY": "value it read", ...}}` instead: the write happens only if every setting in `base` still has that value, checked in the same transaction as the write. If one has moved, nothing is written and the reply is `400` with ``the settings changed: `KEY` is now `value`; reload them before saving``, so a change made elsewhere in between is never written over. A turn in flight finishes on the choices it began with: the change applies from the next turn, which resumes the session for a model or effort change and starts a fresh one for an engine change. |
 | `GET /api/engines[?after=N]` | `{"checking", "check", "engines": [{"id", "state", "reason", "models", "efforts"}], "catalog_error"}`. When no result is less than 10 seconds old, the daemon starts or shares a background check and returns `checking: true` with `check: null` and an empty list. Poll until `checking: false`. `check` numbers the finished check; `after=N` asks for one later than check `N`, so a "check again" never answers with what is already on screen. Each CLI has 4 seconds. A confirmed subscription login reads `ready`, and so does a Claude login made with a setup token (`CLAUDE_CODE_OAUTH_TOKEN`) on Anthropic's own API, as Tau accepts it; a missing CLI reads `not_installed`, and a confirmed sign-out or incompatible login `not_signed_in`. Failed, timed-out or inconclusive checks read `unknown`. The reason never includes sign-in output. Suggestions come from `tau models` plus the Claude aliases. |
@@ -308,7 +315,7 @@ run share Aeon's same-user trust model. Processes running as the same user can b
 | `PUT /api/setup` `{"outcome"}` | Records how setup ended and returns `{"state"}`. `completed` always counts. `skipped` and `dismissed` settle only a home still at `first_run` or `offer`, so leaving a later run does not undo a finish. |
 | `POST /api/setup/session` | Opens the helper for one page: `{"token", "expires_in_secs"}` (30 minutes). A new session ends the one before it. `400` while the logins are unchecked. |
 | `DELETE /api/setup/session` `{"token"}` | Ends that session and stops an answer under way. |
-| `POST /api/setup/agent` `{"token", "text", "step", "fields"}` | Asks the helper one thing, at most 600 characters, one question at a time and 40 a session. `step` is `accounts`, `orchestrator`, `voice`, `inbox`, `profile` or `review`. `fields` are the page's current choices: `orchestrator_engine`, `orchestrator_model`, `orchestrator_effort`, and the two lists `card_lines` and `profile_lines`. A list is at most 8 one-line sentences of plain text (240 characters each, no Markdown, markup or links), or `null` when the text on the page has another shape, in which case the helper is not shown it. The reply is `{"reply", "patch"}`, with `"refused": "why"` and an empty patch when what it proposed did not pass the checks. `patch` holds changed fields only: the orchestrator fields checked against the signed-in engines and their models, a list as a whole under the same limits, and, only for a list sent as `null`, `card_add` or `profile_add` with one sentence to add. `{"unavailable": "why"}` means the helper is off for this daemon, also when it is found so before or during this answer; no patch comes with it. Nothing is saved: the page applies the patch to its draft and saves through `PUT /api/settings`, `/api/profile/document` and `/api/profile/cards` when the operator confirms. |
+| `POST /api/setup/agent` `{"token", "text", "step", "fields"}` | Asks the helper one thing, at most 600 characters, one question at a time and 40 a session. `step` is `accounts`, `start`, `orchestrator`, `voice`, `inbox`, `profile` or `review`. `fields` are the page's current choices: `orchestrator_engine`, `orchestrator_model`, `orchestrator_effort`, and the two lists `card_lines` and `profile_lines`. A list is at most 8 one-line sentences of plain text (240 characters each, no Markdown, markup or links), or `null` when the text on the page has another shape, in which case the helper is not shown it. The reply is `{"reply", "patch"}`, with `"refused": "why"` and an empty patch when what it proposed did not pass the checks. `patch` holds changed fields only: the orchestrator fields checked against the signed-in engines and their models, a list as a whole under the same limits, and, only for a list sent as `null`, `card_add` or `profile_add` with one sentence to add. `{"unavailable": "why"}` means the helper is off for this daemon, also when it is found so before or during this answer; no patch comes with it. Nothing is saved: the page applies the patch to its draft and saves through `PUT /api/settings`, `/api/profile/document` and `/api/profile/cards` when the operator confirms. |
 
 The helper makes one Claude Code run per question, with tools, local hooks, MCP servers,
 skills and session persistence disabled, an empty working directory, a fixed system prompt,
@@ -316,6 +323,71 @@ and no Tau bus. The daemon checks each run's report for tools, hooks, MCP server
 skills and the expected session id. A run that fails these checks is discarded and the helper
 turns itself off. The helper requires a Claude Code login. Codex and agy have no supported
 adapter for this kind of run. Its answers appear in `GET /api/usage` as `setup` spend.
+
+### Profile packs
+
+A pack is the operator's profile as one plain `.tar` file, to give someone or to take to another
+machine. It is a folder of Markdown that can be read, diffed and published like any other:
+
+```text
+aeon-profile-2026-12-21/
+  README.md             what this is, for whoever opens it
+  pack.json             {"format": "aeon-profile", "version": 1, "kind", "exported_at", "aeon", "settings", "engines"}
+  profile/global.md
+  profile/cards.md
+  profile/repos/<repo>.md
+  vision/<repo>.md      approved Vision
+  memories/0001.md ...  a migration pack only
+```
+
+`kind` is `share` (named `aeon-profile-DATE.tar`) or `migration` (`aeon-migration-DATE.tar`),
+which adds the memories. `settings` holds the taste-level settings only: `orchestrator_model`,
+`orchestrator_effort`, `card_model`, `card_effort`, `merge_method`, `calm`, `profile_updates` and
+`max_session_turns`. `engines` names the engine each agent's model and effort were chosen for.
+A repository's standing merge authority section is left out of an exported file and dropped
+from an imported one; an import that would change the authority the operator gave for a
+repository leaves that document as it is.
+
+A pack carries preferences, never permissions. Repository paths, origins, agent and load limits,
+time limits, directives, merge authority, items, cards, chat, assets, usage and spend are never
+written to one and never read from one. On import, such keys in `pack.json` are listed as
+`ignored`, and files outside the layout above as `unread`; neither is read further. A pack is
+untrusted text: names are checked, each part is at most 1 MB and the file at most 16 MB.
+
+The preview (`POST /api/profile/pack`) is `{"name", "kind", "exported_at", "aeon", "parts",
+"settings", "engines", "visions", "memories", "skipped", "ignored", "unread", "more_unread",
+"sums", "seed", "fingerprint"}`. Each of `parts` is one document (`part` `global`, `repo` with
+its `repo`, or `cards`) with `lines`, the union of both texts: each `{"tag", "text"}` with `tag`
+`same`, `mine` (the operator's line, which an overwrite removes), `add` (the pack's, written by
+either mode) or `theirs` (the pack's, written by an overwrite only). `merge` and `overwrite` say
+what each mode would change in it: `{"added", "removed", "changes", "problem"}`. `settings` are
+`{"key", "yours", "theirs", "problem", "changed"}`, where `changed` is what an overwrite would
+change. Each of `visions` is `{"repo", "state"}`, `state` being `proposed` (it would go to the
+Inbox), `approved` (it is the approved text already) or `waiting` (the same proposal is open in the
+Inbox). `memories` is `{"in_pack", "new", "removed", "invalid"}`, or `null` for a shared pack.
+`skipped` names repositories this machine does not have. `sums` has a summary per mode, and
+`seed` the pack's `global` and `cards` text for setup.
+
+`mode` is one of:
+
+- `merge`: adds the pack's lines the operator does not have, and nothing else. It never removes
+  or rewords a line and leaves every setting as it is.
+- `overwrite`: replaces each document and taste setting the pack holds; a part it does not hold
+  stays as it is. A model or effort is taken only when the pack chose it for the engine this
+  machine uses.
+- `setup`: what setup saves at Review: the repository documents as a merge, the taste settings
+  other than the agents', the Vision proposals and the memories. The global profile and card
+  preferences come with the setup draft instead.
+
+Under every mode a Vision arrives as an Inbox proposal, never as approved text, and a migration
+pack's memories are added. An overwrite also removes memories the pack does not hold. `merge`
+and `overwrite` need the preview's `fingerprint`: if the profile changed since, the import is
+refused with `400` and nothing is written. They keep one restore point, which the next import
+or Keep changes ends. Undo refuses to drop a change made since the import, and lists it in
+`conflicts` with `undone: false`; sending `force: true` undoes it anyway.
+
+The `POST` and `DELETE` routes, the preview included, are for the operator: requests identified
+as agents of this home receive `403`. Nothing here changes how items are queued, how workers run or how the orchestrator behaves.
 
 ### Agent files
 

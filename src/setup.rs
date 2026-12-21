@@ -31,7 +31,8 @@ const SESSION_FOR: Duration = Duration::from_secs(30 * 60);
 /// Questions one session may ask: a bound on what a page left open can spend.
 const MAX_TURNS: u32 = 40;
 const REQUEST_CHARS: usize = 600;
-const STEPS: [&str; 6] = ["accounts", "orchestrator", "voice", "inbox", "profile", "review"];
+const STEPS: [&str; 7] =
+    ["accounts", "start", "orchestrator", "voice", "inbox", "profile", "review"];
 
 /// What the assistant is told every time. It is fixed: nothing the operator or an agent
 /// writes becomes part of it, and what the operator types arrives as data beside it.
@@ -74,6 +75,12 @@ profile_add. Use those two only then.
 
 What the form is for, so that you can answer questions:
 - Accounts: Aeon runs the agent CLIs this computer is signed in to. It never asks for keys.
+- Starting point: build a new profile, or import a profile pack exported by another Aeon. A \
+pack carries preferences: the profile, card preferences, repository preferences, a Vision \
+that arrives as an Inbox proposal, a few taste settings and, when moving machines, memories. \
+It never carries logins, keys, chats, items, merge permission, limits or origins, so it \
+cannot change what agents may do. The person picks the file and reads every part before \
+saving; you cannot see or choose it.
 - Orchestrator: the agent the person talks to in Chat. It plans work, hands tasks to worker \
 agents and checks their results. More effort means more careful planning, slower replies \
 and more usage; high suits coordinating work, medium suits quick answers.

@@ -215,6 +215,8 @@ const paths = {
   expand: "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7",
   shrink: "M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7",
   download: "M12 3v13m-5-5 5 5 5-5M4 20h16",
+  upload: "M12 16V3m-5 5 5-5 5 5M4 20h16",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   zoom: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6M7 10h6M10 7v6",
   fit: "M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0Zm12 5 6 6M7 10h6",
   play: "M8 5v14l11-7Z", stop: "M6 6h12v12H6Z",

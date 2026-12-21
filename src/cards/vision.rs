@@ -76,6 +76,17 @@ fn snapshot(conn: &Connection, repo: &str, path: &str, number: i64) -> Result<St
         .with_context(|| format!("no approved Vision v{number} for {repo}"))
 }
 
+/// A registered repository's checkout, approved Vision version and text; `None` if not registered.
+pub(crate) fn approved(conn: &Connection, repo: &str) -> Result<Option<(String, i64, String)>> {
+    let sql = "SELECT path FROM repos WHERE name = ?1";
+    let Some(path) = conn.query_row(sql, [repo], |r| r.get::<_, String>(0)).optional()? else {
+        return Ok(None);
+    };
+    let version = version(conn, repo, &path)?;
+    let text = snapshot(conn, repo, &path, version)?;
+    Ok(Some((path, version, text)))
+}
+
 pub(crate) struct Revision {
     pub repo: String,
     pub card: i64,
@@ -163,6 +174,17 @@ impl Store {
     }
 
     pub(crate) fn propose_vision(&self, repo: &str, draft: Draft, author: &str) -> Result<Card> {
+        self.write(|tx| self.propose_vision_in(tx, repo, draft, author))
+    }
+
+    /// As [`Store::propose_vision`], in the caller's transaction.
+    pub(crate) fn propose_vision_in(
+        &self,
+        tx: &Transaction,
+        repo: &str,
+        draft: Draft,
+        author: &str,
+    ) -> Result<Card> {
         assert!(matches!(author, "operator" | "orchestrator"));
         let Draft { path, base, text, restore, rationale, tradeoffs } = draft;
         let rationale = self.redactor.redact(rationale.trim());
@@ -171,7 +193,7 @@ impl Store {
             !rationale.is_empty() && !tradeoffs.is_empty(),
             "explain the rationale and tradeoffs"
         );
-        self.write(|tx| {
+        {
             ensure!(path == registered(tx, repo)?, "repository changed, reopen Vision");
             ensure!(base == version(tx, repo, &path)?, "Vision changed, review the latest version");
             let (action, text) = match (text, restore) {
@@ -199,7 +221,7 @@ impl Store {
                 params![id, repo, path, base, text, restore, author, rationale, tradeoffs],
             )?;
             self.card_changed(tx, id)
-        })
+        }
     }
 
     pub(super) fn decide_vision(

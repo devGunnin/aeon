@@ -1,18 +1,20 @@
-// Setup: six short steps that check the agent logins, choose the orchestrator, offer voice,
-// shape the Inbox cards and the profile, and save it all at the end through the same
-// endpoints as any edit by hand. Each step says what that part of Aeon does and starts from
+// Setup: seven short steps that check the agent logins, start from a new profile or a pack,
+// choose the orchestrator, offer voice, shape the Inbox cards and the profile, and save it all
+// at the end through the same endpoints as any edit by hand. Each step says what that part of Aeon does and starts from
 // a choice that suits most people, to keep or to change. Nothing is written before the last
 // step, and leaving early changes nothing that worked.
 
 import { del, get, post, put } from "./api.js";
 import { assert, h, icon, signal, still, toast } from "./dom.js";
 import { KEY, dictation } from "./dictation.js";
+import { pickPack, readPack } from "./packs.js";
 import { createAssistant, mark } from "./setup-assistant.js";
 import {
-  AGENT_KEYS, CARD_LINES, ENGINE_NAMES, KNOWN_LINES, PROFILE_LINES, STEPS, STEP_NAMES, agentLabel, applied, fields,
+  AGENT_KEYS, CARD_LINES, ENGINE_NAMES, KNOWN_LINES, PROFILE_LINES, STEP, STEPS, STEP_NAMES, agentLabel, applied, fields,
   asks, lineChanges, linesOf, normalize, reverted, starting,
 } from "./setup-draft.js";
 import { lineList } from "./setup-lines.js";
+import { packReview, seeded, startStep } from "./setup-pack.js";
 import { CONFLICT, newWork, save, settingNow, settingsOf } from "./setup-save.js";
 import { learned, settle } from "./setup-standing.js";
 
@@ -34,14 +36,15 @@ const EFFORT_NOTES = {
   max: "Spend the most time reasoning. Reserve this for hard problems.",
 };
 /** Per step: one thing to do and one to avoid. */
-const ADVICE = [
-  ["Sign in with the provider’s own CLI.", "Paste keys or passwords into Aeon."],
-  ["Give it your strongest model.", "Default to the highest effort."],
-  ["Check names and numbers first.", "Dictate passwords or keys."],
-  ["Keep the lines that help you decide.", "Add a rule for one project here."],
-  ["Describe lasting habits.", "Write a task here. Use Chat."],
-  ["Read the text agents will follow.", "Aim for perfect. Edit it later."],
-];
+const ADVICE = {
+  accounts: ["Sign in with the provider’s own CLI.", "Paste keys or passwords into Aeon."],
+  start: ["Read a pack before you save it.", "Expect it to bring logins or chats."],
+  orchestrator: ["Give it your strongest model.", "Default to the highest effort."],
+  voice: ["Check names and numbers first.", "Dictate passwords or keys."],
+  inbox: ["Keep the lines that help you decide.", "Add a rule for one project here."],
+  profile: ["Describe lasting habits.", "Write a task here. Use Chat."],
+  review: ["Read the text agents will follow.", "Aim for perfect. Edit it later."],
+};
 const LABEL_NOTES = {
   Engine: "The signed-in account it runs on.",
   Model: "Stronger models plan and check work better.",
@@ -79,8 +82,8 @@ const megabytes = (bytes) => Math.max(1, Math.round(bytes / 1e6));
 const total = (parts, what) => parts.reduce((sum, part) => sum + part[what], 0);
 const installing = (voice) => ["downloading", "checking"].includes(voice?.job?.status);
 
-function dos(step) {
-  const [yes, no] = ADVICE[step];
+function dos(name) {
+  const [yes, no] = ADVICE[name];
   return h("div.dos", {},
     h("p", {}, h("i", {}, icon("check", 12)), h("b", {}, "Do"), yes),
     h("p", {}, h("i", {}, icon("close", 12)), h("b", {}, "Don’t"), no));
@@ -111,6 +114,9 @@ export function mountSetup(view, at) {
   let listening = 0;
   /** A step asked for before the page could open it. */
   let wanted = null;
+  /** The name of a pack being read, and why the last one could not be. */
+  let reading = null;
+  let packProblem = "";
 
   // The rail lists the steps while setup is open.
   const pill = h("span.pill");
@@ -147,7 +153,7 @@ export function mountSetup(view, at) {
       // A list the assistant rewrote shows as new, with the parts of the example that follow it.
       const moved = ["cards", "profile"].flatMap((part) =>
         KNOWN_LINES[part].filter((line) => asks(before[part], line) !== asks(change.draft[part], line)));
-      if (step !== 5 && target !== step) go(target);
+      if (step !== STEP.review && target !== step) go(target);
       else {
         fresh = { line: "all", ids: moved.map((line) => line.id) };
         paint();
@@ -259,7 +265,7 @@ export function mountSetup(view, at) {
       if (wanted) return show(wanted);
     }
     paint();
-    if (step === 2) watchVoice();
+    if (step === STEP.voice) watchVoice();
     return undefined;
   }
 
@@ -272,7 +278,7 @@ export function mountSetup(view, at) {
     }
     if (!live) return;
     paint();
-    if (step === 2 && installing(voice)) listening = window.setTimeout(watchVoice, LOOK_AGAIN);
+    if (step === STEP.voice && installing(voice)) listening = window.setTimeout(watchVoice, LOOK_AGAIN);
   }
 
   function modal(title, ...content) {
@@ -388,6 +394,49 @@ export function mountSetup(view, at) {
 
   // ---- Steps -------------------------------------------------------------------------
 
+  /** Asks for a pack and starts the draft from it. The draft keeps everything else. */
+  async function choosePack() {
+    const file = await pickPack();
+    if (!live) return;
+    // A closed picker leaves the choice as it was.
+    if (!file) return paint();
+    reading = file.name;
+    packProblem = "";
+    paint();
+    try {
+      const preview = await readPack(file);
+      if (!live || !data) return;
+      dropPack();
+      const before = data.draft;
+      const after = seeded(before, preview);
+      setDraft(after);
+      data.pack = { name: preview.name, file, preview, before, after };
+    } catch (err) {
+      packProblem = err.message;
+    }
+    reading = null;
+    if (live) paint();
+  }
+
+  /** Takes the pack's part out of the draft: what the operator changed since stays. */
+  function dropPack() {
+    if (!data.pack) return;
+    setDraft(reverted(data.draft, data.pack.before, data.pack.after));
+    data.pack = null;
+  }
+
+  function start() {
+    return startStep({
+      pack: data.pack ?? null, reading, problem: packProblem, draft: data.draft,
+      choose: choosePack, remove: () => {
+        dropPack();
+        packProblem = "";
+        paint();
+      },
+      go, dos: dos("start"),
+    });
+  }
+
   function accounts() {
     const count = ready().length;
     const known = found ? engines() : ENGINE_IDS.map((id) => ({ id, state: null }));
@@ -420,7 +469,7 @@ export function mountSetup(view, at) {
         ? `Aeon found ${words[count] ?? count} login${count === 1 ? "" : "s"} on this computer. It works through ${count === 1 ? "it" : "them"} on your own plan and never sees a key or a password.`
         : "Aeon works through the agent programs on this computer, on your own plan. It never sees a key or a password."),
       found && count === 0 && h("div.advice.margin", {}, "Choose ", h("b", {}, "Sign in"), " for terminal instructions, then check again."),
-      dos(0),
+      dos("accounts"),
     ];
   }
 
@@ -497,7 +546,7 @@ export function mountSetup(view, at) {
         onclick: () => choose({ orchestrator_effort: effort }),
       }, effort))),
       h("p.hint", {}, EFFORT_NOTES[draft.orchestrator_effort] ?? ""),
-      dos(1),
+      dos("orchestrator"),
     ];
   }
 
@@ -547,14 +596,19 @@ export function mountSetup(view, at) {
       h("h3.margin", {}, "How to use it"),
       h("p.hint", {}, "Tap the mic or press ", h("kbd", {}, KEY), " to start and again to stop. Hold to talk. Press ", h("kbd", {}, "Esc"), " to discard."),
       hint("Audio goes to ", h("b", {}, host), ", your Aeon host, for transcription. Recordings are discarded. Avoid dictating secrets."),
-      dos(2),
+      dos("voice"),
     ];
   }
 
+  /** The text of `part` as the chosen pack started it, or null. */
+  const imported = (part) => (data.pack && data.pack.preview.seed[part === "cards" ? "cards" : "global"] != null ? data.pack.after[part] : null);
+
   /** The list editor of one text, and what a change to it does to the page. */
   function preferences(part, name) {
+    const seed = imported(part);
     return lineList({
-      part, name, read: () => data.draft[part], suggest: firstRun() || data.draft[part].trim() === "",
+      part, name, read: () => data.draft[part], suggest: seed === null && (firstRun() || data.draft[part].trim() === ""),
+      origin: seed === null ? null : data.pack.name, imported: seed,
       fresh: fresh?.line ?? null, asText: asText[part],
       change(text, about) {
         const known = KNOWN_LINES[part];
@@ -612,7 +666,7 @@ export function mountSetup(view, at) {
       exemplified("cards") && h("p.caption", {}, "An example of what lines like these do. Your real cards follow every line, your own included."),
       ...preferences("cards", "Card preferences"),
       hint("Only the card agent reads these. Rules for one project belong in that project’s profile."),
-      dos(3),
+      dos("inbox"),
     ];
   }
 
@@ -638,7 +692,7 @@ export function mountSetup(view, at) {
       exemplified("profile") && h("p.caption", {}, "An example of what lines like these do. Real replies follow every line, your own included."),
       ...preferences("profile", "Profile"),
       hint("Later, the orchestrator can suggest a line when it learns a habit of yours. You approve each one in your Inbox."),
-      dos(4),
+      dos("profile"),
     ];
   }
 
@@ -648,7 +702,8 @@ export function mountSetup(view, at) {
       const lines = linesOf(after);
       return lines?.length > 0 ? h("ul.read", {}, lines.map((line) => h("li", {}, line))) : h("p", {}, after || empty);
     }
-    return h("div.changes", {}, lineChanges(before, after).map(({ text, kind }) =>
+    // A closing newline is no line to show.
+    return h("div.changes", {}, lineChanges(normalize(before).trimEnd(), normalize(after).trimEnd()).map(({ text, kind }) =>
       h(`div${kind === "same" ? "" : `.${kind}`}`, {}, kind === "remove" && h("span.sr", {}, "Removed: "),
         kind === "add" && h("span.sr", {}, "Added: "), text || " ")));
   }
@@ -668,27 +723,29 @@ export function mountSetup(view, at) {
       ];
     };
     const rows = [
-      ["Accounts", [h("p", {}, ready().map((engine) => ENGINE_NAMES[engine.id]).join(", ") || "No login")]],
-      ["Orchestrator", [h("p", {}, agentLabel(draft, "orchestrator")), was("orchestrator"), ...status("settings")]],
-      ["Voice", [h("p", {}, voiceLine())]],
-      ["Inbox", [textOrChanges(base.cards, draft.cards, "No preferences"), h("p.muted", {}, `Written by the card agent · ${draft.card_model} · ${draft.card_effort}`), was("card"), ...status("cards")]],
-      ["Profile", [textOrChanges(base.profile, draft.profile, "No preferences"), ...status("profile")]],
+      ["accounts", [h("p", {}, ready().map((engine) => ENGINE_NAMES[engine.id]).join(", ") || "No login")]],
+      ["start", [...packReview(data.pack ?? null), ...status("pack")]],
+      ["orchestrator", [h("p", {}, agentLabel(draft, "orchestrator")), was("orchestrator"), ...status("settings")]],
+      ["voice", [h("p", {}, voiceLine())]],
+      ["inbox", [textOrChanges(base.cards, draft.cards, "No preferences"), h("p.muted", {}, `Written by the card agent · ${draft.card_model} · ${draft.card_effort}`), was("card"), ...status("cards")]],
+      ["profile", [textOrChanges(base.profile, draft.profile, "No preferences"), ...status("profile")]],
     ];
     return [
       h("h1", { tabindex: "-1" }, "Review your setup"),
       h("p.intro", {}, "This is everything setup will save, word for word. Nothing has been saved yet, and every part can be changed later in Chat and Profile."),
-      ...rows.map(([label, content], index) => {
+      ...rows.map(([name, content], index) => {
+        const label = STEP_NAMES[STEP[name]];
         const row = h("div.review", {}, h("b", {}, label), h("div", {}, content),
-          h("button.ref", { type: "button", "aria-label": `Edit ${label}`, disabled: saving, dataset: { key: `edit-${index}` }, onclick: () => {
+          h("button.ref", { type: "button", "aria-label": `Edit ${label}`, disabled: saving, dataset: { key: `edit-${name}` }, onclick: () => {
             editing = true;
-            go(index);
+            go(STEP[name]);
           } }, "Edit"));
         row.style.setProperty("--i", index);
         return row;
       }),
       work?.notes.standing && h("p.problem", { role: "alert" }, work.notes.standing),
       hint("Nothing is saved until you choose Save and finish. Each part is saved by itself, so a part that fails can be tried again."),
-      dos(5),
+      dos("review"),
     ];
   }
 
@@ -696,13 +753,13 @@ export function mountSetup(view, at) {
     if (saving) return;
     if (!data.draft.orchestrator_model.trim()) {
       editing = true;
-      await go(1);
+      await go(STEP.orchestrator);
       return article.querySelector("#setup-model")?.focus();
     }
     // An answer on its way could change what the operator has read here.
     if (aide.answering()) return;
     // The save keeps hold of its own work: nothing that happens meanwhile takes it away.
-    const job = (work ??= newWork(data.base, data.draft));
+    const job = (work ??= newWork(data.base, data.draft, data.pack?.file ?? null));
     saving = true;
     const done = await save(job, () => {
       if (!data) return;
@@ -741,21 +798,21 @@ export function mountSetup(view, at) {
 
   function paintFooter() {
     const stuck = !data || !found || ready().length === 0;
-    const back = step === 0
+    const back = step === STEP.accounts
       ? h("small.row", {}, icon("queued", 16), "2–3 minutes")
       : h("button.button.quiet", { type: "button", disabled: saving, dataset: { key: "back" }, onclick: () => go(step - 1) }, icon("back", 15), "Back");
     let next;
     let waiting = null;
-    if (step === 5) {
+    if (step === STEP.review) {
       const again = work && Object.values(work.state).some((state) => state === "failed" || state === "changed");
       const answering = aide.answering();
       next = h("button.button.primary", { type: "button", disabled: saving || answering, dataset: { key: "next" }, onclick: finishSave },
         saving ? "Saving…" : again ? "Save again" : "Save and finish", !saving && icon("check"));
       if (answering) waiting = h("small.muted", { role: "status" }, "The assistant is still answering. Save when its answer is in, or stop it.");
     } else if (editing) {
-      next = h("button.button.primary", { type: "button", dataset: { key: "next" }, onclick: () => go(5) }, "Back to review", icon("arrow"));
+      next = h("button.button.primary", { type: "button", dataset: { key: "next" }, onclick: () => go(STEP.review) }, "Back to review", icon("arrow"));
     } else {
-      const later = step === 2 && voice && !voice.ready && !installing(voice);
+      const later = step === STEP.voice && voice && !voice.ready && !installing(voice);
       next = h("button.button.primary", { type: "button", disabled: stuck, dataset: { key: "next" }, onclick: () => go(step + 1) },
         later ? "Set up later" : "Continue", !later && icon("arrow"));
     }
@@ -772,7 +829,8 @@ export function mountSetup(view, at) {
     leaveButton.disabled = saving || (!found && !failure);
     const waiting = !data || !found;
     const focused = article.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    const build = [accounts, orchestrator, voiceStep, inbox, profile, review][waiting ? 0 : step];
+    const steps = { accounts, start, orchestrator, voice: voiceStep, inbox, profile, review };
+    const build = steps[waiting ? "accounts" : STEPS[step]];
     const parts = build().flat().filter(Boolean);
     parts.forEach((part, index) => part.style.setProperty("--i", Math.min(index, 7)));
     article.replaceChildren(...parts);
@@ -784,12 +842,14 @@ export function mountSetup(view, at) {
     if (wantedFocus) article.querySelector(`[data-key="${CSS.escape(wantedFocus)}"]:not(:disabled)`)?.focus({ preventScroll: true });
     paintRail();
     paintFooter();
-    aide.update(step, { assistant: found?.assistant ?? null, engines: engines(), engine: data?.draft.orchestrator_engine ?? "", saving });
+    aide.update(step, {
+      assistant: found?.assistant ?? null, engines: engines(), engine: data?.draft.orchestrator_engine ?? "", saving, imported: Boolean(data?.pack),
+    });
   }
 
   /** Opens step `index` by its address, so that the browser's Back returns to the last one. */
   function go(index) {
-    assert(index >= 0 && index < STEPS.length, "setup has six steps");
+    assert(Number.isInteger(index) && index >= 0 && index < STEPS.length, `setup has no step ${index}`);
     const hash = `#/setup/${STEPS[index]}`;
     if (window.location.hash === hash) return show(STEPS[index]);
     window.location.hash = hash;
@@ -805,24 +865,24 @@ export function mountSetup(view, at) {
       window.history.replaceState(null, "", "#/setup/accounts");
     }
     // Review stays open while it is being saved, also against the browser's Back.
-    if (saving && index !== 5) {
-      index = 5;
+    if (saving && index !== STEP.review) {
+      index = STEP.review;
       window.history.replaceState(null, "", "#/setup/review");
     }
     const from = step;
-    if (tryBox && index !== 2) {
+    if (tryBox && index !== STEP.voice) {
       tryBox.mic.forget();
       tryBox = null;
     }
     step = index;
-    if (index === 5) editing = false;
+    if (index === STEP.review) editing = false;
     data?.visited.add(index);
     aide.open(false);
     paint(index >= from ? "forward" : "back");
     view.scrollTop = 0;
     article.querySelector("h1")?.focus({ preventScroll: true });
     window.clearTimeout(listening);
-    if (index === 2) watchVoice();
+    if (index === STEP.voice) watchVoice();
   }
 
   if (data) setDraft(data.draft);

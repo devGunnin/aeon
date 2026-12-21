@@ -9,7 +9,7 @@ use crate::context::DIRECTIVES_BUDGET_TOKENS;
 use crate::model::{Directive, Memory};
 use crate::store::{Store, append_event, now};
 
-const MEMORY_MAX_CHARS: usize = 4000;
+pub(crate) const MEMORY_MAX_CHARS: usize = 4000;
 
 impl Store {
     /// Saves a memory. `replaces` supersedes an older one, which then leaves the index.

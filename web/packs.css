@@ -1,0 +1,152 @@
+/* Portable profiles: a pack is chosen, read part by part, then merged into a profile or written over it. */
+
+/* A few ways to go, one row each. */
+.choices {border: 1px solid var(--line); border-radius: 16px; overflow: hidden}
+.choice {display: flex; align-items: flex-start; gap: 14px; padding: 18px 20px; cursor: pointer; transition: background-color 200ms}
+.choice + .choice {border-top: 1px solid var(--line)}
+.choice:has(:checked) {cursor: default}
+.choice:not(:has(:checked)):hover {background: var(--soft)}
+.choice:has(:focus-visible) {outline: 2px solid var(--accent); outline-offset: -2px}
+.choice input {position: absolute; opacity: 0; pointer-events: none}
+.choice > i {
+  width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  box-shadow: inset 0 0 0 1.5px var(--edge); transition: box-shadow 200ms;
+}
+.choice > i::after {content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transform: scale(0); transition: transform 240ms var(--ease)}
+.choice:has(:checked) > i {box-shadow: inset 0 0 0 1.5px var(--accent)}
+.choice:has(:checked) > i::after {transform: scale(1)}
+.choice > div {flex: 1}
+.choice p {margin: 3px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); max-width: 54ch}
+.choice .button {flex: none; align-self: center}
+
+/* The file a pack is, and which of the two kinds. */
+.pack-file {display: flex; align-items: center; gap: 14px}
+.pack-file > i {width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--soft); color: var(--muted)}
+.pack-file > div {flex: 1}
+.pack-file .name {display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font: 13px/1.55 var(--mono); letter-spacing: -.02em}
+.pack-file small {display: block; margin-top: 2px; font-size: 13px}
+.pack-file .button {flex: none}
+.kind {padding: 3px 7px; border-radius: 6px; background: var(--hover); color: var(--muted); font: 550 11px/1.5 Inter, sans-serif; letter-spacing: -.01em; white-space: nowrap}
+/* Memories are private: the kind that carries them is the marked one. */
+.kind[data-kind="migration"] {background: var(--tint); color: var(--accent-ink)}
+
+/* What a pack holds, a row per part: the same measure as a row of setup's review. */
+.manifest > div {display: grid; grid-template-columns: 128px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 13px 0; border-top: 1px solid var(--line)}
+.manifest dt {font-size: 13px; font-weight: 580}
+.manifest dd {line-height: 1.5; transition: color 200ms}
+.manifest dd small {display: block; margin-top: 2px; font-size: 13px; line-height: 1.5}
+.manifest .where {font-size: 13px; white-space: nowrap}
+.manifest [data-absent] dd {color: var(--muted)}
+.pack-note {display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.6; color: var(--muted)}
+.pack-note svg {margin-top: 2px}
+.pack-note b {color: var(--ink); font-weight: 550}
+
+/* Setup: where to start from. */
+.setup .choices + .heading {margin-top: 30px}
+.setup .manifest {margin-bottom: 4px}
+.setup .manifest > div:first-child {border-top: 0; padding-top: 4px}
+.setup .heading .origin {margin-left: 10px; font-weight: 400; font-size: 13px; letter-spacing: -.015em}
+
+/* Export: one dialog, two kinds. */
+.pack-dialog {color: var(--ink); background: var(--paper); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 18px; padding: 24px; width: min(560px, 94vw)}
+.pack-dialog[open] {animation: setup-enter 240ms var(--ease)}
+.pack-dialog::backdrop {background: #12131240; animation: appear 200ms}
+.profile .pack-dialog .between {min-height: 0}
+.pack-dialog .choices {margin: 18px 0 26px}
+.pack-dialog .choice {padding: 15px 18px}
+.pack-dialog .manifest {margin-top: 10px}
+.pack-dialog .manifest > div {grid-template-columns: 128px minmax(0, 1fr); padding-block: 11px}
+.pack-dialog .pack-note {padding-top: 14px; border-top: 1px solid var(--line)}
+.pack-dialog footer {display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px}
+.pack-dialog footer small {font: 12px/1.55 var(--mono); letter-spacing: -.02em}
+.pack-dialog footer .button {min-height: 38px}
+
+/* Import: the parts on the left, the decision beside them and always in view. */
+.import .back {display: inline-flex; align-items: center; gap: 4px; margin: 0 0 14px -4px; font-size: 13px; color: var(--muted)}
+.import .back:hover {color: var(--ink)}
+.import-review {display: grid; gap: 28px}
+.import-parts > * {border-top: 1px solid var(--line); padding: 20px 0 28px}
+.import-parts > :last-child {padding-bottom: 0}
+.part-head {display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 14px}
+.part-head h2 {font-size: 16px}
+.part-head h3 {font-weight: 520}
+.part-head + .changes, .part-head + .settings-diff {margin-top: -2px}
+.part .part-head ~ .part-head {margin-top: 22px}
+.part .changes {margin: 0}
+.part .changes > div {transition: color 200ms, background-color 200ms, text-decoration-color 200ms; text-decoration-color: transparent}
+.part > p {max-width: var(--measure); color: var(--muted); line-height: 1.6}
+.part > p b {color: var(--ink); font-weight: 550}
+.tally {display: inline-flex; gap: 10px; font: 12px/1.55 var(--mono); letter-spacing: -.02em; color: var(--muted); white-space: nowrap}
+.tally b {font-weight: 400; color: var(--accent-ink)}
+.settings-diff {display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)); border-radius: 10px; overflow: hidden; background: var(--soft); font: 13px/1.9 var(--mono); letter-spacing: -.02em}
+.settings-diff > div {display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 16px; padding: 2px 16px; transition: background-color 200ms}
+.settings-diff > :first-child {padding-block: 7px 5px; color: var(--muted); font: 12px/1.9 Inter, sans-serif; letter-spacing: -.01em}
+.settings-diff span {transition: color 200ms, text-decoration-color 200ms; text-decoration-color: transparent}
+/* The mode is one radio group: what a line or a row becomes under it follows from that alone. */
+.settings-diff .theirs {color: var(--muted)}
+.import:has(#mode-overwrite:checked) .changes .mine {color: var(--muted); text-decoration: line-through; text-decoration-color: currentColor}
+.import:has(#mode-overwrite:checked) .settings-diff [data-changed] {background: var(--tint)}
+.import:has(#mode-overwrite:checked) .settings-diff [data-changed] .theirs {color: var(--ink)}
+.import:has(#mode-overwrite:checked) .settings-diff [data-changed] .yours {color: var(--muted); text-decoration: line-through; text-decoration-color: currentColor}
+/* What goes to the Inbox instead of into the profile. */
+.proposal {display: flex; align-items: flex-start; gap: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px}
+.proposal > i {width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--tint); color: var(--accent-ink)}
+.proposal p {margin-top: 2px; font-size: 13px; line-height: 1.6; color: var(--muted); max-width: var(--measure)}
+
+.import-decide {padding: 16px; border-radius: 16px; border: 1px solid var(--edge); box-shadow: var(--shadow)}
+.import-decide > p {margin: 14px 2px 16px; min-height: 4.8em; font-size: 13px; line-height: 1.6; color: var(--muted)}
+.import-decide > p b {color: var(--ink); font-weight: 550}
+.sums > div {display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 2px; border-top: 1px solid var(--line); font-size: 13px}
+.sums dt {color: var(--muted)}
+.sums dd {font: 12px/1.55 var(--mono); letter-spacing: -.02em; text-align: right}
+.import-decide .primary {width: 100%; min-height: 40px; margin-top: 16px; font-size: 14px}
+.import-decide > small {display: block; margin: 12px 2px 2px; line-height: 1.55}
+
+/* After an import: what it did, and the one way back. */
+.profile .import-done {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 24px; margin: -12px 0 28px; animation: rise 280ms var(--ease)}
+.import-done p {max-width: 84ch}
+.import-done time {margin-left: 8px}
+.import-done .inline {flex: none}
+
+@container view (width >= 860px) {
+  .import-review {grid-template-columns: minmax(0, 1fr) clamp(300px, 27 * var(--view), 400px); gap: calc(var(--gap) * 1.6); align-items: start}
+  .import-decide {position: sticky; top: 32px}
+}
+@container view (width < 860px) {
+  .import-decide {order: -1}
+}
+@container view (width < 600px) {
+  .manifest > div, .pack-dialog .manifest > div {grid-template-columns: minmax(0, 1fr) auto}
+  .manifest dt {grid-column: 1 / -1}
+  .settings-diff {font-size: 12px}
+}
+@media (max-width: 760px) {
+  .choice {padding: 14px 12px; gap: 10px}
+  .pack-dialog {padding: 18px}
+}
+
+/* What the mock left to its plumbing: the radios that drive the words above, made real. */
+.plumb {position: absolute; opacity: 0; pointer-events: none}
+.import:has(#mode-merge:checked) .when-overwrite, .import:has(#mode-overwrite:checked) .when-merge,
+.pack-dialog:has([value="share"]:checked) .when-move, .pack-dialog:has([value="migration"]:checked) .when-share {display: none !important}
+.segmented label {flex: 1; height: 30px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-size: 13px; font-weight: 510; color: var(--muted); transition: background-color 150ms, color 150ms, box-shadow 150ms}
+.segmented label:hover {color: var(--ink)}
+.segmented label:has(:checked) {background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px #0001}
+.segmented:has(:focus-visible) {outline: 2px solid var(--accent); outline-offset: 3px}
+
+/* A pack's line where the operator has it elsewhere: only an overwrite puts it here. */
+.import .changes .theirs {display: none}
+.import:has(#mode-overwrite:checked) .changes .theirs {display: block; background: var(--tint)}
+.import .changes .fold {display: flex; width: 100%; min-height: 1.9em; padding: 2px 16px; justify-content: flex-start; color: var(--muted); font: inherit; letter-spacing: inherit}
+.import .changes .fold:hover {color: var(--ink); background: var(--hover)}
+.part .problem, .import-decide .problem, .pack-dialog .problem {margin-top: 12px; font-size: 13px; line-height: 1.6; color: var(--accent-ink); max-width: var(--measure)}
+.part .notes-list {margin: 12px 0 0; padding: 0; list-style: none; font-size: 13px; line-height: 1.6; color: var(--muted)}
+.import-decide .problem {margin: 12px 2px 0}
+.import-decide .problem .button {margin-top: 10px}
+.import .choose {display: flex; flex-direction: column; align-items: flex-start; gap: 14px; max-width: var(--measure); color: var(--muted); line-height: 1.6}
+
+.profile .page-title > .inline {flex-wrap: wrap; justify-content: flex-end}
+.import-done .conflicts {margin: 6px 0 0; padding-left: 1.2em}
+@container view (width < 600px) {
+  .profile .page-title > .inline {justify-content: flex-start}
+}
