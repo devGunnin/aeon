@@ -182,7 +182,7 @@ export function mountImport(root) {
   const body = h("div");
   root.replaceChildren(h("div.page.import", {},
     h("a.back", { href: "#/profile" }, icon("back", 16), "Profile"),
-    pageTitle("Import profile", null, "What this pack would change, line for line. Nothing is written until you confirm."),
+    pageTitle("Import profile", null, "Preferences line by line, settings value by value. Memories are counted, Visions named, never shown as text. Nothing is written until you confirm."),
     body));
 
   async function choose() {
