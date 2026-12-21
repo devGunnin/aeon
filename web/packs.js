@@ -10,7 +10,7 @@ const IMPORT = "/api/profile/import";
 const CONTEXT = 3;
 const TAGS = new Set(["same", "mine", "add", "theirs"]);
 /** The taste settings besides each agent's model and effort, in the order the pack lists them. */
-const OTHER_SETTINGS = ["merge_method", "calm", "profile_updates", "max_session_turns"];
+const OTHER_SETTINGS = ["merge_method", "calm", "max_session_turns"];
 const VISION = {
   proposed: "Arrives in your Inbox as a proposal, under either choice. Your approved Vision stays in force until you decide there.",
   approved: "The same as your approved Vision, so nothing goes to your Inbox.",

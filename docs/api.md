@@ -342,8 +342,10 @@ aeon-profile-2026-12-21/
 
 `kind` is `share` (named `aeon-profile-DATE.tar`) or `migration` (`aeon-migration-DATE.tar`),
 which adds the memories. `settings` holds the taste-level settings only: `orchestrator_model`,
-`orchestrator_effort`, `card_model`, `card_effort`, `merge_method`, `calm`, `profile_updates` and
-`max_session_turns`. `engines` names the engine each agent's model and effort were chosen for.
+`orchestrator_effort`, `card_model`, `card_effort`, `merge_method`, `calm` and
+`max_session_turns`, of which a pack can set at most 1000. `profile_updates` never travels, since
+`auto` lets an agent change the profile unasked. `engines` names the engine each agent's model and
+effort were chosen for.
 A repository's standing merge authority section is left out of an exported file and dropped
 from an imported one; an import that would change the authority the operator gave for a
 repository leaves that document as it is.

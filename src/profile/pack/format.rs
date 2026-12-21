@@ -30,14 +30,14 @@ const MAX_PART_BYTES: usize = 1024 * 1024;
 const NAMED_FILES: usize = 12;
 
 /// The settings that travel: how the operator likes work done, never what an agent may do.
-pub(crate) const TASTE: [&str; 8] = [
+/// Not `profile_updates`: `auto` lets an agent rewrite the operator's profile unasked.
+pub(crate) const TASTE: [&str; 7] = [
     "orchestrator_model",
     "orchestrator_effort",
     "card_model",
     "card_effort",
     "merge_method",
     "calm",
-    "profile_updates",
     "max_session_turns",
 ];
 
@@ -204,7 +204,7 @@ fn readme(pack: &Pack) -> String {
     }
     parts.push(
         "- `pack.json`: the kind of pack and its taste-level settings: models and effort, merge \
-         method, calm, profile updates and session length"
+         method, calm and session length"
             .into(),
     );
     format!(
