@@ -678,8 +678,8 @@ The first time you open a new home, the web app starts with seven short steps:
    most people. An example card follows the list as you change it.
 6. **Profile** does the same for how Aeon works with you in every project, with an
    example reply.
-7. **Review** shows the exact text agents will follow and what else a pack will add. Nothing
-   is saved before **Save and finish**.
+7. **Review** shows the exact text agents will follow and what else a pack will add. Memories
+   are only counted and a Vision is only named. Nothing is saved before **Save and finish**.
 
 The preferences are plain sentences. Remove one, reword it in place, add your own, pick
 from a few more ideas, or switch to editing the whole text. A new home starts from the
