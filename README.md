@@ -17,12 +17,12 @@ you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ─�
 
 ## Install
 
-On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.7 and Tau v0.1.3 together.
+On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.8 and Tau v0.1.3 together.
 The script checks both SHA-256 sums before replacing either binary in
 `~/.local/bin`. It needs `curl` and either `sha256sum` or `shasum`.
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.7/install.sh) &&
+script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.8/install.sh) &&
   sh -c "$script" &&
   export PATH="$HOME/.local/bin:$PATH"
 ```
