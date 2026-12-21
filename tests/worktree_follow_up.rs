@@ -229,6 +229,9 @@ async fn explicit_cargo_build_dir_and_non_rust_repos_are_left_alone() {
     let done = run_queued_item(&world, 2).await;
     assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
     assert!(!world.home.join("cargo-intermediates").exists());
+    // This fixture contains an explicit Cargo config. Do not leave it inside
+    // target/tmp, where a later Aeon worker would correctly detect the config.
+    fs::remove_dir_all(&world.root).unwrap();
 }
 
 #[tokio::test]

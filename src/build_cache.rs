@@ -63,29 +63,30 @@ pub(crate) async fn should_prepare(shell: &crate::shell::Shell, cwd: &Path) -> R
             }
         }
     }
+    // Git's pathspec scan cannot see inside embedded repositories or submodules.
+    // Walk into embedded worktrees, pruning only their Git metadata. A nested
+    // repository without Cargo configuration does not prevent cache reuse.
     let args = [
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--",
-        ":(glob)**/Cargo.toml",
-        ":(glob)**/.cargo",
-        ":(glob)**/.cargo/config",
-        ":(glob)**/.cargo/config.toml",
+        ".",
+        "-name",
+        ".git",
+        "-prune",
+        "-o",
+        "-name",
+        ".cargo",
+        "-printf",
+        "%f\n",
+        "-quit",
+        "-o",
+        "-name",
+        "Cargo.toml",
+        "-printf",
+        "%f\n",
     ];
-    let configs =
-        tokio::time::timeout(std::time::Duration::from_secs(5), shell.git_bytes(cwd, &args, None))
+    let paths =
+        tokio::time::timeout(std::time::Duration::from_secs(5), shell.run("find", cwd, &args))
             .await??;
-    let mut has_manifest = false;
-    for path in configs.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
-        if path.ends_with(b"Cargo.toml") {
-            has_manifest = true;
-        } else {
-            return Ok(false);
-        }
-    }
-    Ok(has_manifest)
+    Ok(!paths.is_empty() && paths.lines().all(|name| name == "Cargo.toml"))
 }
 
 pub(crate) fn prepare(home: &Path, id: i64) -> Result<PathBuf> {
@@ -280,6 +281,63 @@ mod tests {
             tx.execute("UPDATE items SET finished_at = ?2 WHERE id = ?1", (id, now() - GRACE - 1))?;
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn embedded_repositories_and_submodules_keep_their_cargo_configuration() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let shell = crate::shell::Shell::default();
+        let checkout = fixture.0.join("checkout");
+        fs::create_dir(&checkout)?;
+        shell.git(&checkout, &["init", "-q"]).await?;
+        fs::write(checkout.join("Cargo.toml"), "[workspace]\nmembers = []\n")?;
+        // An operator's existing Cargo configuration can also legitimately disable caching.
+        if !should_prepare(&shell, &checkout).await? {
+            return Ok(());
+        }
+        let nested = checkout.join("dependencies/embedded");
+        fs::create_dir_all(&nested)?;
+        shell.git(&nested, &["init", "-q"]).await?;
+        assert!(should_prepare(&shell, &checkout).await?);
+        fs::create_dir(nested.join(".cargo"))?;
+        fs::write(nested.join(".cargo/config.toml"), "[build]\nbuild-dir = 'custom'\n")?;
+        assert!(!should_prepare(&shell, &checkout).await?);
+
+        // Register the same repository as a real submodule. Its config is invisible
+        // to the parent's ls-files scan, even though Cargo can read it.
+        let origin = fixture.0.join("origin");
+        fs::rename(&nested, &origin)?;
+        shell.git(&origin, &["add", ".cargo/config.toml"]).await?;
+        shell
+            .git(
+                &origin,
+                &[
+                    "-c",
+                    "user.name=Aeon Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "Cargo config",
+                ],
+            )
+            .await?;
+        shell
+            .git(
+                &checkout,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    origin.to_str().unwrap(),
+                    "dependencies/submodule",
+                ],
+            )
+            .await?;
+        assert!(checkout.join("dependencies/submodule/.cargo/config.toml").is_file());
+        assert!(!should_prepare(&shell, &checkout).await?);
+        Ok(())
     }
 
     #[test]
