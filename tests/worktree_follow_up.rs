@@ -69,10 +69,50 @@ fn assert_follow_up_shipped(world: &World, item: &Item, branch: &str, start: &st
     assert_eq!(git(&world.remote, &["show", &format!("{commit}:follow-up.txt")]), "content");
 }
 
+// The daemon runs in the test process and reads Cargo's environment. Run these
+// fixtures in isolated child processes instead of mutating the environment of
+// the parallel test runner. Keep the fixture outside the host's checkout/home
+// so ancestor .cargo configuration cannot accidentally disable caching either.
+#[cfg(target_os = "linux")]
+fn isolated_cargo_world(test: &str, fixture: &str, delivery: Delivery) -> Option<World> {
+    const FIXTURE_ENV: &str = "AEON_TEST_ISOLATED_CARGO_ROOT";
+    if let Some(root) = std::env::var_os(FIXTURE_ENV) {
+        return Some(World::new_in(Path::new(&root), fixture, delivery));
+    }
+    let stamp =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = Path::new("/tmp").join(format!("aeon-cargo-test-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir(&cargo_home).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(FIXTURE_ENV, &root)
+        .env("CARGO_HOME", &cargo_home)
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "isolated Cargo fixture {} failed:\n{}\n{}",
+        root.display(),
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::remove_dir_all(root).unwrap();
+    None
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn private_intermediate_cache_retires_without_removing_shipped_output() {
-    let world = World::new("onto-after-ignored-build", Delivery::Pr);
+    let Some(world) = isolated_cargo_world(
+        "private_intermediate_cache_retires_without_removing_shipped_output",
+        "onto-after-ignored-build",
+        Delivery::Pr,
+    ) else {
+        return;
+    };
     fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::write(
         world.repo.join("Cargo.toml"),
@@ -119,36 +159,38 @@ async fn private_intermediate_cache_retires_without_removing_shipped_output() {
             .count(),
         1
     );
-    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        assert!(world.home.join("cargo-intermediates/1/output").is_dir());
-    }
+    assert!(world.home.join("cargo-intermediates/1/output").is_dir());
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
     assert!(path.join("target/debug/demo").is_file());
     assert_follow_up_shipped(&world, &follow_up, branch, commit, PR_URL);
-    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        rusqlite::Connection::open(world.home.join("aeon.db"))
-            .unwrap()
-            .execute("UPDATE items SET finished_at = finished_at - 172800 WHERE id = 1", [])
-            .unwrap();
-        let daemon = world.start().await;
-        wait_for("old managed cache is reclaimed", || {
-            (!world.home.join("cargo-intermediates/1").exists()
-                && fs::read_dir(world.home.join("cargo-intermediates")).unwrap().all(|entry| {
-                    !entry.unwrap().file_name().to_string_lossy().starts_with("trash-")
-                }))
-            .then_some(())
-        })
-        .await;
-        daemon.stop().await.unwrap();
-        assert!(Command::new(path.join("target/debug/demo")).status().unwrap().success());
-    }
+    rusqlite::Connection::open(world.home.join("aeon.db"))
+        .unwrap()
+        .execute("UPDATE items SET finished_at = finished_at - 172800 WHERE id = 1", [])
+        .unwrap();
+    let daemon = world.start().await;
+    wait_for("old managed cache is reclaimed", || {
+        (!world.home.join("cargo-intermediates/1").exists()
+            && fs::read_dir(world.home.join("cargo-intermediates"))
+                .unwrap()
+                .all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with("trash-")))
+        .then_some(())
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    assert!(Command::new(path.join("target/debug/demo")).status().unwrap().success());
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept() {
-    let world = World::new("cargo-build-slots", Delivery::Local);
+    let Some(world) = isolated_cargo_world(
+        "concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept",
+        "cargo-build-slots",
+        Delivery::Local,
+    ) else {
+        return;
+    };
     fs::create_dir(world.repo.join("companion")).unwrap();
     fs::write(world.repo.join("companion/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
     git(&world.repo, &["add", "companion/Cargo.toml"]);
@@ -171,12 +213,14 @@ async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept
     daemon.stop().await.unwrap();
     let first_slot = fs::read_to_string(world.home.join("first-slot")).unwrap();
     let second_slot = fs::read_to_string(world.home.join("second-slot")).unwrap();
-    if let Ok(explicit) = std::env::var("CARGO_BUILD_BUILD_DIR") {
-        assert_eq!(first_slot, explicit);
-        assert_eq!(second_slot, explicit);
-        return;
-    }
-    assert_ne!(first_slot, second_slot);
+    assert_eq!(
+        first_slot,
+        world.home.join("cargo-intermediates/1/output/{workspace-path-hash}").to_str().unwrap()
+    );
+    assert_eq!(
+        second_slot,
+        world.home.join("cargo-intermediates/2/output/{workspace-path-hash}").to_str().unwrap()
+    );
     let slot = world.home.join("cargo-intermediates/3");
     let outside = world.home.join("private");
     fs::create_dir(&outside).unwrap();
@@ -200,10 +244,13 @@ async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn explicit_cargo_build_dir_and_non_rust_repos_are_left_alone() {
-    let world = World::new("cargo-config-defaults", Delivery::Local);
-    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some() {
+    let Some(world) = isolated_cargo_world(
+        "explicit_cargo_build_dir_and_non_rust_repos_are_left_alone",
+        "cargo-config-defaults",
+        Delivery::Local,
+    ) else {
         return;
-    }
+    };
     world.queue("Non Rust", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\"", |_| {});
     let done = run_queued_item(&world, 1).await;
     assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
