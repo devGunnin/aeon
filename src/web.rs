@@ -23,6 +23,10 @@ macro_rules! embed {
 const FILES: &[(&str, &[u8])] = &[
     embed!("index.html"),
     embed!("favicon.svg"),
+    embed!("apple-touch-icon.png"),
+    embed!("manifest.webmanifest"),
+    embed!("icon-192.png"),
+    embed!("icon-512.png"),
     embed!("base.css"),
     embed!("chat.css"),
     embed!("images.css"),
@@ -140,6 +144,7 @@ fn content_type(name: &str) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("json") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     }
