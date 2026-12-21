@@ -69,8 +69,9 @@ fn assert_follow_up_shipped(world: &World, item: &Item, branch: &str, start: &st
     assert_eq!(git(&world.remote, &["show", &format!("{commit}:follow-up.txt")]), "content");
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn shared_intermediate_cache_preserves_local_build_output_and_allows_follow_up() {
+async fn private_intermediate_cache_preserves_local_build_output_and_allows_follow_up() {
     let world = World::new("onto-after-ignored-build", Delivery::Pr);
     fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::write(
@@ -111,7 +112,7 @@ async fn shared_intermediate_cache_preserves_local_build_output_and_allows_follo
     let path = Path::new(shipped.worktree.as_deref().unwrap());
     assert!(path.join("target/debug/demo").is_file());
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        assert!(world.home.join("cargo-build/demo/1/debug").is_dir());
+        assert!(world.home.join("cargo-intermediates/1/output/debug").is_dir());
     }
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
@@ -123,10 +124,26 @@ async fn shared_intermediate_cache_preserves_local_build_output_and_allows_follo
         follow_up.error
     );
     assert_follow_up_shipped(&world, &follow_up, branch, commit, PR_URL);
+    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+        rusqlite::Connection::open(world.home.join("aeon.db"))
+            .unwrap()
+            .execute("UPDATE items SET finished_at = finished_at - 172800 WHERE id = 1", [])
+            .unwrap();
+        let daemon = world.start().await;
+        wait_for("old managed cache is reclaimed", || {
+            (!world.home.join("cargo-intermediates/1").exists()
+                && !world.home.join("cargo-intermediates/retired-1-1").exists())
+            .then_some(())
+        })
+        .await;
+        daemon.stop().await.unwrap();
+        assert!(Command::new(path.join("target/debug/demo")).status().unwrap().success());
+    }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn concurrent_workers_get_distinct_build_slots_and_a_symlink_swap_is_kept() {
+async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept() {
     let world = World::new("cargo-build-slots", Delivery::Local);
     world.store().set_settings(&[("max_agents", "2"), ("max_load", "10000")]).unwrap();
     let first = world.queue(
@@ -151,9 +168,7 @@ async fn concurrent_workers_get_distinct_build_slots_and_a_symlink_swap_is_kept(
         return;
     }
     assert_ne!(first_slot, second_slot);
-    let slot = world.home.join("cargo-build/demo/1");
-    let saved = world.home.join("saved-slot");
-    fs::rename(&slot, &saved).unwrap();
+    let slot = world.home.join("cargo-intermediates/3");
     let outside = world.home.join("private");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("asset"), "keep").unwrap();
@@ -167,11 +182,10 @@ async fn concurrent_workers_get_distinct_build_slots_and_a_symlink_swap_is_kept(
             .chat(None, 20)
             .unwrap()
             .iter()
-            .any(|message| message.text.contains("Shared Cargo cache unavailable"))
+            .any(|message| message.text.contains("Cargo cache unavailable"))
     );
     assert_eq!(fs::read_to_string(outside.join("asset")).unwrap(), "keep");
     assert_eq!(fs::read_link(&slot).unwrap(), outside);
-    assert!(saved.is_dir());
 }
 
 #[tokio::test]

@@ -3,6 +3,8 @@
 pub mod api;
 mod asset_site;
 pub mod assets;
+#[cfg(target_os = "linux")]
+mod build_cache;
 mod bus;
 mod caller;
 pub mod cards;

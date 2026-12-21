@@ -33,8 +33,8 @@ pub enum Stop {
 }
 
 /// Runs a claimed item to a settled state. Every failure ends in the item's `error`.
-pub async fn run_item(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>, slot: usize) {
-    let settled = match work(&ctx, id, &cancel, slot).await {
+pub async fn run_item(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>) {
+    let settled = match work(&ctx, id, &cancel).await {
         Ok(()) => Ok(()),
         Err(err) => fail(&ctx, id, format!("{err:#}")),
     };
@@ -48,7 +48,7 @@ fn fail(ctx: &Ctx, id: i64, error: String) -> Result<()> {
     ctx.store.finish_item(id, ItemState::Failed, &outcome).map(|_| ())
 }
 
-async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, slot: usize) -> Result<()> {
+async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     let item = ctx.store.item(id)?;
     let repo = ctx.store.repo(&item.repo)?;
     if item.state == ItemState::Shipping {
@@ -95,17 +95,22 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, slot: usize) -> Result<
         None => (prompt, Vec::new()),
     };
     let news = News { message: message.is_some(), answers };
-    let mut env = ctx.agent_env(format!("item-{id}"), url)?;
-    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        match cargo_build_dir(&ctx.home, &repo.name, slot) {
-            Ok(path) => env.push(("CARGO_BUILD_BUILD_DIR".into(), path.into_os_string())),
-            Err(err) => worker_warning(
-                ctx,
-                id,
-                &format!("Shared Cargo cache unavailable; using Cargo defaults: {err:#}"),
-            ),
+    let env = ctx.agent_env(format!("item-{id}"), url)?;
+    #[cfg(target_os = "linux")]
+    let env = {
+        let mut env = env;
+        if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+            match crate::build_cache::prepare(&ctx.home, id) {
+                Ok(path) => env.push(("CARGO_BUILD_BUILD_DIR".into(), path.into_os_string())),
+                Err(err) => worker_warning(
+                    ctx,
+                    id,
+                    &format!("Cargo cache unavailable; using Cargo defaults: {err:#}"),
+                ),
+            }
         }
-    }
+        env
+    };
     let spec = RunSpec {
         engine: item.engine.clone(),
         model: item.model.clone(),
@@ -127,26 +132,6 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, slot: usize) -> Result<
         ctx.store.append_warning(id, &format!("kept the follow-up worktree: {err:#}"))?;
     }
     settle(ctx, &item, &repo, done, cancel.reason()).await
-}
-
-/// Cargo manages this cache outside the item worktrees. Never remove or migrate old output.
-fn cargo_build_dir(home: &Path, repo: &str, slot: usize) -> Result<PathBuf> {
-    let root = home.canonicalize()?.join("cargo-build");
-    let repo_dir = root.join(repo);
-    let target = repo_dir.join(slot.to_string());
-    for dir in [&root, &repo_dir, &target] {
-        match std::fs::create_dir(dir) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err).with_context(|| format!("creating {}", dir.display())),
-        }
-        ensure!(
-            std::fs::symlink_metadata(dir)?.is_dir() && dir.canonicalize()? == *dir,
-            "{} is not a regular cache directory",
-            dir.display()
-        );
-    }
-    Ok(target)
 }
 
 /// A shelf is for showing work: without one the work itself still goes on.
