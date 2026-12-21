@@ -195,8 +195,10 @@ Neither is `profile_updates`, so a pack cannot let agents change your profile wi
 The preferences in it are still instructions your agents will follow: read what someone else
 wrote before you take it in, and read your own before you publish it.
 
-**Import** shows what the pack would change, line for line, and writes nothing until you
-choose:
+**Import** shows what the pack would change in your preferences line by line and in your
+settings value by value. Memories are only counted. For a Vision it names the repository and
+whether a new proposal would go to your Inbox. The text of memories and Visions is not shown.
+Nothing is written until you choose:
 
 - **Merge** adds the lines you do not have and leaves your settings alone. It removes and
   rewords nothing.
