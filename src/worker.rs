@@ -573,6 +573,12 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let left = shipped.uncommitted();
     let clean = shipped.can_clean_up();
     let mut summary = shipped.summary(branch);
+    if !clean {
+        summary.push_str(&format!(
+            " Kept worktree ({}).",
+            retained_worktree_size(&ctx.shell, Path::new(dir)).await
+        ));
+    }
     let result = shipped.report(&summary, &report, dir);
     if left > 0 && ship::delivery(repo, &item) == Delivery::Local {
         summary.push_str(&format!(
@@ -625,9 +631,23 @@ pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &st
             .try_exists()
             .with_context(|| format!("could not check {dir} after {err}"))?
     {
-        return ctx.store.finish_worktree_cleanup(id, Some((dir, &format!("{err:#}"))));
+        let size = retained_worktree_size(&ctx.shell, Path::new(dir)).await;
+        return ctx.store.finish_worktree_cleanup(id, Some((dir, &format!("{size}; {err:#}"))));
     }
     ctx.store.finish_worktree_cleanup(id, None)
+}
+
+/// Report allocated worktree storage once at shipping; sizing is best effort.
+async fn retained_worktree_size(shell: &Shell, dir: &Path) -> String {
+    let size = tokio::time::timeout(Duration::from_secs(5), shell.run("du", dir, &["-sk", "."]))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|output| output.split_whitespace().next()?.parse::<u64>().ok());
+    size.map_or_else(
+        || "size unavailable".into(),
+        |kib| format!("{:.1} MiB on disk", kib as f64 / 1024.0),
+    )
 }
 
 async fn remove_clean_worktree(shell: &Shell, checkout: &Path, dir: &str) -> Result<()> {

@@ -459,13 +459,11 @@ existing branch or PR keep that branch as the child's target.
 A fresh retry on a generated branch resets its commits after checking the worktree.
 Resolve uncommitted changes, including ignored and untracked files, before starting
 over. A refusal at that check keeps the old session available for a normal retry.
-After shipping, Aeon removes the worktree when only disposable output remains.
-Recognized ignored compiler outputs qualify. A tagged Cargo `target/` beside a
-manifest also qualifies when it contains only split-cache debug/release final
-artifacts paired with matching Cargo dep-info and standard Cargo metadata.
-Ordinary target layouts with intermediate artifacts, unknown files, nested
-repositories, assets and nonempty test scratch directories keep the worktree
-on disk. A cache tag alone is insufficient to authorize deletion.
+After shipping, Aeon removes a clean worktree only when Git reports no local
+changes, untracked files or ignored files. Nonempty Cargo `target/` directories
+and any other local output keep the worktree. Aeon reports the retained path and
+its allocated disk size once at shipping (size is best effort). Final artifacts
+remain for operator-approved cleanup.
 On Linux, Aeon gives Cargo 1.91 and later workers a private, disposable
 intermediate build directory at `<home>/cargo-intermediates/<item>/output/{workspace-path-hash}`.
 Retries use the same cache while it remains available; final binaries stay in

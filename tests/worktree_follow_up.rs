@@ -71,7 +71,7 @@ fn assert_follow_up_shipped(world: &World, item: &Item, branch: &str, start: &st
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn private_intermediate_cache_allows_shipping_cleanup_and_follow_up() {
+async fn private_intermediate_cache_retires_without_removing_shipped_output() {
     let world = World::new("onto-after-ignored-build", Delivery::Pr);
     fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::write(
@@ -110,13 +110,21 @@ async fn private_intermediate_cache_allows_shipping_cleanup_and_follow_up() {
         "target/debug/demo"
     );
     let path = Path::new(shipped.worktree.as_deref().unwrap());
-    assert!(!path.exists(), "ordinary Cargo output kept the shipped worktree");
+    assert!(path.join("target/debug/demo").is_file());
+    let chat = world.store().chat(None, 100).unwrap();
+    assert_eq!(
+        chat.iter()
+            .filter(|message| message.text.contains("kept worktree")
+                && message.text.contains("MiB on disk"))
+            .count(),
+        1
+    );
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
         assert!(world.home.join("cargo-intermediates/1/output").is_dir());
     }
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
-    assert!(!path.exists(), "follow-up left the previous worktree behind");
+    assert!(path.join("target/debug/demo").is_file());
     assert_follow_up_shipped(&world, &follow_up, branch, commit, PR_URL);
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
         rusqlite::Connection::open(world.home.join("aeon.db"))
@@ -133,7 +141,7 @@ async fn private_intermediate_cache_allows_shipping_cleanup_and_follow_up() {
         })
         .await;
         daemon.stop().await.unwrap();
-        assert!(!path.exists());
+        assert!(Command::new(path.join("target/debug/demo")).status().unwrap().success());
     }
 }
 

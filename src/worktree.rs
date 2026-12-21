@@ -14,8 +14,6 @@ use crate::shell::Shell;
 use crate::{ship, worker};
 
 mod cleanup;
-#[cfg(target_os = "linux")]
-mod ignored;
 pub(crate) use cleanup::{remove, remove_if_disposable};
 
 /// Only the recorded worktree of an inactive item in this Aeon home can be released.
@@ -38,12 +36,7 @@ pub(crate) async fn make_available(
     if previous.state == ItemState::Succeeded && Some(head.as_str()) == previous.delivery_start() {
         match remove_if_disposable(&ctx.shell, checkout, dir).await {
             Ok(None) => return Ok(()),
-            Ok(Some(why)) => {
-                let note = format!("Kept item #{} worktree {}: {why}", previous.id, dir.display());
-                if let Err(err) = ctx.store.append_warning(item.id, &note) {
-                    eprintln!("aeon: {note} (could not record the warning: {err:#})");
-                }
-            }
+            Ok(Some(_)) => {}
             Err(err) => ctx.store.append_log(
                 previous.id,
                 "note",
