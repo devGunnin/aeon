@@ -63,6 +63,10 @@ pub(crate) async fn should_prepare(shell: &crate::shell::Shell, cwd: &Path) -> R
             }
         }
     }
+    checkout_has_unconfigured_cargo(shell, cwd).await
+}
+
+async fn checkout_has_unconfigured_cargo(shell: &crate::shell::Shell, cwd: &Path) -> Result<bool> {
     // Git's pathspec scan cannot see inside embedded repositories or submodules.
     // Walk into embedded worktrees, pruning only their Git metadata. A nested
     // repository without Cargo configuration does not prevent cache reuse.
@@ -98,18 +102,23 @@ pub(crate) fn prepare(home: &Path, id: i64) -> Result<PathBuf> {
     }
     directory(&root)?;
     let area = root.join(id.to_string());
-    match fs::create_dir(&area) {
-        Ok(()) => {
-            fs::create_dir(area.join(OUTPUT))?;
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(area.join(OWNER))?
-                .write_all(format!("{id}\n").as_bytes())?;
-        }
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-            directory(&area)?;
-            owned(&area, id)?;
+    match fs::symlink_metadata(&area) {
+        Ok(_) => owned(&area, id)?,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            // Publish the numeric cache only after its ownership marker is complete.
+            // Failed setup stays outside the sweep namespace and is reported by the worker.
+            let staged = private_trash(&root)?;
+            (|| -> Result<()> {
+                fs::create_dir(staged.join(OUTPUT))?;
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(staged.join(OWNER))?
+                    .write_all(format!("{id}\n").as_bytes())?;
+                fs::rename(&staged, &area)?;
+                Ok(())
+            })()
+            .with_context(|| format!("preparing private Cargo cache {}", staged.display()))?;
         }
         Err(err) => return Err(err.into()),
     }
@@ -291,17 +300,16 @@ mod tests {
         fs::create_dir(&checkout)?;
         shell.git(&checkout, &["init", "-q"]).await?;
         fs::write(checkout.join("Cargo.toml"), "[workspace]\nmembers = []\n")?;
-        // An operator's existing Cargo configuration can also legitimately disable caching.
-        if !should_prepare(&shell, &checkout).await? {
-            return Ok(());
-        }
+        // Exercise discovery even when the test runner inherits Aeon's cache environment.
+        // Ancestor configuration can legitimately disable injection, so test the checkout walk directly.
+        assert!(checkout_has_unconfigured_cargo(&shell, &checkout).await?);
         let nested = checkout.join("dependencies/embedded");
         fs::create_dir_all(&nested)?;
         shell.git(&nested, &["init", "-q"]).await?;
-        assert!(should_prepare(&shell, &checkout).await?);
+        assert!(checkout_has_unconfigured_cargo(&shell, &checkout).await?);
         fs::create_dir(nested.join(".cargo"))?;
         fs::write(nested.join(".cargo/config.toml"), "[build]\nbuild-dir = 'custom'\n")?;
-        assert!(!should_prepare(&shell, &checkout).await?);
+        assert!(!checkout_has_unconfigured_cargo(&shell, &checkout).await?);
 
         // Register the same repository as a real submodule. Its config is invisible
         // to the parent's ls-files scan, even though Cargo can read it.
@@ -336,7 +344,7 @@ mod tests {
             )
             .await?;
         assert!(checkout.join("dependencies/submodule/.cargo/config.toml").is_file());
-        assert!(!should_prepare(&shell, &checkout).await?);
+        assert!(!checkout_has_unconfigured_cargo(&shell, &checkout).await?);
         Ok(())
     }
 

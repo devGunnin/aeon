@@ -169,6 +169,74 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn cargo_target_cleanup_keeps_unrecognized_files_and_nested_repositories() -> Result<()> {
+        let shell = Shell::default();
+        let fixture = Fixture::new(&shell, "/target/\n").await?;
+        let dir = &fixture.0;
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n",
+        )?;
+        fs::create_dir(dir.join("src"))?;
+        fs::write(dir.join("src/main.rs"), "fn main() {}")?;
+        shell.git(dir, &["add", "Cargo.toml", "src/main.rs"]).await?;
+        shell
+            .git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "project",
+                ],
+            )
+            .await?;
+        let status = std::process::Command::new("cargo")
+            .args(["build", "--offline", "--quiet"])
+            .current_dir(dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .env("CARGO_BUILD_BUILD_DIR", dir.join("target"))
+            .status()?;
+        assert!(status.success());
+        shell.git(dir, &["add", "Cargo.lock"]).await?;
+        shell
+            .git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "lock",
+                ],
+            )
+            .await?;
+        assert!(retention_reason(&shell, dir).await?.is_none());
+        let target = dir.join("target/debug");
+        fs::write(target.join("notes.txt"), "deliberate work")?;
+        assert!(retention_reason(&shell, dir).await?.is_some());
+        fs::remove_file(target.join("notes.txt"))?;
+        for name in ["assets", "bare.git"] {
+            let nested = target.join("deps").join(name);
+            fs::create_dir_all(&nested)?;
+            if name == "assets" {
+                fs::write(nested.join("report.o"), "asset")?;
+            } else {
+                shell.git(&nested, &["init", "--bare", "-q"]).await?;
+            }
+            assert!(retention_reason(&shell, dir).await?.is_some(), "{name}");
+            fs::remove_dir_all(nested)?;
+        }
+        assert!(retention_reason(&shell, dir).await?.is_none());
+        Ok(())
+    }
+
     const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# Cache directory\n";
 
     #[tokio::test]

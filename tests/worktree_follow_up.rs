@@ -71,7 +71,7 @@ fn assert_follow_up_shipped(world: &World, item: &Item, branch: &str, start: &st
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn private_intermediate_cache_preserves_local_build_output_and_allows_follow_up() {
+async fn private_intermediate_cache_allows_shipping_cleanup_and_follow_up() {
     let world = World::new("onto-after-ignored-build", Delivery::Pr);
     fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::write(
@@ -110,25 +110,13 @@ async fn private_intermediate_cache_preserves_local_build_output_and_allows_foll
         "target/debug/demo"
     );
     let path = Path::new(shipped.worktree.as_deref().unwrap());
-    assert!(path.join("target/debug/demo").is_file());
+    assert!(!path.exists(), "ordinary Cargo output kept the shipped worktree");
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        let output = world.home.join("cargo-intermediates/1/output");
-        assert!(output.is_dir());
-        // Older Cargo ignores build-dir and keeps its intermediates under target.
-        assert!(
-            fs::read_dir(output).unwrap().next().is_some()
-                || path.join("target/debug/deps").is_dir()
-        );
+        assert!(world.home.join("cargo-intermediates/1/output").is_dir());
     }
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
-    assert!(
-        path.join("target/debug/demo").is_file(),
-        "shipping lost {} and follow-up finished {:?}: {:?}",
-        path.display(),
-        follow_up.state,
-        follow_up.error
-    );
+    assert!(!path.exists(), "follow-up left the previous worktree behind");
     assert_follow_up_shipped(&world, &follow_up, branch, commit, PR_URL);
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
         rusqlite::Connection::open(world.home.join("aeon.db"))
@@ -145,7 +133,7 @@ async fn private_intermediate_cache_preserves_local_build_output_and_allows_foll
         })
         .await;
         daemon.stop().await.unwrap();
-        assert!(Command::new(path.join("target/debug/demo")).status().unwrap().success());
+        assert!(!path.exists());
     }
 }
 

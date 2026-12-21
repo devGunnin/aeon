@@ -460,13 +460,15 @@ A fresh retry on a generated branch resets its commits after checking the worktr
 Resolve uncommitted changes, including ignored and untracked files, before starting
 over. A refusal at that check keeps the old session available for a normal retry.
 After shipping, Aeon removes the worktree when only disposable output remains.
-Recognized ignored compiler outputs qualify. A cache tag alone is insufficient
-to authorize deleting a directory. Unknown ignored files, including local
-configuration and existing Cargo `target/` directories, keep the worktree on disk.
+Recognized ignored compiler outputs qualify. A tagged Cargo `target/` beside a
+manifest also qualifies when it contains only recognized debug/release build
+artifacts. Unknown files or layouts, including local configuration, nested
+repositories, assets and nonempty test scratch directories, keep the worktree
+on disk. A cache tag alone is insufficient to authorize deletion.
 On Linux, Aeon gives Cargo 1.91 and later workers a private, disposable
 intermediate build directory at `<home>/cargo-intermediates/<item>/output/{workspace-path-hash}`.
 Retries use the same cache while it remains available; final binaries stay in
-`target/` in the worktree. An explicit `CARGO_BUILD_BUILD_DIR` overrides the
+`target/` while the worktree exists. An explicit `CARGO_BUILD_BUILD_DIR` overrides the
 Aeon default. Aeon skips repositories without Cargo manifests and conservatively
 skips checkouts containing Cargo configuration directories, including nested Git
 repositories and submodules, and environments with Cargo configuration files
