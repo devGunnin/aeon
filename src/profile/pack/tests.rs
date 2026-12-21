@@ -531,6 +531,50 @@ fn a_hostile_pack_is_data_and_its_names_are_shown_as_text() {
 }
 
 #[test]
+fn a_pack_cannot_change_profile_updates() {
+    let manifest = r#"{"format":"aeon-profile","version":1,"kind":"share",
+        "settings":{"profile_updates":"auto","calm":"on"}}"#;
+    let bytes = crafted(&[("pack.json", manifest)]);
+    for mode in [Mode::Overwrite, Mode::Setup] {
+        let home = Home::new();
+        let store = home.open(&[]);
+        let preview = preview_json(&store, &bytes);
+        assert_eq!(preview["ignored"], json!(["profile_updates"]));
+        let rows = preview["settings"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row["key"] != "profile_updates"));
+        import(&store, &bytes, mode);
+        assert_eq!(store.setting("profile_updates").unwrap(), "ask", "{mode:?}");
+        assert_eq!(store.setting("calm").unwrap(), "on", "the rest still imports: {mode:?}");
+    }
+}
+
+#[test]
+fn a_pack_cannot_put_off_session_refreshes_for_good() {
+    let home = Home::new();
+    let store = home.open(&[]);
+    let turns = |count: u32| {
+        let manifest = json!({
+            "format": "aeon-profile", "version": 1, "kind": "share",
+            "settings": {"max_session_turns": count},
+        });
+        crafted(&[("pack.json", &manifest.to_string())])
+    };
+    for count in [1001, u32::MAX] {
+        let preview = preview_json(&store, &turns(count));
+        let rows = preview["settings"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["key"] == "max_session_turns").unwrap();
+        assert_eq!(row["changed"], false, "{row}");
+        assert!(row["problem"].as_str().unwrap().contains("at most 1000"), "{row}");
+        for mode in [Mode::Overwrite, Mode::Setup] {
+            import(&store, &turns(count), mode);
+            assert_eq!(store.setting("max_session_turns").unwrap(), "40", "{mode:?} {count}");
+        }
+    }
+    import(&store, &turns(1000), Mode::Overwrite);
+    assert_eq!(store.setting("max_session_turns").unwrap(), "1000");
+}
+
+#[test]
 fn a_model_travels_only_to_the_engine_it_was_chosen_for() {
     let home = Home::new();
     let store = home.open(&[]);

@@ -38,6 +38,8 @@ pub(crate) use restore::Restore;
 
 /// A profile pack is a few hundred KB at most; past this a file is something else.
 pub(crate) const MAX_PACK_BYTES: usize = 16 * 1024 * 1024;
+/// Settings takes any `u32`; from a pack, a huge one would quietly end session refreshes.
+const MAX_PACK_SESSION_TURNS: u32 = 1000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -747,6 +749,12 @@ fn check_setting(
             return Ok((Some(format::clip(&text)), Some(why)));
         }
     };
+    if key == "max_session_turns"
+        && valid.parse::<u32>().is_ok_and(|turns| turns > MAX_PACK_SESSION_TURNS)
+    {
+        let why = format!("it must be at most {MAX_PACK_SESSION_TURNS} to come from a pack");
+        return Ok((Some(valid), Some(why)));
+    }
     let Some(role) = role(key) else { return Ok((Some(valid), None)) };
     // A model or effort means something only on the engine it was chosen for.
     let here = setting(conn, role.setting())?;
