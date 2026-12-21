@@ -112,7 +112,13 @@ async fn private_intermediate_cache_preserves_local_build_output_and_allows_foll
     let path = Path::new(shipped.worktree.as_deref().unwrap());
     assert!(path.join("target/debug/demo").is_file());
     if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        assert!(world.home.join("cargo-intermediates/1/output/debug").is_dir());
+        let output = world.home.join("cargo-intermediates/1/output");
+        assert!(output.is_dir());
+        // Older Cargo ignores build-dir and keeps its intermediates under target.
+        assert!(
+            fs::read_dir(output).unwrap().next().is_some()
+                || path.join("target/debug/deps").is_dir()
+        );
     }
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
@@ -132,7 +138,9 @@ async fn private_intermediate_cache_preserves_local_build_output_and_allows_foll
         let daemon = world.start().await;
         wait_for("old managed cache is reclaimed", || {
             (!world.home.join("cargo-intermediates/1").exists()
-                && !world.home.join("cargo-intermediates/retired-1-1").exists())
+                && fs::read_dir(world.home.join("cargo-intermediates")).unwrap().all(|entry| {
+                    !entry.unwrap().file_name().to_string_lossy().starts_with("trash-")
+                }))
             .then_some(())
         })
         .await;
@@ -145,6 +153,11 @@ async fn private_intermediate_cache_preserves_local_build_output_and_allows_foll
 #[tokio::test]
 async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept() {
     let world = World::new("cargo-build-slots", Delivery::Local);
+    fs::create_dir(world.repo.join("companion")).unwrap();
+    fs::write(world.repo.join("companion/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    git(&world.repo, &["add", "companion/Cargo.toml"]);
+    git(&world.repo, &["commit", "-qm", "add Cargo workspace"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
     world.store().set_settings(&[("max_agents", "2"), ("max_load", "10000")]).unwrap();
     let first = world.queue(
         "First",
@@ -186,6 +199,36 @@ async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept
     );
     assert_eq!(fs::read_to_string(outside.join("asset")).unwrap(), "keep");
     assert_eq!(fs::read_link(&slot).unwrap(), outside);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn explicit_cargo_build_dir_and_non_rust_repos_are_left_alone() {
+    let world = World::new("cargo-config-defaults", Delivery::Local);
+    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some() {
+        return;
+    }
+    world.queue("Non Rust", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\"", |_| {});
+    let done = run_queued_item(&world, 1).await;
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert!(!world.home.join("cargo-intermediates").exists());
+    fs::write(
+        world.repo.join("Cargo.toml"),
+        "[package]\nname = 'demo'\nversion = '0.1.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    fs::create_dir(world.repo.join("src")).unwrap();
+    fs::write(world.repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::create_dir(world.repo.join(".cargo")).unwrap();
+    fs::write(world.repo.join(".cargo/config.toml"), "[build]\nbuild-dir = 'custom-build'\n")
+        .unwrap();
+    git(&world.repo, &["add", "Cargo.toml", "src/main.rs", ".cargo/config.toml"]);
+    git(&world.repo, &["commit", "-qm", "configure Cargo build-dir"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    world.queue("Configured Rust", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\" && cargo build --offline --quiet && (test -d custom-build/debug || test -d target/debug/deps)", |_| {});
+    let done = run_queued_item(&world, 2).await;
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert!(!world.home.join("cargo-intermediates").exists());
 }
 
 #[tokio::test]

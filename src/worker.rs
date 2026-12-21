@@ -99,15 +99,19 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     #[cfg(target_os = "linux")]
     let env = {
         let mut env = env;
-        if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-            match crate::build_cache::prepare(&ctx.home, id) {
-                Ok(path) => env.push(("CARGO_BUILD_BUILD_DIR".into(), path.into_os_string())),
-                Err(err) => worker_warning(
-                    ctx,
-                    id,
-                    &format!("Cargo cache unavailable; using Cargo defaults: {err:#}"),
-                ),
-            }
+        match crate::build_cache::should_prepare(&ctx.shell, &cwd).await.and_then(|enabled| {
+            enabled.then(|| crate::build_cache::prepare(&ctx.home, id)).transpose()
+        }) {
+            Ok(Some(path)) => env.push((
+                "CARGO_BUILD_BUILD_DIR".into(),
+                path.join("{workspace-path-hash}").into_os_string(),
+            )),
+            Ok(None) => {}
+            Err(err) => worker_warning(
+                ctx,
+                id,
+                &format!("Cargo cache unavailable; using Cargo defaults: {err:#}"),
+            ),
         }
         env
     };

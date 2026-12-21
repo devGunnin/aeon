@@ -464,14 +464,18 @@ Recognized ignored compiler outputs qualify. A cache tag alone is insufficient
 to authorize deleting a directory. Unknown ignored files, including local
 configuration and existing Cargo `target/` directories, keep the worktree on disk.
 On Linux, Aeon gives Cargo 1.91 and later workers a private, disposable
-intermediate build directory at `<home>/cargo-intermediates/<item>/output`.
+intermediate build directory at `<home>/cargo-intermediates/<item>/output/{workspace-path-hash}`.
 Retries use the same cache while it remains available; final binaries stay in
 `target/` in the worktree. An explicit `CARGO_BUILD_BUILD_DIR` overrides the
-Aeon default. Hourly housekeeping reclaims only Aeon-created intermediate
+Aeon default. Aeon skips repositories without Cargo manifests and conservatively
+skips any repository or environment with Cargo configuration files present at
+worker launch, so explicit build directories and includes stay under Cargo control.
+Hourly housekeeping reclaims only Aeon-created intermediate
 caches after 24 hours in a settled state and when no open dependent or branch
 user needs the item. A later retry recreates the cache if necessary. Keep user
 files and assets in the worktree or asset shelf. Old worktree caches are kept
-for operator-approved cleanup.
+for operator-approved cleanup. Interrupted private trash directories are kept
+for manual inspection.
 
 When a failed worker has a saved session, `aeon retry 4 --message "Fix the failing test"`
 resumes it in its worktree with the failure reason and the new instructions.

@@ -1,12 +1,10 @@
 //! Only directories created by Aeon for Cargo intermediates are disposable.
 
 use std::ffi::CString;
-use std::fs::{self, Metadata, OpenOptions};
-use std::io::ErrorKind;
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -24,39 +22,70 @@ fn root(home: &Path) -> Result<PathBuf> {
     Ok(home.canonicalize()?.join("cargo-intermediates"))
 }
 
-fn directory(path: &Path) -> Result<Metadata> {
-    let metadata = fs::symlink_metadata(path)?;
+fn directory(path: &Path) -> Result<()> {
     ensure!(
-        metadata.is_dir() && path.canonicalize()? == path,
+        fs::symlink_metadata(path)?.is_dir() && path.canonicalize()? == path,
         "unexpected cache directory {}",
         path.display()
     );
-    Ok(metadata)
-}
-
-fn identity(id: i64, area: &Metadata, output: &Metadata) -> String {
-    format!("{id} {}:{} {}:{}\n", area.dev(), area.ino(), output.dev(), output.ino())
-}
-
-fn owned_at(area: &Path, area_meta: &Metadata, id: i64) -> Result<()> {
-    let marker = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(area.join(OWNER))?;
-    let metadata = marker.metadata()?;
-    ensure!(metadata.is_file() && metadata.len() < 100, "invalid cache ownership marker");
-    let output = fs::symlink_metadata(area.join(OUTPUT))?;
-    ensure!(output.is_dir(), "cache output is not a directory");
-    let mut text = String::new();
-    marker.take(100).read_to_string(&mut text)?;
-    ensure!(text == identity(id, area_meta, &output), "cache directory identity changed");
     Ok(())
 }
 
 fn owned(area: &Path, id: i64) -> Result<()> {
-    let metadata = fs::symlink_metadata(area)?;
-    ensure!(metadata.is_dir(), "cache area is not a directory");
-    owned_at(area, &metadata, id)
+    directory(area)?;
+    directory(&area.join(OUTPUT))?;
+    let marker = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(area.join(OWNER))?;
+    ensure!(marker.metadata()?.is_file(), "invalid cache ownership marker");
+    let mut text = String::new();
+    marker.take(100).read_to_string(&mut text)?;
+    ensure!(text == format!("{id}\n"), "cache ownership marker changed");
+    Ok(())
+}
+
+/// Cargo config lookup is hierarchical. If any config exists, let Cargo keep its defaults.
+/// Also skip nested configs, since a worker may invoke Cargo from a subdirectory.
+pub(crate) async fn should_prepare(shell: &crate::shell::Shell, cwd: &Path) -> Result<bool> {
+    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some() {
+        return Ok(false);
+    }
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(|path| cwd.join(path))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    for dir in cwd.ancestors().map(|dir| dir.join(".cargo")).chain(cargo_home) {
+        for name in ["config", "config.toml"] {
+            match fs::symlink_metadata(dir.join(name)) {
+                Ok(_) => return Ok(false),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--",
+        ":(glob)**/Cargo.toml",
+        ":(glob)**/.cargo",
+        ":(glob)**/.cargo/config",
+        ":(glob)**/.cargo/config.toml",
+    ];
+    let configs =
+        tokio::time::timeout(std::time::Duration::from_secs(5), shell.git_bytes(cwd, &args, None))
+            .await??;
+    let mut has_manifest = false;
+    for path in configs.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
+        if path.ends_with(b"Cargo.toml") {
+            has_manifest = true;
+        } else {
+            return Ok(false);
+        }
+    }
+    Ok(has_manifest)
 }
 
 pub(crate) fn prepare(home: &Path, id: i64) -> Result<PathBuf> {
@@ -71,9 +100,11 @@ pub(crate) fn prepare(home: &Path, id: i64) -> Result<PathBuf> {
     match fs::create_dir(&area) {
         Ok(()) => {
             fs::create_dir(area.join(OUTPUT))?;
-            OpenOptions::new().write(true).create_new(true).open(area.join(OWNER))?.write_all(
-                identity(id, &directory(&area)?, &directory(&area.join(OUTPUT))?).as_bytes(),
-            )?;
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(area.join(OWNER))?
+                .write_all(format!("{id}\n").as_bytes())?;
         }
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {
             directory(&area)?;
@@ -128,45 +159,31 @@ fn retire(store: &Store, area: &Path, id: i64) -> Result<Option<PathBuf>> {
             }
         }
         owned(area, id)?;
-        let retired = area.with_file_name(format!("retired-{id}-{}", item.attempt));
-        let from = CString::new(area.as_os_str().as_bytes())?;
-        let to = CString::new(retired.as_os_str().as_bytes())?;
-        // SAFETY: these are valid NUL-terminated paths, and renameat2 never replaces the destination.
-        let result = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                to.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error()).context("retiring Cargo cache");
-        }
-        // A swap between inspection and rename must keep the replacement intact.
-        owned(&retired, id).with_context(|| {
-            format!(
-                "kept retired cache {}",
-                retired.file_name().unwrap_or_default().to_string_lossy()
-            )
-        })?;
-        Ok(Some(retired))
+        let trash = private_trash(area.parent().context("cache has no parent")?)?;
+        let retired = trash.join("cache");
+        fs::rename(area, &retired)
+            .with_context(|| format!("retiring cache into {}", trash.display()))?;
+        // If the source was replaced before the rename, keep it in the private trash.
+        owned(&retired, id).with_context(|| format!("kept retired cache {}", trash.display()))?;
+        Ok(Some(trash))
     })
 }
 
-fn remove_retired(area: &Path, id: i64) -> Result<()> {
-    // Pin the retired directory. A replacement of its pathname with a symlink cannot redirect deletion.
-    let handle = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(area)?;
-    let pinned = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
-    owned_at(&pinned, &handle.metadata()?, id)?;
-    fs::remove_dir_all(pinned.join(OUTPUT))?;
-    fs::remove_file(pinned.join(OWNER))?;
-    // Only remove the now empty area; a replacement directory containing data is retained.
-    fs::remove_dir(area)?;
+fn private_trash(root: &Path) -> Result<PathBuf> {
+    let mut template =
+        CString::new(root.join("trash-XXXXXX").as_os_str().as_bytes())?.into_bytes_with_nul();
+    // SAFETY: mkdtemp modifies the writable NUL-terminated template and creates a mode-0700 directory.
+    let result = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
+    if result.is_null() {
+        return Err(std::io::Error::last_os_error()).context("creating private cache trash");
+    }
+    template.pop();
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(template)))
+}
+
+fn remove_retired(trash: &Path) -> Result<()> {
+    // Only the freshly created private trash path is removed, never the reusable item path.
+    fs::remove_dir_all(trash)?;
     Ok(())
 }
 
@@ -186,12 +203,7 @@ pub(crate) fn sweep(ctx: &Ctx, busy: Vec<i64>) -> Result<()> {
         Err(err) => return Err(err.into()),
     }
     directory(&root)?;
-    let handle = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(&root)?;
-    let pinned = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
-    let entries = fs::read_dir(&pinned)?.collect::<std::io::Result<Vec<_>>>()?;
+    let entries = fs::read_dir(&root)?.collect::<std::io::Result<Vec<_>>>()?;
     for entry in entries {
         if *ctx.stopped.borrow() {
             break;
@@ -199,23 +211,14 @@ pub(crate) fn sweep(ctx: &Ctx, busy: Vec<i64>) -> Result<()> {
         let path = entry.path();
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let result = if let Some((id, attempt)) =
-            name.strip_prefix("retired-").and_then(|name| name.split_once('-'))
-        {
-            let (Ok(id), Ok(_)) = (id.parse::<i64>(), attempt.parse::<i64>()) else { continue };
-            remove_retired(&path, id)
-        } else if let Ok(id) = name.parse::<i64>() {
+        let result = if let Ok(id) = name.parse::<i64>() {
             if busy.contains(&id) {
                 continue;
             }
             retire(&ctx.store, &path, id).and_then(|retired| {
                 if let Some(retired) = retired {
-                    remove_retired(&retired, id).with_context(|| {
-                        format!(
-                            "retired cache {}",
-                            retired.file_name().unwrap_or_default().to_string_lossy()
-                        )
-                    })?;
+                    remove_retired(&retired)
+                        .with_context(|| format!("retired cache {}", retired.display()))?;
                 }
                 Ok(())
             })
@@ -315,17 +318,17 @@ mod tests {
         assert!(store.start_item(id)?);
         let new = prepare(&fixture.0, id)?;
         fs::write(new.join("artifact"), "new")?;
-        remove_retired(&retired, id)?;
+        remove_retired(&retired)?;
         assert!(!retired.exists());
         assert_eq!(fs::read_to_string(new.join("artifact"))?, "new");
         Ok(())
     }
 
     #[test]
-    fn independent_caches_do_not_reuse_a_stale_binary_from_another_worktree() -> Result<()> {
+    fn one_item_does_not_reuse_a_stale_binary_from_another_worktree() -> Result<()> {
         let fixture = Fixture::new()?;
         let mut binaries = Vec::new();
-        for (id, value) in [(1, "first"), (2, "second")] {
+        for value in ["first", "second"] {
             let project = fixture.0.join(value);
             fs::create_dir_all(project.join("src"))?;
             fs::write(
@@ -340,7 +343,7 @@ mod tests {
             let status = std::process::Command::new("cargo")
                 .args(["build", "--offline", "--quiet"])
                 .current_dir(&project)
-                .env("CARGO_BUILD_BUILD_DIR", prepare(&fixture.0, id)?)
+                .env("CARGO_BUILD_BUILD_DIR", prepare(&fixture.0, 1)?.join("{workspace-path-hash}"))
                 .env("CARGO_TARGET_DIR", project.join("target"))
                 .status()?;
             assert!(status.success());
@@ -364,7 +367,7 @@ mod tests {
         fs::write(saved.join("asset"), "keep")?;
         symlink(&saved, &output)?;
         assert!(prepare(&fixture.0, 1).is_err());
-        assert!(remove_retired(area, 1).is_err());
+        assert!(owned(area, 1).is_err());
         assert_eq!(fs::read_to_string(saved.join("asset"))?, "keep");
         assert!(fs::symlink_metadata(output)?.is_symlink());
         Ok(())
