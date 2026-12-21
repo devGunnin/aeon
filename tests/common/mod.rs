@@ -83,7 +83,11 @@ pub struct World {
 impl World {
     /// A fresh world named after its test, with repo `demo` registered for `delivery`.
     pub fn new(test: &str, delivery: Delivery) -> World {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+        Self::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), test, delivery)
+    }
+
+    pub fn new_in(parent: &Path, test: &str, delivery: Delivery) -> World {
+        let root = parent.join(test);
         if root.exists() {
             fs::remove_dir_all(&root).unwrap();
         }

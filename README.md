@@ -459,10 +459,26 @@ existing branch or PR keep that branch as the child's target.
 A fresh retry on a generated branch resets its commits after checking the worktree.
 Resolve uncommitted changes, including ignored and untracked files, before starting
 over. A refusal at that check keeps the old session available for a normal retry.
-After shipping, Aeon removes the worktree when only disposable output remains.
-A Git-ignored Cargo `target/` with its standard `CACHEDIR.TAG` qualifies, as do
-other tagged cache directories and recognized ignored compiler outputs. Unknown
-ignored files, including local configuration, keep the worktree on disk.
+After shipping, Aeon removes a clean worktree only when Git reports no local
+changes, untracked files or ignored files. Nonempty Cargo `target/` directories
+and any other local output keep the worktree. Aeon reports the retained path and
+its allocated disk size once at shipping (size is best effort). Final artifacts
+remain for operator-approved cleanup.
+On Linux, Aeon gives Cargo 1.91 and later workers a private, disposable
+intermediate build directory at `<home>/cargo-intermediates/<item>/output/{workspace-path-hash}`.
+Retries use the same cache while it remains available; final binaries stay in
+`target/` while the worktree exists. An explicit `CARGO_BUILD_BUILD_DIR` overrides the
+Aeon default. Aeon skips repositories without Cargo manifests and conservatively
+skips checkouts containing Cargo configuration directories, including nested Git
+repositories and submodules, and environments with Cargo configuration files
+present at worker launch, so explicit build directories and includes stay under
+Cargo control.
+Hourly housekeeping reclaims only Aeon-created intermediate
+caches after 24 hours in a settled state and when no open dependent or branch
+user needs the item. A later retry recreates the cache if necessary. Keep user
+files and assets in the worktree or asset shelf. Old worktree caches are kept
+for operator-approved cleanup. Interrupted private trash directories are kept
+for manual inspection.
 
 When a failed worker has a saved session, `aeon retry 4 --message "Fix the failing test"`
 resumes it in its worktree with the failure reason and the new instructions.

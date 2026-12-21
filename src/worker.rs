@@ -95,6 +95,26 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         None => (prompt, Vec::new()),
     };
     let news = News { message: message.is_some(), answers };
+    let env = ctx.agent_env(format!("item-{id}"), url)?;
+    #[cfg(target_os = "linux")]
+    let env = {
+        let mut env = env;
+        match crate::build_cache::should_prepare(&ctx.shell, &cwd).await.and_then(|enabled| {
+            enabled.then(|| crate::build_cache::prepare(&ctx.home, id)).transpose()
+        }) {
+            Ok(Some(path)) => env.push((
+                "CARGO_BUILD_BUILD_DIR".into(),
+                path.join("{workspace-path-hash}").into_os_string(),
+            )),
+            Ok(None) => {}
+            Err(err) => worker_warning(
+                ctx,
+                id,
+                &format!("Cargo cache unavailable; using Cargo defaults: {err:#}"),
+            ),
+        }
+        env
+    };
     let spec = RunSpec {
         engine: item.engine.clone(),
         model: item.model.clone(),
@@ -104,7 +124,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         time_limit_secs: item.time_limit_secs,
         extra_system: (item.engine == "claude-code").then(|| CLAUDE_WORKER_PROMPT.into()),
         prompt,
-        env: ctx.agent_env(format!("item-{id}"), url)?,
+        env,
     };
     let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, news).await;
     detach_shelf(ctx, id, &spec.cwd);
@@ -121,7 +141,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
 /// A shelf is for showing work: without one the work itself still goes on.
 fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> bool {
     if let Err(err) = assets::attach(&ctx.home, Owner::Item(id), dir) {
-        shelf_warning(ctx, id, &format!("no asset shelf for this run: {err:#}"));
+        worker_warning(ctx, id, &format!("no asset shelf for this run: {err:#}"));
         return false;
     }
     true
@@ -129,11 +149,11 @@ fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> bool {
 
 fn detach_shelf(ctx: &Ctx, id: i64, dir: &Path) {
     if let Err(err) = assets::detach(&ctx.home, Owner::Item(id), dir) {
-        shelf_warning(ctx, id, &format!("could not clean up the asset link: {err:#}"));
+        worker_warning(ctx, id, &format!("could not clean up the asset link: {err:#}"));
     }
 }
 
-fn shelf_warning(ctx: &Ctx, id: i64, warning: &str) {
+fn worker_warning(ctx: &Ctx, id: i64, warning: &str) {
     if let Err(err) = ctx.store.append_warning(id, warning) {
         eprintln!("aeon: item #{id}: {warning} (could not record the warning: {err:#})");
     }
@@ -553,6 +573,12 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let left = shipped.uncommitted();
     let clean = shipped.can_clean_up();
     let mut summary = shipped.summary(branch);
+    if !clean {
+        summary.push_str(&format!(
+            " Kept worktree ({}).",
+            retained_worktree_size(&ctx.shell, Path::new(dir)).await
+        ));
+    }
     let result = shipped.report(&summary, &report, dir);
     if left > 0 && ship::delivery(repo, &item) == Delivery::Local {
         summary.push_str(&format!(
@@ -605,9 +631,23 @@ pub(crate) async fn clean_worktree(ctx: &Ctx, id: i64, repo_path: &str, dir: &st
             .try_exists()
             .with_context(|| format!("could not check {dir} after {err}"))?
     {
-        return ctx.store.finish_worktree_cleanup(id, Some((dir, &format!("{err:#}"))));
+        let size = retained_worktree_size(&ctx.shell, Path::new(dir)).await;
+        return ctx.store.finish_worktree_cleanup(id, Some((dir, &format!("{size}; {err:#}"))));
     }
     ctx.store.finish_worktree_cleanup(id, None)
+}
+
+/// Report allocated worktree storage once at shipping; sizing is best effort.
+async fn retained_worktree_size(shell: &Shell, dir: &Path) -> String {
+    let size = tokio::time::timeout(Duration::from_secs(5), shell.run("du", dir, &["-sk", "."]))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|output| output.split_whitespace().next()?.parse::<u64>().ok());
+    size.map_or_else(
+        || "size unavailable".into(),
+        |kib| format!("{:.1} MiB on disk", kib as f64 / 1024.0),
+    )
 }
 
 async fn remove_clean_worktree(shell: &Shell, checkout: &Path, dir: &str) -> Result<()> {

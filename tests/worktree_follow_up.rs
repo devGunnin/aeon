@@ -69,9 +69,50 @@ fn assert_follow_up_shipped(world: &World, item: &Item, branch: &str, start: &st
     assert_eq!(git(&world.remote, &["show", &format!("{commit}:follow-up.txt")]), "content");
 }
 
+// The daemon runs in the test process and reads Cargo's environment. Run these
+// fixtures in isolated child processes instead of mutating the environment of
+// the parallel test runner. Keep the fixture outside the host's checkout/home
+// so ancestor .cargo configuration cannot accidentally disable caching either.
+#[cfg(target_os = "linux")]
+fn isolated_cargo_world(test: &str, fixture: &str, delivery: Delivery) -> Option<World> {
+    const FIXTURE_ENV: &str = "AEON_TEST_ISOLATED_CARGO_ROOT";
+    if let Some(root) = std::env::var_os(FIXTURE_ENV) {
+        return Some(World::new_in(Path::new(&root), fixture, delivery));
+    }
+    let stamp =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = Path::new("/tmp").join(format!("aeon-cargo-test-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir(&cargo_home).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(FIXTURE_ENV, &root)
+        .env("CARGO_HOME", &cargo_home)
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "isolated Cargo fixture {} failed:\n{}\n{}",
+        root.display(),
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::remove_dir_all(root).unwrap();
+    None
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
-    let world = World::new("onto-after-ignored-build", Delivery::Pr);
+async fn private_intermediate_cache_retires_without_removing_shipped_output() {
+    let Some(world) = isolated_cargo_world(
+        "private_intermediate_cache_retires_without_removing_shipped_output",
+        "onto-after-ignored-build",
+        Delivery::Pr,
+    ) else {
+        return;
+    };
     fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::write(
         world.repo.join("Cargo.toml"),
@@ -109,17 +150,131 @@ async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
         "target/debug/demo"
     );
     let path = Path::new(shipped.worktree.as_deref().unwrap());
-    let removed_after_shipping = !path.exists();
+    assert!(path.join("target/debug/demo").is_file());
+    let chat = world.store().chat(None, 100).unwrap();
+    assert_eq!(
+        chat.iter()
+            .filter(|message| message.text.contains("kept worktree")
+                && message.text.contains("MiB on disk"))
+            .count(),
+        1
+    );
+    assert!(world.home.join("cargo-intermediates/1/output").is_dir());
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
-    assert!(
-        removed_after_shipping,
-        "shipping kept {} and follow-up finished {:?}: {:?}",
-        path.display(),
-        follow_up.state,
-        follow_up.error
-    );
+    assert!(path.join("target/debug/demo").is_file());
     assert_follow_up_shipped(&world, &follow_up, branch, commit, PR_URL);
+    rusqlite::Connection::open(world.home.join("aeon.db"))
+        .unwrap()
+        .execute("UPDATE items SET finished_at = finished_at - 172800 WHERE id = 1", [])
+        .unwrap();
+    let daemon = world.start().await;
+    wait_for("old managed cache is reclaimed", || {
+        (!world.home.join("cargo-intermediates/1").exists()
+            && fs::read_dir(world.home.join("cargo-intermediates"))
+                .unwrap()
+                .all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with("trash-")))
+        .then_some(())
+    })
+    .await;
+    daemon.stop().await.unwrap();
+    assert!(Command::new(path.join("target/debug/demo")).status().unwrap().success());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept() {
+    let Some(world) = isolated_cargo_world(
+        "concurrent_workers_get_distinct_build_caches_and_a_symlink_swap_is_kept",
+        "cargo-build-slots",
+        Delivery::Local,
+    ) else {
+        return;
+    };
+    fs::create_dir(world.repo.join("companion")).unwrap();
+    fs::write(world.repo.join("companion/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    git(&world.repo, &["add", "companion/Cargo.toml"]);
+    git(&world.repo, &["commit", "-qm", "add Cargo workspace"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    world.store().set_settings(&[("max_agents", "2"), ("max_load", "10000")]).unwrap();
+    let first = world.queue(
+        "First",
+        "RUN: printf '%s' \"$CARGO_BUILD_BUILD_DIR\" > \"$AEON_HOME/first-slot\"\nSLEEP: 2",
+        |_| {},
+    );
+    let second = world.queue(
+        "Second",
+        "RUN: printf '%s' \"$CARGO_BUILD_BUILD_DIR\" > \"$AEON_HOME/second-slot\"\nSLEEP: 2",
+        |_| {},
+    );
+    let daemon = world.start().await;
+    world.wait_item(first.id, ItemState::Succeeded).await;
+    world.wait_item(second.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    let first_slot = fs::read_to_string(world.home.join("first-slot")).unwrap();
+    let second_slot = fs::read_to_string(world.home.join("second-slot")).unwrap();
+    assert_eq!(
+        first_slot,
+        world.home.join("cargo-intermediates/1/output/{workspace-path-hash}").to_str().unwrap()
+    );
+    assert_eq!(
+        second_slot,
+        world.home.join("cargo-intermediates/2/output/{workspace-path-hash}").to_str().unwrap()
+    );
+    let slot = world.home.join("cargo-intermediates/3");
+    let outside = world.home.join("private");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("asset"), "keep").unwrap();
+    symlink(&outside, &slot).unwrap();
+    let third = world.queue("Third", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\"", |_| {});
+    let done = run_queued_item(&world, third.id).await;
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert!(
+        world
+            .store()
+            .chat(None, 20)
+            .unwrap()
+            .iter()
+            .any(|message| message.text.contains("Cargo cache unavailable"))
+    );
+    assert_eq!(fs::read_to_string(outside.join("asset")).unwrap(), "keep");
+    assert_eq!(fs::read_link(&slot).unwrap(), outside);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn explicit_cargo_build_dir_and_non_rust_repos_are_left_alone() {
+    let Some(world) = isolated_cargo_world(
+        "explicit_cargo_build_dir_and_non_rust_repos_are_left_alone",
+        "cargo-config-defaults",
+        Delivery::Local,
+    ) else {
+        return;
+    };
+    world.queue("Non Rust", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\"", |_| {});
+    let done = run_queued_item(&world, 1).await;
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert!(!world.home.join("cargo-intermediates").exists());
+    fs::write(
+        world.repo.join("Cargo.toml"),
+        "[package]\nname = 'demo'\nversion = '0.1.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    fs::create_dir(world.repo.join("src")).unwrap();
+    fs::write(world.repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::create_dir(world.repo.join(".cargo")).unwrap();
+    fs::write(world.repo.join(".cargo/config.toml"), "[build]\nbuild-dir = 'custom-build'\n")
+        .unwrap();
+    git(&world.repo, &["add", "Cargo.toml", "src/main.rs", ".cargo/config.toml"]);
+    git(&world.repo, &["commit", "-qm", "configure Cargo build-dir"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    world.queue("Configured Rust", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\" && cargo build --offline --quiet && (test -d custom-build/debug || test -d target/debug/deps)", |_| {});
+    let done = run_queued_item(&world, 2).await;
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert!(!world.home.join("cargo-intermediates").exists());
+    // This fixture contains an explicit Cargo config. Do not leave it inside
+    // target/tmp, where a later Aeon worker would correctly detect the config.
+    fs::remove_dir_all(&world.root).unwrap();
 }
 
 #[tokio::test]
@@ -342,14 +497,39 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
     let path = Path::new(first.worktree.as_deref().unwrap());
     assert_eq!(git(path, &["status", "--porcelain"]), "MM README.md");
 
-    let review = run_follow_up(&world, "#12", "SAY: reviewed the pull request").await;
+    fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
+    fs::create_dir_all(path.join("target/nested/assets")).unwrap();
+    fs::write(path.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n")
+        .unwrap();
+    fs::write(path.join("target/nested/assets/report"), "keep").unwrap();
+    fs::create_dir(path.join("target/bare.git")).unwrap();
+    git(&path.join("target/bare.git"), &["init", "--bare", "-q"]);
+    rusqlite::Connection::open(world.home.join("aeon.db"))
+        .unwrap()
+        .execute("UPDATE items SET finished_at = finished_at - 172800 WHERE id = 1", [])
+        .unwrap();
+    queue_on_pr(
+        &world,
+        "#12",
+        "Follow up",
+        "RUN: git status --porcelain --ignored --untracked-files=all -- . ':!/.aeon' > \"$AEON_HOME/follow-up-status\"\nSAY: reviewed the pull request",
+    );
+    let dependent =
+        world.queue("Waiting dependent", "SAY: waiting", |new| new.depends_on = vec![1]);
+    let stacked = world.queue("Waiting stack", "SAY: waiting", |new| new.stack_on = Some(1));
+    let review = run_queued_item(&world, 2).await;
     assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
     assert_eq!(review.start_sha.as_deref(), Some(commit.as_str()));
     assert_eq!(review.commit_sha.as_deref(), Some(commit.as_str()));
     assert_eq!(fs::read_to_string(world.home.join("follow-up-status")).unwrap(), "");
     assert_eq!(git(path, &["rev-parse", "HEAD"]), commit);
     assert_eq!(git(path, &["status", "--porcelain"]), "MM README.md");
+    assert_eq!(fs::read_to_string(path.join("target/nested/assets/report")).unwrap(), "keep");
+    assert!(path.join("target/bare.git/HEAD").is_file());
 
+    let moved = world.home.join("retained-target");
+    fs::rename(path.join("target"), &moved).unwrap();
+    symlink(&moved, path.join("target")).unwrap();
     let (ok, output) = world.aeon(&["retry", "1"]);
     assert!(ok, "{output}");
     let retried = run_queued_item(&world, 1).await;
@@ -360,6 +540,11 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
     assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/feature");
     assert_eq!(git(path, &["show", ":README.md"]), "staged");
     assert_eq!(fs::read_to_string(path.join("README.md")).unwrap(), "unstaged\n");
+    assert_eq!(fs::read_to_string(path.join("target/nested/assets/report")).unwrap(), "keep");
+    assert!(path.join("target/bare.git/HEAD").is_file());
+    assert_eq!(fs::read_link(path.join("target")).unwrap(), moved);
+    assert!(world.store().item(dependent.id).unwrap().state.is_open());
+    assert!(world.store().item(stacked.id).unwrap().state.is_open());
     assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/feature"]), commit);
 }
 

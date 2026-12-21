@@ -368,6 +368,10 @@ struct Queue {
     shelves: HashMap<Owner, Scan>,
     /// Counts the looks at the shelves.
     looks: i64,
+    #[cfg(target_os = "linux")]
+    cache_sweep: Option<std::thread::JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    next_cache_sweep: tokio::time::Instant,
 }
 
 impl Queue {
@@ -389,6 +393,10 @@ impl Queue {
             agents_sent: String::new(),
             shelves,
             looks: 0,
+            #[cfg(target_os = "linux")]
+            cache_sweep: None,
+            #[cfg(target_os = "linux")]
+            next_cache_sweep: tokio::time::Instant::now(),
         }
     }
 
@@ -416,8 +424,35 @@ impl Queue {
                 eprintln!("aeon: the operator's answers were not handed on: {err:#}");
             }
             self.watch_shelves();
+            #[cfg(target_os = "linux")]
+            self.reclaim_caches();
         }
         self.shut_down().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reclaim_caches(&mut self) {
+        if tokio::time::Instant::now() < self.next_cache_sweep
+            || self.cache_sweep.as_ref().is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        self.next_cache_sweep = tokio::time::Instant::now() + Duration::from_secs(3600);
+        let ctx = self.ctx.clone();
+        let busy = self.workers.keys().copied().collect();
+        // A detached thread can be interrupted by process shutdown; it never holds a worktree lock.
+        match std::thread::Builder::new().name("aeon-cache-sweep".into()).spawn(move || {
+            if let Err(err) = crate::build_cache::sweep(&ctx, busy) {
+                let note = format!("Could not reclaim Cargo caches: {err:#}");
+                eprintln!("aeon: {note}");
+                if let Err(err) = ctx.store.post_chat("event", &note, false) {
+                    eprintln!("aeon: could not report cache retention: {err:#}");
+                }
+            }
+        }) {
+            Ok(task) => self.cache_sweep = Some(task),
+            Err(err) => eprintln!("aeon: could not start Cargo cache sweep: {err:#}"),
+        }
     }
 
     /// Recover unfinished cleanup and work after a daemon restart.
