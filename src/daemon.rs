@@ -351,7 +351,7 @@ impl Daemon {
 /// The loop's own state: which agents this process runs.
 struct Queue {
     ctx: Arc<Ctx>,
-    workers: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
+    workers: HashMap<i64, (Cancel<Stop>, JoinHandle<()>, usize)>,
     orchestrator: Option<(Cancel<Stop>, JoinHandle<()>)>,
     /// Card agents. They count against neither `max_agents` nor the orchestrator's turns.
     cards: HashMap<i64, (Cancel<Stop>, JoinHandle<()>)>,
@@ -368,10 +368,6 @@ struct Queue {
     shelves: HashMap<Owner, Scan>,
     /// Counts the looks at the shelves.
     looks: i64,
-    #[cfg(target_os = "linux")]
-    reclaim: Option<JoinHandle<()>>,
-    #[cfg(target_os = "linux")]
-    next_reclaim: tokio::time::Instant,
 }
 
 impl Queue {
@@ -393,10 +389,6 @@ impl Queue {
             agents_sent: String::new(),
             shelves,
             looks: 0,
-            #[cfg(target_os = "linux")]
-            reclaim: None,
-            #[cfg(target_os = "linux")]
-            next_reclaim: tokio::time::Instant::now(),
         }
     }
 
@@ -424,28 +416,8 @@ impl Queue {
                 eprintln!("aeon: the operator's answers were not handed on: {err:#}");
             }
             self.watch_shelves();
-            #[cfg(target_os = "linux")]
-            self.reclaim_output();
         }
         self.shut_down().await;
-    }
-
-    #[cfg(target_os = "linux")]
-    fn reclaim_output(&mut self) {
-        use crate::worktree::reclaim;
-        if tokio::time::Instant::now() < self.next_reclaim
-            || self.reclaim.as_ref().is_some_and(|task| !task.is_finished())
-        {
-            return;
-        }
-        self.next_reclaim = tokio::time::Instant::now() + reclaim::INTERVAL;
-        let busy = self.workers.keys().copied().collect();
-        let ctx = self.ctx.clone();
-        self.reclaim = Some(tokio::spawn(async move {
-            if let Err(err) = reclaim::sweep(&ctx, busy).await {
-                eprintln!("aeon: could not reclaim build output: {err:#}");
-            }
-        }));
     }
 
     /// Recover unfinished cleanup and work after a daemon restart.
@@ -462,12 +434,17 @@ impl Queue {
                 eprintln!("aeon: item #{id} could not finish worktree cleanup: {err:#}");
             }
         }
-        for item in self.ctx.store.active_items()? {
+        let active = self.ctx.store.active_items()?;
+        // Stop every stale worker before assigning any reusable build slot.
+        for item in &active {
+            if item.state == ItemState::Running {
+                stop_stale_agent(item.pid, item.worktree.as_deref().unwrap_or_default()).await;
+            }
+        }
+        for item in active {
             match item.state {
                 ItemState::Running => {
                     let id = item.id;
-                    let dir = item.worktree.as_deref().unwrap_or_default();
-                    stop_stale_agent(item.pid, dir).await;
                     if worker::recovery::interrupted(&self.ctx, item, bus_url).await? {
                         self.spawn(id);
                     }
@@ -483,7 +460,7 @@ impl Queue {
         self.reap().await;
         let snapshot = snapshot::Snapshot::load(&self.ctx.store)?;
         for id in snapshot.cancellations {
-            if let Some((cancel, _)) = self.workers.get(&id) {
+            if let Some((cancel, _, _)) = self.workers.get(&id) {
                 cancel.cancel(Stop::Operator);
             }
         }
@@ -605,9 +582,11 @@ impl Queue {
         assert!(!self.workers.contains_key(&id), "item #{id} already has a worker");
         let cancel = Cancel::default();
         let (ctx, stop) = (self.ctx.clone(), cancel.clone());
+        let slot =
+            (1..).find(|slot| self.workers.values().all(|(_, _, used)| used != slot)).unwrap();
         let task = tokio::spawn(async move {
             // The inner task turns a panic into a failed item instead of a stuck one.
-            let inner = tokio::spawn(worker::run_item(ctx.clone(), id, stop));
+            let inner = tokio::spawn(worker::run_item(ctx.clone(), id, stop, slot));
             if let Err(panic) = inner.await {
                 let error = Some(format!("internal error: {panic}"));
                 let outcome = Outcome { error, ..Outcome::default() };
@@ -616,14 +595,14 @@ impl Queue {
                 }
             }
         });
-        self.workers.insert(id, (cancel, task));
+        self.workers.insert(id, (cancel, task, slot));
     }
 
     async fn reap(&mut self) {
         let finished: Vec<i64> = self
             .workers
             .iter()
-            .filter(|(_, (_, task))| task.is_finished())
+            .filter(|(_, (_, task, _))| task.is_finished())
             .map(|(id, _)| *id)
             .collect();
         for id in finished {
@@ -735,11 +714,8 @@ impl Queue {
     }
 
     async fn shut_down(&mut self) {
-        #[cfg(target_os = "linux")]
-        if let Some(task) = self.reclaim.take() {
-            let _ = task.await;
-        }
-        let agents = self.workers.drain().chain(self.cards.drain()).map(|(_, pair)| pair);
+        let workers = self.workers.drain().map(|(_, (cancel, task, _))| (cancel, task));
+        let agents = workers.chain(self.cards.drain().map(|(_, pair)| pair));
         let tasks = agents.chain(self.orchestrator.take());
         let tasks: Vec<_> = tasks.collect();
         for (cancel, _) in &tasks {

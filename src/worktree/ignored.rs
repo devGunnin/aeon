@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -14,7 +14,6 @@ use crate::new_file::open_beneath;
 
 const OUTPUT_SUFFIXES: &[&str] = &["pyc", "pyo", "class", "beam", "rlib", "o", "tsbuildinfo"];
 const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
-const CACHE_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 fn compiler_output(path: &Path) -> bool {
     path.extension().and_then(OsStr::to_str).is_some_and(|ext| OUTPUT_SUFFIXES.contains(&ext))
@@ -63,8 +62,11 @@ fn descriptor_path(dir: &File) -> PathBuf {
 
 fn disposable_directory(dir: File) -> io::Result<bool> {
     let pinned = descriptor_path(&dir);
-    if has_cache_tag(&pinned.join(CACHE_TAG_NAME))? {
-        return Ok(true);
+    // A tag describes the intended use of a directory, not every file inside it.
+    match fs::symlink_metadata(pinned.join(CACHE_TAG_NAME)) {
+        Ok(_) => return Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
 
     // Keep each descriptor open while its entries use it as their parent path.
@@ -87,27 +89,4 @@ fn disposable_directory(dir: File) -> io::Result<bool> {
         }
     }
     Ok(true)
-}
-
-pub(super) fn has_cache_tag(path: &Path) -> io::Result<bool> {
-    // Inspect the inode without opening it for reading, including for links and special files.
-    let tag = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
-    {
-        Ok(tag) => tag,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    let metadata = tag.metadata()?;
-    if !metadata.is_file() || metadata.len() < CACHE_TAG_SIGNATURE.len() as u64 {
-        return Ok(false);
-    }
-    let mut signature = [0; CACHE_TAG_SIGNATURE.len()];
-    match File::open(descriptor_path(&tag))?.read_exact(&mut signature) {
-        Ok(()) => Ok(signature == CACHE_TAG_SIGNATURE),
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(err) => Err(err),
-    }
 }

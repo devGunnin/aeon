@@ -37,7 +37,7 @@ pub(crate) async fn remove(shell: &Shell, checkout: &Path, dir: &Path) -> Result
     Ok(())
 }
 
-pub(super) fn check_operation(git_dir: &Path) -> Result<()> {
+fn check_operation(git_dir: &Path) -> Result<()> {
     ensure!(git_dir.is_absolute(), "Git returned a relative metadata path");
     for operation in [
         "BISECT_START",
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignored_cache_tags_apply_to_any_directory_name() -> Result<()> {
+    async fn ignored_cache_tags_do_not_authorize_deletion() -> Result<()> {
         let shell = Shell::default();
         let fixture = Fixture::new(&shell, "/target/\n/compiler-cache/\n").await?;
         let dir = &fixture.0;
@@ -152,44 +152,20 @@ mod tests {
             fs::write(cache.join("CACHEDIR.TAG"), CACHE_TAG)?;
             fs::write(cache.join("debug/linker-map"), "arbitrary output")?;
             fs::write(cache.join(".rustc_info.json"), "{}")?;
-            assert!(retention_reason(&shell, dir).await?.is_none(), "{name}");
+            fs::create_dir_all(cache.join("nested/assets"))?;
+            fs::write(cache.join("nested/assets/report.o"), "user asset")?;
+            fs::create_dir(cache.join("bare.git"))?;
+            shell.git(&cache.join("bare.git"), &["init", "--bare", "-q", "--template="]).await?;
+            assert!(retention_reason(&shell, dir).await?.is_some(), "{name}");
+            assert_eq!(fs::read_to_string(cache.join("nested/assets/report.o"))?, "user asset");
+            assert!(cache.join("bare.git/HEAD").is_file());
+            fs::remove_dir_all(&cache)?;
         }
 
         let untracked = dir.join("untracked-cache");
         fs::create_dir(&untracked)?;
         fs::write(untracked.join("CACHEDIR.TAG"), CACHE_TAG)?;
         assert!(retention_reason(&shell, dir).await?.is_some());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn reclaim_only_ignored_tagged_caches() -> Result<()> {
-        let shell = Shell::default();
-        let fixture =
-            Fixture::new(&shell, "/target/\n/cache/\n/private/\n/.aeon/\n/assets/\n").await?;
-        let dir = &fixture.0;
-        for name in ["target", "cache", "untracked", ".aeon", "assets"] {
-            let cache = dir.join(name);
-            fs::create_dir(&cache)?;
-            fs::write(cache.join("CACHEDIR.TAG"), CACHE_TAG)?;
-            fs::write(cache.join("output"), "output")?;
-        }
-        fs::create_dir(dir.join("private"))?;
-        fs::write(dir.join("private/config"), "private")?;
-        fs::write(dir.join("source.rs"), "local changes")?;
-        shell.git(dir, &["add", "-f", "cache/output"]).await?;
-        super::super::reclaim::reclaim_caches(&shell, dir).await?;
-        assert!(!dir.join("target").exists());
-        for name in [
-            "cache/output",
-            "untracked/output",
-            ".aeon/output",
-            "assets/output",
-            "private/config",
-            "source.rs",
-        ] {
-            assert!(dir.join(name).is_file(), "lost {name}");
-        }
         Ok(())
     }
 

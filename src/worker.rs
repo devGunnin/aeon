@@ -33,8 +33,8 @@ pub enum Stop {
 }
 
 /// Runs a claimed item to a settled state. Every failure ends in the item's `error`.
-pub async fn run_item(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>) {
-    let settled = match work(&ctx, id, &cancel).await {
+pub async fn run_item(ctx: Arc<Ctx>, id: i64, cancel: Cancel<Stop>, slot: usize) {
+    let settled = match work(&ctx, id, &cancel, slot).await {
         Ok(()) => Ok(()),
         Err(err) => fail(&ctx, id, format!("{err:#}")),
     };
@@ -48,7 +48,7 @@ fn fail(ctx: &Ctx, id: i64, error: String) -> Result<()> {
     ctx.store.finish_item(id, ItemState::Failed, &outcome).map(|_| ())
 }
 
-async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
+async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>, slot: usize) -> Result<()> {
     let item = ctx.store.item(id)?;
     let repo = ctx.store.repo(&item.repo)?;
     if item.state == ItemState::Shipping {
@@ -95,6 +95,17 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         None => (prompt, Vec::new()),
     };
     let news = News { message: message.is_some(), answers };
+    let mut env = ctx.agent_env(format!("item-{id}"), url)?;
+    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+        match cargo_build_dir(&ctx.home, &repo.name, slot) {
+            Ok(path) => env.push(("CARGO_BUILD_BUILD_DIR".into(), path.into_os_string())),
+            Err(err) => worker_warning(
+                ctx,
+                id,
+                &format!("Shared Cargo cache unavailable; using Cargo defaults: {err:#}"),
+            ),
+        }
+    }
     let spec = RunSpec {
         engine: item.engine.clone(),
         model: item.model.clone(),
@@ -104,7 +115,7 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
         time_limit_secs: item.time_limit_secs,
         extra_system: (item.engine == "claude-code").then(|| CLAUDE_WORKER_PROMPT.into()),
         prompt,
-        env: ctx.agent_env(format!("item-{id}"), url)?,
+        env,
     };
     let done = run_agent(ctx, &item, &spec, cancel, resuming_delivery, news).await;
     detach_shelf(ctx, id, &spec.cwd);
@@ -118,10 +129,30 @@ async fn work(ctx: &Ctx, id: i64, cancel: &Cancel<Stop>) -> Result<()> {
     settle(ctx, &item, &repo, done, cancel.reason()).await
 }
 
+/// Cargo manages this cache outside the item worktrees. Never remove or migrate old output.
+fn cargo_build_dir(home: &Path, repo: &str, slot: usize) -> Result<PathBuf> {
+    let root = home.canonicalize()?.join("cargo-build");
+    let repo_dir = root.join(repo);
+    let target = repo_dir.join(slot.to_string());
+    for dir in [&root, &repo_dir, &target] {
+        match std::fs::create_dir(dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err).with_context(|| format!("creating {}", dir.display())),
+        }
+        ensure!(
+            std::fs::symlink_metadata(dir)?.is_dir() && dir.canonicalize()? == *dir,
+            "{} is not a regular cache directory",
+            dir.display()
+        );
+    }
+    Ok(target)
+}
+
 /// A shelf is for showing work: without one the work itself still goes on.
 fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> bool {
     if let Err(err) = assets::attach(&ctx.home, Owner::Item(id), dir) {
-        shelf_warning(ctx, id, &format!("no asset shelf for this run: {err:#}"));
+        worker_warning(ctx, id, &format!("no asset shelf for this run: {err:#}"));
         return false;
     }
     true
@@ -129,11 +160,11 @@ fn attach_shelf(ctx: &Ctx, id: i64, dir: &Path) -> bool {
 
 fn detach_shelf(ctx: &Ctx, id: i64, dir: &Path) {
     if let Err(err) = assets::detach(&ctx.home, Owner::Item(id), dir) {
-        shelf_warning(ctx, id, &format!("could not clean up the asset link: {err:#}"));
+        worker_warning(ctx, id, &format!("could not clean up the asset link: {err:#}"));
     }
 }
 
-fn shelf_warning(ctx: &Ctx, id: i64, warning: &str) {
+fn worker_warning(ctx: &Ctx, id: i64, warning: &str) {
     if let Err(err) = ctx.store.append_warning(id, warning) {
         eprintln!("aeon: item #{id}: {warning} (could not record the warning: {err:#})");
     }

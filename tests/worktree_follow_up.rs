@@ -70,7 +70,7 @@ fn assert_follow_up_shipped(world: &World, item: &Item, branch: &str, start: &st
 }
 
 #[tokio::test]
-async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
+async fn shared_intermediate_cache_preserves_local_build_output_and_allows_follow_up() {
     let world = World::new("onto-after-ignored-build", Delivery::Pr);
     fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::write(
@@ -109,17 +109,69 @@ async fn shipping_cleans_ignored_build_output_before_a_new_item_on_the_pr() {
         "target/debug/demo"
     );
     let path = Path::new(shipped.worktree.as_deref().unwrap());
-    let removed_after_shipping = !path.exists();
+    assert!(path.join("target/debug/demo").is_file());
+    if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+        assert!(world.home.join("cargo-build/demo/1/debug").is_dir());
+    }
 
     let follow_up = run_follow_up(&world, "#7", &commit_brief("follow-up.txt")).await;
     assert!(
-        removed_after_shipping,
-        "shipping kept {} and follow-up finished {:?}: {:?}",
+        path.join("target/debug/demo").is_file(),
+        "shipping lost {} and follow-up finished {:?}: {:?}",
         path.display(),
         follow_up.state,
         follow_up.error
     );
     assert_follow_up_shipped(&world, &follow_up, branch, commit, PR_URL);
+}
+
+#[tokio::test]
+async fn concurrent_workers_get_distinct_build_slots_and_a_symlink_swap_is_kept() {
+    let world = World::new("cargo-build-slots", Delivery::Local);
+    world.store().set_settings(&[("max_agents", "2"), ("max_load", "10000")]).unwrap();
+    let first = world.queue(
+        "First",
+        "RUN: printf '%s' \"$CARGO_BUILD_BUILD_DIR\" > \"$AEON_HOME/first-slot\"\nSLEEP: 2",
+        |_| {},
+    );
+    let second = world.queue(
+        "Second",
+        "RUN: printf '%s' \"$CARGO_BUILD_BUILD_DIR\" > \"$AEON_HOME/second-slot\"\nSLEEP: 2",
+        |_| {},
+    );
+    let daemon = world.start().await;
+    world.wait_item(first.id, ItemState::Succeeded).await;
+    world.wait_item(second.id, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    let first_slot = fs::read_to_string(world.home.join("first-slot")).unwrap();
+    let second_slot = fs::read_to_string(world.home.join("second-slot")).unwrap();
+    if let Ok(explicit) = std::env::var("CARGO_BUILD_BUILD_DIR") {
+        assert_eq!(first_slot, explicit);
+        assert_eq!(second_slot, explicit);
+        return;
+    }
+    assert_ne!(first_slot, second_slot);
+    let slot = world.home.join("cargo-build/demo/1");
+    let saved = world.home.join("saved-slot");
+    fs::rename(&slot, &saved).unwrap();
+    let outside = world.home.join("private");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("asset"), "keep").unwrap();
+    symlink(&outside, &slot).unwrap();
+    let third = world.queue("Third", "RUN: test -z \"$CARGO_BUILD_BUILD_DIR\"", |_| {});
+    let done = run_queued_item(&world, third.id).await;
+    assert_eq!(done.state, ItemState::Succeeded, "{:?}", done.error);
+    assert!(
+        world
+            .store()
+            .chat(None, 20)
+            .unwrap()
+            .iter()
+            .any(|message| message.text.contains("Shared Cargo cache unavailable"))
+    );
+    assert_eq!(fs::read_to_string(outside.join("asset")).unwrap(), "keep");
+    assert_eq!(fs::read_link(&slot).unwrap(), outside);
+    assert!(saved.is_dir());
 }
 
 #[tokio::test]
@@ -342,14 +394,39 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
     let path = Path::new(first.worktree.as_deref().unwrap());
     assert_eq!(git(path, &["status", "--porcelain"]), "MM README.md");
 
-    let review = run_follow_up(&world, "#12", "SAY: reviewed the pull request").await;
+    fs::write(world.repo.join(".git/info/exclude"), "/target/\n").unwrap();
+    fs::create_dir_all(path.join("target/nested/assets")).unwrap();
+    fs::write(path.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n")
+        .unwrap();
+    fs::write(path.join("target/nested/assets/report"), "keep").unwrap();
+    fs::create_dir(path.join("target/bare.git")).unwrap();
+    git(&path.join("target/bare.git"), &["init", "--bare", "-q"]);
+    rusqlite::Connection::open(world.home.join("aeon.db"))
+        .unwrap()
+        .execute("UPDATE items SET finished_at = finished_at - 172800 WHERE id = 1", [])
+        .unwrap();
+    queue_on_pr(
+        &world,
+        "#12",
+        "Follow up",
+        "RUN: git status --porcelain --ignored --untracked-files=all -- . ':!/.aeon' > \"$AEON_HOME/follow-up-status\"\nSAY: reviewed the pull request",
+    );
+    let dependent =
+        world.queue("Waiting dependent", "SAY: waiting", |new| new.depends_on = vec![1]);
+    let stacked = world.queue("Waiting stack", "SAY: waiting", |new| new.stack_on = Some(1));
+    let review = run_queued_item(&world, 2).await;
     assert_eq!(review.state, ItemState::Succeeded, "{:?}", review.error);
     assert_eq!(review.start_sha.as_deref(), Some(commit.as_str()));
     assert_eq!(review.commit_sha.as_deref(), Some(commit.as_str()));
     assert_eq!(fs::read_to_string(world.home.join("follow-up-status")).unwrap(), "");
     assert_eq!(git(path, &["rev-parse", "HEAD"]), commit);
     assert_eq!(git(path, &["status", "--porcelain"]), "MM README.md");
+    assert_eq!(fs::read_to_string(path.join("target/nested/assets/report")).unwrap(), "keep");
+    assert!(path.join("target/bare.git/HEAD").is_file());
 
+    let moved = world.home.join("retained-target");
+    fs::rename(path.join("target"), &moved).unwrap();
+    symlink(&moved, path.join("target")).unwrap();
     let (ok, output) = world.aeon(&["retry", "1"]);
     assert!(ok, "{output}");
     let retried = run_queued_item(&world, 1).await;
@@ -360,6 +437,11 @@ async fn an_ordinary_retry_reclaims_the_failed_items_worktree_and_session() {
     assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/feature");
     assert_eq!(git(path, &["show", ":README.md"]), "staged");
     assert_eq!(fs::read_to_string(path.join("README.md")).unwrap(), "unstaged\n");
+    assert_eq!(fs::read_to_string(path.join("target/nested/assets/report")).unwrap(), "keep");
+    assert!(path.join("target/bare.git/HEAD").is_file());
+    assert_eq!(fs::read_link(path.join("target")).unwrap(), moved);
+    assert!(world.store().item(dependent.id).unwrap().state.is_open());
+    assert!(world.store().item(stacked.id).unwrap().state.is_open());
     assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/feature"]), commit);
 }
 
