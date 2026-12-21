@@ -3,6 +3,7 @@ import { assert, h, icon, pageTitle, toast } from "./dom.js";
 import { openCards } from "./inbox.js";
 import { markdown } from "./markdown.js";
 import { mountCardAgent } from "./orchestrator.js";
+import { exportDialog, importBanner, openImport, pickPack } from "./packs.js";
 import { Vision } from "./vision.js";
 import { settle, standing as setupStanding, watch as watchSetup } from "./setup-standing.js";
 import { subscribe } from "./state.js";
@@ -340,10 +341,20 @@ export function mountProfile(root, part = null) {
   const cards = cardAgent();
   let sought = part === "cards";
   const offer = setupOffer();
-  const runSetup = h("a.button", { href: "#/setup" }, icon("sliders", 17), "Run setup");
+  const restore = importBanner();
+  const exporter = exportDialog();
+  const chooseImport = async () => {
+    const file = await pickPack();
+    if (file && live) openImport(file);
+  };
+  const exportButton = h("button.button", { type: "button", onclick: () => exporter.open(exportButton) }, icon("upload", 17), "Export");
+  const tools = h("div.inline", {},
+    h("button.button", { type: "button", onclick: chooseImport }, icon("download", 17), "Import"),
+    exportButton,
+    h("a.button", { href: "#/setup" }, icon("sliders", 17), "Run setup"));
   root.replaceChildren(h("div.page.profile", {},
-    pageTitle("Profile", runSetup, "Global preferences apply to every project. Choose a repository for its preferences and Vision."),
-    offer.element, status, retry, content.element, cards.element));
+    pageTitle("Profile", tools, "Global preferences apply to every project. Choose a repository for its preferences and Vision."),
+    restore.element, offer.element, status, retry, content.element, cards.element, exporter.element));
 
   async function refresh() {
     if (!live) return;
@@ -369,7 +380,7 @@ export function mountProfile(root, part = null) {
     }
   }
 
-  const stops = [subscribe("profile", refresh), subscribe("cards", pending.update)];
+  const stops = [subscribe("profile", refresh), subscribe("profile", restore.update), subscribe("cards", pending.update)];
   pending.update();
   refresh();
   return () => {
@@ -378,6 +389,8 @@ export function mountProfile(root, part = null) {
     cards.leave();
     editor.live = false;
     offer.stop();
+    restore.stop();
+    if (exporter.element.open) exporter.element.close();
     stops.forEach((stop) => stop());
   };
 }

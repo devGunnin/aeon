@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="../web/inbox.css">
 <link rel="stylesheet" href="../web/dictation.css">
 <link rel="stylesheet" href="../web/setup.css">
+<link rel="stylesheet" href="../web/packs.css">
 <!-- A dumped page draws hardly any frames, so opened details must not wait for a transition. -->
 <style>*::details-content {transition: none !important}</style>
 <main id="view" style="grid-column: 1 / -1"></main>
@@ -28,10 +29,11 @@
   import { mountItem } from "../web/item.js";
   import { addMarkdown, markdown } from "../web/markdown.js";
   import { mountOrchestrator, statement } from "../web/orchestrator.js";
+  import { mountImport, openImport } from "../web/packs.js";
   import { mountProfile } from "../web/profile.js";
   import { dependencyForest, mountQueue } from "../web/queue.js";
   import { mountSetup } from "../web/setup.js";
-  import { CARD_LINES, PROFILE_LINES, applied, asks, fields, linesOf, rebased, starting, withLine, withLineAt, withSentence, withoutSentence } from "../web/setup-draft.js";
+  import { CARD_LINES, PROFILE_LINES, STEP, applied, asks, fields, linesOf, rebased, starting, withLine, withLineAt, withSentence, withoutSentence } from "../web/setup-draft.js";
   import { learned as learnedSetup } from "../web/setup-standing.js";
   import { mountShelf } from "../web/shelf.js";
   import { addMessages, loadShelf, putItem, start, state, subscribe } from "../web/state.js";
@@ -125,10 +127,13 @@
   ]);
   const limits = { "/api/profile/cards": 16 * 1024 };
   const mutations = [];
+  /** The restore point of the last import, as the daemon keeps it; none until a case makes one. */
+  let importRestore = null;
 
   function profileRequest(path, { method, body }) {
     if (method === "GET") {
       if (path === "/api/profile") return Response.json(profile);
+      if (path === "/api/profile/import") return Response.json({ restore: importRestore });
       assert(documents.has(path), `unexpected document path ${path}`);
       return Response.json({ text: documents.get(path), max_bytes: limits[path] });
     }
@@ -362,6 +367,53 @@
 
   // Lists are drawn once a frame, and a dumped page draws hardly any.
   window.requestAnimationFrame = (draw) => window.setTimeout(draw, 0);
+
+  // Packs: a preview as the daemon reads one, written by someone who wants into the page.
+  const hostile = `<img src=x onerror="document.body.dataset.pwned = 1">`;
+  function packPreview(more = {}) {
+    const sums = (added, removed, settings) => ({ added, removed, documents: 2, settings, proposals: 1, skipped: 1, memories_added: 0, memories_removed: 0 });
+    const kept = Array.from({ length: 8 }, (_, n) => ({ tag: "same", text: `Kept line ${n + 1}.` }));
+    return {
+      name: `${hostile}.tar`, kind: "share", exported_at: "2026-12-18T09:00:00Z", aeon: "0.1.6", fingerprint: "fp-1",
+      parts: [
+        { part: "global", repo: null, existed: true, authority: false,
+          lines: [...kept, { tag: "mine", text: "Reply in British English." }, { tag: "add", text: hostile }, { tag: "theirs", text: "Use tables." }],
+          merge: { added: 1, removed: 0, changes: true, problem: null }, overwrite: { added: 2, removed: 1, changes: true, problem: null } },
+        { part: "repo", repo: "<b>repo</b>", existed: false, authority: false, lines: [{ tag: "add", text: "[link](javascript:alert(1))" }],
+          merge: { added: 1, removed: 0, changes: true, problem: null }, overwrite: { added: 1, removed: 0, changes: true, problem: null } },
+      ],
+      settings: [
+        { key: "merge_method", yours: "squash", theirs: "rebase", problem: null, changed: true },
+        { key: "calm", yours: "off", theirs: hostile, problem: "it must be on or off", changed: false },
+      ],
+      engines: { orchestrator: "claude-code", card: "codex" },
+      visions: [{ repo: "<b>repo</b>", state: "proposed" }],
+      memories: null, skipped: [`"><svg onload="document.body.dataset.pwned = 1">`], ignored: ["merge_authority", "allow_origin"],
+      unread: ["hooks/<script>.sh"], more_unread: 0,
+      sums: { merge: sums(2, 0, 0), overwrite: sums(3, 1, 1), setup: sums(1, 0, 1) },
+      seed: { global: "Lead with the result.\n", cards: "Keep cards short.\n" }, ...more,
+    };
+  }
+  /** Runs `work` with every file picker it opens answered with `file`. */
+  function choosing(file, work) {
+    const click = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function () {
+      if (this.type !== "file") return click.call(this);
+      const chosen = new DataTransfer();
+      chosen.items.add(file);
+      this.files = chosen.files;
+      this.dispatchEvent(new Event("change"));
+      return undefined;
+    };
+    try {
+      return work();
+    } finally {
+      HTMLInputElement.prototype.click = click;
+    }
+  }
+  /** Whether anything a pack said became markup: an element, a handler, or a handler that ran. */
+  const injected = (root) => document.body.dataset.pwned !== undefined || root.querySelector("img, script, a[href^='javascript']") !== null
+    || [...root.querySelectorAll("*")].some((element) => [...element.attributes].some((attribute) => attribute.name.startsWith("on")));
 
   // Setup: a home as its routes show it, stood in for while a case runs.
   const setupEngine = (id, state, models = []) => ({ id, state, reason: state === "ready" ? null : `Run ${id} once to sign in.`, models, efforts: ["low", "medium", "high"] });
@@ -1985,6 +2037,111 @@
       frame({ type: "event", event: { id: 32, kind: "repo", data: {} } });
       await until(() => [...scope.options].some((option) => option.value === "new repo"), "repo events refresh the scope options");
       assert(scope.value === repoName, "registering a repo preserves the current scope");
+    },
+    async an_import_reads_a_pack_as_text_and_sends_the_mode_chosen() {
+      const preview = packPreview();
+      const file = new File(["pack"], preview.name, { type: "application/x-tar" });
+      const sent = [];
+      let answer = () => Response.json({ error: "your profile changed since this preview; read the pack again" }, { status: 400 });
+      const fetch = window.fetch;
+      const hash = window.location.hash;
+      window.fetch = async (path, options = {}) => {
+        if (!/^\/api\/profile\/(pack|import)\?/.test(path)) return fetch(path, options);
+        sent.push({ path, method: options.method ?? "GET", body: options.body, query: new URL(path, window.location.href).searchParams });
+        return path.startsWith("/api/profile/pack?") ? Response.json(preview) : answer();
+      };
+      try {
+        openImport(file);
+        unmount = mountImport(view);
+        await eventually(() => view.querySelector(".import-decide"), "the pack is read");
+        assert(sent.length === 1 && sent[0].method === "POST" && sent[0].query.get("name") === preview.name && sent[0].body === file,
+          "the file itself is sent to be read, and reading writes nothing");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert(!injected(view), "nothing in the pack became markup");
+        const text = view.textContent;
+        assert(text.includes(`${hostile}.tar`) && [...view.querySelectorAll("code")].some((code) => code.textContent === "<b>repo</b>")
+          && text.includes("[link](javascript:alert(1))") && text.includes('"><svg onload'), "it is shown as the text it is");
+        const note = view.querySelector(".pack-note").textContent;
+        assert(note.includes("merge_authority and allow_origin: both were ignored") && note.includes("hooks/<script>.sh"),
+          `the keys a pack may not set are named as ignored: ${note}`);
+        assert(text.includes("calm stays as it is: it must be on or off") && text.includes("Skipped"), "a value or a repository it cannot take is said");
+
+        const fold = view.querySelector(".changes .fold");
+        assert(fold?.textContent === "⋯ 5 unchanged lines", `a long unchanged run folds: ${fold?.textContent}`);
+        fold.click();
+        assert(!view.querySelector(".changes .fold") && view.querySelector(".changes").textContent.includes("Kept line 1."), "and opens on a click");
+
+        const theirs = view.querySelector(".changes .theirs");
+        const shown = (element) => getComputedStyle(element).display !== "none";
+        const button = view.querySelector(".import-decide .button.primary");
+        assert(!shown(theirs) && button.innerText.trim() === "Merge into my profile", "a merge never puts the pack's line in place of yours");
+        view.querySelector("#mode-overwrite").click();
+        assert(shown(theirs) && button.innerText.trim() === "Overwrite my profile", "an overwrite shows it, and says what it does");
+
+        button.click();
+        await eventually(() => view.querySelector(".import-decide .problem:not([hidden])"), "a refused import says so");
+        const [, refused] = sent;
+        assert(refused.method === "POST" && refused.query.get("mode") === "overwrite" && refused.query.get("fingerprint") === "fp-1" && refused.body === file,
+          "the import names the mode chosen and the preview it was chosen from");
+        assert(view.querySelector(".import-decide .problem").textContent.includes("Nothing was imported: your profile changed since this preview"),
+          "the daemon's reason is shown");
+        answer = () => Response.json({ proposals: [], restore: null, sums: preview.sums.overwrite });
+        button.click();
+        await eventually(() => window.location.hash === "#/profile", "an import goes back to Profile");
+        assert(sent.length === 3 && !injected(view), "once");
+      } finally {
+        window.fetch = fetch;
+        history.replaceState(null, "", hash || window.location.pathname);
+      }
+    },
+    async an_import_is_undone_or_kept_from_profile() {
+      const restore = { at: now - 60, mode: "overwrite", name: "aeon-profile-2026-12-18.tar", proposals: ["demo"],
+        sums: { added: 3, removed: 1, documents: 2, settings: 1, proposals: 1, skipped: 0, memories_added: 0, memories_removed: 0 } };
+      const calls = [];
+      const fetch = window.fetch;
+      window.fetch = async (path, options = {}) => {
+        const method = options.method ?? "GET";
+        if (path === "/api/profile/import/undo") {
+          const body = JSON.parse(options.body);
+          calls.push({ method, body });
+          if (!body.force) return Response.json({ undone: false, at: restore.at, conflicts: ["`global.md` changed since the import"] });
+          importRestore = null;
+          return Response.json({ undone: true, at: restore.at, conflicts: [] });
+        }
+        if (path === "/api/profile/import" && method === "DELETE") {
+          calls.push({ method });
+          importRestore = null;
+          return Response.json({});
+        }
+        return fetch(path, options);
+      };
+      const banner = () => view.querySelector(".import-done");
+      const press = (label) => [...banner().querySelectorAll("button")].find((button) => button.textContent.trim() === label).click();
+      try {
+        importRestore = restore;
+        unmount = mountProfile(view);
+        await eventually(() => banner() && !banner().hidden, "the restore point of an import is offered");
+        const said = banner().textContent;
+        assert(said.includes("Overwritten from aeon-profile-2026-12-18.tar") && said.includes("3 lines added, 1 removed across 2 documents, 1 setting changed.")
+          && said.includes("A Vision proposal for demo is in your Inbox."), `it says what the import did: ${said}`);
+        press("Undo import");
+        await eventually(() => banner().textContent.includes("Changed since the import."), "a change made since is named before it is lost");
+        assert(calls[0].body.force === false && banner().querySelector(".conflicts code").textContent === "global.md", "the first undo does not force");
+        press("Undo anyway");
+        await eventually(() => banner().hidden, "once undone, the way back closes");
+        assert(calls[1].body.force === true, "only a second, named choice forces it");
+
+        unmount();
+        importRestore = restore;
+        unmount = mountProfile(view);
+        await eventually(() => !banner().hidden, "a new import offers its own way back");
+        press("Keep changes");
+        await eventually(() => banner().hidden, "keeping the changes ends it");
+        assert(calls.length === 3 && calls[2].method === "DELETE", "with one request");
+      } finally {
+        importRestore = null;
+        window.fetch = fetch;
+      }
     },
     async vision_preserves_a_stale_draft_and_separates_pending_changes() {
       const path = `/api/vision/${encodeURIComponent(repoName)}`;
@@ -4489,7 +4646,7 @@
       assert(form.card_lines.length === 2 && form.profile_lines === null, "the assistant reads a list, and nothing of a text in another shape");
       assert(fields({ ...settings, cards: "Use `code` marks.", profile: "" }).card_lines === null, "nor a line it could not write back");
       const changed = applied({ cards: kept, profile: "# Rules" }, { card_lines: ["Be brief."], profile_add: "Say why." });
-      assert(changed.draft.cards === "Be brief." && changed.draft.profile === "# Rules\n\nSay why." && changed.step === 3, "its answer replaces a list and adds to a text");
+      assert(changed.draft.cards === "Be brief." && changed.draft.profile === "# Rules\n\nSay why." && changed.step === STEP.inbox, "its answer replaces a list and adds to a text");
       assert(changed.names.join() === "Card preferences,Profile", "and each change is named");
       const theirs = "Reply in British English.\nMention the weather.";
       const mine = withLine(kept, bullets);
@@ -4546,6 +4703,78 @@
         assert(home.writes.at(-1).path === "/api/setup" && home.writes.at(-1).body.outcome === "completed" && home.state === "completed",
           "and the home records the finish last");
         await eventually(() => !document.body.classList.contains("in-setup") && !document.querySelector(".setup-steps"), "the rail is the app's again");
+      } finally {
+        home.restore();
+      }
+    },
+    async setup_starts_from_a_pack_and_saves_it_only_at_review() {
+      const home = setupHome({ profile: "Reply in British English." });
+      const preview = packPreview({
+        name: "aeon-migration-2026-12-18.tar", kind: "migration",
+        settings: [
+          { key: "orchestrator_model", yours: "opus", theirs: "opus", problem: null, changed: false },
+          { key: "orchestrator_effort", yours: "high", theirs: "xhigh", problem: null, changed: true },
+          { key: "card_model", yours: "haiku", theirs: "gpt-6.1-terra", problem: null, changed: true },
+          { key: "merge_method", yours: "squash", theirs: "rebase", problem: null, changed: true },
+        ],
+        memories: { in_pack: 2, new: 1, removed: 0, invalid: [] },
+        seed: { global: `Lead with the result.\n${hostile}\n`, cards: "Keep cards short.\n" },
+      });
+      const file = new File(["pack"], preview.name, { type: "application/x-tar" });
+      const fetch = window.fetch;
+      window.fetch = async (path, options = {}) => {
+        if (path.startsWith("/api/profile/pack?")) return Response.json(preview);
+        if (!path.startsWith("/api/profile/import?")) return fetch(path, options);
+        home.writes.push({ method: "POST", path, body: options.body, query: new URL(path, window.location.href).searchParams });
+        return Response.json({ proposals: ["<b>repo</b>"], restore: null, sums: preview.sums.setup });
+      };
+      try {
+        home.open();
+        await eventually(() => view.querySelectorAll(".accounts .ok").length === 2, "the logins are found");
+        await home.step("start");
+        assert(view.querySelector("h1").textContent === "Where do you want to start?" && view.querySelector("[data-key=start-on]").checked,
+          "setup asks where to start, and starts a new profile unless told otherwise");
+        choosing(file, () => home.press("Choose file…"));
+        await eventually(() => view.querySelector(".manifest"), "the pack is read and what it brings is shown");
+        const brought = view.querySelector(".manifest").textContent;
+        assert(brought.includes("opus · xhigh") && brought.includes("Its card agent is not used: chosen for Codex; this setup uses Claude Code."),
+          `an agent's choice comes only from a pack made on the same engine: ${brought}`);
+        assert(!injected(view.querySelector("article")) && view.querySelector(".pack-note").textContent.includes("merge_authority and allow_origin"),
+          "it reads as text and names what it ignored");
+
+        await home.step("profile");
+        assert(home.lines().join("\n") === `Lead with the result.\n${hostile}` && view.querySelector(".origin").textContent.includes(preview.name),
+          `the pack's lines start the draft, as text: ${home.lines()}`);
+        home.type(view.querySelector("[data-key=profile-add]"), "Name the files you touched.");
+        view.querySelector(".lines form").requestSubmit();
+        home.press("Back to imported");
+        assert(home.lines().length === 2, "an edit can go back to what was imported");
+        await home.step("inbox");
+        assert(home.lines().join("\n") === "Keep cards short.", "and so do its card preferences");
+
+        await home.step("start");
+        home.press("Remove");
+        await home.step("profile");
+        assert(home.lines().join("\n") === "Reply in British English." && !view.querySelector(".origin"), "removing the pack takes its lines back out");
+        await home.step("start");
+        choosing(file, () => home.press("Choose file…"));
+        await eventually(() => view.querySelector(".manifest"), "the pack is read again");
+
+        await home.step("review");
+        assert(home.writes.length === 0, `nothing is written before the last step: ${JSON.stringify(home.writes)}`);
+        const start = view.querySelector("[data-key=edit-start]").closest(".review").textContent;
+        assert(start.includes(`From ${preview.name}`) && start.includes("Sets merge_method to rebase.") && start.includes("Adds 1 memory."),
+          `review says what the pack itself writes: ${start}`);
+        home.press("Save and finish");
+        await eventually(() => window.location.hash === "#/chat", "a first run ends in Chat");
+        assert(home.profile === preview.seed.global && home.cards === preview.seed.cards, `the draft is saved as reviewed: ${JSON.stringify(home.profile)}`);
+        assert(home.settings.orchestrator_effort === "xhigh" && home.settings.card_model === "haiku", "with the one agent choice it took");
+        const at = (match) => home.writes.findIndex(match);
+        const pack = home.writes[at((write) => write.path.startsWith("/api/profile/import?"))];
+        assert(pack && pack.query.get("mode") === "setup" && pack.body === file, "the pack is imported in setup's own mode");
+        assert(home.writes.filter((write) => write.path.startsWith("/api/profile/import?")).length === 1
+          && at((write) => write.path === "/api/profile/document") < home.writes.indexOf(pack) && home.writes.at(-1).path === "/api/setup",
+          `once, after the texts, and before setup records the finish: ${home.writes.map((write) => write.path)}`);
       } finally {
         home.restore();
       }

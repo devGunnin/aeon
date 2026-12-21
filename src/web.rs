@@ -35,6 +35,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("orchestrator.css"),
     embed!("dictation.css"),
     embed!("setup.css"),
+    embed!("packs.css"),
     embed!("theme.js"),
     embed!("app.js"),
     embed!("api.js"),
@@ -66,6 +67,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("notes.js"),
     embed!("profile.js"),
     embed!("vision.js"),
+    embed!("packs.js"),
     embed!("usage.js"),
     embed!("usage-charts.js"),
     embed!("shelf.js"),
@@ -80,6 +82,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("setup-assistant.js"),
     embed!("setup-draft.js"),
     embed!("setup-lines.js"),
+    embed!("setup-pack.js"),
     embed!("setup-save.js"),
     embed!("setup-standing.js"),
 ];

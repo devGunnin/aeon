@@ -10,35 +10,46 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const SESSION = "/api/setup/session";
 const ENDED = /setup session has ended/;
 
-/** Per step: what the panel says, and what it offers to ask. */
-const GUIDES = [
-  ["Let’s set things up.", "Every step starts from a choice that suits most people. Tell me a little about how you work and I’ll adjust them for you. You review everything before saving."],
-  ["The agent you talk to", "The suggestion fits the logins on this computer. Ask for quicker answers or more careful planning and I’ll change it."],
-  ["Your voice, your draft", "Try a message like “Show me what’s waiting for my approval.” Check names and numbers before sending."],
-  ["Cards that fit how you decide", "The lines on the left suit most people. Tell me what you need to see before you say yes, and I’ll rewrite them."],
-  ["Make it sound like you", "A sentence about how you work is enough. I’ll turn it into lines you can read and change."],
-  ["Ready when you are", "Read the card and profile text closely. Only what you save carries over. This conversation stays here."],
-];
+/** Per step, by name: what the panel says. */
+const GUIDES = {
+  accounts: ["Let’s set things up.", "Every step starts from a choice that suits most people. Tell me a little about how you work and I’ll adjust them for you. You review everything before saving."],
+  start: ["Two ways in", "A pack carries preferences from another Aeon, never permissions. Whichever way you start, every line stays yours to change."],
+  orchestrator: ["The agent you talk to", "The suggestion fits the logins on this computer. Ask for quicker answers or more careful planning and I’ll change it."],
+  voice: ["Your voice, your draft", "Try a message like “Show me what’s waiting for my approval.” Check names and numbers before sending."],
+  inbox: ["Cards that fit how you decide", "The lines on the left suit most people. Tell me what you need to see before you say yes, and I’ll rewrite them."],
+  profile: ["Make it sound like you", "A sentence about how you work is enough. I’ll turn it into lines you can read and change."],
+  review: ["Ready when you are", "Read the card and profile text closely. Only what you save carries over. This conversation stays here."],
+};
 /** The same without an assistant to talk to: only the steps that mention it differ. */
 const ALONE = {
-  0: ["Let’s set things up.", "Every step explains one part of Aeon and starts from a choice that suits most people. Keep it or change it. You review everything before saving."],
-  1: ["The agent you talk to", "The suggestion fits the logins on this computer. Pick medium for quicker answers, or a higher level for more careful planning."],
-  3: ["Cards that fit how you decide", "The lines on the left suit most people. Take out what you don’t need, reword a line, or add one of your own."],
-  4: ["Make it sound like you", "A line or two is enough. Write each one the way you would say it."],
-  5: ["Ready when you are", "Read the card and profile text closely. Only what you save carries over."],
+  accounts: ["Let’s set things up.", "Every step explains one part of Aeon and starts from a choice that suits most people. Keep it or change it. You review everything before saving."],
+  orchestrator: ["The agent you talk to", "The suggestion fits the logins on this computer. Pick medium for quicker answers, or a higher level for more careful planning."],
+  inbox: ["Cards that fit how you decide", "The lines on the left suit most people. Take out what you don’t need, reword a line, or add one of your own."],
+  profile: ["Make it sound like you", "A line or two is enough. Write each one the way you would say it."],
+  review: ["Ready when you are", "Read the card and profile text closely. Only what you save carries over."],
+};
+/** The steps whose lines came from a pack, with and without the assistant. */
+const IMPORTED = {
+  inbox: ["Cards that fit how you decide", "These lines came from your pack. Tell me what you need to see before you say yes, and I’ll rewrite them."],
+  profile: ["Make it sound like you", "These lines came from your pack. A sentence about how you work now is enough, and I’ll turn it into lines you can read and change."],
+};
+const IMPORTED_ALONE = {
+  inbox: ["Cards that fit how you decide", "These lines came from your pack. Take out what you don’t need, reword a line, or add one of your own."],
+  profile: ["Make it sound like you", "These lines came from your pack. Reword a line, take one out, or add one of your own."],
 };
 const NO_LOGIN = ["Start with a login", "Choose an account on the left. Once you sign in, I can fill in your settings. You can always set them yourself."];
 
-function prompts(step, { engines, engine }) {
+function prompts(name, { engines, engine }) {
   const other = engines.find(({ id, state }) => state === "ready" && id !== engine);
-  return [
-    ["I’m new to coding", "I’m an experienced developer", "I mostly check in from my phone"],
-    ["Favor quicker answers", other ? `Use ${ENGINE_NAMES[other.id]} instead` : "Plan more carefully", "Why this model?"],
-    ["How private is dictation?", "What if I skip voice?"],
-    ["I’m not technical. Keep cards simple", "Show me the technical detail", "Make cards as short as you can"],
-    ["Be brief and direct", "I’m learning. Explain as you go", "Always tell me the risks"],
-    ["Make everything shorter", "What will agents read?"],
-  ][step];
+  return {
+    accounts: ["I’m new to coding", "I’m an experienced developer", "I mostly check in from my phone"],
+    start: ["What is in a pack?", "Can a pack change what agents may do?"],
+    orchestrator: ["Favor quicker answers", other ? `Use ${ENGINE_NAMES[other.id]} instead` : "Plan more carefully", "Why this model?"],
+    voice: ["How private is dictation?", "What if I skip voice?"],
+    inbox: ["I’m not technical. Keep cards simple", "Show me the technical detail", "Make cards as short as you can"],
+    profile: ["Be brief and direct", "I’m learning. Explain as you go", "Always tell me the risks"],
+    review: ["Make everything shorter", "What will agents read?"],
+  }[name];
 }
 
 export function mark(size) {
@@ -143,7 +154,7 @@ export function createAssistant(page) {
   let live = true;
   let step = 0;
   let standing = null;
-  let context = { engines: [], engine: "" };
+  let context = { engines: [], engine: "", imported: false };
   let token = null;
   let pending = null;
   /** The form is being saved: nothing is asked or taken back until it is. */
@@ -154,11 +165,14 @@ export function createAssistant(page) {
   const usable = () => standing?.available === true;
 
   function paintGuide(fresh) {
-    const [head, text] = standing?.needs_login ? NO_LOGIN : (standing && !usable() && ALONE[step]) || GUIDES[step];
+    const name = STEPS[step];
+    const alone = standing && !usable();
+    const imported = context.imported && (alone ? IMPORTED_ALONE : IMPORTED)[name];
+    const [head, text] = standing?.needs_login ? NO_LOGIN : imported || (alone && ALONE[name]) || GUIDES[name];
     title.textContent = head;
     words.textContent = text;
     guide.hidden = said.length > 0 || pending !== null;
-    offers.replaceChildren(...(usable() ? prompts(step, context) : []).map((text, index) => {
+    offers.replaceChildren(...(usable() ? prompts(name, context) : []).map((text, index) => {
       const offer = h("button", { type: "button", disabled: pending !== null || held, onclick: () => ask(text) }, text, icon("arrow", 15));
       offer.style.setProperty("--i", index + 2);
       return offer;
@@ -299,14 +313,14 @@ export function createAssistant(page) {
     element,
     /** Whether an answer is on its way. */
     answering: () => pending !== null,
-    /** Shows the panel for `to`, a step's index, with what the page knows about the logins,
-     *  and holds it still while the page is `saving`. */
+    /** Shows the panel for `to`, a step's index, with what the page knows about the logins
+     *  and whether its texts were `imported`, and holds it still while the page is `saving`. */
     update(to, found) {
       const fresh = to !== step || (found.assistant?.available ?? null) !== (standing?.available ?? null);
       held = found.saving === true;
       step = to;
       standing = found.assistant ?? standing;
-      context = { engines: found.engines, engine: found.engine };
+      context = { engines: found.engines, engine: found.engine, imported: found.imported === true };
       art.turn(step);
       paint(fresh);
     },

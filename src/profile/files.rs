@@ -10,7 +10,7 @@ use crate::context::estimate_tokens;
 use crate::store::Store;
 
 impl Store {
-    fn profile_path(&self, repo: Option<&str>) -> PathBuf {
+    pub(super) fn profile_path(&self, repo: Option<&str>) -> PathBuf {
         self.profile_dir.join(relative_path(repo))
     }
 
@@ -88,6 +88,16 @@ pub(crate) fn write_markdown(path: &Path, text: &str) -> Result<()> {
         fs::File::open(parent)?.sync_all()
     };
     write().with_context(|| format!("could not save {}", path.display()))
+}
+
+/// Removes a document. One that is not there is removed already.
+pub(super) fn remove_markdown(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("could not remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn budget_note(repo: Option<&str>, text: &str) -> Option<String> {
