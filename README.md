@@ -17,12 +17,12 @@ you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ─�
 
 ## Install
 
-On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.6 and Tau v0.1.3 together.
+On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.7 and Tau v0.1.3 together.
 The script checks both SHA-256 sums before replacing either binary in
 `~/.local/bin`. It needs `curl` and either `sha256sum` or `shasum`.
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.6/install.sh) &&
+script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.7/install.sh) &&
   sh -c "$script" &&
   export PATH="$HOME/.local/bin:$PATH"
 ```
@@ -47,7 +47,8 @@ Open <http://127.0.0.1:7420> or run `aeon chat "Summarize the web repository"`
 in a second terminal. Use `--delivery local` during setup to keep work local.
 
 A new home opens in [setup](#setup), which checks your agent logins and takes a few
-minutes. You can skip it.
+minutes. You can skip it. If you or someone else already has a profile you like, setup
+can start from its [profile pack](#profile-packs).
 
 State lives in one directory, `$AEON_HOME` (default `~/.local/share/aeon`): the SQLite
 file `aeon.db`, Tau's private `bus.jsonl` journal, the items' worktrees and the
@@ -70,7 +71,7 @@ the orchestrator's warning names them and suggests `aeon retry ID --message TEXT
 
 On macOS, Tau uses process groups. Detached processes can outlive a run,
 and a daemon crash may leave Tau running. Stop Aeon with Ctrl-C before
-restarting. Aeon keeps worktrees containing ignored files on macOS.
+restarting.
 
 ## The orchestrator and its tools
 
@@ -176,6 +177,43 @@ card outweighs it.
 The approval is for the checkout the repo's name stands for. `aeon repo add` with another path, or
 `repo remove`, voids it, and a new one does not cover items from before. To end the authority,
 delete the section in the web app.
+
+### Profile packs
+
+A pack is your whole profile in one `.tar` of readable files: give it to someone, or take it
+to another machine. **Export** under **Profile** offers two kinds:
+
+- **Share with someone**: global, repository and card preferences, approved Visions, and the
+  taste settings (the orchestrator's and card agent's model and effort, `merge_method`, `calm`
+  and `max_session_turns`).
+- **Move to another machine**: the same, plus your memories. Keep this file to yourself.
+
+A pack carries preferences, never permissions, so importing one cannot widen what agents may
+do. Repository paths, origins, agent and load limits, time limits, directives, standing merge
+authority, items, cards, chat, assets and spend are never written to a pack or read from one.
+Neither is `profile_updates`, so a pack cannot let agents change your profile without asking.
+The preferences in it are still instructions your agents will follow: read what someone else
+wrote before you take it in, and read your own before you publish it.
+
+**Import** shows what the pack would change in your preferences line by line and in your
+settings value by value. Memories are only counted. For a Vision it names the repository and
+whether a new proposal would go to your Inbox. The text of memories and Visions is not shown.
+Nothing is written until you choose:
+
+- **Merge** adds the lines you do not have and leaves your settings alone. It removes and
+  rewords nothing.
+- **Overwrite** replaces each preference document and setting the pack holds. What the pack
+  does not hold stays. A migration pack also removes the memories it does not hold.
+
+Either way a Vision arrives as an Inbox proposal, never as approved text. Preferences and
+Visions for a repository are matched by its registered name and skipped if there is none here.
+A model and effort apply only if this machine uses the engine they were chosen for. **Undo
+import** on Profile puts things back as they were, until you choose **Keep changes** or import
+again. It names anything changed since the import and asks before taking that back too; a
+Vision proposal you have already answered keeps your answer.
+
+[Setup](#setup) can start from a pack as well. It saves at Review and offers no undo. The
+format and the import API are in [docs/api.md](docs/api.md#profile-packs).
 
 ## Repository Vision
 
@@ -613,8 +651,9 @@ only the API below.
 - **Memory** lists saved facts and decisions and lets you forget them. **Directives** lists
   temporary instructions and lets you add and clear them.
 - **Profile** shows and edits global and repository preferences and sets their approval mode.
-  Select a repository for its Vision, pending diffs and revision history. **Run setup**
-  opens [setup](#setup) again.
+  Select a repository for its Vision, pending diffs and revision history. **Export** and
+  **Import** move it all as a [profile pack](#profile-packs). **Run setup** opens
+  [setup](#setup) again.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
   runs out before the reset, and spend and limits over the last 7 or 30 days (see below).
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
@@ -625,24 +664,27 @@ only the API below.
 
 ![Setup on a new home](docs/screenshots/setup/after/first-run-1360-light.webp)
 
-The first time you open a new home, the web app starts with six short steps:
+The first time you open a new home, the web app starts with seven short steps:
 
 1. **Accounts** checks the Claude Code, Codex and agy logins on the computer running
    Aeon. For one that is missing it shows the provider's own sign-in command. Aeon never
    asks for a key or a password.
-2. **Orchestrator** says what the agent you talk to does and starts on the engine, model
+2. **Starting point** lets you build a new profile or import a
+   [profile pack](#profile-packs). A pack fills in the steps that follow, for you to change.
+3. **Orchestrator** says what the agent you talk to does and starts on the engine, model
    and thinking level suggested for the logins it found.
-3. **Voice** installs dictation and lets you try it. It is optional.
-4. **Inbox** explains cards and starts with a short list of card preferences that suit
+4. **Voice** installs dictation and lets you try it. It is optional.
+5. **Inbox** explains cards and starts with a short list of card preferences that suit
    most people. An example card follows the list as you change it.
-5. **Profile** does the same for how Aeon works with you in every project, with an
+6. **Profile** does the same for how Aeon works with you in every project, with an
    example reply.
-6. **Review** shows the exact text agents will follow. Nothing is saved before
-   **Save and finish**.
+7. **Review** shows the exact text agents will follow and what else a pack will add. Nothing
+   is saved before **Save and finish**.
 
 The preferences are plain sentences. Remove one, reword it in place, add your own, pick
 from a few more ideas, or switch to editing the whole text. A new home starts from the
-suggested lines; a home with saved texts starts from those.
+suggested lines; a home with saved texts starts from those, and a pack's text takes the
+place of either.
 
 Each step says what to do and what to avoid. The panel on the right explains the step,
 and with a Claude Code login you can tell it about yourself in a sentence ("I’m new to
