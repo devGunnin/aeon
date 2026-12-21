@@ -174,13 +174,17 @@ mod tests {
         let shell = Shell::default();
         let fixture = Fixture::new(&shell, "/target/\n").await?;
         let dir = &fixture.0;
+        let intermediates = Fixture::new(&shell, "").await?;
         fs::write(
             dir.join("Cargo.toml"),
             "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n",
         )?;
         fs::create_dir(dir.join("src"))?;
         fs::write(dir.join("src/main.rs"), "fn main() {}")?;
-        shell.git(dir, &["add", "Cargo.toml", "src/main.rs"]).await?;
+        fs::write(dir.join("src/lib.rs"), "pub fn hello() {}")?;
+        fs::create_dir(dir.join("examples"))?;
+        fs::write(dir.join("examples/sample.rs"), "fn main() {}")?;
+        shell.git(dir, &["add", "Cargo.toml", "src", "examples"]).await?;
         shell
             .git(
                 dir,
@@ -196,10 +200,10 @@ mod tests {
             )
             .await?;
         let status = std::process::Command::new("cargo")
-            .args(["build", "--offline", "--quiet"])
+            .args(["build", "--offline", "--quiet", "--examples", "--lib", "--bins"])
             .current_dir(dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .env("CARGO_BUILD_BUILD_DIR", dir.join("target"))
+            .env("CARGO_BUILD_BUILD_DIR", intermediates.0.join("{workspace-path-hash}"))
             .status()?;
         assert!(status.success());
         shell.git(dir, &["add", "Cargo.lock"]).await?;
@@ -219,11 +223,23 @@ mod tests {
             .await?;
         assert!(retention_reason(&shell, dir).await?.is_none());
         let target = dir.join("target/debug");
-        fs::write(target.join("notes.txt"), "deliberate work")?;
+        for name in ["notes.txt", "notes.d", "evidence.a", "run.so", "trace.o"] {
+            let file = target.join(name);
+            fs::write(&file, "deliberate work")?;
+            assert!(retention_reason(&shell, dir).await?.is_some(), "{name}");
+            // A partial ignored target status must not fall back to suffix-only cleanup.
+            let partial = format!("!! target/debug/{name}\0");
+            assert!(status_retention_reason(dir, partial.as_bytes())?.is_some());
+            fs::remove_file(file)?;
+        }
+        // An actual executable accompanied by another binary's dep-info is still unknown.
+        fs::copy(target.join("demo"), target.join("saved"))?;
+        fs::copy(target.join("demo.d"), target.join("saved.d"))?;
         assert!(retention_reason(&shell, dir).await?.is_some());
-        fs::remove_file(target.join("notes.txt"))?;
+        fs::remove_file(target.join("saved"))?;
+        fs::remove_file(target.join("saved.d"))?;
         for name in ["assets", "bare.git"] {
-            let nested = target.join("deps").join(name);
+            let nested = target.join("examples").join(name);
             fs::create_dir_all(&nested)?;
             if name == "assets" {
                 fs::write(nested.join("report.o"), "asset")?;
@@ -234,6 +250,17 @@ mod tests {
             fs::remove_dir_all(nested)?;
         }
         assert!(retention_reason(&shell, dir).await?.is_none());
+        // An ordinary target layout contains Cargo intermediates. Keep it rather
+        // than guessing which of Cargo's version-dependent files are disposable.
+        fs::remove_dir_all(dir.join("target"))?;
+        let status = std::process::Command::new("cargo")
+            .args(["build", "--offline", "--quiet"])
+            .current_dir(dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .env("CARGO_BUILD_BUILD_DIR", dir.join("target"))
+            .status()?;
+        assert!(status.success());
+        assert!(retention_reason(&shell, dir).await?.is_some());
         Ok(())
     }
 

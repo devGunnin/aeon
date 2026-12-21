@@ -461,9 +461,10 @@ Resolve uncommitted changes, including ignored and untracked files, before start
 over. A refusal at that check keeps the old session available for a normal retry.
 After shipping, Aeon removes the worktree when only disposable output remains.
 Recognized ignored compiler outputs qualify. A tagged Cargo `target/` beside a
-manifest also qualifies when it contains only recognized debug/release build
-artifacts. Unknown files or layouts, including local configuration, nested
-repositories, assets and nonempty test scratch directories, keep the worktree
+manifest also qualifies when it contains only split-cache debug/release final
+artifacts paired with matching Cargo dep-info and standard Cargo metadata.
+Ordinary target layouts with intermediate artifacts, unknown files, nested
+repositories, assets and nonempty test scratch directories keep the worktree
 on disk. A cache tag alone is insufficient to authorize deletion.
 On Linux, Aeon gives Cargo 1.91 and later workers a private, disposable
 intermediate build directory at `<home>/cargo-intermediates/<item>/output/{workspace-path-hash}`.

@@ -1,5 +1,6 @@
 //! Linux can inspect ignored files through pinned /proc descriptors.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
@@ -44,20 +45,26 @@ pub(super) fn status_retention_reason(dir: &Path, status: &[u8]) -> Result<Optio
 }
 
 fn disposable_ignored(root: &File, path: &Path, directory: bool) -> io::Result<bool> {
+    // If Git reports only a portion of a Cargo target (e.g. because it contains
+    // tracked files), it cannot qualify as a whole split-cache output directory.
+    if path.ancestors().skip(1).any(|ancestor| is_cargo_target(root, ancestor)) {
+        return Ok(false);
+    }
     if directory {
         let dir = open_beneath(root, path, libc::O_DIRECTORY)?;
-        if path.file_name() == Some(OsStr::new("target")) {
-            let manifest = path.with_file_name("Cargo.toml");
-            if open_beneath(root, &manifest, libc::O_PATH)
-                .is_ok_and(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
-            {
-                return cargo_target(dir);
-            }
+        if is_cargo_target(root, path) {
+            return cargo_target(dir);
         }
         disposable_directory(dir)
     } else {
         Ok(compiler_output(path) && open_beneath(root, path, libc::O_PATH)?.metadata()?.is_file())
     }
+}
+
+fn is_cargo_target(root: &File, path: &Path) -> bool {
+    path.file_name() == Some(OsStr::new("target"))
+        && open_beneath(root, &path.with_file_name("Cargo.toml"), libc::O_PATH)
+            .is_ok_and(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
 }
 
 fn open_directory(path: &Path) -> io::Result<File> {
@@ -69,7 +76,7 @@ fn descriptor_path(dir: &File) -> PathBuf {
 }
 
 // Cargo's tag alone is not permission to remove arbitrary data. Accept only the
-// familiar debug/release layout and recognized build artifacts; anything else
+// split-cache debug/release layout with paired final artifacts and dep-info; anything else
 // (including user files placed under target) keeps the entire worktree.
 fn cargo_target(dir: File) -> io::Result<bool> {
     let pinned = descriptor_path(&dir);
@@ -109,75 +116,107 @@ fn cargo_target(dir: File) -> io::Result<bool> {
             if fs::read_dir(descriptor_path(&profile))?.next().is_some() {
                 return Ok(false);
             }
-        } else if !cargo_profile(profile, "")? {
+        } else if !cargo_profile(profile, false)? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-fn cargo_profile(dir: File, section: &str) -> io::Result<bool> {
-    for entry in fs::read_dir(descriptor_path(&dir))? {
+fn cargo_profile(dir: File, examples: bool) -> io::Result<bool> {
+    let pinned = descriptor_path(&dir);
+    let actual = pinned.canonicalize()?;
+    let mut dep_infos = BTreeSet::new();
+    let mut paired = BTreeSet::new();
+    for entry in fs::read_dir(&pinned)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { return Ok(false) };
         let kind = entry.file_type()?;
-        if kind.is_dir() {
-            let allowed = match section {
-                "" => {
-                    matches!(name, "deps" | "examples" | "build" | "incremental" | ".fingerprint")
-                }
-                "build" | "incremental" | ".fingerprint" => {
-                    (section == "build" && name == "out")
-                        || name.rsplit_once('-').is_some_and(|(_, hash)| {
-                            hash.len() >= 8 && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                        })
-                }
-                _ => false,
-            };
-            if !allowed
-                || !cargo_profile(
-                    open_directory(&entry.path())?,
-                    if section.is_empty() { name } else { section },
-                )?
-            {
+        if !examples && kind.is_dir() && name == "examples" {
+            if !cargo_profile(open_directory(&entry.path())?, true)? {
                 return Ok(false);
             }
-        } else if !kind.is_file() || !cargo_artifact(&entry.path(), name, section)? {
+            continue;
+        }
+        if !kind.is_file() {
             return Ok(false);
         }
+        if !examples
+            && matches!(
+                name.to_str(),
+                Some(".cargo-lock" | ".cargo-build-lock" | ".cargo-artifact-lock")
+            )
+            && entry.metadata()?.len() == 0
+        {
+            continue;
+        }
+        if Path::new(&name).extension() == Some(OsStr::new("d")) {
+            dep_infos.insert(name);
+            continue;
+        }
+        let artifact = entry.path();
+        let dep_info = artifact.with_extension("d");
+        if !cargo_artifact(&artifact)? || !matching_dep_info(&dep_info, &actual.join(&name))? {
+            return Ok(false);
+        }
+        paired.insert(dep_info.file_name().expect("dep-info file name").to_os_string());
     }
-    Ok(true)
+    // A dep-info file without its corresponding artifact may be a worker's own file.
+    Ok(dep_infos == paired)
 }
 
-fn cargo_artifact(path: &Path, name: &str, section: &str) -> io::Result<bool> {
-    if compiler_output(path)
-        || matches!(path.extension().and_then(OsStr::to_str), Some("d" | "rmeta" | "so" | "a"))
-        || (section.is_empty()
-            && matches!(name, ".cargo-lock" | ".cargo-build-lock" | ".cargo-artifact-lock"))
-        || (section == "build"
-            && matches!(name, "invoked.timestamp" | "output" | "stderr" | "root-output"))
-        || (section == "incremental"
-            && (matches!(name, "work-products.bin" | "query-cache.bin" | "dep-graph.bin")
-                || name.ends_with(".lock")))
-        || (section == ".fingerprint"
-            && (name == "invoked.timestamp"
-                || ["bin-", "lib-", "test-", "dep-", "build-script-", "run-build-script-"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))))
-    {
-        return Ok(true);
-    }
-    // Executables are Cargo output only with corresponding dep-info.
-    if !path.with_extension("d").is_file() {
-        return Ok(false);
-    }
-    let mut magic = [0; 4];
+fn cargo_artifact(path: &Path) -> io::Result<bool> {
+    let mut magic = [0; 8];
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    Ok(file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF")
+    if file.read_exact(&mut magic).is_err() {
+        return Ok(false);
+    }
+    let library = path.file_name().is_some_and(|name| name.as_bytes().starts_with(b"lib"));
+    Ok(match path.extension().and_then(OsStr::to_str) {
+        None => magic.starts_with(b"\x7fELF"),
+        Some("so") if library => magic.starts_with(b"\x7fELF"),
+        Some("a" | "rlib") if library => &magic == b"!<arch>\n",
+        _ => false,
+    })
+}
+
+fn matching_dep_info(path: &Path, artifact: &Path) -> io::Result<bool> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) if file.metadata()?.is_file() => file,
+        Ok(_) => return Ok(false),
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+    let mut contents = Vec::new();
+    file.take(1_048_577).read_to_end(&mut contents)?;
+    if contents.len() > 1_048_576 {
+        return Ok(false);
+    }
+    let Some(line) = contents.strip_suffix(b"\n") else { return Ok(false) };
+    if line.contains(&b'\n') {
+        return Ok(false);
+    }
+    // Cargo's final dep-info names the absolute artifact path before its dependencies.
+    let mut prefix = Vec::new();
+    for byte in artifact.as_os_str().as_bytes() {
+        if *byte == b' ' {
+            prefix.push(b'\\');
+        }
+        prefix.push(*byte);
+    }
+    prefix.extend_from_slice(b": ");
+    Ok(line.strip_prefix(prefix.as_slice()).is_some_and(|deps| !deps.is_empty()))
 }
 
 fn disposable_directory(dir: File) -> io::Result<bool> {
