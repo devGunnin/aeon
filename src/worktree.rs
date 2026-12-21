@@ -16,6 +16,8 @@ use crate::{ship, worker};
 mod cleanup;
 #[cfg(target_os = "linux")]
 mod ignored;
+#[cfg(target_os = "linux")]
+pub(crate) mod reclaim;
 pub(crate) use cleanup::{remove, remove_if_disposable};
 
 /// Only the recorded worktree of an inactive item in this Aeon home can be released.

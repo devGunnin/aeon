@@ -89,7 +89,7 @@ fn disposable_directory(dir: File) -> io::Result<bool> {
     Ok(true)
 }
 
-fn has_cache_tag(path: &Path) -> io::Result<bool> {
+pub(super) fn has_cache_tag(path: &Path) -> io::Result<bool> {
     // Inspect the inode without opening it for reading, including for links and special files.
     let tag = match OpenOptions::new()
         .read(true)

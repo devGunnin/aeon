@@ -368,6 +368,10 @@ struct Queue {
     shelves: HashMap<Owner, Scan>,
     /// Counts the looks at the shelves.
     looks: i64,
+    #[cfg(target_os = "linux")]
+    reclaim: Option<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    next_reclaim: tokio::time::Instant,
 }
 
 impl Queue {
@@ -389,6 +393,10 @@ impl Queue {
             agents_sent: String::new(),
             shelves,
             looks: 0,
+            #[cfg(target_os = "linux")]
+            reclaim: None,
+            #[cfg(target_os = "linux")]
+            next_reclaim: tokio::time::Instant::now(),
         }
     }
 
@@ -416,8 +424,28 @@ impl Queue {
                 eprintln!("aeon: the operator's answers were not handed on: {err:#}");
             }
             self.watch_shelves();
+            #[cfg(target_os = "linux")]
+            self.reclaim_output();
         }
         self.shut_down().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reclaim_output(&mut self) {
+        use crate::worktree::reclaim;
+        if tokio::time::Instant::now() < self.next_reclaim
+            || self.reclaim.as_ref().is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        self.next_reclaim = tokio::time::Instant::now() + reclaim::INTERVAL;
+        let busy = self.workers.keys().copied().collect();
+        let ctx = self.ctx.clone();
+        self.reclaim = Some(tokio::spawn(async move {
+            if let Err(err) = reclaim::sweep(&ctx, busy).await {
+                eprintln!("aeon: could not reclaim build output: {err:#}");
+            }
+        }));
     }
 
     /// Recover unfinished cleanup and work after a daemon restart.
@@ -707,6 +735,10 @@ impl Queue {
     }
 
     async fn shut_down(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(task) = self.reclaim.take() {
+            let _ = task.await;
+        }
         let agents = self.workers.drain().chain(self.cards.drain()).map(|(_, pair)| pair);
         let tasks = agents.chain(self.orchestrator.take());
         let tasks: Vec<_> = tasks.collect();

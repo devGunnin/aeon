@@ -463,6 +463,9 @@ After shipping, Aeon removes the worktree when only disposable output remains.
 A Git-ignored Cargo `target/` with its standard `CACHEDIR.TAG` qualifies, as do
 other tagged cache directories and recognized ignored compiler outputs. Unknown
 ignored files, including local configuration, keep the worktree on disk.
+On Linux, an hourly background pass reclaims root-level ignored, explicitly tagged
+cache directories from retained worktrees once an item has been settled for 24 hours.
+Queued retries, pending follow-ups and locked worktrees are skipped.
 
 When a failed worker has a saved session, `aeon retry 4 --message "Fix the failing test"`
 resumes it in its worktree with the failure reason and the new instructions.
