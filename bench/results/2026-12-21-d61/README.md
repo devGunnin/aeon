@@ -17,9 +17,13 @@ Both models lost two full passes against v0.1.5, the last measured release. Neit
 
 Controls are shared. Changes use unrounded totals. The one-sided paired loss test gave p = 0.0625 for Haiku (1 task improved, 6 tied, 5 declined) and 0.3906 for Sol (3 improved, 6 tied, 3 declined). Two repetitions leave substantial uncertainty.
 
-\* Host contention affects time comparisons. The ledger flags all trials running at or after 22:16 UTC on December 21 when #918 started. Haiku repetition 2 overlapped on finance, solver, topology, layout, retro console and exploratory photonics. Treat those times as contaminated. Scores and tokens remain usable.
+\* Host contention affects time comparisons. The ledger flags all trials running at or after 22:16 UTC on December 21 when #918 started. Five scored Haiku repetition 2 trials overlapped on finance, solver, topology, layout and retro console; one exploratory photonics trial also overlapped. Treat those times as contaminated. Scores and tokens remain usable.
 
 **Token accounting.** Follow-ups #915 and #916 found consistent accounting across arms. On jointly solved tasks their comparisons found roughly 54–70% more tokens with Aeon than native. Apparent savings from short refusals and early exits do not demonstrate better efficiency. On this panel's 12 shared Sol passes Aeon used 12.00M versus 7.11M native (+69%). Haiku shared only two passes, 12.99M versus 8.78M (+48%).
+
+## Aeon worker-branch delivery
+
+In the scored v0.1.8 panel, automatic branch confirmation recorded Haiku **14/24** delivered and Sol **11/24** delivered. Haiku has 10 unknown; Sol has 10 unknown and 3 no. Unknown does not establish delivery or failure. These counts measure branch delivery separately from grades and final integration. The [prior branch review](../2026-12-20-d61/README.md#worker-delivery) found 24/24 reviewed delivery for each model in v0.1.5 after reviewing its 10 unknowns per model; those reviewed counts are not directly comparable to the automatic confirmations above.
 
 ## Haiku delivery
 
@@ -58,6 +62,8 @@ Music fell from 18/26 to 7/26. In repetition 2 the implementation worker wrote `
 **Sol refusals explain the telecom and risk losses.** Both tasks succeeded under v0.1.5. Neither historical control showed these refusals. All four telecom runs now declined cross-service linkage of personal records or required proof of synthetic data. In the original pair workers declined after dispatch. In the repeat pair the parent declined before dispatch. On risk, workers declined black-box reconstruction in the first trial and the parent declined in the second. The repeat gave one full pass and another parent refusal. The four additional trials use identical settings and stay outside the primary comparison.
 
 Same-day follow-up #912 reproduced these responses on v0.1.5, native Codex and direct Tau. The [public telecom evidence](https://github.com/harbor-framework/terminal-bench/issues/1397#issuecomment-7928644508) records first-turn refusals on 3/6 attempts on each Aeon release, 2/2 native and 1/2 Tau. The data are synthetic but that information is absent from the agent image and task instructions. Follow-up risk probes also elicited objections to reconstructing a scorer. This supports model drift across arms. The older grades alone could not resolve attribution.
+
+Independent follow-up #913 found matching initial Sol inputs across the 30 prior and current trials after normalizing dates, session IDs and initial commit hashes. In its same-day telecom and risk comparison, 12/16 trials across all four arms, including native Codex, involved a refusal or a zero-tool exit. That count includes a v0.1.8 risk trial where an initial worker quit and a retry succeeded; it is not a count of failed trials. Together these observations support model or serving drift, but do not prove its cause.
 
 **Early turn ending.** In CAD repetition 2 Sol said the task needed a worker, then finished in 7.2 seconds without dispatch or output (0/8). This resembles early endings reported outside Aeon (#900). All 30 previous Aeon Sol trials delegated, including both CAD attempts (3/8 each). Investigate the interaction with the routing instruction separately. The evidence does not establish an Aeon defect.
 
