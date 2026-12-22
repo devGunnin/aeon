@@ -7,6 +7,7 @@ use anyhow::Result;
 
 use crate::cards::vision::Revision;
 use crate::chat_images;
+use crate::engines::{Catalog, ENGINES};
 use crate::items::{clip, named_items};
 use crate::model::{ChatMessage, Delivery, Directive, Item};
 use crate::profile::budget_note;
@@ -93,6 +94,49 @@ pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
         text.push_str(&format!("\n\n[{note}]"));
     }
     text
+}
+
+/// Show Tau's suggestions once, then just the changes. A newly listed model
+/// may be an older version, so leave version comparisons to the orchestrator.
+pub(crate) fn worker_models(previous: &mut Catalog, current: &Catalog) -> String {
+    if previous == current {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (engine, _) in ENGINES {
+        if previous.is_empty() {
+            if let Some((models, efforts)) = current.get(engine) {
+                let names = models.join(", ");
+                let levels = efforts.join(" ");
+                out.push_str(&format!("{engine}: {names} (effort: {levels})\n"));
+            }
+            continue;
+        }
+        let before = previous.get(engine).map(|row| &row.0);
+        let now = current.get(engine).map(|row| &row.0);
+        for (label, from, exclude) in
+            [("Newly listed", now, before), ("No longer listed", before, now)]
+        {
+            let Some(names) = from else { continue };
+            let others: BTreeSet<_> = exclude.into_iter().flatten().collect();
+            let diff: Vec<_> =
+                names.iter().filter(|m| !others.contains(m)).map(String::as_str).collect();
+            if !diff.is_empty() {
+                out.push_str(&format!("{label} for {engine}: {}\n", diff.join(", ")));
+            }
+        }
+    }
+    previous.clone_from(current);
+    if out.is_empty() {
+        return out;
+    }
+    if estimate_tokens(&out) > 1000 {
+        out = "Run `tau models` for the full list.\n".into();
+    }
+    format!(
+        "\nWorker suggestions from `tau models`. For new work, prefer the latest suitable \
+         version of your chosen model unless directed otherwise.\n{out}"
+    )
 }
 
 const VISION_BUDGET_TOKENS: usize = 4000;

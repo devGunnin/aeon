@@ -98,6 +98,13 @@ the `aeon` command in its own shell.
 | `aeon vision propose --repo R --base N --rationale WHY --tradeoffs COSTS TEXT` | Orchestrator only. Send the full Markdown or `-` for stdin. The Inbox shows the change against version N. |
 | `aeon context` | Print the session start again. |
 
+Aeon checks `tau models` on each orchestrator turn. The first successful check in a
+session shows the orchestrator the worker choices. Later turns show only models added
+or removed since the last successful check. Aeon asks the orchestrator to prefer the
+latest suitable version for new work unless directed otherwise. The orchestrator still
+chooses the model. Queued and running items keep theirs. If the check fails, the turn
+continues without it.
+
 When the orchestrator runs `queue` or `retry --message`, the worker receives all
 operator messages from the current turn in order, exactly as stored after
 redaction. `--operator 1,3` selects the first and third operator messages

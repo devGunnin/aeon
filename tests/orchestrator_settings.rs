@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::fs;
 use std::net::SocketAddr;
 
 use aeon::model::Delivery;
@@ -36,6 +37,54 @@ async fn say_and_wait(world: &World, addr: SocketAddr, text: &str) {
         chat.iter().skip(before).any(|m| m.role == "orchestrator").then_some(())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_models_reach_a_fresh_session_then_only_changes_reach_resumes() {
+    let mut world = World::new("worker-models", Delivery::Local);
+    let models = world.root.join("models");
+    let tau = world.bin.join("tau");
+    script(
+        &tau,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = models ]; then exec cat '{}'; fi
+exec '{}' "$@"
+"#,
+            models.display(),
+            world.tau.display()
+        ),
+    );
+    world.tau = tau;
+    let initial = "codex  alpha-2, beta  low high\n";
+    fs::write(&models, initial).unwrap();
+    let daemon = world.start().await;
+    let say = |text| say_and_wait(&world, daemon.addr, text);
+    say("SAY: start").await;
+    fs::write(&models, "codex  beta, alpha-2  low high\n").unwrap();
+    say("SAY: reordered").await;
+    fs::remove_file(&models).unwrap();
+    say("SAY: probe failed").await;
+    fs::write(&models, initial).unwrap();
+    say("SAY: recovered").await;
+    fs::write(&models, "codex  alpha-3, alpha-2  low high\n").unwrap();
+    say("SAY: changed").await;
+    say("SAY: unchanged").await;
+    world.store().set_setting("max_session_turns", "1").unwrap();
+    say("SAY: rebuilt").await;
+
+    let prompts = world.orchestrator_prompts();
+    assert!(prompts[0].contains("codex: alpha-2, beta"));
+    assert!(!prompts[0].contains("Newly listed"));
+    for i in [1, 2, 3, 5] {
+        assert!(!prompts[i].contains("Worker suggestions"), "{}", prompts[i]);
+    }
+    assert!(prompts[4].contains("resumed=yes"));
+    assert!(prompts[4].contains("Newly listed for codex: alpha-3"));
+    assert!(prompts[4].contains("No longer listed for codex: beta"));
+    assert!(!prompts[4].contains("alpha-2"));
+    assert!(prompts[6].contains("codex: alpha-3, alpha-2"));
+    daemon.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

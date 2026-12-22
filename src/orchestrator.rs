@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use crate::assets::{self, Owner};
 use crate::context::{
     ContextParts, profile_for_prompt, session_start, system_prompt, turn_prompt,
-    turn_repo_profiles, turn_start,
+    turn_repo_profiles, turn_start, worker_models,
 };
 use crate::daemon::Ctx;
+use crate::engines::{self, Catalog};
 use crate::items::clip;
 use crate::log::output_line;
 use crate::model::{AgentView, ChatMessage, StreamPart};
@@ -56,7 +57,7 @@ pub struct Session {
     pub id: Option<String>,
     pub turns: u32,
     global_profile: String,
-    vision_cards: BTreeSet<i64>,
+    delivered: Delivered,
     engine: String,
     /// What the running turn was started with; settings changed since apply from the next turn.
     running: Option<Choice>,
@@ -72,6 +73,13 @@ pub struct Session {
     pub parts: Vec<StreamPart>,
     /// The parts the WebSocket clients were last sent.
     pub sent_parts: Vec<StreamPart>,
+}
+
+/// Context already sent to this session. A fresh session needs it all again.
+#[derive(Debug, Default)]
+struct Delivered {
+    vision_cards: BTreeSet<i64>,
+    catalog: Catalog,
 }
 
 /// The engine, model and effort one turn runs with.
@@ -141,7 +149,7 @@ impl Session {
         if self.fresh_because(engine, profile, max_turns).is_some() {
             self.id = None;
             self.turns = 0;
-            self.vision_cards.clear();
+            self.delivered = Delivered::default();
             self.own_usage = SessionUsage::default();
         }
         engine.clone_into(&mut self.engine);
@@ -327,14 +335,16 @@ async fn attempt_turn(
     tokio::time::timeout(Duration::from_secs(6), crate::bus::consume_before_turn(ctx))
         .await
         .context("timed out draining the orchestrator inbox")??;
-    let mut turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
+    let catalog = engines::catalog(&ctx.tau).await.ok();
+    let run = |choice| run_turn(ctx, inbox, cancel, event_batch, choice, catalog.as_ref());
+    let mut turn = run(choice.clone()).await?;
     // Only retry before any tool could have acted.
     let retry =
         |turn: &Turn| turn.done.status == "failed" && !turn.acted && cancel.reason().is_none();
     if retry(&turn) && turn.resumed {
         // The session may be gone.
         ctx.session.lock().expect("session lock").id = None;
-        turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
+        turn = run(choice.clone()).await?;
     }
     // An engine that is signed out or missing hands the turn to another, and that one
     // to the next. Only to an engine not yet tried in this turn, so it runs on each engine
@@ -346,7 +356,7 @@ async fn attempt_turn(
         tried.push(other.engine.clone());
         choice = other;
         ctx.session.lock().expect("session lock").running = Some(choice.clone());
-        turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
+        turn = run(choice.clone()).await?;
     }
     Ok(turn)
 }
@@ -357,18 +367,19 @@ async fn run_turn(
     cancel: &Cancel<Stop>,
     event_batch: Option<i64>,
     choice: Choice,
+    catalog: Option<&Catalog>,
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let global_profile = profile_for_prompt(&ctx.store, None);
-    let (resume, before, mut prior, mut vision_cards) = {
+    let (resume, before, mut prior, mut delivered) = {
         let mut session = ctx.session.lock().expect("session lock");
         session.prepare(&choice.engine, &global_profile, max_turns.max(1));
         let before = Usage { tokens: session.tokens, cost_usd: session.cost_usd };
-        (session.id.clone(), before, session.own_usage, std::mem::take(&mut session.vision_cards))
+        (session.id.clone(), before, session.own_usage, std::mem::take(&mut session.delivered))
     };
     let resumed = resume.is_some();
-    assert!(resumed || vision_cards.is_empty(), "a fresh session has no prior Vision");
-    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut vision_cards)?;
+    assert!(resumed || delivered.vision_cards.is_empty(), "a fresh session has no prior Vision");
+    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut delivered, catalog)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -404,7 +415,7 @@ async fn run_turn(
     .await;
     finish_usage(ctx, &spec, before, prior, &mut done);
     if done.status == "ok" && (!resumed || done.session == spec.resume) {
-        ctx.session.lock().expect("session lock").vision_cards = vision_cards;
+        ctx.session.lock().expect("session lock").delivered = delivered;
     }
     Ok(Turn { done, resumed, acted })
 }
@@ -478,12 +489,16 @@ fn turn_spec(
     resume: Option<String>,
     choice: Choice,
     global_profile: &str,
-    vision_cards: &mut BTreeSet<i64>,
+    delivered: &mut Delivered,
+    catalog: Option<&Catalog>,
 ) -> Result<RunSpec> {
     let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
-    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, vision_cards)?);
+    if let Some(current) = catalog {
+        saved_state.push_str(&worker_models(&mut delivered.catalog, current));
+    }
+    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, &mut delivered.vision_cards)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {
