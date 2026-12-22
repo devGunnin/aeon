@@ -99,8 +99,9 @@ the `aeon` command in its own shell.
 | `aeon context` | Print the session start again. |
 
 Aeon checks `tau models` on each orchestrator turn. The first successful check in a
-session shows the orchestrator the worker choices. Later turns show only models added
-or removed since the last successful check. Aeon asks the orchestrator to prefer the
+session shows the orchestrator the worker choices. Later turns show only models it
+has not seen for that engine in this session. Tau may fall back to offline examples
+when discovery fails. Aeon asks the orchestrator to prefer the
 latest suitable version for new work unless directed otherwise. The orchestrator still
 chooses the model. Queued and running items keep theirs. If the check fails, the turn
 continues without it.

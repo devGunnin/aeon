@@ -96,37 +96,32 @@ pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
     text
 }
 
-/// Show Tau's suggestions once, then just the changes. A newly listed model
-/// may be an older version, so leave version comparisons to the orchestrator.
-pub(crate) fn worker_models(previous: &mut Catalog, current: &Catalog) -> String {
-    if previous == current {
-        return String::new();
-    }
+/// Tau can fall back to offline examples without signaling a failure. Remember
+/// every suggestion in this session so recovery never looks like a release.
+pub(crate) fn worker_models(
+    seen: &mut BTreeSet<(&'static str, String)>,
+    catalog: &Catalog,
+) -> String {
+    let first = seen.is_empty();
     let mut out = String::new();
     for (engine, _) in ENGINES {
-        if previous.is_empty() {
-            if let Some((models, efforts)) = current.get(engine) {
-                let names = models.join(", ");
-                let levels = efforts.join(" ");
-                out.push_str(&format!("{engine}: {names} (effort: {levels})\n"));
-            }
+        let Some((models, efforts)) = catalog.get(engine) else { continue };
+        let added: Vec<_> = models
+            .iter()
+            .filter(|model| seen.insert((engine, (*model).clone())))
+            .map(String::as_str)
+            .collect();
+        if added.is_empty() {
             continue;
         }
-        let before = previous.get(engine).map(|row| &row.0);
-        let now = current.get(engine).map(|row| &row.0);
-        for (label, from, exclude) in
-            [("Newly listed", now, before), ("No longer listed", before, now)]
-        {
-            let Some(names) = from else { continue };
-            let others: BTreeSet<_> = exclude.into_iter().flatten().collect();
-            let diff: Vec<_> =
-                names.iter().filter(|m| !others.contains(m)).map(String::as_str).collect();
-            if !diff.is_empty() {
-                out.push_str(&format!("{label} for {engine}: {}\n", diff.join(", ")));
-            }
+        let names = added.join(", ");
+        if first {
+            let levels = efforts.join(" ");
+            out.push_str(&format!("{engine}: {names} (effort: {levels})\n"));
+        } else {
+            out.push_str(&format!("Newly listed for {engine}: {names}\n"));
         }
     }
-    previous.clone_from(current);
     if out.is_empty() {
         return out;
     }
@@ -134,8 +129,8 @@ pub(crate) fn worker_models(previous: &mut Catalog, current: &Catalog) -> String
         out = "Run `tau models` for the full list.\n".into();
     }
     format!(
-        "\nWorker suggestions from `tau models`. For new work, prefer the latest suitable \
-         version of your chosen model unless directed otherwise.\n{out}"
+        "\nWorker suggestions from `tau models` (may include offline examples). For new work, \
+         prefer the latest suitable version of your chosen model unless directed otherwise.\n{out}"
     )
 }
 

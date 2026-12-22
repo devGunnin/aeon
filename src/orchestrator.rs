@@ -79,7 +79,7 @@ pub struct Session {
 #[derive(Debug, Default)]
 struct Delivered {
     vision_cards: BTreeSet<i64>,
-    catalog: Catalog,
+    worker_models: BTreeSet<(&'static str, String)>,
 }
 
 /// The engine, model and effort one turn runs with.
@@ -496,7 +496,7 @@ fn turn_spec(
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
     if let Some(current) = catalog {
-        saved_state.push_str(&worker_models(&mut delivered.catalog, current));
+        saved_state.push_str(&worker_models(&mut delivered.worker_models, current));
     }
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, &mut delivered.vision_cards)?);
     let cwd = ctx.home.join("orchestrator");

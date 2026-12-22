@@ -40,7 +40,7 @@ async fn say_and_wait(world: &World, addr: SocketAddr, text: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn worker_models_reach_a_fresh_session_then_only_changes_reach_resumes() {
+async fn worker_models_reach_a_fresh_session_then_only_additions_reach_resumes() {
     let mut world = World::new("worker-models", Delivery::Local);
     let models = world.root.join("models");
     let tau = world.bin.join("tau");
@@ -69,21 +69,24 @@ exec '{}' "$@"
     say("SAY: recovered").await;
     fs::write(&models, "codex  alpha-3, alpha-2  low high\n").unwrap();
     say("SAY: changed").await;
-    say("SAY: unchanged").await;
+    // A successful fallback to a subset and recovery should both be silent.
+    fs::write(&models, "codex  alpha-2  low high\n").unwrap();
+    say("SAY: offline").await;
+    fs::write(&models, "codex  alpha-3, alpha-2  low high\n").unwrap();
+    say("SAY: back online").await;
     world.store().set_setting("max_session_turns", "1").unwrap();
     say("SAY: rebuilt").await;
 
     let prompts = world.orchestrator_prompts();
     assert!(prompts[0].contains("codex: alpha-2, beta"));
     assert!(!prompts[0].contains("Newly listed"));
-    for i in [1, 2, 3, 5] {
+    for i in [1, 2, 3, 5, 6] {
         assert!(!prompts[i].contains("Worker suggestions"), "{}", prompts[i]);
     }
     assert!(prompts[4].contains("resumed=yes"));
     assert!(prompts[4].contains("Newly listed for codex: alpha-3"));
-    assert!(prompts[4].contains("No longer listed for codex: beta"));
     assert!(!prompts[4].contains("alpha-2"));
-    assert!(prompts[6].contains("codex: alpha-3, alpha-2"));
+    assert!(prompts[7].contains("codex: alpha-3, alpha-2"));
     daemon.stop().await.unwrap();
 }
 
