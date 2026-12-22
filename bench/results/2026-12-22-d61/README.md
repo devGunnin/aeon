@@ -9,6 +9,8 @@ On Sol, v0.1.8 recorded three more full passes. On Haiku, v0.1.8 scored one fewe
 | Haiku 5.5 low | 406/576 · 3/48 · ≥$8.804 · ≥136.62M · 52,070s | 405/576 · 9/48 · $10.811 · 156.10M · 67,071s |
 | Sol medium | 229/288 · 13/24 · $5.219 · 17.13M · 5,917s | 259/288 · 16/24 · $5.514 · 16.05M · 6,395s |
 
+In the earlier run ([PR #183](https://github.com/devGunnin/aeon/pull/183)), v0.1.8 scored below v0.1.5 on Haiku (196 vs 212 of 288 checks) and Sol (251 vs 268 of 288). Neither drop crossed the paired investigation threshold. Those grades stand. The comparison used earlier v0.1.5 results, so changes in provider behavior between dates could count against v0.1.8. The telecom refusals that drove most of the Sol loss also appeared in same-day tests on v0.1.5, Tau and native Codex. Running both releases on the same day better isolates the release effect.
+
 **The earlier estimate of about 30% lower Haiku cost across #908 and #708 did not repeat.** V0.1.8 recorded more dollars, tokens and time here. One incomplete v0.1.5 usage record limits the cost and token comparison. The largest differences came from a few tasks.
 
 - Retro (+$0.898), telecom (+$0.634) and music (+$0.516) together account for $2.048 against a net observed increase of $2.006. Cost rose on six of twelve tasks. Telecom and music together used 17.05M more tokens, against a net observed increase of 19.48M.
