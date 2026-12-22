@@ -92,7 +92,7 @@ fn apply(ctx: &Ctx, selected: &Choice, from: &Choice, to: Run) -> Choice {
     choice
 }
 
-/// A check of its own, so the answer is never an older one. `None` when the daemon is
+/// Check sign-ins afresh, using the latest available effort suggestions. `None` when the daemon is
 /// stopping or the check cannot be made: then nothing changes.
 async fn check(ctx: &Ctx) -> Option<Detection> {
     let path = match super::agent_path(ctx) {
@@ -102,9 +102,10 @@ async fn check(ctx: &Ctx) -> Option<Detection> {
             return None;
         }
     };
+    let models = async { Ok(ctx.session.lock().expect("session lock").latest_catalog().clone()) };
     let mut stopped: watch::Receiver<bool> = ctx.stopped.clone();
     tokio::select! {
-        found = engines::detect(&ctx.tau, &path) => Some(found),
+        found = engines::detect(models, &path) => Some(found),
         _ = stopped.wait_for(|stop| *stop) => None,
     }
 }

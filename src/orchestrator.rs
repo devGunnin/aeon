@@ -4,12 +4,14 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
@@ -58,6 +60,8 @@ pub struct Session {
     pub turns: u32,
     global_profile: String,
     delivered: Delivered,
+    catalog: Catalog,
+    catalog_probe: JoinSet<Result<Catalog, String>>,
     engine: String,
     /// What the running turn was started with; settings changed since apply from the next turn.
     running: Option<Choice>,
@@ -91,6 +95,22 @@ pub struct Choice {
 }
 
 impl Session {
+    /// Keep the last successful catalog across session changes. Never wait for a probe.
+    fn latest_catalog(&mut self) -> &Catalog {
+        if let Some(Ok(Ok(catalog))) = self.catalog_probe.try_join_next() {
+            self.catalog = catalog;
+        }
+        &self.catalog
+    }
+
+    fn refresh_catalog(&mut self, tau: &Path) {
+        // A late result stays in the set until a turn collects it.
+        if self.catalog_probe.is_empty() {
+            let tau = tau.to_owned();
+            self.catalog_probe.spawn(async move { engines::catalog(&tau).await });
+        }
+    }
+
     /// `selected` is what the settings say now; a running turn shows what it started with.
     pub fn view(&self, selected: Choice) -> AgentView {
         let busy = self.turn_started_at.is_some();
@@ -244,6 +264,8 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
 }
 
 async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    // A fast catalog lookup can reach even the first prompt during the inbox window.
+    ctx.session.lock().expect("session lock").refresh_catalog(&ctx.tau);
     // Collect a burst across a queue tick boundary without extending the wait on each arrival.
     tokio::time::sleep(Duration::from_millis(100)).await;
     if cancel.reason().is_some() {
@@ -335,16 +357,14 @@ async fn attempt_turn(
     tokio::time::timeout(Duration::from_secs(6), crate::bus::consume_before_turn(ctx))
         .await
         .context("timed out draining the orchestrator inbox")??;
-    let catalog = engines::catalog(&ctx.tau).await.ok();
-    let run = |choice| run_turn(ctx, inbox, cancel, event_batch, choice, catalog.as_ref());
-    let mut turn = run(choice.clone()).await?;
+    let mut turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     // Only retry before any tool could have acted.
     let retry =
         |turn: &Turn| turn.done.status == "failed" && !turn.acted && cancel.reason().is_none();
     if retry(&turn) && turn.resumed {
         // The session may be gone.
         ctx.session.lock().expect("session lock").id = None;
-        turn = run(choice.clone()).await?;
+        turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     }
     // An engine that is signed out or missing hands the turn to another, and that one
     // to the next. Only to an engine not yet tried in this turn, so it runs on each engine
@@ -356,7 +376,7 @@ async fn attempt_turn(
         tried.push(other.engine.clone());
         choice = other;
         ctx.session.lock().expect("session lock").running = Some(choice.clone());
-        turn = run(choice.clone()).await?;
+        turn = run_turn(ctx, inbox, cancel, event_batch, choice.clone()).await?;
     }
     Ok(turn)
 }
@@ -367,7 +387,6 @@ async fn run_turn(
     cancel: &Cancel<Stop>,
     event_batch: Option<i64>,
     choice: Choice,
-    catalog: Option<&Catalog>,
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let global_profile = profile_for_prompt(&ctx.store, None);
@@ -379,7 +398,7 @@ async fn run_turn(
     };
     let resumed = resume.is_some();
     assert!(resumed || delivered.vision_cards.is_empty(), "a fresh session has no prior Vision");
-    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut delivered, catalog)?;
+    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut delivered)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -490,13 +509,14 @@ fn turn_spec(
     choice: Choice,
     global_profile: &str,
     delivered: &mut Delivered,
-    catalog: Option<&Catalog>,
 ) -> Result<RunSpec> {
     let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
-    if let Some(current) = catalog {
-        saved_state.push_str(&worker_models(&mut delivered.worker_models, current));
+    {
+        let mut session = ctx.session.lock().expect("session lock");
+        saved_state
+            .push_str(&worker_models(&mut delivered.worker_models, session.latest_catalog()));
     }
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, &mut delivered.vision_cards)?);
     let cwd = ctx.home.join("orchestrator");

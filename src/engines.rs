@@ -98,7 +98,7 @@ impl Checks {
         if self.task.is_empty() {
             let tau = tau.to_owned();
             self.task.spawn(async move {
-                let detection = detect(&tau, &path).await;
+                let detection = detect(catalog(&tau), &path).await;
                 (Instant::now(), detection)
             });
         }
@@ -106,11 +106,14 @@ impl Checks {
     }
 }
 
-/// One check of every engine, as `GET /api/engines` reports it.
-pub(crate) async fn detect(tau: &Path, path: &OsStr) -> Detection {
+/// Check sign-ins alongside the settings picker's probe or with the orchestrator's cached list.
+pub(crate) async fn detect(
+    models: impl Future<Output = Result<Catalog, String>>,
+    path: &OsStr,
+) -> Detection {
     let deadline = PROBE_TIMEOUT;
     let (catalog, claude, codex, agy) = tokio::join!(
-        catalog(tau),
+        models,
         sign_in("claude", path, &["auth", "status"], deadline, claude_login),
         sign_in("codex", path, &["login", "status"], deadline, codex_login),
         sign_in("agy", path, &["login", "--status"], deadline, agy_login),

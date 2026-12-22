@@ -119,7 +119,7 @@ pub(crate) fn worker_models(
             let levels = efforts.join(" ");
             out.push_str(&format!("{engine}: {names} (effort: {levels})\n"));
         } else {
-            out.push_str(&format!("Newly listed for {engine}: {names}\n"));
+            out.push_str(&format!("Also suggested for {engine}: {names}\n"));
         }
     }
     if out.is_empty() {
@@ -129,8 +129,9 @@ pub(crate) fn worker_models(
         out = "Run `tau models` for the full list.\n".into();
     }
     format!(
-        "\nWorker suggestions from `tau models` (may include offline examples). For new work, \
-         prefer the latest suitable version of your chosen model unless directed otherwise.\n{out}"
+        "\nWorker suggestions from `tau models` may include older offline examples. \
+         First appearance here does not imply a newer version. For new work, prefer the latest \
+         suitable version of your chosen model unless directed otherwise.\n{out}"
     )
 }
 
