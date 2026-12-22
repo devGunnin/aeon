@@ -1,6 +1,8 @@
 # Same-window release benchmark · 22 December 2026
 
-**No accuracy regression shown.** On Haiku, v0.1.8 scored one fewer check in 576 and six more full passes. The 95% paired interval for the change is −23 to +19 checks. The data still allow a modest loss or gain. On Sol, v0.1.8 gained 30 checks and three full passes, mostly because v0.1.5 left three more submissions empty.
+**No accuracy regression was shown at this sample size. On Sol, 28 of the 30 checks separating the releases came from three trials where v0.1.5 delivered nothing.**
+
+On Sol, v0.1.8 recorded three more full passes. On Haiku, v0.1.8 scored one fewer check in 576 and six more full passes. The 95% paired interval for the change is −23 to +19 checks. The data still allow a modest loss or gain.
 
 | Scored panel | v0.1.5 | v0.1.8 |
 |---|---|---|
