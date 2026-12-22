@@ -91,7 +91,7 @@ async fn assert_redacted_activity(kind: &str) {
 
 fn activity_script(text_event: &Value, tool_event: &Value) -> String {
     format!(
-        "#!/bin/sh\n[ \"$1\" = serve ] && exec tau-fake-serve \"$@\"\ncat >/dev/null\ntrap 'exit 0' TERM\n\
+        "#!/bin/sh\n[ \"$1\" = serve ] && exec tau-fake-serve \"$@\"\n[ \"$1\" = run ] || exit 2\ncat >/dev/null\ntrap 'exit 0' TERM\n\
          for phase in text tool; do\n\
            case $phase in\n\
              text) printf '%s\\n' '{text_event}' ;;\n\
@@ -372,7 +372,7 @@ async fn shutdown_requeues_a_worker_when_tau_exits_without_a_result() {
     world.tau = world.bin.join("tau");
     script(
         &world.tau,
-        "#!/bin/sh\n[ \"$1\" = serve ] && exec tau-fake-serve \"$@\"\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"id\":\"no-result\"}'\nexec sleep 4\n",
+        "#!/bin/sh\n[ \"$1\" = serve ] && exec tau-fake-serve \"$@\"\n[ \"$1\" = run ] || exit 2\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"id\":\"no-result\"}'\nexec sleep 4\n",
     );
     let item = world.queue("Stop a silent agent", "Wait for shutdown", |_| {});
     let daemon = world.start().await;
@@ -428,6 +428,7 @@ async fn shutdown_without_a_result_replays_the_inbox_in_order() {
         &world.tau,
         r#"#!/bin/sh
 [ "$1" = serve ] && exec tau "$@"
+[ "$1" = run ] || exit 2
 cat > "$AEON_HOME/first-prompt"
 touch "$AEON_HOME/started"
 exec sleep 10
