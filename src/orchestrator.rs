@@ -4,19 +4,22 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
     ContextParts, profile_for_prompt, session_start, system_prompt, turn_prompt,
-    turn_repo_profiles, turn_start,
+    turn_repo_profiles, turn_start, worker_models,
 };
 use crate::daemon::Ctx;
+use crate::engines::{self, Catalog};
 use crate::items::clip;
 use crate::log::output_line;
 use crate::model::{AgentView, ChatMessage, StreamPart};
@@ -56,7 +59,9 @@ pub struct Session {
     pub id: Option<String>,
     pub turns: u32,
     global_profile: String,
-    vision_cards: BTreeSet<i64>,
+    delivered: Delivered,
+    catalog: Catalog,
+    catalog_probe: JoinSet<Result<Catalog, String>>,
     engine: String,
     /// What the running turn was started with; settings changed since apply from the next turn.
     running: Option<Choice>,
@@ -74,6 +79,13 @@ pub struct Session {
     pub sent_parts: Vec<StreamPart>,
 }
 
+/// Context already sent to this session. A fresh session needs it all again.
+#[derive(Debug, Default)]
+struct Delivered {
+    vision_cards: BTreeSet<i64>,
+    worker_models: BTreeSet<(&'static str, String)>,
+}
+
 /// The engine, model and effort one turn runs with.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Choice {
@@ -83,6 +95,22 @@ pub struct Choice {
 }
 
 impl Session {
+    /// Keep the last successful catalog across session changes. Never wait for a probe.
+    fn latest_catalog(&mut self) -> &Catalog {
+        if let Some(Ok(Ok(catalog))) = self.catalog_probe.try_join_next() {
+            self.catalog = catalog;
+        }
+        &self.catalog
+    }
+
+    fn refresh_catalog(&mut self, tau: &Path) {
+        // A late result stays in the set until a turn collects it.
+        if self.catalog_probe.is_empty() {
+            let tau = tau.to_owned();
+            self.catalog_probe.spawn(async move { engines::catalog(&tau).await });
+        }
+    }
+
     /// `selected` is what the settings say now; a running turn shows what it started with.
     pub fn view(&self, selected: Choice) -> AgentView {
         let busy = self.turn_started_at.is_some();
@@ -141,7 +169,7 @@ impl Session {
         if self.fresh_because(engine, profile, max_turns).is_some() {
             self.id = None;
             self.turns = 0;
-            self.vision_cards.clear();
+            self.delivered = Delivered::default();
             self.own_usage = SessionUsage::default();
         }
         engine.clone_into(&mut self.engine);
@@ -236,6 +264,8 @@ pub async fn turn(ctx: Arc<Ctx>, cancel: Cancel<Stop>) {
 }
 
 async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
+    // A fast catalog lookup can reach even the first prompt during the inbox window.
+    ctx.session.lock().expect("session lock").refresh_catalog(&ctx.tau);
     // Collect a burst across a queue tick boundary without extending the wait on each arrival.
     tokio::time::sleep(Duration::from_millis(100)).await;
     if cancel.reason().is_some() {
@@ -360,15 +390,15 @@ async fn run_turn(
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
     let global_profile = profile_for_prompt(&ctx.store, None);
-    let (resume, before, mut prior, mut vision_cards) = {
+    let (resume, before, mut prior, mut delivered) = {
         let mut session = ctx.session.lock().expect("session lock");
         session.prepare(&choice.engine, &global_profile, max_turns.max(1));
         let before = Usage { tokens: session.tokens, cost_usd: session.cost_usd };
-        (session.id.clone(), before, session.own_usage, std::mem::take(&mut session.vision_cards))
+        (session.id.clone(), before, session.own_usage, std::mem::take(&mut session.delivered))
     };
     let resumed = resume.is_some();
-    assert!(resumed || vision_cards.is_empty(), "a fresh session has no prior Vision");
-    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut vision_cards)?;
+    assert!(resumed || delivered.vision_cards.is_empty(), "a fresh session has no prior Vision");
+    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut delivered)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -404,7 +434,7 @@ async fn run_turn(
     .await;
     finish_usage(ctx, &spec, before, prior, &mut done);
     if done.status == "ok" && (!resumed || done.session == spec.resume) {
-        ctx.session.lock().expect("session lock").vision_cards = vision_cards;
+        ctx.session.lock().expect("session lock").delivered = delivered;
     }
     Ok(Turn { done, resumed, acted })
 }
@@ -478,12 +508,17 @@ fn turn_spec(
     resume: Option<String>,
     choice: Choice,
     global_profile: &str,
-    vision_cards: &mut BTreeSet<i64>,
+    delivered: &mut Delivered,
 ) -> Result<RunSpec> {
     let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
-    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, vision_cards)?);
+    {
+        let mut session = ctx.session.lock().expect("session lock");
+        saved_state
+            .push_str(&worker_models(&mut delivered.worker_models, session.latest_catalog()));
+    }
+    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, &mut delivered.vision_cards)?);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {

@@ -17,19 +17,19 @@ you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ─�
 
 ## Install
 
-On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.8 and Tau v0.1.3 together.
+On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.9 and Tau v0.1.4 together.
 The script checks both SHA-256 sums before replacing either binary in
 `~/.local/bin`. It needs `curl` and either `sha256sum` or `shasum`.
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.8/install.sh) &&
+script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.9/install.sh) &&
   sh -c "$script" &&
   export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Add the `export` line to your shell profile to keep it across sessions.
 To build Aeon from source, use Rust 1.89+ and `cargo install --locked --path .`
-with Tau v0.1.3 on `PATH`.
+with Tau v0.1.4 on `PATH`.
 
 ## Quickstart
 
@@ -97,6 +97,13 @@ the `aeon` command in its own shell.
 | `aeon vision show --repo R` | Read this repository’s approved Vision. Version 0 means no Vision yet. |
 | `aeon vision propose --repo R --base N --rationale WHY --tradeoffs COSTS TEXT` | Orchestrator only. Send the full Markdown or `-` for stdin. The Inbox shows the change against version N. |
 | `aeon context` | Print the session start again. |
+
+Aeon checks `tau models` in the background. Each turn uses the latest available list.
+The first list in a session shows the worker choices. Later turns show only models
+the orchestrator has not seen for that engine in this session. Tau may fall back to offline
+examples when discovery fails. Aeon asks the orchestrator to prefer the latest suitable
+version for new work unless directed otherwise. The orchestrator still chooses the model.
+Queued and running items keep theirs. If the check fails, the turn continues without it.
 
 When the orchestrator runs `queue` or `retry --message`, the worker receives all
 operator messages from the current turn in order, exactly as stored after

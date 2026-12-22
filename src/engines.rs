@@ -1,7 +1,7 @@
-//! Which agent engines this machine can run, for the settings picker. Each CLI is looked
-//! up on PATH and asked once for its sign-in, under a deadline: a CLI that does not answer
-//! reads as `unknown`, never as a guess. The lists of models and efforts are only
-//! suggestions; Aeon never checks a choice against them.
+//! Engine checks for the settings picker and model suggestions for the orchestrator.
+//! Each sign-in check looks up a CLI on PATH and asks it once, under a deadline.
+//! A CLI that does not answer reads as `unknown`. Aeon never checks a choice
+//! against the lists of models and efforts.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -98,7 +98,7 @@ impl Checks {
         if self.task.is_empty() {
             let tau = tau.to_owned();
             self.task.spawn(async move {
-                let detection = detect(&tau, &path).await;
+                let detection = detect(catalog(&tau), &path).await;
                 (Instant::now(), detection)
             });
         }
@@ -106,11 +106,14 @@ impl Checks {
     }
 }
 
-/// One check of every engine, as `GET /api/engines` reports it.
-pub(crate) async fn detect(tau: &Path, path: &OsStr) -> Detection {
+/// Check sign-ins alongside the settings picker's probe or with the orchestrator's cached list.
+pub(crate) async fn detect(
+    models: impl Future<Output = Result<Catalog, String>>,
+    path: &OsStr,
+) -> Detection {
     let deadline = PROBE_TIMEOUT;
     let (catalog, claude, codex, agy) = tokio::join!(
-        catalog(tau, deadline),
+        models,
         sign_in("claude", path, &["auth", "status"], deadline, claude_login),
         sign_in("codex", path, &["login", "status"], deadline, codex_login),
         sign_in("agy", path, &["login", "--status"], deadline, agy_login),
@@ -131,14 +134,14 @@ pub(crate) async fn detect(tau: &Path, path: &OsStr) -> Detection {
 
 pub(crate) type Verdict = (Availability, Option<String>);
 /// Engine id -> its suggested models and efforts.
-type Catalog = HashMap<String, (Vec<String>, Vec<String>)>;
+pub(crate) type Catalog = HashMap<String, (Vec<String>, Vec<String>)>;
 
 /// `tau models`: one line per engine, `ENGINE  MODEL, MODEL  EFFORT EFFORT`, columns split
 /// by two or more spaces.
-async fn catalog(tau: &Path, deadline: Duration) -> Result<Catalog, String> {
+pub(crate) async fn catalog(tau: &Path) -> Result<Catalog, String> {
     let mut command = Command::new(tau);
     command.arg("models");
-    let output = run(command, deadline).await.map_err(|why| format!("`tau models` {why}"))?;
+    let output = run(command, PROBE_TIMEOUT).await.map_err(|why| format!("`tau models` {why}"))?;
     if !output.status.success() {
         return Err(format!("`tau models` exited with {}", output.status));
     }

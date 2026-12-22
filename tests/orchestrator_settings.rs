@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::fs;
 use std::net::SocketAddr;
 
 use aeon::model::Delivery;
@@ -36,6 +37,104 @@ async fn say_and_wait(world: &World, addr: SocketAddr, text: &str) {
         chat.iter().skip(before).any(|m| m.role == "orchestrator").then_some(())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_models_reach_a_fresh_session_then_only_additions_reach_resumes() {
+    let mut world = World::new("worker-models", Delivery::Local);
+    let models = world.root.join("models");
+    let tau = world.bin.join("tau");
+    script(
+        &tau,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = models ]; then exec cat '{}'; fi
+exec '{}' "$@"
+"#,
+            models.display(),
+            world.tau.display()
+        ),
+    );
+    world.tau = tau;
+    let initial = "codex  alpha-2, beta  low high\n";
+    fs::write(&models, initial).unwrap();
+    let daemon = world.start().await;
+    let say = |text| say_and_wait(&world, daemon.addr, text);
+    say("SAY: start").await;
+    fs::write(&models, "codex  beta, alpha-2  low high\n").unwrap();
+    say("SAY: reordered").await;
+    fs::remove_file(&models).unwrap();
+    say("SAY: probe failed").await;
+    fs::write(&models, initial).unwrap();
+    say("SAY: recovered").await;
+    fs::write(&models, "codex  alpha-3, alpha-2  low high\n").unwrap();
+    say("SAY: changed").await;
+    // A successful fallback to a subset and recovery should both be silent.
+    fs::write(&models, "codex  alpha-2  low high\n").unwrap();
+    say("SAY: offline").await;
+    fs::write(&models, "codex  alpha-3, alpha-2  low high\n").unwrap();
+    say("SAY: back online").await;
+    world.store().set_setting("max_session_turns", "1").unwrap();
+    say("SAY: rebuilt").await;
+
+    let prompts = world.orchestrator_prompts();
+    assert!(prompts[0].contains("codex: alpha-2, beta"));
+    assert!(!prompts[0].contains("Also suggested"));
+    for i in [1, 2, 3, 5, 6] {
+        assert!(!prompts[i].contains("Worker suggestions"), "{}", prompts[i]);
+    }
+    assert!(prompts[4].contains("resumed=yes"));
+    assert!(prompts[4].contains("Also suggested for codex: alpha-3"));
+    assert!(!prompts[4].contains("alpha-2"));
+    assert!(prompts[7].contains("codex: alpha-3, alpha-2"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_catalog_neither_blocks_turns_nor_starts_duplicate_probes() {
+    let mut world = World::new("slow-worker-models", Delivery::Local);
+    let tau = world.bin.join("tau");
+    let hold = world.root.join("hold");
+    let probes = world.root.join("probes");
+    script(
+        &tau,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = models ]; then
+  echo probe >> '{probes}'
+  [ -f '{hold}' ] || exit 2
+  while [ -f '{hold}' ]; do sleep 0.02; done
+  echo 'codex  late-model  low high'
+  exit 0
+fi
+exec '{fake}' "$@"
+"#,
+            probes = probes.display(),
+            hold = hold.display(),
+            fake = world.tau.display()
+        ),
+    );
+    world.tau = tau;
+    fs::write(&hold, "").unwrap();
+    let daemon = world.start().await;
+    let say = |text| say_and_wait(&world, daemon.addr, text);
+    // Both replies must arrive while the first probe is held, before its four-second timeout.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        say("SAY: first").await;
+        say("SAY: second").await;
+    })
+    .await
+    .expect("turns must not wait for discovery");
+    assert_eq!(fs::read_to_string(&probes).unwrap(), "probe\n");
+    assert!(world.orchestrator_prompts().iter().all(|p| !p.contains("Worker suggestions")));
+
+    fs::remove_file(hold).unwrap();
+    say("SAY: third").await;
+    let prompts = world.orchestrator_prompts();
+    assert!(prompts[2].contains("resumed=yes"));
+    assert!(prompts[2].contains("codex: late-model"));
+    assert!(!prompts[2].contains("Also suggested"));
+    daemon.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

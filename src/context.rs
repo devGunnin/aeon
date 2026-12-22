@@ -7,6 +7,7 @@ use anyhow::Result;
 
 use crate::cards::vision::Revision;
 use crate::chat_images;
+use crate::engines::{Catalog, ENGINES};
 use crate::items::{clip, named_items};
 use crate::model::{ChatMessage, Delivery, Directive, Item};
 use crate::profile::budget_note;
@@ -93,6 +94,45 @@ pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
         text.push_str(&format!("\n\n[{note}]"));
     }
     text
+}
+
+/// Tau can fall back to offline examples without signaling a failure. Remember
+/// every suggestion in this session so recovery never looks like a release.
+pub(crate) fn worker_models(
+    seen: &mut BTreeSet<(&'static str, String)>,
+    catalog: &Catalog,
+) -> String {
+    let first = seen.is_empty();
+    let mut out = String::new();
+    for (engine, _) in ENGINES {
+        let Some((models, efforts)) = catalog.get(engine) else { continue };
+        let added: Vec<_> = models
+            .iter()
+            .filter(|model| seen.insert((engine, (*model).clone())))
+            .map(String::as_str)
+            .collect();
+        if added.is_empty() {
+            continue;
+        }
+        let names = added.join(", ");
+        if first {
+            let levels = efforts.join(" ");
+            out.push_str(&format!("{engine}: {names} (effort: {levels})\n"));
+        } else {
+            out.push_str(&format!("Also suggested for {engine}: {names}\n"));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    if estimate_tokens(&out) > 1000 {
+        out = "Run `tau models` for the full list.\n".into();
+    }
+    format!(
+        "\nWorker suggestions from `tau models` may include older offline examples. \
+         First appearance here does not imply a newer version. For new work, prefer the latest \
+         suitable version of your chosen model unless directed otherwise.\n{out}"
+    )
 }
 
 const VISION_BUDGET_TOKENS: usize = 4000;
