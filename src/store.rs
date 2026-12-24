@@ -163,6 +163,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
     ("profile_updates", "ask", "ask for approval or apply profile suggestions automatically"),
+    ("signal_guard", "on", "Linux: refuse agents kill(-1), read when Aeon starts; off allows sudo"),
     (origin::SETTING, "", "comma-separated reverse proxy origins, read at startup"),
     (origin::ASSET_SETTING, "", "proxy origins for agent files, never an allow_origin"),
 ];
@@ -686,7 +687,7 @@ pub(crate) fn validate_setting(key: &str, value: &str) -> Result<String> {
         AllowedOrigin::parse_list(value).with_context(|| format!("invalid {key} setting"))?;
     }
     let range = match key {
-        "calm" if !matches!(value, "on" | "off") => Some("on or off"),
+        "calm" | "signal_guard" if !matches!(value, "on" | "off") => Some("on or off"),
         "merge_method" if !matches!(value, "squash" | "merge" | "rebase") => {
             Some("squash, merge or rebase")
         }

@@ -427,6 +427,49 @@ pub(crate) async fn wait_for_journal(home: &Path) -> Result<()> {
     .context("the previous Tau server still holds the journal")?
 }
 
+/// Makes kill(-1), a signal to every process of the user, fail with EPERM in the calling
+/// process and all it starts. A cleanup that mistakes a group for 1 calls it: killpg(1).
+/// Everything else stays allowed, but the kernel requires no_new_privs, which stops sudo.
+///
+/// # Safety
+/// Meant for a forked child before exec: only async-signal-safe system calls.
+#[cfg(target_os = "linux")]
+unsafe fn refuse_broadcast_signals() -> bool {
+    use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_JUMP, BPF_K, BPF_LD, BPF_RET, BPF_STMT, BPF_W};
+    use std::mem::offset_of;
+
+    const LOAD: u16 = (BPF_LD | BPF_W | BPF_ABS) as u16;
+    const IF_EQUAL: u16 = (BPF_JMP | BPF_JEQ | BPF_K) as u16;
+    const RETURN: u16 = (BPF_RET | BPF_K) as u16;
+    // A pid is the low half of its 64-bit argument.
+    const PID: usize =
+        offset_of!(libc::seccomp_data, args) + if cfg!(target_endian = "big") { 4 } else { 0 };
+    let refuse = libc::SECCOMP_RET_ERRNO;
+    // SAFETY: the filter outlives the calls, and the kernel copies it.
+    unsafe {
+        // No architecture check: 32-bit programs number kill differently and are not covered.
+        let mut filter = [
+            BPF_STMT(LOAD, offset_of!(libc::seccomp_data, nr) as u32),
+            BPF_JUMP(IF_EQUAL, libc::SYS_kill as u32, 0, 3),
+            BPF_STMT(LOAD, PID as u32),
+            BPF_JUMP(IF_EQUAL, -1_i32 as u32, 0, 1),
+            BPF_STMT(RETURN, refuse | libc::EPERM as u32),
+            BPF_STMT(RETURN, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+        // Ask first, so that a system without filters does not lose sudo for nothing.
+        // SPEC_ALLOW: before Linux 5.16 a filter otherwise slows down all that runs under it.
+        libc::syscall(libc::SYS_seccomp, libc::SECCOMP_GET_ACTION_AVAIL, 0, &refuse) == 0
+            && libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+            && libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                libc::SECCOMP_FILTER_FLAG_SPEC_ALLOW,
+                &program,
+            ) == 0
+    }
+}
+
 pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let path = agent_path(ctx)?;
     let mut command = Command::new(&ctx.tau);
@@ -448,12 +491,17 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     unsafe {
         command.args(["--cleanup", "tree"]);
         let parent = std::process::id() as i32;
+        let guard = ctx.store.setting("signal_guard")? == "on";
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if libc::getppid() != parent {
                 return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            if guard && !refuse_broadcast_signals() {
+                let warning = "aeon: signal_guard could not be installed; continuing without it\n";
+                libc::write(libc::STDERR_FILENO, warning.as_ptr().cast(), warning.len());
             }
             Ok(())
         });
