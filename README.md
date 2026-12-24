@@ -75,10 +75,10 @@ restarting.
 
 ### The signal guard
 
-On Linux, agents and everything they start cannot call `kill(-1)`, which signals
-every process you own. A cleanup bug can turn into that call (`killpg(1)`) and end
+On Linux, the agents Tau runs and everything they start cannot call `kill(-1)`, which
+signals every process you own. A cleanup bug can turn into that call (`killpg(1)`) and end
 your desktop session, Aeon and all its jobs. With the guard the call fails with
-`EPERM` and the agent carries on. Signals to a process or a process group, SSH,
+`EPERM` and only the program that made it has to cope. Signals to a process or a process group, SSH,
 `systemctl --user` and the process list work as before.
 
 The kernel only accepts such a filter together with `no_new_privs`, so agents
@@ -92,7 +92,8 @@ aeon config signal_guard off
 If the filter cannot be installed, Aeon says so on stderr and runs without it. It guards
 against an accident and is no sandbox. It does not stop `pkill -u "$USER"`, which
 signals each process by its PID, a 32-bit program, or a process another service
-starts for the agent (`systemd-run`, Docker). macOS has no such guard.
+starts for the agent (`systemd-run`, Docker). The setup assistant, which has no tools,
+runs without it. So does everything on macOS and on processors other than x86-64 and ARM64.
 
 ## The orchestrator and its tools
 
