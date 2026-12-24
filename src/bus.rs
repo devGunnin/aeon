@@ -6,12 +6,14 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::body::Body;
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -427,6 +429,55 @@ pub(crate) async fn wait_for_journal(home: &Path) -> Result<()> {
     .context("the previous Tau server still holds the journal")?
 }
 
+/// Makes kill(-1), a signal to every process of the user, fail with EPERM in the calling
+/// process and all it starts. A cleanup that mistakes a group for 1 calls it: killpg(1).
+/// Everything else stays allowed, but the kernel requires no_new_privs, which stops sudo.
+///
+/// # Safety
+/// Meant for a forked child before exec: only async-signal-safe system calls.
+#[cfg(target_os = "linux")]
+unsafe fn refuse_broadcast_signals() -> std::io::Result<()> {
+    use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_JUMP, BPF_K, BPF_LD, BPF_RET, BPF_STMT, BPF_W};
+    use std::mem::offset_of;
+
+    const LOAD: u16 = (BPF_LD | BPF_W | BPF_ABS) as u16;
+    const IF_EQUAL: u16 = (BPF_JMP | BPF_JEQ | BPF_K) as u16;
+    const RETURN: u16 = (BPF_RET | BPF_K) as u16;
+    // AUDIT_ARCH_*: a 32-bit program gives the same numbers to other calls.
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => 0xc000_003e,
+        "aarch64" => 0xc000_00b7,
+        _ => return Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP)),
+    };
+    // SAFETY: the filter outlives the calls, and the kernel copies it.
+    unsafe {
+        let mut filter = [
+            BPF_STMT(LOAD, offset_of!(libc::seccomp_data, arch) as u32),
+            BPF_JUMP(IF_EQUAL, arch, 0, 5),
+            BPF_STMT(LOAD, offset_of!(libc::seccomp_data, nr) as u32),
+            BPF_JUMP(IF_EQUAL, libc::SYS_kill as u32, 0, 3),
+            // The low half of the first argument, which is all of a pid.
+            BPF_STMT(LOAD, offset_of!(libc::seccomp_data, args) as u32),
+            BPF_JUMP(IF_EQUAL, -1_i32 as u32, 0, 1),
+            BPF_STMT(RETURN, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+            BPF_STMT(RETURN, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+        // SPEC_ALLOW: before Linux 5.16 a filter otherwise slows down all that runs under it.
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            || libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                libc::SECCOMP_FILTER_FLAG_SPEC_ALLOW,
+                &program,
+            ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let path = agent_path(ctx)?;
     let mut command = Command::new(&ctx.tau);
@@ -443,11 +494,14 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .stdout(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    let on = cfg!(target_os = "linux") && ctx.store.setting("signal_guard")? == "on";
+    let guard = Arc::new(AtomicBool::new(on));
     // SAFETY: only async-signal-safe system calls between fork and exec.
     #[cfg(target_os = "linux")]
     unsafe {
         command.args(["--cleanup", "tree"]);
         let parent = std::process::id() as i32;
+        let guard = guard.clone();
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -455,20 +509,39 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
             if libc::getppid() != parent {
                 return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
             }
+            if guard.load(Ordering::Relaxed) {
+                refuse_broadcast_signals()?;
+            }
             Ok(())
         });
     }
-    let mut child = command.spawn().context("could not start tau serve")?;
-    let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
     let requirement = if cfg!(target_os = "linux") {
         "Aeon requires Tau 2cdefcd or later for `serve --state FILE --cleanup tree`"
     } else {
         "check that Tau v0.1.0 or later is on PATH"
     };
-    let url = lines
-        .next_line()
-        .await?
-        .with_context(|| format!("tau serve exited without a URL; {requirement}"))?;
+    let (child, url) = loop {
+        let guarded = guard.load(Ordering::Relaxed);
+        let problem = match command.spawn().context("could not start tau serve") {
+            Ok(mut child) => {
+                let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
+                if let Some(url) = lines.next_line().await? {
+                    break (child, url);
+                }
+                // Some systems kill whoever installs a filter instead of refusing it.
+                let killed = guarded
+                    && matches!(tokio::time::timeout(STOP_GRACE, child.wait()).await,
+                        Ok(Ok(status)) if status.signal() == Some(libc::SIGSYS));
+                ensure!(killed, "tau serve exited without a URL; {requirement}");
+                anyhow!("killed by SIGSYS")
+            }
+            Err(err) if guarded => err,
+            Err(err) => return Err(err),
+        };
+        // A fresh process: the failed one may have no_new_privs, which cannot be undone.
+        eprintln!("aeon: no Tau with signal_guard on ({problem:#}); starting it without the guard");
+        guard.store(false, Ordering::Relaxed);
+    };
     ensure!(
         url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
         "invalid Tau URL"
