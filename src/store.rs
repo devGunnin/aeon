@@ -163,7 +163,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("merge_method", "squash", "gh pr merge method: squash, merge or rebase"),
     ("calm", "off", "on = the orchestrator reports only outcomes, blockers and decisions"),
     ("profile_updates", "ask", "ask for approval or apply profile suggestions automatically"),
-    ("signal_guard", "on", "Linux: refuse agents kill(-1), read when Aeon starts; off allows sudo"),
+    ("signal_guard", "off", "on = agents on Linux cannot kill(-1) or use sudo; restart to apply"),
     (origin::SETTING, "", "comma-separated reverse proxy origins, read at startup"),
     (origin::ASSET_SETTING, "", "proxy origins for agent files, never an allow_origin"),
 ];

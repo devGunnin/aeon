@@ -43,16 +43,15 @@ fn unguarded() -> &'static str {
 }
 
 #[test]
-fn agents_can_signal_a_group_but_not_everyone_unless_the_guard_is_off() {
+fn agents_cannot_signal_everyone_once_the_guard_is_on() {
     let world = world("signal-guard");
     let serve = || world.aeon(&["serve", "--port", "0", "--tau", world.tau.to_str().unwrap()]).1;
-    let guarded = serve();
-    assert!(guarded.contains("group=yes everyone=no"), "{guarded}");
-
-    let (ok, text) = world.aeon(&["config", "signal_guard", "off"]);
-    assert!(ok, "{text}");
     let open = serve();
     assert!(open.contains(unguarded()), "{open}");
+
+    world.store().set_setting("signal_guard", "on").unwrap();
+    let guarded = serve();
+    assert!(guarded.contains("group=yes everyone=no"), "{guarded}");
 }
 
 #[test]
@@ -80,7 +79,13 @@ fn a_system_that_kills_whoever_installs_a_filter_still_starts_tau() {
             Ok(())
         });
     }
-    let output = String::from_utf8(serve.output().unwrap().stderr).unwrap();
+    let mut output = || String::from_utf8(serve.output().unwrap().stderr).unwrap();
+    let default = output();
+    assert!(!default.contains("signal_guard"), "off, nothing is tried: {default}");
+    assert!(default.contains(unguarded()), "{default}");
+
+    world.store().set_setting("signal_guard", "on").unwrap();
+    let output = output();
     assert!(output.contains("signal_guard could not be installed (signal: 31"), "{output}");
     assert!(output.contains(unguarded()), "{output}");
 }

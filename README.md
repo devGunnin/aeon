@@ -75,19 +75,22 @@ restarting.
 
 ### The signal guard
 
-On Linux, the agents Tau runs and everything they start cannot call `kill(-1)`, which
-signals every process you own. A cleanup bug can turn into that call (`killpg(1)`) and end
-your desktop session, Aeon and all its jobs. With the guard the call fails with
-`EPERM` and only the program that made it has to cope. Signals to a process or a process group, SSH,
-`systemctl --user` and the process list work as before.
-
-The kernel only accepts such a filter together with `no_new_privs`, so agents
-cannot use `sudo` or other setuid programs, including the `newuidmap` that rootless
-Podman needs. To give those back, turn the guard off and restart Aeon:
+A cleanup bug in an agent's code or tests can call `kill(-1)` by mistake, for example
+through `killpg(1)`. That signals every process you own: it can end your desktop
+session, Aeon and all its jobs. On Linux, an optional guard refuses that one call. It
+is off by default because it costs agents `sudo`. To turn it on, restart Aeon after:
 
 ```sh
-aeon config signal_guard off
+aeon config signal_guard on
 ```
+
+The call then fails with `EPERM`, and only the program that made it has to cope. This
+holds for the agents Tau runs and everything they start. Signals to a process or a
+process group, SSH, `systemctl --user` and the process list work as before.
+
+The cost: the kernel only accepts such a filter together with `no_new_privs`, so agents
+cannot use `sudo` or any other program that raises its privileges. That includes
+`newuidmap`, so rootless Podman likely fails too (untested).
 
 If the filter cannot be installed, Aeon says so on stderr and runs without it. It guards
 against an accident and is no sandbox. It does not stop `pkill -u "$USER"`, which
