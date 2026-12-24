@@ -73,6 +73,25 @@ On macOS, Tau uses process groups. Detached processes can outlive a run,
 and a daemon crash may leave Tau running. Stop Aeon with Ctrl-C before
 restarting.
 
+### Keep worker signals inside the daemon
+
+Use `aeon serve --isolate-signals` to keep an accidental signal from a worker
+or cleanup command from reaching your desktop or another terminal. You can
+combine it with other serve options, including `--tailscale`. If isolation
+cannot start, Aeon exits before opening its home or recovering any jobs.
+
+- **Linux** requires Bubblewrap (`bwrap` on PATH) and permission to create a
+  PID namespace. Aeon and Tau see a private process list with its own PID
+  numbers. Use Ctrl-C in the foreground terminal to shut down cleanly.
+  Killing the outer Bubblewrap monitor can end the namespace abruptly.
+- **macOS** requires `/usr/bin/sandbox-exec`. Its profile lets processes
+  signal others in the same sandbox. Tools that need to signal an existing
+  external process or install another sandbox may fail.
+
+This option leaves files and networking available. A broad signal can still
+interrupt other jobs in the same daemon. Keep separate trust boundaries for
+untrusted code. Existing launches without the flag are unchanged.
+
 ## The orchestrator and its tools
 
 The orchestrator is one agent in one conversation. Aeon budgets 625 estimated tokens for

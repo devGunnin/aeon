@@ -37,6 +37,9 @@ pub struct Cli {
 enum Command {
     /// Run the daemon: the queue, the orchestrator and the API on 127.0.0.1
     Serve {
+        /// Confine signals to the daemon and its descendants (Linux with bwrap, or macOS)
+        #[arg(long)]
+        isolate_signals: bool,
         #[arg(long, default_value_t = 7420)]
         port: u16,
         /// The tau binary [default: $AEON_TAU or `tau` on PATH]
@@ -331,6 +334,12 @@ fn agent_role() -> Option<String> {
     Some(role_of(run.as_deref().unwrap_or_default()).into())
 }
 
+impl Cli {
+    pub fn isolate_signals(&self) -> bool {
+        matches!(self.command, Command::Serve { isolate_signals: true, .. })
+    }
+}
+
 pub async fn run(cli: Cli) -> Result<()> {
     // The setup assistant answers one question about a form. Nothing in its run acts for
     // anyone, whatever started there: not a hook, not a helper.
@@ -340,7 +349,8 @@ pub async fn run(cli: Cli) -> Result<()> {
          setup form. Use `aeon` from a terminal of your own"
     );
     let home = home_dir(cli.home)?;
-    if let Command::Serve { port, tau, web, allow_origin, tailscale, usage_every } = cli.command {
+    if let Command::Serve { port, tau, web, allow_origin, tailscale, usage_every, .. } = cli.command
+    {
         let usage_every = (usage_every > 0).then(|| Duration::from_secs(usage_every * 60));
         return serve(home, port, tau, web, allow_origin, tailscale, usage_every).await;
     }
