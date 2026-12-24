@@ -6,12 +6,14 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::body::Body;
 use http_body_util::BodyExt;
 use hyper::Request;
@@ -476,25 +478,6 @@ unsafe fn refuse_broadcast_signals() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether to guard Tau. Tried on a throwaway process first: a system may kill the caller
-/// instead of refusing, and a half-installed guard would cost sudo and protect nothing.
-#[cfg(target_os = "linux")]
-async fn signal_guard(ctx: &Ctx) -> Result<bool> {
-    if ctx.store.setting("signal_guard")? != "on" {
-        return Ok(false);
-    }
-    let mut trial = Command::new("true");
-    // SAFETY: only async-signal-safe system calls between fork and exec.
-    unsafe { trial.pre_exec(|| refuse_broadcast_signals()) };
-    let problem = match trial.status().await {
-        Ok(status) if status.success() => return Ok(true),
-        Ok(status) => status.to_string(),
-        Err(err) => err.to_string(),
-    };
-    eprintln!("aeon: signal_guard could not be installed ({problem}); continuing without it");
-    Ok(false)
-}
-
 pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
     let path = agent_path(ctx)?;
     let mut command = Command::new(&ctx.tau);
@@ -511,13 +494,14 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
         .stdout(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    #[cfg(target_os = "linux")]
-    let guard = signal_guard(ctx).await?;
+    let on = cfg!(target_os = "linux") && ctx.store.setting("signal_guard")? == "on";
+    let guard = Arc::new(AtomicBool::new(on));
     // SAFETY: only async-signal-safe system calls between fork and exec.
     #[cfg(target_os = "linux")]
     unsafe {
         command.args(["--cleanup", "tree"]);
         let parent = std::process::id() as i32;
+        let guard = guard.clone();
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -525,23 +509,39 @@ pub(crate) async fn launch(ctx: &Ctx) -> Result<(Child, String)> {
             if libc::getppid() != parent {
                 return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
             }
-            if guard {
+            if guard.load(Ordering::Relaxed) {
                 refuse_broadcast_signals()?;
             }
             Ok(())
         });
     }
-    let mut child = command.spawn().context("could not start tau serve")?;
-    let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
     let requirement = if cfg!(target_os = "linux") {
         "Aeon requires Tau 2cdefcd or later for `serve --state FILE --cleanup tree`"
     } else {
         "check that Tau v0.1.0 or later is on PATH"
     };
-    let url = lines
-        .next_line()
-        .await?
-        .with_context(|| format!("tau serve exited without a URL; {requirement}"))?;
+    let (child, url) = loop {
+        let guarded = guard.load(Ordering::Relaxed);
+        let problem = match command.spawn().context("could not start tau serve") {
+            Ok(mut child) => {
+                let mut lines = BufReader::new(child.stdout.take().expect("piped bus URL")).lines();
+                if let Some(url) = lines.next_line().await? {
+                    break (child, url);
+                }
+                // Some systems kill whoever installs a filter instead of refusing it.
+                let killed = guarded
+                    && matches!(tokio::time::timeout(STOP_GRACE, child.wait()).await,
+                        Ok(Ok(status)) if status.signal() == Some(libc::SIGSYS));
+                ensure!(killed, "tau serve exited without a URL; {requirement}");
+                anyhow!("killed by SIGSYS")
+            }
+            Err(err) if guarded => err,
+            Err(err) => return Err(err),
+        };
+        // A fresh process: the failed one may have no_new_privs, which cannot be undone.
+        eprintln!("aeon: no Tau with signal_guard on ({problem:#}); starting it without the guard");
+        guard.store(false, Ordering::Relaxed);
+    };
     ensure!(
         url.starts_with("http://127.0.0.1:") && bus_credential(&url).is_some(),
         "invalid Tau URL"

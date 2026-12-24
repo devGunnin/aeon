@@ -55,37 +55,43 @@ fn agents_cannot_signal_everyone_once_the_guard_is_on() {
 }
 
 #[test]
-fn a_system_that_kills_whoever_installs_a_filter_still_starts_tau() {
+fn a_guard_that_cannot_be_installed_never_stops_tau_from_starting() {
     let world = world("signal-guard-forbidden");
-    let mut serve = Command::new(aeon_bin());
-    serve.arg("--home").arg(&world.home).args(["serve", "--port", "0", "--tau"]).arg(&world.tau);
-    serve.env_remove("AEON_AGENT");
-    // As under systemd's `SystemCallFilter=~seccomp`.
-    // SAFETY: only async-signal-safe system calls between fork and exec.
-    unsafe {
-        serve.pre_exec(|| {
-            let mut filter = [
-                libc::BPF_STMT(0x20, 0), // load the call's number
-                libc::BPF_JUMP(0x15, libc::SYS_seccomp as u32, 0, 1),
-                libc::BPF_STMT(0x06, libc::SECCOMP_RET_KILL_PROCESS),
-                libc::BPF_STMT(0x06, libc::SECCOMP_RET_ALLOW),
-            ];
-            let program = libc::sock_fprog { len: 4, filter: filter.as_mut_ptr() };
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut output = || String::from_utf8(serve.output().unwrap().stderr).unwrap();
-    let default = output();
+    let serve = |action: u32| {
+        let mut serve = Command::new(aeon_bin());
+        serve.arg("--home").arg(&world.home).args(["serve", "--port", "0", "--tau"]);
+        serve.arg(&world.tau).env_remove("AEON_AGENT");
+        // SAFETY: only async-signal-safe system calls between fork and exec.
+        unsafe {
+            serve.pre_exec(move || {
+                let mut filter = [
+                    libc::BPF_STMT(0x20, 0), // load the call's number
+                    libc::BPF_JUMP(0x15, libc::SYS_seccomp as u32, 0, 1),
+                    libc::BPF_STMT(0x06, action),
+                    libc::BPF_STMT(0x06, libc::SECCOMP_RET_ALLOW),
+                ];
+                let program = libc::sock_fprog { len: 4, filter: filter.as_mut_ptr() };
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                    || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        String::from_utf8(serve.output().unwrap().stderr).unwrap()
+    };
+    // As under systemd's `SystemCallFilter=~seccomp`, without and with SystemCallErrorNumber=.
+    let kill = libc::SECCOMP_RET_KILL_PROCESS;
+    let refuse = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    let default = serve(kill);
     assert!(!default.contains("signal_guard"), "off, nothing is tried: {default}");
     assert!(default.contains(unguarded()), "{default}");
 
     world.store().set_setting("signal_guard", "on").unwrap();
-    let output = output();
-    assert!(output.contains("signal_guard could not be installed (signal: 31"), "{output}");
-    assert!(output.contains(unguarded()), "{output}");
+    for (action, why) in [(kill, "SIGSYS"), (refuse, "Operation not permitted")] {
+        let output = serve(action);
+        assert!(output.contains("signal_guard on (") && output.contains(why), "{output}");
+        assert!(output.contains(unguarded()), "{output}");
+    }
 }
