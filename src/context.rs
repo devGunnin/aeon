@@ -56,10 +56,23 @@ Missing indexed Vision text? aeon vision show --repo R. \
 Essential conflict? aeon ask for a task-only exception unless explicitly granted for that scope. \
 Leave Vision intact. Continue other work.";
 
+/// A whole line of a reply that says there is nothing to post. Claude Code asks again after an
+/// empty reply, so calm mode gives the model something to say that Aeon leaves out.
+pub const SILENT_REPLY: &str = "[silent]";
+
 pub const CALM_LINE: &str = "\
 [calm mode: reply with only one line per outcome, blocker or decision. \
 For queue updates, start with the first item outcome (e.g. #1 succeeded: ...) and list each separately. \
 Skip queue summaries and absent activity.]";
+
+/// Added to `CALM_LINE` when the operator wrote: earlier turns of the session may have offered
+/// `SILENT_REPLY`, which is never the answer to them.
+pub const CALM_ANSWER: &str = "[The operator wrote: always answer them, never with [silent].]";
+
+/// Added to `CALM_LINE` when the operator wrote nothing.
+pub const CALM_SILENCE: &str = "\
+[A worker's progress note (started, working, waiting, nothing new) is no outcome, blocker or decision: \
+if nothing else arrived, reply with exactly [silent] and Aeon posts nothing.]";
 
 /// Budget of the session start, and the share all directives together may take.
 pub const CONTEXT_BUDGET_TOKENS: usize = 1500;
@@ -423,6 +436,9 @@ pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMess
     if calm {
         prompt.push_str(CALM_LINE);
         prompt.push('\n');
+        let asked = inbox.iter().any(|message| message.role == "operator");
+        prompt.push_str(if asked { CALM_ANSWER } else { CALM_SILENCE });
+        prompt.push('\n');
     }
     prompt
 }
@@ -719,8 +735,11 @@ mod tests {
             "# Session start\n\n[operator] ship it\n\
              [calm mode: reply with only one line per outcome, blocker or decision. \
              For queue updates, start with the first item outcome (e.g. #1 succeeded: ...) and list each separately. \
-             Skip queue summaries and absent activity.]\n"
+             Skip queue summaries and absent activity.]\n\
+             [The operator wrote: always answer them, never with [silent].]\n"
         );
+        let events = turn_prompt(Path::new("/"), "# Session start\n", true, &inbox[1..]);
+        assert!(events.ends_with(&format!("{CALM_LINE}\n{CALM_SILENCE}\n")), "{events}");
         assert_eq!(ItemState::parse("queued"), Some(ItemState::Queued));
     }
 }

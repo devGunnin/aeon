@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
-    ContextParts, profile_for_prompt, session_start, system_prompt, turn_prompt,
+    ContextParts, SILENT_REPLY, profile_for_prompt, session_start, system_prompt, turn_prompt,
     turn_repo_profiles, turn_start, worker_models,
 };
 use crate::daemon::Ctx;
@@ -310,7 +310,13 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
         session.id = done.session;
         session.turns += 1;
     }
-    ctx.store.answer_chat(last, "orchestrator", Some(&done.final_text))
+    ctx.store.answer_chat(last, "orchestrator", Some(&without_silence(&done.final_text)))
+}
+
+/// The reply without the lines that only say there is nothing to post.
+fn without_silence(reply: &str) -> String {
+    let said: Vec<&str> = reply.lines().filter(|line| line.trim() != SILENT_REPLY).collect();
+    said.join("\n")
 }
 
 fn flag_prior_actions(inbox: &mut [ChatMessage], acted_through: i64) {
@@ -408,7 +414,7 @@ async fn run_turn(
             }
         }
         let mut session = ctx.session.lock().expect("session lock");
-        if let Some((kind, line)) = output_line(event) {
+        if let Some((kind, line)) = output_line(event).filter(|(_, line)| line != SILENT_REPLY) {
             session.record(&ctx.store.redactor, kind, &line);
         }
         match event {
@@ -553,7 +559,16 @@ pub(crate) fn agent_path(ctx: &Ctx) -> Result<OsString> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PARTS, PART_CHARS, Redactor, Session};
+    use super::{MAX_PARTS, PART_CHARS, Redactor, Session, without_silence};
+
+    #[test]
+    fn only_the_silent_lines_leave_a_reply() {
+        assert_eq!(without_silence("[silent]"), "");
+        assert_eq!(without_silence(" [silent] \n\n[silent]").trim(), "");
+        let real = "#1 succeeded: done.\n#2 blocker: [silent] is not a whole line here.";
+        assert_eq!(without_silence(real), real);
+        assert_eq!(without_silence("[silent]\n#1 succeeded."), "#1 succeeded.");
+    }
 
     #[test]
     fn a_turn_keeps_its_latest_parts_redacted_and_clipped() {
