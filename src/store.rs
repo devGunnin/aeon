@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS worktree_cleanup (
 CREATE TABLE IF NOT EXISTS shipped_pr_heads (url TEXT PRIMARY KEY, head TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS onto_commits (
   id INTEGER PRIMARY KEY REFERENCES items(id), onto_commit TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS origin_hosts (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id), spelled TEXT NOT NULL, host TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS onto_pull_requests (
   id INTEGER PRIMARY KEY REFERENCES items(id),
   target_number INTEGER NOT NULL, target_base TEXT NOT NULL, target_url TEXT NOT NULL);

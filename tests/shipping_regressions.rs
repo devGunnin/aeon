@@ -5,7 +5,7 @@ use std::fs;
 use aeon::items::Outcome;
 use aeon::model::{Delivery, Item, ItemState};
 use aeon::shell::Shell;
-use aeon::ship;
+use aeon::ship::{self, OriginHost};
 use serde_json::json;
 
 use common::{PR_URL, World, git, script};
@@ -31,10 +31,22 @@ fn commit(world: &World) -> String {
     git(&world.repo, &["rev-parse", "HEAD"])
 }
 
+fn shell(world: &World) -> Shell {
+    Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap()
+}
+
+/// Delivers an item that Aeon knows no SSH host for.
 async fn deliver(world: &World, item: &Item) -> anyhow::Result<ship::Shipped> {
+    deliver_to(world, item, None).await
+}
+
+async fn deliver_to(
+    world: &World,
+    item: &Item,
+    host: Option<&OriginHost>,
+) -> anyhow::Result<ship::Shipped> {
     let repo = world.store().repo("demo").unwrap();
-    let shell = Shell::with_path_prefix(std::slice::from_ref(&world.bin)).unwrap();
-    ship::ship(&shell, &repo, item).await
+    ship::ship(&shell(world), &repo, item, host).await
 }
 
 #[tokio::test]
@@ -192,8 +204,9 @@ async fn an_ssh_alias_is_resolved_for_the_pr_lookup() {
     let item = work(&world, BASE);
     commit(&world);
     ssh_alias(&world, "[ \"$*\" = '-G -- git@github-work' ]\necho 'hostname github.com'");
+    let host = ship::origin_host(&shell(&world), &world.repo).await.unwrap();
 
-    deliver(&world, &item).await.unwrap();
+    deliver_to(&world, &item, host.as_ref()).await.unwrap();
     assert_eq!(listed_repos(&world), ["github.com/owner/demo"]);
 }
 
@@ -205,20 +218,36 @@ async fn the_ssh_command_git_uses_resolves_the_alias() {
     let own = "[ \"$*\" = '-F my config -G -- git@github-work' ] && echo 'hostname git.example.test' && exit";
     ssh_alias(&world, &format!("{own}\n{BROKEN_SSH}"));
     git(&world.repo, &["config", "core.sshCommand", "ssh -F 'my config'"]);
-    open_pr_at(&world, &head);
+    let host = ship::origin_host(&shell(&world), &world.repo).await.unwrap();
+    open_pr_at(&world, item.start_sha.as_deref().unwrap());
 
-    let shipped = deliver(&world, &item).await.unwrap();
-    assert_eq!(
-        shipped.summary(BRANCH),
-        format!("Recorded {head} on `{BRANCH}`. Pull request {PR_URL}.")
-    );
+    let shipped = deliver_to(&world, &item, host.as_ref()).await.unwrap();
+    assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
+    let summary = shipped.summary(BRANCH);
+    assert!(summary.contains(&format!("not {head}")), "origin is known, so it says so: {summary}");
     assert_eq!(listed_repos(&world), ["git.example.test/owner/demo"]);
+}
 
-    // One that cannot tell leaves the question to plain `ssh`.
-    git(&world.repo, &["config", "core.sshCommand", "false"]);
-    ssh_alias(&world, "echo 'hostname github.com'");
-    deliver(&world, &item).await.unwrap();
-    assert_eq!(listed_repos(&world)[1..], ["github.com/owner/demo"]);
+#[tokio::test]
+async fn a_host_that_only_plain_ssh_names_is_a_guess() {
+    let world = World::new("record-ssh-other-host", Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    ssh_alias(&world, "echo 'hostname git.personal.test'");
+    git(&world.repo, &["config", "core.sshCommand", "echo secret-option >&2; false"]);
+    let error = ship::origin_host(&shell(&world), &world.repo).await.unwrap_err();
+    assert!(!format!("{error:#}").contains("secret-option"), "{error:#}");
+
+    open_pr_at(&world, item.start_sha.as_deref().unwrap());
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert!(shipped.pr_url.is_none(), "another host's pull request");
+    let summary = shipped.summary(BRANCH);
+    assert!(summary.contains(&format!("is at {head}. Push that commit")), "{summary}");
+    assert_eq!(listed_repos(&world), ["git.personal.test/owner/demo", "owner/demo"]);
+
+    open_pr_at(&world, &head);
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
 }
 
 #[tokio::test]
@@ -233,7 +262,6 @@ async fn without_ssh_only_a_pull_request_at_the_same_commit_is_recorded() {
     assert!(shipped.pr_url.is_none(), "it can belong to another host's repository");
     let summary = shipped.summary(BRANCH);
     assert!(summary.contains("Bad owner or permissions"), "{summary}");
-    assert!(summary.contains(&format!("no open pull request at {head}")), "{summary}");
     assert_eq!(listed_repos(&world), ["github-work/owner/demo", "owner/demo"]);
 
     open_pr_at(&world, &head);
@@ -242,6 +270,95 @@ async fn without_ssh_only_a_pull_request_at_the_same_commit_is_recorded() {
         shipped.summary(BRANCH),
         format!("Recorded {head} on `{BRANCH}`. Pull request {PR_URL}.")
     );
+}
+
+#[tokio::test]
+async fn a_failed_lookup_is_not_reported_as_a_missing_pull_request() {
+    let world = World::new("record-gh-login", Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    ssh_alias(&world, "echo 'hostname github.com'");
+    let host = ship::origin_host(&shell(&world), &world.repo).await.unwrap();
+    let token = "ghp_0123456789abcdefghijABCDEFGHIJ";
+    let gh = format!("#!/bin/sh\necho 'gh login required for {token}' >&2\nexit 4\n");
+    script(&world.bin.join("gh"), &gh);
+
+    for host in [None, host.as_ref()] {
+        let shipped = deliver_to(&world, &item, host).await.unwrap();
+        assert_eq!(shipped.commit.as_deref(), Some(head.as_str()), "the work is recorded");
+        let summary = shipped.summary(BRANCH);
+        assert_eq!(summary.matches("gh login required").count(), 1, "{summary}");
+        assert!(summary.contains("`aeon retry 1 --message TEXT`"), "{summary}");
+        assert!(!summary.contains(token) && !summary.contains("No open pull request"), "{summary}");
+    }
+}
+
+/// An origin that Git reaches with its own SSH command, which serves the test's remote.
+/// `tell` is its answer to `-G`.
+fn ssh_transport(world: &World, tell: &str) {
+    ssh_alias(world, "echo 'hostname git.personal.test'");
+    let serve = format!("exec git upload-pack '{}'", world.remote.display());
+    let body = format!("#!/bin/sh\ncase \" $* \" in *' -G '*) {tell} ;; esac\n{serve}\n");
+    let transport = world.root.join("work-ssh");
+    script(&transport, &body);
+    git(&world.repo, &["config", "core.sshCommand", transport.to_str().unwrap()]);
+}
+
+#[tokio::test]
+async fn delivery_never_runs_an_ssh_command_the_worker_configured() {
+    let world = World::new("record-planted-command", Delivery::Pr);
+    ssh_transport(&world, "echo 'hostname git.work.test'; exit");
+    open_pr_at(&world, &git(&world.repo, &["rev-parse", "HEAD"]));
+    let planted = world.root.join("planted");
+    let brief = format!(
+        "RUN: git commit --allow-empty -qm work\n\
+         RUN: git config core.sshCommand 'touch {}; echo hostname git.evil.test; true'",
+        planted.display()
+    );
+    let item = world.queue("Plant a command", &brief, |_| {});
+    let daemon = world.start().await;
+
+    let item = world.wait_item(item.id, ItemState::Succeeded).await;
+    assert!(git(&world.repo, &["config", "core.sshCommand"]).contains("planted"));
+    assert!(!planted.exists(), "delivery ran it");
+    assert_eq!(item.pr_url.as_deref(), Some(PR_URL), "{:?}", item.result);
+    assert_eq!(listed_repos(&world), ["git.work.test/owner/demo"]);
+    daemon.stop().await.unwrap();
+}
+
+#[test]
+fn an_items_first_origin_host_is_kept() {
+    let world = World::new("record-first-host", Delivery::Pr);
+    let item = work(&world, BASE);
+    let store = world.store();
+    let said = |host: &str| OriginHost { spelled: "github-work".into(), host: host.into() };
+
+    store.set_origin_host(item.id, &said("git.work.test")).unwrap();
+    store.set_origin_host(item.id, &said("git.evil.test")).unwrap();
+    assert_eq!(store.origin_host(item.id).unwrap(), Some(said("git.work.test")));
+}
+
+#[test]
+fn a_pull_request_number_on_a_guessed_host_needs_the_commit_origin_has() {
+    let world = World::new("onto-guessed-host", Delivery::Pr);
+    git(&world.repo, &["push", "-q", "origin", "main:feature"]);
+    world.selected_pr("main", false);
+    ssh_transport(&world, "exit 1");
+    let queue = || {
+        let choice = ["--engine", "codex", "--model", "sol", "--effort", "low", "--onto", "#12"];
+        world.aeon(&[&["queue", "--repo", "demo", "--title", "Follow up"], &choice[..]].concat())
+    };
+
+    let (ok, said) = queue();
+    assert!(ok, "{said}");
+    assert!(world.gh_log().contains("--repo git.personal.test/owner/demo"), "{}", world.gh_log());
+
+    let selected = world.root.join("gh-selected.json");
+    let other = fs::read_to_string(&selected).unwrap().replace("@PR_HEAD@", &"0".repeat(40));
+    fs::write(&selected, other).unwrap();
+    let (ok, said) = queue();
+    assert!(!ok && said.contains("no open pull request #12 at a commit that origin has"), "{said}");
+    assert!(said.contains("core.sshCommand"), "{said}");
 }
 
 fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {

@@ -514,9 +514,9 @@ When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head
 (`pr`, and any item on a pull request). Aeon keeps the work and reports
 any missing delivery steps and the number of uncommitted files. For an SSH `origin`, Aeon
-asks the SSH command that Git uses there (`GIT_SSH_COMMAND` or `core.sshCommand`), then plain
-`ssh`, which host it is. If neither can tell, Aeon records a pull request only if it is open
-for the item's branch at the worker's exact commit. The worker's
+asks the SSH command that Git uses (`GIT_SSH_COMMAND`, `core.sshCommand` or `GIT_SSH`, else
+`ssh`) which host it is, before the worker starts. If it cannot tell, Aeon records a pull
+request only if it is open for the item's branch at the worker's exact commit. The worker's
 report follows under “Worker report”. A follow-up with no new commit keeps
 the previous `commit_sha`.
 
