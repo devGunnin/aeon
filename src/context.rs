@@ -423,6 +423,12 @@ fn chat_line(message: &ChatMessage) -> String {
     format!("{}: {}{images}\n", message.role, clip(first_line(&message.text), 160))
 }
 
+/// Whether a turn on `inbox` may post nothing: calm mode is on and the operator wrote
+/// nothing, so no one is waiting for a reply.
+pub fn may_stay_silent(calm: bool, inbox: &[ChatMessage]) -> bool {
+    calm && !inbox.iter().any(|message| message.role == "operator")
+}
+
 /// The prompt of one orchestrator turn: saved state, incoming messages, then the calm
 /// reminder while calm mode is on.
 pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMessage]) -> String {
@@ -436,8 +442,8 @@ pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMess
     if calm {
         prompt.push_str(CALM_LINE);
         prompt.push('\n');
-        let asked = inbox.iter().any(|message| message.role == "operator");
-        prompt.push_str(if asked { CALM_ANSWER } else { CALM_SILENCE });
+        let silent = may_stay_silent(calm, inbox);
+        prompt.push_str(if silent { CALM_SILENCE } else { CALM_ANSWER });
         prompt.push('\n');
     }
     prompt

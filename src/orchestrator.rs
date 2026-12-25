@@ -15,8 +15,8 @@ use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
-    ContextParts, SILENT_REPLY, profile_for_prompt, session_start, system_prompt, turn_prompt,
-    turn_repo_profiles, turn_start, worker_models,
+    ContextParts, SILENT_REPLY, may_stay_silent, profile_for_prompt, session_start, system_prompt,
+    turn_prompt, turn_repo_profiles, turn_start, worker_models,
 };
 use crate::daemon::Ctx;
 use crate::engines::{self, Catalog};
@@ -285,7 +285,12 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
     }
     let turn = match attempt_turn(ctx, &inbox, cancel, has_events.then_some(last)).await {
         Ok(turn) => turn,
-        Err(err) => Turn { done: tau::failed(format!("{err:#}")), resumed: false, acted: false },
+        Err(err) => Turn {
+            done: tau::failed(format!("{err:#}")),
+            resumed: false,
+            acted: false,
+            may_be_silent: false,
+        },
     };
     let done = turn.done;
     // Interrupted engines can exit without a final result, which Tau reports as failed.
@@ -310,13 +315,22 @@ async fn answer_inbox(ctx: &Ctx, cancel: &Cancel<Stop>) -> Result<()> {
         session.id = done.session;
         session.turns += 1;
     }
-    ctx.store.answer_chat(last, "orchestrator", Some(&without_silence(&done.final_text)))
+    let reply = posted(&done.final_text, turn.may_be_silent);
+    ctx.store.answer_chat(last, "orchestrator", Some(&reply))
 }
 
-/// The reply without the lines that only say there is nothing to post.
-fn without_silence(reply: &str) -> String {
-    let said: Vec<&str> = reply.lines().filter(|line| line.trim() != SILENT_REPLY).collect();
-    said.join("\n")
+/// What a turn's text shows. Where the turn may be silent, marker lines before and after
+/// the text say nothing and are dropped. Lines within it, such as in a code block, and
+/// every line of any other turn are kept.
+fn posted(text: &str, may_be_silent: bool) -> String {
+    if !may_be_silent {
+        return text.to_owned();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let says = |line: &&str| !matches!(line.trim_end(), "" | SILENT_REPLY);
+    let Some(first) = lines.iter().position(says) else { return String::new() };
+    let end = lines.iter().rposition(says).map_or(lines.len(), |last| last + 1);
+    lines[first..end].join("\n")
 }
 
 fn flag_prior_actions(inbox: &mut [ChatMessage], acted_through: i64) {
@@ -343,6 +357,8 @@ struct Turn {
     done: Done,
     resumed: bool,
     acted: bool,
+    /// Its prompt offered `SILENT_REPLY`.
+    may_be_silent: bool,
 }
 
 async fn attempt_turn(
@@ -404,7 +420,9 @@ async fn run_turn(
     };
     let resumed = resume.is_some();
     assert!(resumed || delivered.vision_cards.is_empty(), "a fresh session has no prior Vision");
-    let spec = turn_spec(ctx, inbox, resume, choice, &global_profile, &mut delivered)?;
+    let calm = ctx.store.calm()?;
+    let may_be_silent = may_stay_silent(calm, inbox);
+    let spec = turn_spec(ctx, inbox, calm, resume, choice, &global_profile, &mut delivered)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -414,8 +432,11 @@ async fn run_turn(
             }
         }
         let mut session = ctx.session.lock().expect("session lock");
-        if let Some((kind, line)) = output_line(event).filter(|(_, line)| line != SILENT_REPLY) {
-            session.record(&ctx.store.redactor, kind, &line);
+        if let Some((kind, line)) = output_line(event) {
+            let line = posted(&line, may_be_silent);
+            if !line.is_empty() {
+                session.record(&ctx.store.redactor, kind, &line);
+            }
         }
         match event {
             Event::Spawned { pid } => {
@@ -442,7 +463,7 @@ async fn run_turn(
     if done.status == "ok" && (!resumed || done.session == spec.resume) {
         ctx.session.lock().expect("session lock").delivered = delivered;
     }
-    Ok(Turn { done, resumed, acted })
+    Ok(Turn { done, resumed, acted, may_be_silent })
 }
 
 fn finish_usage(
@@ -511,6 +532,7 @@ fn tell_operator(ctx: &Ctx, text: &str) {
 fn turn_spec(
     ctx: &Ctx,
     inbox: &[ChatMessage],
+    calm: bool,
     resume: Option<String>,
     choice: Choice,
     global_profile: &str,
@@ -540,7 +562,7 @@ fn turn_spec(
         cwd,
         resume,
         extra_system: needs_system.then(|| system_prompt(global_profile)),
-        prompt: turn_prompt(&ctx.home, &saved_state, ctx.store.calm()?, inbox),
+        prompt: turn_prompt(&ctx.home, &saved_state, calm, inbox),
         env: ctx.agent_env("orchestrator".into(), url)?,
         ..RunSpec::default()
     })
@@ -559,15 +581,24 @@ pub(crate) fn agent_path(ctx: &Ctx) -> Result<OsString> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PARTS, PART_CHARS, Redactor, Session, without_silence};
+    use super::{MAX_PARTS, PART_CHARS, Redactor, Session, posted};
 
     #[test]
-    fn only_the_silent_lines_leave_a_reply() {
-        assert_eq!(without_silence("[silent]"), "");
-        assert_eq!(without_silence(" [silent] \n\n[silent]").trim(), "");
-        let real = "#1 succeeded: done.\n#2 blocker: [silent] is not a whole line here.";
-        assert_eq!(without_silence(real), real);
-        assert_eq!(without_silence("[silent]\n#1 succeeded."), "#1 succeeded.");
+    fn only_marker_lines_around_a_silent_turns_text_are_dropped() {
+        assert_eq!(posted("[silent]", true), "");
+        assert_eq!(posted(" \n[silent] \n\n[silent]\n", true), "");
+        assert_eq!(posted("[silent]\n\n#1 succeeded.\n[silent]", true), "#1 succeeded.");
+        for literal in [
+            "Here it is:\n```\n[silent]\n```",
+            "```\n[silent]\n```",
+            "#1 blocker: [silent] is not a whole line here.",
+            "    [silent]",
+        ] {
+            assert_eq!(posted(literal, true), literal);
+        }
+        for reply in ["[silent]", "[silent]\n#1 succeeded."] {
+            assert_eq!(posted(reply, false), reply);
+        }
     }
 
     #[test]
