@@ -557,8 +557,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
         detach_shelf(ctx, id, Path::new(dir));
     }
     let report = item.result.take().unwrap_or_default();
-    let host = ctx.store.origin_host(id)?;
-    let shipped = match ship::ship(&ctx.shell, repo, &item, host.as_ref()).await {
+    let shipped = match ship::ship(&ctx.shell, repo, &item).await {
         Ok(shipped) => shipped,
         Err(err) => {
             let outcome = Outcome {
@@ -706,10 +705,6 @@ async fn prepare(ctx: &Ctx, item: &Item, repo: &Repo, fresh: bool) -> Result<Pat
     let shell = &ctx.shell;
     let pr_head = item.onto_pr.as_ref().map(|_| target_branch);
     let has_origin = fetch_origin(shell, repo_dir, pr_head).await?;
-    // Delivery works without it, from the worker's exact commit.
-    if has_origin && let Ok(Some(host)) = ship::origin_host(shell, repo_dir).await {
-        ctx.store.set_origin_host(item.id, &host)?;
-    }
     let remote = |branch: &str| {
         if has_origin { format!("refs/remotes/origin/{branch}") } else { branch.into() }
     };

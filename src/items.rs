@@ -6,7 +6,6 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::json;
 
 use crate::model::{Item, ItemState, NewItem, PullRequestTarget};
-use crate::ship::OriginHost;
 use crate::store::{Store, append_event, now};
 use crate::usage::{SessionUsage, Usage};
 
@@ -258,27 +257,6 @@ impl Store {
             let changed = tx.execute(sql, params![id, branch, base, sha, dir, fresh])?;
             ensure!(changed == 1, "no item #{id}");
             Ok(())
-        })
-    }
-
-    /// Keeps what Git's SSH command said about origin before the item's worker first ran. A later
-    /// answer, as when a retry makes the worktree again, can come from the worker's own command.
-    pub fn set_origin_host(&self, id: i64, origin: &OriginHost) -> Result<()> {
-        self.write(|tx| {
-            let sql = "INSERT OR IGNORE INTO origin_hosts (item_id, spelled, host)
-                       VALUES (?1, ?2, ?3)";
-            tx.execute(sql, params![id, origin.spelled, origin.host])?;
-            Ok(())
-        })
-    }
-
-    pub fn origin_host(&self, id: i64) -> Result<Option<OriginHost>> {
-        self.read(|conn| {
-            let sql = "SELECT spelled, host FROM origin_hosts WHERE item_id = ?1";
-            let found = conn.query_row(sql, [id], |row| {
-                Ok(OriginHost { spelled: row.get(0)?, host: row.get(1)? })
-            });
-            Ok(found.optional()?)
         })
     }
 

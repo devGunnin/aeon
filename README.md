@@ -513,11 +513,10 @@ they see a message only if they run `tau inbox` themselves.
 When the worker exits, Aeon records its branch head and checks what the delivery
 mode asks for: the branch on `origin` (`push`) or an open pull request at that head
 (`pr`, and any item on a pull request). Aeon keeps the work and reports
-any missing delivery steps and the number of uncommitted files. For an SSH `origin`, Aeon
-asks the SSH command that Git uses (`GIT_SSH_COMMAND`, `core.sshCommand` or `GIT_SSH`, else
-`ssh`) which host it is, before the worker starts. If it cannot tell, Aeon records a pull
-request only if it is open for the item's branch at the worker's exact commit. The worker's
-report follows under “Worker report”. A follow-up with no new commit keeps
+any missing delivery steps and the number of uncommitted files. On an SSH `origin`, it
+records only a pull request at the worker's exact commit, because an SSH setting could lead
+Git to another host than the one Aeon looks on: the one `ssh` names, then `gh`'s default
+(`GH_HOST`). The worker's report follows under “Worker report”. A follow-up with no new commit keeps
 the previous `commit_sha`.
 
 Uncommitted local edits stay in the item's worktree, outside the branch tip.
