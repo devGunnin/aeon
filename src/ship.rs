@@ -235,6 +235,37 @@ struct ListedPullRequest {
     head_ref_oid: String,
 }
 
+async fn open_pull_requests(
+    shell: &Shell,
+    dir: &Path,
+    origin: &str,
+    branch: &str,
+) -> Result<Vec<ListedPullRequest>> {
+    let list = ["pr", "list", "--repo", origin, "--state", "open", "--head", branch];
+    let output = shell.run("gh", dir, &[&list[..], &["--json", "url,headRefOid"]].concat()).await?;
+    serde_json::from_str(&output).context("could not read pull requests from gh")
+}
+
+/// For a remote whose host SSH cannot tell: looks on the host as the remote spells it, then on
+/// gh's default host. Either can be the wrong one, so only a pull request at the very commit
+/// that the worker left counts.
+async fn pull_request_at(
+    shell: &Shell,
+    dir: &Path,
+    remote: &str,
+    branch: &str,
+    head: &str,
+) -> Option<ListedPullRequest> {
+    let ssh = SshRemote::parse(remote).ok()??;
+    for origin in [format!("{}/{}", github_host(ssh.host), ssh.repo), ssh.repo.to_owned()] {
+        let open = open_pull_requests(shell, dir, &origin, branch).await.unwrap_or_default();
+        if let Some(pr) = open.into_iter().find(|pr| pr.head_ref_oid == head) {
+            return Some(pr);
+        }
+    }
+    None
+}
+
 async fn find_pull_request(
     shell: &Shell,
     dir: &Path,
@@ -243,12 +274,16 @@ async fn find_pull_request(
     shipped: &mut Shipped,
 ) -> Result<()> {
     let remote = shell.git(dir, &["remote", "get-url", "origin"]).await?;
-    let origin = gh_repository(shell, dir, &remote).await?;
-    let list = ["pr", "list", "--repo", &origin, "--state", "open", "--head", branch];
-    let output = shell.run("gh", dir, &[&list[..], &["--json", "url,headRefOid"]].concat()).await?;
-    let open: Vec<ListedPullRequest> =
-        serde_json::from_str(&output).context("could not read pull requests from gh")?;
-    let Some(pr) = open.into_iter().next() else {
+    let open = match gh_repository(shell, dir, &remote).await {
+        Ok(origin) => open_pull_requests(shell, dir, &origin, branch).await?.into_iter().next(),
+        Err(err) => {
+            let found = pull_request_at(shell, dir, &remote, branch, head).await;
+            Some(found.ok_or_else(|| {
+                err.context(format!("found no open pull request at {head} to record instead"))
+            })?)
+        }
+    };
+    let Some(pr) = open else {
         shipped.note(format!("No open pull request for `{branch}`."));
         return Ok(());
     };
@@ -305,33 +340,80 @@ pub(crate) async fn check_attached_tree(
     check_branch(shell, dir, branch).await
 }
 
+/// The repository that a remote names for `gh`. SSH says which host an alias stands for.
 async fn gh_repository(shell: &Shell, dir: &Path, remote: &str) -> Result<String> {
-    let ssh = match remote.split_once("://") {
-        Some(("ssh" | "git+ssh" | "ssh+git", address)) => {
-            address.split_once('/').map(|(authority, path)| (format!("ssh://{authority}"), path))
-        }
-        None => remote
-            .split_once(':')
-            .filter(|(destination, _)| !destination.contains('/'))
-            .map(|(destination, path)| (destination.to_string(), path)),
-        _ => None,
+    let Some(ssh) = SshRemote::parse(remote)? else { return Ok(without_url_user_info(remote)) };
+    let host = ssh_host(shell, dir, &ssh.destination).await?;
+    Ok(format!("{}/{}", github_host(&host), ssh.repo))
+}
+
+struct SshRemote<'a> {
+    destination: String,
+    /// The host as the remote spells it, which can be an alias.
+    host: &'a str,
+    /// `owner/name`.
+    repo: &'a str,
+}
+
+impl SshRemote<'_> {
+    /// `None` for a remote that is not reached over SSH.
+    fn parse(remote: &str) -> Result<Option<SshRemote<'_>>> {
+        let (destination, authority, path) = match remote.split_once("://") {
+            Some(("ssh" | "git+ssh" | "ssh+git", address)) => {
+                let Some((authority, path)) = address.split_once('/') else { return Ok(None) };
+                (format!("ssh://{authority}"), authority, path)
+            }
+            Some(_) => return Ok(None),
+            None => match remote.split_once(':') {
+                Some((authority, path)) if !authority.contains('/') => {
+                    (authority.to_owned(), authority, path)
+                }
+                _ => return Ok(None),
+            },
+        };
+        let path = path.trim_matches('/');
+        let repo = path.strip_suffix(".git").unwrap_or(path);
+        let (owner, name) = repo.split_once('/').context("origin has no owner and repository")?;
+        ensure!(
+            !owner.is_empty() && !name.is_empty() && !name.contains('/'),
+            "origin must name a GitHub repository as owner/repo"
+        );
+        let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        let host = host.split_once(':').map_or(host, |(host, _port)| host);
+        Ok(Some(SshRemote { destination, host, repo }))
+    }
+}
+
+/// Asks the SSH command that Git reaches origin with, as its options can name another
+/// configuration than plain `ssh` reads, then plain `ssh`.
+async fn ssh_host(shell: &Shell, dir: &Path, destination: &str) -> Result<String> {
+    let ask = ["-G", "--", destination];
+    let command = match std::env::var("GIT_SSH_COMMAND") {
+        Ok(command) => Some(command),
+        Err(_) => shell.ask("git", dir, &["config", "--get", "core.sshCommand"]).await?,
     };
-    let Some((destination, path)) = ssh else { return Ok(without_url_user_info(remote)) };
-    let path = path.trim_matches('/');
-    let repo = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, name) = repo.split_once('/').context("origin has no owner and repository")?;
-    ensure!(
-        !owner.is_empty() && !name.is_empty() && !name.contains('/'),
-        "origin must name a GitHub repository as owner/repo"
-    );
-    let config = shell.run("ssh", dir, &["-G", "--", &destination]).await?;
-    let host = config
+    if let Some(command) = command.filter(|command| !command.trim().is_empty()) {
+        // Git also has a shell read this setting.
+        let script = format!("{command} \"$@\"");
+        let args = [&["-c", &script, "ssh"][..], &ask].concat();
+        let config = shell.ask("sh", dir, &args).await?;
+        if let Some(host) = config.as_deref().and_then(hostname) {
+            return Ok(host.to_owned());
+        }
+    }
+    let config = shell.run("ssh", dir, &ask).await?;
+    Ok(hostname(&config).context("ssh did not report the origin's hostname")?.to_owned())
+}
+
+fn hostname(ssh_config: &str) -> Option<&str> {
+    ssh_config
         .lines()
         .find_map(|line| line.strip_prefix("hostname "))
         .filter(|host| !host.is_empty())
-        .context("ssh did not report the origin's hostname")?;
-    let host = if host == "ssh.github.com" { "github.com" } else { host };
-    Ok(format!("{host}/{repo}"))
+}
+
+fn github_host(host: &str) -> &str {
+    if host == "ssh.github.com" { "github.com" } else { host }
 }
 
 fn without_url_user_info(remote: &str) -> String {

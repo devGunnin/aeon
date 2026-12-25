@@ -1,7 +1,6 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use aeon::items::Outcome;
 use aeon::model::{Delivery, Item, ItemState};
@@ -9,7 +8,7 @@ use aeon::shell::Shell;
 use aeon::ship;
 use serde_json::json;
 
-use common::{PR_URL, World, git};
+use common::{PR_URL, World, git, script};
 
 const BRANCH: &str = "delivery/feature";
 const BASE: &str = "release";
@@ -165,23 +164,84 @@ async fn work_left_on_another_branch_is_reported() {
     assert!(summary.contains("on `unrelated`, not on the item's branch"), "{summary}");
 }
 
+const ALIAS: &str = "git@github-work:owner/demo.git";
+const BROKEN_SSH: &str = "echo 'Bad owner or permissions on /etc/ssh/ssh_config.d/x' >&2\nexit 255";
+
+/// Points origin at an alias and answers `ssh` with `body`.
+fn ssh_alias(world: &World, body: &str) {
+    script(&world.bin.join("ssh"), &format!("#!/bin/sh\nset -eu\n{body}\n"));
+    git(&world.repo, &["remote", "set-url", "origin", ALIAS]);
+}
+
+/// The repositories that `gh pr list` was asked about.
+fn listed_repos(world: &World) -> Vec<String> {
+    let log = world.gh_log();
+    let lists = log.lines().filter(|line| line.starts_with("pr list "));
+    let repo = |line: &str| line.split_once("--repo ")?.1.split_whitespace().next().map(Into::into);
+    lists.map(|line| repo(line).unwrap()).collect()
+}
+
+fn open_pr_at(world: &World, head: &str) {
+    let open = json!([{"url": PR_URL, "headRefOid": head}]);
+    fs::write(world.root.join("gh-list.json"), open.to_string()).unwrap();
+}
+
 #[tokio::test]
 async fn an_ssh_alias_is_resolved_for_the_pr_lookup() {
     let world = World::new("record-ssh-alias", Delivery::Pr);
     let item = work(&world, BASE);
     commit(&world);
-    let ssh = world.bin.join("ssh");
-    let script =
-        "#!/bin/sh\nset -eu\n[ \"$*\" = '-G -- git@github-work' ]\necho 'hostname github.com'\n";
-    fs::write(&ssh, script).unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-    git(&world.repo, &["remote", "set-url", "origin", "git@github-work:owner/demo.git"]);
+    ssh_alias(&world, "[ \"$*\" = '-G -- git@github-work' ]\necho 'hostname github.com'");
 
     deliver(&world, &item).await.unwrap();
-    let gh = world.gh_log();
-    let line = gh.lines().find(|line| line.starts_with("pr list ")).unwrap();
-    let repo = line.split_once("--repo ").and_then(|(_, args)| args.split_whitespace().next());
-    assert_eq!(repo, Some("github.com/owner/demo"), "{line}");
+    assert_eq!(listed_repos(&world), ["github.com/owner/demo"]);
+}
+
+#[tokio::test]
+async fn the_ssh_command_git_uses_resolves_the_alias() {
+    let world = World::new("record-ssh-command", Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    let own = "[ \"$*\" = '-F my config -G -- git@github-work' ] && echo 'hostname git.example.test' && exit";
+    ssh_alias(&world, &format!("{own}\n{BROKEN_SSH}"));
+    git(&world.repo, &["config", "core.sshCommand", "ssh -F 'my config'"]);
+    open_pr_at(&world, &head);
+
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(
+        shipped.summary(BRANCH),
+        format!("Recorded {head} on `{BRANCH}`. Pull request {PR_URL}.")
+    );
+    assert_eq!(listed_repos(&world), ["git.example.test/owner/demo"]);
+
+    // One that cannot tell leaves the question to plain `ssh`.
+    git(&world.repo, &["config", "core.sshCommand", "false"]);
+    ssh_alias(&world, "echo 'hostname github.com'");
+    deliver(&world, &item).await.unwrap();
+    assert_eq!(listed_repos(&world)[1..], ["github.com/owner/demo"]);
+}
+
+#[tokio::test]
+async fn without_ssh_only_a_pull_request_at_the_same_commit_is_recorded() {
+    let world = World::new("record-ssh-broken", Delivery::Pr);
+    let item = work(&world, BASE);
+    let head = commit(&world);
+    ssh_alias(&world, BROKEN_SSH);
+
+    open_pr_at(&world, item.start_sha.as_deref().unwrap());
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert!(shipped.pr_url.is_none(), "it can belong to another host's repository");
+    let summary = shipped.summary(BRANCH);
+    assert!(summary.contains("Bad owner or permissions"), "{summary}");
+    assert!(summary.contains(&format!("no open pull request at {head}")), "{summary}");
+    assert_eq!(listed_repos(&world), ["github-work/owner/demo", "owner/demo"]);
+
+    open_pr_at(&world, &head);
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(
+        shipped.summary(BRANCH),
+        format!("Recorded {head} on `{BRANCH}`. Pull request {PR_URL}.")
+    );
 }
 
 fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {
