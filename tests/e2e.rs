@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use aeon::context::{CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
+use aeon::context::{CALM_ANSWER, CALM_LINE, CONTEXT_BUDGET_TOKENS, estimate_tokens};
 use aeon::model::{Delivery, ItemState, NewItem, Repo};
 use common::*;
 use futures_util::{SinkExt, StreamExt};
@@ -502,7 +502,10 @@ async fn calm_and_status_are_answered_by_the_harness() {
 
     say(daemon.addr, "what is running?").await;
     let prompt = wait_for("a turn", || world.orchestrator_prompts().first().cloned()).await;
-    assert!(prompt.ends_with(&format!("[operator] what is running?\n{CALM_LINE}\n")), "{prompt}");
+    assert!(
+        prompt.ends_with(&format!("[operator] what is running?\n{CALM_LINE}\n{CALM_ANSWER}\n")),
+        "{prompt}"
+    );
     assert!(!prompt.contains("[operator] /"), "commands are not sent to the orchestrator");
 
     wait_for("the reply", || chat_texts(&world, "orchestrator").first().cloned()).await;
@@ -516,6 +519,71 @@ async fn calm_and_status_are_answered_by_the_harness() {
     assert!(world.store().items(true).unwrap().is_empty());
     let (_, status) = http(daemon.addr, "GET", "/api/status", None).await;
     assert_eq!(status["calm"], false);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_turn_posts_nothing_and_is_not_retried() {
+    let world = World::new("silent-turn", Delivery::Local);
+    let daemon = world.start().await;
+    say(daemon.addr, "/calm on").await;
+    let store = world.store();
+    // The tool call gives the live draft something to show before the silent reply.
+    let event = "item-1 says: stay-quiet\nRUN: true\nHOLD_AFTER_DONE";
+    store.post_chat("event", event, false).unwrap();
+    wait_for("the reply to stream", || world.home.join("done").exists().then_some(())).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let choice = aeon::orchestrator::selected(&store).unwrap();
+    let activity = daemon.ctx.session.lock().unwrap().view(choice).activity;
+    assert_eq!(activity.as_deref(), Some("Bash: command 1"), "the silent reply is not shown");
+    std::fs::write(world.home.join("release"), "").unwrap();
+    wait_for("the event to be read", || store.undelivered_chat().unwrap().is_empty().then_some(()))
+        .await;
+    // Long enough for the queue tick to run a retry, if one were due.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(world.orchestrator_prompts().len(), 1);
+    assert!(chat_texts(&world, "orchestrator").is_empty());
+    assert_eq!(chat_texts(&world, "system").len(), 1, "only the answer to /calm");
+
+    say(daemon.addr, "what is running?").await;
+    wait_for("the reply", || chat_texts(&world, "orchestrator").first().cloned()).await;
+    assert!(world.orchestrator_prompts()[1].contains("resumed=yes"), "the session is kept");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_marker_beside_an_outcome_is_not_shown() {
+    let world = World::new("silent-mixed", Delivery::Push);
+    let daemon = world.start().await;
+    say(daemon.addr, "/calm on").await;
+    let store = world.store();
+    let event = "item-1 says: stay-quiet-then\nRUN: true\nHOLD_AFTER_DONE";
+    store.post_chat("event", event, false).unwrap();
+    wait_for("the reply to stream", || world.home.join("done").exists().then_some(())).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let choice = aeon::orchestrator::selected(&store).unwrap();
+    let activity = daemon.ctx.session.lock().unwrap().view(choice).activity;
+    assert_eq!(activity.as_deref(), Some("#1 succeeded."));
+    std::fs::write(world.home.join("release"), "").unwrap();
+    let reply = wait_for("the reply", || chat_texts(&world, "orchestrator").first().cloned()).await;
+    assert_eq!(reply, "#1 succeeded.");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_after_a_restart_with_an_operator_message_is_never_silent() {
+    let world = World::new("silent-restart", Delivery::Push);
+    let daemon = world.start().await;
+    say(daemon.addr, "/calm on").await;
+    daemon.stop().await.unwrap();
+    // Both wait for the next daemon, so one turn reads them.
+    let store = world.store();
+    store.post_chat("operator", "what is running?", false).unwrap();
+    store.post_chat("event", "item-1 says: stay-quiet", false).unwrap();
+    let daemon = world.start().await;
+    let reply = wait_for("the reply", || chat_texts(&world, "orchestrator").first().cloned()).await;
+    assert_eq!(reply, "[silent]", "the operator's turn is posted as it is");
+    assert_eq!(world.orchestrator_prompts().len(), 1);
     daemon.stop().await.unwrap();
 }
 

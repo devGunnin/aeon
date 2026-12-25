@@ -3,6 +3,8 @@
 # instead of calling a model it obeys directive lines in the prompt:
 #   RUN: <command>     run it in the working directory (also after "[operator] ")
 #   SAY: <text>        the final text (default: done)
+#   stay-quiet         anywhere in the prompt: stream and end with calm mode's silent reply
+#   stay-quiet-then    likewise, but the silent marker precedes a line `#1 succeeded.`
 #   SLEEP: <seconds>   keep running; SIGTERM or the time limit ends the run early
 #   FAIL: <message>    end as failed
 #   FAIL_RESUMED: <m>  end as failed, but only when the session is a resumed one
@@ -136,6 +138,10 @@ if [ -n "$failure" ]; then
   exit 1
 fi
 said=$(directive SAY | head -n 1 | tr -d '"\\')
+# Only the newest event is read here: later prompts may quote the earlier one.
+if printf '%s\n' "$prompt" | grep -q '^\[event\] .*stay-quiet'; then said='[silent]'; fi
+# The two characters \n stay as they are here and are a newline once the JSON is read.
+if printf '%s\n' "$prompt" | grep -q '^\[event\] .*stay-quiet-then'; then said='[silent]\n#1 succeeded.'; fi
 printf '{"type":"text","text":"%s"}\n' "${said:-done}"
 finish ok "${said:-done}"
 if printf '%s\n' "$prompt" | grep -q '^HOLD_AFTER_DONE$'; then

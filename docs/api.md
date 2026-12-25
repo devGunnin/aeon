@@ -456,7 +456,8 @@ Answered by the harness with a `system` message, without a model turn; the orche
 never sees them.
 
 - `/calm`, `/calm on`, `/calm off`: toggles or sets calm mode. While it is on, the
-  orchestrator reports only outcomes, blockers and decisions, one line each.
+  orchestrator reports only outcomes, blockers and decisions, one line each. A turn without an
+  operator message may answer a worker's progress note with `[silent]`, which Aeon does not post.
 - `/status`: the queue at a glance.
 - `/usage`: subscription usage for Claude, Codex and agy, as `GET /api/usage` checks it.
 

@@ -689,7 +689,8 @@ only the API below.
 - **Usage** shows each subscription's 5-hour and weekly limits, whether the current pace
   runs out before the reset, and spend and limits over the last 7 or 30 days (see below).
 - **Calm** (the switch, or `/calm on`) makes the orchestrator report only outcomes,
-  blockers and decisions in chat. Agent activity, details and motion stay the same.
+  blockers and decisions in chat. A worker's progress note with none of these gets no reply.
+  Agent activity, details and motion stay the same.
   The system’s reduced motion preference stops animation.
 
 ### Setup
