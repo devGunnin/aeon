@@ -781,14 +781,22 @@ async fn merge_pr(
     // A review may have pushed the new head outside the author's worktree,
     // leaving shipping at the authored head. A third recorded head needs reconciliation.
     let latest = store.shipped_pr_head(url)?;
-    ensure!(
-        latest.as_deref().is_none_or(
-            |sha| sha == shipped || Some(sha) == authored_head && consent.shown.is_none()
-        ),
-        "pull request {url} has a superseding recorded delivery; item #{} cannot merge {shipped}. \
-         Queue a review onto the PR to record its current head, or merge the item that already recorded it",
-        item.id
-    );
+    if let Some(latest) = latest.as_deref().filter(|sha| *sha != shipped) {
+        let id = item.id;
+        let own = Some(latest) == authored_head;
+        ensure!(
+            !own || consent.shown.is_none(),
+            "merge refused: item #{id} has a superseding recorded delivery, {latest}, and the \
+             operator's card is about {shipped}. Have its worker push {latest} with \
+             `aeon retry {id} --message TEXT`, then ask again with `aeon ask --merge --item {id}`"
+        );
+        ensure!(
+            own,
+            "pull request {url} has a superseding recorded delivery; item #{id} cannot merge \
+             {shipped}. Queue a review onto the PR to record its current head, or merge the item \
+             that already recorded it"
+        );
+    }
     let pr = pr_status(shell, &dir, item.id, url, shipped).await?;
     let mut merged = format!("merged {url}");
     if let Some(base) = item.base_ref.as_deref().filter(|base| *base != pr.base_ref_name) {
@@ -830,8 +838,9 @@ async fn pr_status(
     let pr = read_pr_status(shell, dir, url).await?;
     ensure!(
         pr.head_ref_oid == shipped,
-        "pull request {url} is at {}, not the recorded {shipped}; queue a review of {} and pass its item ID with --reviewed-by, or have the worker push and record its \
-         head again with `aeon retry {id} --message TEXT`",
+        "pull request {url} is at {}, not the recorded {shipped}; have the worker push {shipped} \
+         and record it again with `aeon retry {id} --message TEXT`, or, if the pull request has \
+         the newer work, queue a review of {} and pass its item ID with --reviewed-by",
         pr.head_ref_oid,
         pr.head_ref_oid
     );

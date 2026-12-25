@@ -398,6 +398,16 @@ impl Store {
         assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
         assert!(delivery.is_none() || state == ItemState::Succeeded);
         self.write(|tx| {
+            // New work supersedes what an earlier run delivered to the pull request, also while
+            // the pull request does not have it: an approval of that must not cover this item.
+            if state == ItemState::Succeeded {
+                let sql = "INSERT OR REPLACE INTO shipped_pr_heads (url, head)
+                           SELECT COALESCE(?2, pr_url), ?3 FROM items
+                           WHERE id = ?1 AND (?2 IS NOT NULL
+                             OR (pr_url IS NOT NULL AND ?3 IS NOT NULL AND commit_sha IS NOT ?3))";
+                tx.execute(sql, params![id, outcome.pr_url, outcome.commit_sha])
+                    .context("could not record the pull request's head")?;
+            }
             let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
                          pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
                          activity = NULL, pid = NULL, waiting = NULL, finished_at = ?7,
@@ -418,13 +428,6 @@ impl Store {
                 now()
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
-            if state == ItemState::Succeeded
-                && let Some(url) = &outcome.pr_url
-            {
-                let head = outcome.commit_sha.as_deref().context("missing shipped PR head")?;
-                let sql = "INSERT OR REPLACE INTO shipped_pr_heads (url, head) VALUES (?1, ?2)";
-                tx.execute(sql, params![url, head])?;
-            }
             let item = self.settle_and_notify(tx, id, state, delivery)?;
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");

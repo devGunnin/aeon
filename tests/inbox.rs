@@ -1454,6 +1454,70 @@ async fn force_pushing_back_to_an_approved_head_does_not_revive_the_card() {
     daemon.stop().await.unwrap();
 }
 
+/// Points origin at an SSH host, which Git reaches with a command that serves the test's remote.
+fn ssh_origin(world: &World) {
+    common::script(&world.bin.join("ssh"), "#!/bin/sh\necho 'hostname example.test'\n");
+    let transport = world.root.join("transport");
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *git-receive-pack*) serve=receive-pack ;; *) serve=upload-pack ;; esac\n\
+         exec git $serve '{}'\n",
+        world.remote.display()
+    );
+    common::script(&transport, &body);
+    git(&world.repo, &["config", "core.sshCommand", transport.to_str().unwrap()]);
+    git(&world.repo, &["config", "ssh.variant", "simple"]);
+    git(&world.repo, &["remote", "set-url", "origin", "git@example.test:owner/demo.git"]);
+}
+
+#[tokio::test]
+async fn an_approval_does_not_cover_a_later_commit_that_was_not_pushed() {
+    let world = onto_a_pull_request("approved-then-unpushed");
+    ssh_origin(&world);
+    let daemon = world.start().await;
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    let approved = first.commit_sha.clone().unwrap();
+    assert!(first.pr_url.is_some(), "{:?}", first.result);
+    ask_to_merge(&world, "1");
+    choose(daemon.addr, 1, "Merge").await;
+
+    let work = "RUN: echo new > new.txt && git add new.txt && git commit -qm new";
+    let (ok, said) = world.aeon(&["retry", "1", "--message", work]);
+    assert!(ok, "{said}");
+    let second = world.wait_item(1, ItemState::Succeeded).await;
+    let newer = second.commit_sha.clone().unwrap();
+    assert_ne!(newer, approved);
+    assert_eq!(second.pr_url, first.pr_url, "the item keeps its pull request");
+    assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/feature"]), approved);
+    world.queue("Independent review", &format!("SAY: Merge-ready at {approved}"), |_| {});
+    world.wait_item(2, ItemState::Succeeded).await;
+
+    let asked = "Please merge item #1 now";
+    let by_review = ["merge", "1", "--reviewed-by", "2"];
+    let by_words = ["merge", "1", "--asked", asked];
+    let (ok, reviewed) = as_agent(&world, "orchestrator", &by_review, "");
+    assert!(!ok, "the card was about {approved}: {reviewed}");
+    world.store().post_chat("operator", asked, true).unwrap();
+    let (ok, ordinary) = as_agent(&world, "orchestrator", &by_words, "");
+    assert!(!ok && !ordinary.contains("superseding"), "{ordinary}");
+    for said in [reviewed, ordinary] {
+        assert!(said.contains(&format!("worker push {newer}")), "{said}");
+        assert!(said.contains("`aeon retry 1 --message TEXT`"), "{said}");
+    }
+    assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
+    assert!(world.store().item(1).unwrap().merged_at.is_none());
+
+    // What the refusals name unblocks it.
+    let (ok, said) = world.aeon(&["retry", "1", "--message", "RUN: git push -q origin HEAD"]);
+    assert!(ok, "{said}");
+    world.wait_item(1, ItemState::Succeeded).await;
+    ask_to_merge(&world, "1");
+    choose(daemon.addr, 2, "Merge").await;
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(ok, "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {newer}")));
+    daemon.stop().await.unwrap();
+}
+
 /// Re-review #682: the author superseded head A with its own later delivery B (say, to fix what a
 /// second review found). Someone force-pushes the PR back to A. A review that finished before B
 /// still names A. Without a card, nothing should let that old review merge A.
