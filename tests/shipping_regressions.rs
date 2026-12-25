@@ -328,32 +328,6 @@ fn a_pull_request_number_needs_origins_very_branch_at_its_commit() {
     assert!(!asked.contains("-G"), "{asked}");
 }
 
-#[test]
-fn only_new_work_supersedes_the_head_of_a_kept_pull_request() {
-    let world = World::new("kept-pr-head", Delivery::Pr);
-    let author = work(&world, BASE);
-    let reviewer = world.queue("Review and fix", "Fix it on the pull request", |_| {});
-    let store = world.store();
-    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
-    // Returns the head that Aeon holds for the pull request after a run of the item.
-    let deliver = |item: &Item, commit: &str, pr_url: Option<&str>| -> String {
-        db.execute("UPDATE items SET state = 'running' WHERE id = ?1", [item.id]).unwrap();
-        let outcome = Outcome {
-            commit_sha: Some(commit.into()),
-            pr_url: pr_url.map(Into::into),
-            ..Outcome::default()
-        };
-        store.finish_item(item.id, ItemState::Succeeded, &outcome).unwrap();
-        let sql = "SELECT head FROM shipped_pr_heads WHERE url = ?1";
-        db.query_row(sql, [PR_URL], |row| row.get(0)).unwrap()
-    };
-
-    assert_eq!(deliver(&author, "a", Some(PR_URL)), "a");
-    assert_eq!(deliver(&reviewer, "b", Some(PR_URL)), "b");
-    assert_eq!(deliver(&author, "a", None), "b", "an answer without a commit delivers nothing");
-    assert_eq!(deliver(&author, "c", None), "c", "newer work, not on the pull request yet");
-}
-
 fn merge_setup(world: &World, state: &str, wrong_head: bool) -> (Item, String) {
     let item = work(world, BASE);
     let head = commit(world);

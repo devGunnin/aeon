@@ -22,7 +22,8 @@ const WORKER_REPORT_SEPARATOR: &str = "\n\n### Worker report\n\n";
 #[derive(Debug, Default, PartialEq)]
 pub struct Shipped {
     /// The worktree's HEAD; `None` while the branch is where the item started and there is
-    /// no pull request. Later runs record and check it again even without a new commit.
+    /// neither a pull request nor an earlier delivery. Later runs record and check it again even
+    /// without a new commit.
     pub commit: Option<String>,
     pub pr_url: Option<String>,
     /// Uncommitted files, ignored files excluded. `None` when Git could not tell.
@@ -194,7 +195,8 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item) -> Result<Shipped> {
         Err(err) => shipped.note(format!("Could not check for uncommitted changes: {err:#}.")),
     }
     let known_pr = item.onto_pr.is_some() || item.pr_url.is_some();
-    if head == start && !known_pr {
+    // An item that delivered before and is back at its start took that delivery back.
+    if head == start && !known_pr && item.commit_sha.is_none() {
         return Ok(shipped);
     }
     let current = shell.ask("git", dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
@@ -782,19 +784,21 @@ async fn merge_pr(
     // leaving shipping at the authored head. A third recorded head needs reconciliation.
     let latest = store.shipped_pr_head(url)?;
     if let Some(latest) = latest.as_deref().filter(|sha| *sha != shipped) {
-        let id = item.id;
         let own = Some(latest) == authored_head;
+        // Later work on the branch does not undo a merge that GitHub already made.
+        let allowed = if own {
+            consent.shown.is_none()
+        } else {
+            read_pr_status(shell, &dir, url).await?.state == "MERGED"
+        };
+        let holder = store.holder_of(latest, item)?.unwrap_or(item.id);
         ensure!(
-            !own || consent.shown.is_none(),
-            "merge refused: item #{id} has a superseding recorded delivery, {latest}, and the \
-             operator's card is about {shipped}. Have its worker push {latest} with \
-             `aeon retry {id} --message TEXT`, then ask again with `aeon ask --merge --item {id}`"
-        );
-        ensure!(
-            own,
-            "pull request {url} has a superseding recorded delivery; item #{id} cannot merge \
-             {shipped}. Queue a review onto the PR to record its current head, or merge the item \
-             that already recorded it"
+            allowed,
+            "merge refused: item #{holder} has a superseding recorded delivery, {latest}, for \
+             {url}; an approval of {shipped} does not cover it. Use \
+             `aeon retry {holder} --message TEXT` to have its worker push {latest}, then ask with \
+             `aeon ask --merge --item {holder}`. To merge {shipped} after all, have that worker \
+             put the branch back to it instead"
         );
     }
     let pr = pr_status(shell, &dir, item.id, url, shipped).await?;

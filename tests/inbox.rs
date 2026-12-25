@@ -1469,9 +1469,39 @@ fn ssh_origin(world: &World) {
     git(&world.repo, &["remote", "set-url", "origin", "git@example.test:owner/demo.git"]);
 }
 
-#[tokio::test]
-async fn an_approval_does_not_cover_a_later_commit_that_was_not_pushed() {
-    let world = onto_a_pull_request("approved-then-unpushed");
+const UNPUSHED: &str = "RUN: echo new > new.txt && git add new.txt && git commit -qm new";
+
+async fn follow_up(world: &World, id: i64, message: &str) -> aeon::model::Item {
+    let (ok, said) = world.aeon(&["retry", &id.to_string(), "--message", message]);
+    assert!(ok, "{said}");
+    world.wait_item(id, ItemState::Succeeded).await
+}
+
+async fn queue_onto(world: &World, target: &str, brief: &str, state: ItemState) -> i64 {
+    queue_onto_in(world, "demo", target, brief, state).await
+}
+
+async fn queue_onto_in(
+    world: &World,
+    repo: &str,
+    target: &str,
+    brief: &str,
+    state: ItemState,
+) -> i64 {
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let work = ["--title", "Go on", "--brief", brief, "--onto", target];
+    let (ok, said) = world.aeon(&[&["queue", "--repo", repo][..], &model, &work].concat());
+    assert!(ok, "{said}");
+    let id = world.store().items(true).unwrap().iter().map(|item| item.id).max().unwrap();
+    world.wait_item(id, state).await;
+    id
+}
+
+/// The operator approves item 1 at A. `supersede` then commits B on the pull request's branch
+/// without pushing it, and returns the item that holds B. Nothing may merge A on that approval,
+/// and the refusal has to name what unblocks it: that item pushes B, or gives it up.
+async fn an_approval_ends_with(name: &str, push: bool, supersede: impl AsyncFnOnce(&World) -> i64) {
+    let world = onto_a_pull_request(name);
     ssh_origin(&world);
     let daemon = world.start().await;
     let first = world.wait_item(1, ItemState::Succeeded).await;
@@ -1480,41 +1510,113 @@ async fn an_approval_does_not_cover_a_later_commit_that_was_not_pushed() {
     ask_to_merge(&world, "1");
     choose(daemon.addr, 1, "Merge").await;
 
-    let work = "RUN: echo new > new.txt && git add new.txt && git commit -qm new";
-    let (ok, said) = world.aeon(&["retry", "1", "--message", work]);
-    assert!(ok, "{said}");
-    let second = world.wait_item(1, ItemState::Succeeded).await;
-    let newer = second.commit_sha.clone().unwrap();
+    let holder = supersede(&world).await;
+    let newer = world.store().item(holder).unwrap().commit_sha.unwrap();
     assert_ne!(newer, approved);
-    assert_eq!(second.pr_url, first.pr_url, "the item keeps its pull request");
     assert_eq!(git(&world.remote, &["rev-parse", "refs/heads/feature"]), approved);
-    world.queue("Independent review", &format!("SAY: Merge-ready at {approved}"), |_| {});
-    world.wait_item(2, ItemState::Succeeded).await;
+    let review = world.queue("Review", &format!("SAY: Merge-ready at {approved}"), |_| {}).id;
+    world.wait_item(review, ItemState::Succeeded).await;
 
     let asked = "Please merge item #1 now";
-    let by_review = ["merge", "1", "--reviewed-by", "2"];
-    let by_words = ["merge", "1", "--asked", asked];
+    let by_review = ["merge", "1", "--reviewed-by", &review.to_string()];
     let (ok, reviewed) = as_agent(&world, "orchestrator", &by_review, "");
     assert!(!ok, "the card was about {approved}: {reviewed}");
     world.store().post_chat("operator", asked, true).unwrap();
+    let by_words = ["merge", "1", "--asked", asked];
     let (ok, ordinary) = as_agent(&world, "orchestrator", &by_words, "");
-    assert!(!ok && !ordinary.contains("superseding"), "{ordinary}");
+    assert!(!ok, "{ordinary}");
     for said in [reviewed, ordinary] {
         assert!(said.contains(&format!("worker push {newer}")), "{said}");
-        assert!(said.contains("`aeon retry 1 --message TEXT`"), "{said}");
+        assert!(said.contains(&format!("`aeon retry {holder} --message TEXT`")), "{said}");
     }
     assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
     assert!(world.store().item(1).unwrap().merged_at.is_none());
 
-    // What the refusals name unblocks it.
-    let (ok, said) = world.aeon(&["retry", "1", "--message", "RUN: git push -q origin HEAD"]);
+    let (merged, head) = if push {
+        follow_up(&world, holder, common::PUSH).await;
+        ask_to_merge(&world, &holder.to_string());
+        choose(daemon.addr, 2, "Merge").await;
+        (holder, newer)
+    } else {
+        follow_up(&world, holder, &format!("RUN: git reset -q --hard {approved}")).await;
+        (1, approved)
+    };
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", &merged.to_string()], "");
     assert!(ok, "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {head}")));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_approval_ends_with_the_items_own_unpushed_commit() {
+    an_approval_ends_with("superseded-own", true, async |world| {
+        follow_up(world, 1, UNPUSHED).await.id
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_approval_ends_with_another_items_unpushed_commit() {
+    an_approval_ends_with("superseded-onto-number", true, async |world| {
+        queue_onto(world, "#12", UNPUSHED, ItemState::Succeeded).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_approval_ends_with_an_unpushed_commit_in_another_checkout() {
+    an_approval_ends_with("superseded-other-checkout", true, async |world| {
+        let path = world.root.join("second");
+        assert!(
+            std::process::Command::new("cp")
+                .arg("-r")
+                .args([&world.repo, &path])
+                .status()
+                .unwrap()
+                .success()
+        );
+        git(&path, &["worktree", "prune"]);
+        let mut other = world.store().repo("demo").unwrap();
+        other.name = "second".into();
+        other.path = path.to_str().unwrap().into();
+        world.store().add_repo(&other).unwrap();
+        queue_onto_in(world, "second", "#12", UNPUSHED, ItemState::Succeeded).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_approval_ends_with_an_unpushed_commit_onto_the_branch_by_name() {
+    an_approval_ends_with("superseded-onto-branch", false, async |world| {
+        queue_onto(world, "feature", UNPUSHED, ItemState::Succeeded).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_approval_ends_with_a_commit_that_a_failed_run_left_to_the_next() {
+    an_approval_ends_with("superseded-after-failure", false, async |world| {
+        let failing = format!("{UNPUSHED}\nFAIL: stopped before the push");
+        queue_onto(world, "#12", &failing, ItemState::Failed).await;
+        queue_onto(world, "#12", "SAY: nothing to add", ItemState::Succeeded).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_without_a_commit_keeps_another_items_approval() {
+    let world = onto_a_pull_request("answer-keeps-approval");
+    ssh_origin(&world);
+    let daemon = world.start().await;
     world.wait_item(1, ItemState::Succeeded).await;
-    ask_to_merge(&world, "1");
-    choose(daemon.addr, 2, "Merge").await;
-    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    let second = queue_onto(&world, "#12", &commit_brief("fix.txt"), ItemState::Succeeded).await;
+    ask_to_merge(&world, "2");
+    choose(daemon.addr, 1, "Merge").await;
+    follow_up(&world, 1, "SAY: it was needed for the fix").await;
+
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "2"], "");
     assert!(ok, "{said}");
-    assert!(world.gh_log().contains(&format!("--match-head-commit {newer}")));
+    assert!(world.store().item(second).unwrap().merged_at.is_some());
     daemon.stop().await.unwrap();
 }
 

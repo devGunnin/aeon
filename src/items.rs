@@ -355,6 +355,17 @@ impl Store {
         })
     }
 
+    /// The item that holds `commit`, for a refusal to merge `item`: itself if it does, else the
+    /// last one that delivered it, first on the same branch.
+    pub(crate) fn holder_of(&self, commit: &str, item: &Item) -> Result<Option<i64>> {
+        self.read(|conn| {
+            let sql = "SELECT id FROM items WHERE commit_sha = ?1
+                       ORDER BY id = ?2 DESC, branch IS ?3 DESC, finished_at DESC, id DESC LIMIT 1";
+            let args = params![commit, item.id, item.branch];
+            Ok(conn.query_row(sql, args, |row| row.get(0)).optional()?)
+        })
+    }
+
     /// Whether item `later` last succeeded after item `earlier` last did.
     pub(crate) fn succeeded_after(&self, later: i64, earlier: i64) -> Result<bool> {
         self.read(|conn| {
@@ -398,16 +409,6 @@ impl Store {
         assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
         assert!(delivery.is_none() || state == ItemState::Succeeded);
         self.write(|tx| {
-            // New work supersedes what an earlier run delivered to the pull request, also while
-            // the pull request does not have it: an approval of that must not cover this item.
-            if state == ItemState::Succeeded {
-                let sql = "INSERT OR REPLACE INTO shipped_pr_heads (url, head)
-                           SELECT COALESCE(?2, pr_url), ?3 FROM items
-                           WHERE id = ?1 AND (?2 IS NOT NULL
-                             OR (pr_url IS NOT NULL AND ?3 IS NOT NULL AND commit_sha IS NOT ?3))";
-                tx.execute(sql, params![id, outcome.pr_url, outcome.commit_sha])
-                    .context("could not record the pull request's head")?;
-            }
             let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
                          pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
                          activity = NULL, pid = NULL, waiting = NULL, finished_at = ?7,
@@ -428,6 +429,15 @@ impl Store {
                 now()
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
+            if state == ItemState::Succeeded {
+                ensure!(
+                    outcome.pr_url.is_none() || outcome.commit_sha.is_some(),
+                    "missing shipped PR head"
+                );
+                if let Some(head) = &outcome.commit_sha {
+                    set_shipped_pr_heads(tx, id, head)?;
+                }
+            }
             let item = self.settle_and_notify(tx, id, state, delivery)?;
             if let Some(path) = cleanup_repo_path {
                 assert!(item.worktree.is_some(), "cleanup requires a recorded worktree");
@@ -716,6 +726,19 @@ fn queue_dependencies(tx: &Transaction, new: &NewItem) -> Result<Vec<i64>> {
         );
     }
     Ok(depends_on)
+}
+
+/// Makes `head` the latest delivery to every pull request of the item's branch, whether or not
+/// the item found one or pushed: all items on a branch build on its one local tip. An approval of
+/// what an earlier run delivered there must not outlast that.
+fn set_shipped_pr_heads(tx: &Transaction, id: i64, head: &str) -> Result<()> {
+    let sql = "INSERT OR REPLACE INTO shipped_pr_heads (url, head)
+               SELECT known.pr_url, ?2 FROM items AS own JOIN items AS known
+                 ON known.id = own.id OR (known.repo = own.repo AND known.branch = own.branch)
+                 WHERE own.id = ?1 AND known.pr_url IS NOT NULL
+               UNION SELECT target_url, ?2 FROM onto_pull_requests WHERE id = ?1";
+    tx.execute(sql, params![id, head])?;
+    Ok(())
 }
 
 fn insert_pr_target(
