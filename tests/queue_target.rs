@@ -1,7 +1,7 @@
 mod common;
 
 use aeon::model::{Delivery, ItemState};
-use common::{World, git};
+use common::{World, git, http, wait_for};
 
 fn queue(world: &World, target: &str) -> (bool, String) {
     queue_with_key(world, target, "verification")
@@ -119,4 +119,80 @@ fn a_follow_up_can_name_a_queued_items_reserved_branch() {
     assert_eq!(parent.branch, None);
     assert!(ok, "{output}");
     assert_eq!(world.store().item(2).unwrap().onto.as_deref(), Some("aeon/1-new-work"));
+}
+
+#[tokio::test]
+async fn commit_targets_reserve_their_own_branches_in_priority_order() {
+    let world = World::new("queue-commit-lock", Delivery::Local);
+    let store = world.store();
+    store.set_settings(&[("max_agents", "2"), ("max_load", "100000")]).unwrap();
+    let commit = git(&world.repo, &["rev-parse", "HEAD"]);
+    for title in ["First", "Second"] {
+        let (ok, output) = world.aeon(&[
+            "queue",
+            "--repo",
+            "demo",
+            "--engine",
+            "codex",
+            "--model",
+            "sol",
+            "--effort",
+            "low",
+            "--title",
+            title,
+            "--brief",
+            "SLEEP: 60",
+            "--onto",
+            &commit,
+        ]);
+        assert!(ok, "{output}");
+    }
+    let lower = world.queue("Lower priority", "SLEEP: 60", |new| new.priority = -1);
+    let follow_up = world.queue("Same destination", "SLEEP: 60", |new| {
+        new.priority = -2;
+        new.onto = Some("aeon/1-first".into());
+    });
+    let daemon = world.start().await;
+    wait_for("two prepared workers", || {
+        let items = store.items(false).unwrap();
+        (items
+            .iter()
+            .filter(|item| item.state == ItemState::Running && item.branch.is_some())
+            .count()
+            == 2
+            && store.item(follow_up.id).unwrap().waiting.is_some())
+        .then_some(())
+    })
+    .await;
+    let (_, status) = http(daemon.addr, "GET", "/api/status", None).await;
+    println!("{}", status["text"].as_str().unwrap());
+    let first = store.item(1).unwrap();
+    let second = store.item(2).unwrap();
+    let lower = store.item(lower.id).unwrap();
+    if second.state != ItemState::Running {
+        daemon.stop().await.unwrap();
+        panic!(
+            "second commit target was held: {:?}, lower priority: {:?}",
+            second.waiting, lower.state
+        );
+    }
+    assert_eq!(first.branch.as_deref(), Some("aeon/1-first"));
+    assert_eq!(second.branch.as_deref(), Some("aeon/2-second"));
+    assert_eq!(first.start_sha.as_deref(), Some(commit.as_str()));
+    assert_eq!(second.start_sha.as_deref(), Some(commit.as_str()));
+    assert_eq!(second.waiting, None);
+    assert_eq!(lower.state, ItemState::Queued);
+    assert_eq!(lower.waiting.as_deref(), Some("agent cap reached (2 of 2)"));
+
+    store.set_setting("max_agents", "4").unwrap();
+    let branch_reason = "#1 is working on the same branch";
+    wait_for("the real branch hold", || {
+        (store.item(follow_up.id).unwrap().waiting.as_deref() == Some(branch_reason)).then_some(())
+    })
+    .await;
+    world.wait_item(lower.id, ItemState::Running).await;
+    let (_, status) = http(daemon.addr, "GET", "/api/status", None).await;
+    println!("{}", status["text"].as_str().unwrap());
+    assert!(status["text"].as_str().unwrap().contains(branch_reason));
+    daemon.stop().await.unwrap();
 }

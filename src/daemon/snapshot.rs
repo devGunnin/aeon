@@ -30,10 +30,14 @@ impl Snapshot {
     }
 
     fn open_items(conn: &Connection) -> Result<Self> {
+        // Commit targets also store their SHA in onto for older daemons. Only a branch
+        // target selects an existing destination; commit targets reserve their own branch.
         let mut query = conn.prepare_cached(
-            "SELECT id, state, priority, depends_on, heavy, repo, COALESCE(onto, branch),
+            "SELECT id, state, priority, depends_on, heavy, repo,
+                    COALESCE(CASE WHEN onto_commit IS NULL THEN onto END, branch),
                     waiting, cancel_requested, title
-             FROM items WHERE state IN ('queued', 'blocked', 'running', 'shipping')",
+             FROM items LEFT JOIN onto_commits USING (id)
+             WHERE state IN ('queued', 'blocked', 'running', 'shipping')",
         )?;
         let mut rows = query.query([])?;
         let mut snapshot = Self::default();
