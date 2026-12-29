@@ -17,7 +17,8 @@
 # A card agent obeys only lines that start with `CARD `, as in `CARD SAY: text`: its prompt quotes
 # the brief of an item, whose directives are the worker's.
 # The orchestrator's prompts go to $AEON_HOME/fake-tau.log, a worker's beside its directory;
-# its engine, model, effort and resumption to $AEON_HOME/orchestrator-choices.log.
+# its engine, model, effort and resumption to $AEON_HOME/orchestrator-choices.log, and its system
+# prompts to $AEON_HOME/orchestrator-systems.log.
 if [ "$1" = serve ]; then
   [ "$4 $5" = "--cleanup tree" ] || { echo "missing tree cleanup" >&2; exit 2; }
   exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$3"
@@ -25,7 +26,7 @@ fi
 [ "$1" = send ] && exec python3 "$(dirname "$(realpath "$0")")/bus.py" "$@"
 [ "$1" = run ] || { echo "usage: tau run ..." >&2; exit 2; }
 shift
-cwd=. resume= prompt= limit= system=no
+cwd=. resume= prompt= limit= system=no extra=
 while [ $# -gt 0 ]; do
   case $1 in
     --cwd) cwd=$2; shift 2 ;;
@@ -33,7 +34,7 @@ while [ $# -gt 0 ]; do
     --model) model=$2; shift 2 ;;
     --resume=*) resume=${1#--resume=}; shift ;;
     --time-limit=*) limit=${1#--time-limit=}; shift ;;
-    --extra-system=*) system=yes; shift ;;
+    --extra-system=*) system=yes extra=${1#--extra-system=}; shift ;;
     --effort=*) effort=${1#--effort=}; shift ;;
     -)
       if [ "$AEON_AGENT" = worker ]; then
@@ -55,6 +56,8 @@ log=$PWD.prompts.log
 [ "$AEON_AGENT" = orchestrator ] && log=$AEON_HOME/fake-tau.log
 [ "$AEON_AGENT" = orchestrator ] &&
   printf '%s %s %s resumed=%s\n' "$engine" "$model" "$effort" "${resume:+yes}" >> "$AEON_HOME/orchestrator-choices.log"
+[ "$AEON_AGENT" = orchestrator ] &&
+  printf '=== system\n%s\n' "$extra" >> "$AEON_HOME/orchestrator-systems.log"
 printf '=== session=%s resumed=%s system=%s\n%s\n' "$session" "${resume:+yes}" "$system" "$prompt" >> "$log"
 
 if [ "$AEON_AGENT" = card ]; then

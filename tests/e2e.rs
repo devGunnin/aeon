@@ -410,19 +410,21 @@ async fn memory_is_injected_at_every_session_start_and_survives_a_restart() {
     daemon.stop().await.unwrap();
 
     let prompts = world.orchestrator_prompts();
-    assert_eq!(prompts.len(), 3, "{prompts:#?}");
+    let systems = world.orchestrator_systems();
+    assert_eq!((prompts.len(), systems.len()), (3, 3), "{prompts:#?}");
     for (index, fresh) in [(0, true), (1, false), (2, true)] {
         let prompt = &prompts[index];
         assert_eq!(prompt.contains("# Session start"), fresh, "prompt {index}: {prompt}");
         assert_eq!(prompt.contains("resumed=yes"), !fresh, "prompt {index}: {prompt}");
         assert!(prompt.contains("system=yes"), "the system prompt goes with every turn");
-        assert!(prompt.contains("[d1] Always answer in bullet points"), "prompt {index}");
+        let directive = "\n[d1] Always answer in bullet points; never merge on Fridays.\n";
+        assert_eq!(systems[index].matches(directive).count(), 1, "system {index}");
+        assert!(!prompt.contains(directive), "said once, not in prompt {index}: {prompt}");
         assert_eq!(prompt.contains("# Your saved state now"), !fresh, "prompt {index}");
     }
     for index in [0, 2] {
         let start = prompts[index].split("[operator]").next().unwrap();
         let start = start.split_once('\n').unwrap().1;
-        assert!(start.contains("[d1] Always answer in bullet points; never merge on Fridays."));
         assert!(start.contains("[m300] fact 299"), "newest memories first: {start}");
         assert!(start.contains(" more: `aeon recall`)"), "overflow is named: {start}");
         assert!(start.contains("#1 queued demo \"Waiting item 0\""), "{start}");
