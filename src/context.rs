@@ -87,13 +87,20 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
 }
 
+const GLOBAL_PROFILE_HEADING: &str = "# Global operator profile";
+
 pub(crate) fn system_prompt(global_profile: &str) -> String {
     let mut prompt = ORCHESTRATOR_PROMPT.to_string();
     if !global_profile.trim().is_empty() {
-        prompt.push_str("\n\n# Global operator profile\n");
-        prompt.push_str(global_profile);
+        prompt.push_str(&format!("\n\n{GLOBAL_PROFILE_HEADING}\n{global_profile}"));
     }
     prompt
+}
+
+/// What a turn says when the global profile in the session's system prompt is out of date.
+pub(crate) fn profile_change(global_profile: &str) -> String {
+    let text = if global_profile.trim().is_empty() { "(none)" } else { global_profile };
+    format!("\n{GLOBAL_PROFILE_HEADING}\n[Changed. Replaces the earlier text.]\n{text}\n")
 }
 
 pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
