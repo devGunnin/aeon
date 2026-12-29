@@ -89,6 +89,7 @@
     "/api/items/1/log?limit=501": { log: [] },
     "/api/chat?limit=300": { messages: [] },
     "/api/agents": { agents: [] },
+    "/api/assets": () => Response.json({ error: "no shelves yet" }, { status: 500 }),
     "/api/cards?all=true": { cards: [] },
     "/api/usage": {
       checked_at: now - 120,

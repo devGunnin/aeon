@@ -177,6 +177,9 @@ nav a[href="#/agents"] small:not(:empty)::before {
   box-shadow: var(--shadow); animation: appear 180ms var(--ease);
 }
 .toast[data-tone="error"] {border-left: 4px solid var(--accent)}
+/* Shown until the app has what it needs; a quick start does not flash it. */
+.connecting {animation: appear 180ms 400ms var(--ease) backwards}
+@media (scripting: none) {.connecting {display: none}}
 .between {display: flex; align-items: center; justify-content: space-between; gap: 12px}
 .count {color: var(--muted); font: 13px var(--mono)}
 .empty {padding-block: 28px}

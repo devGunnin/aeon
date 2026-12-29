@@ -168,10 +168,12 @@ async function boot() {
   const calm = document.getElementById("calm");
   const shelfToggle = document.getElementById("shelf-toggle");
   const link = document.getElementById("link-state");
-  assert(view && nav && calm && shelfToggle && link, "index.html has the app's hosts");
+  const lost = document.getElementById("connection-lost");
+  assert(view && nav && calm && shelfToggle && link && lost, "index.html has the app's hosts");
+  const onLost = () => { lost.hidden = false; };
   wireTheme(document.querySelector(".appearance"));
   try {
-    await start();
+    await start(onLost);
   } catch (err) {
     calm.hidden = true;
     shelfToggle.hidden = true;
@@ -182,7 +184,7 @@ async function boot() {
     return;
   }
   // A new home opens setup once by itself; one that was in use is only told where it is.
-  if ((await askSetup()) === "first_run" && ["", "#/", "#/chat"].includes(window.location.hash)) {
+  if ((await askSetup(onLost)) === "first_run" && ["", "#/", "#/chat"].includes(window.location.hash)) {
     window.history.replaceState(null, "", "#/setup");
   }
   wireCalm(calm);
@@ -199,4 +201,8 @@ async function boot() {
   mountRouter(view, nav);
 }
 
-boot();
+// By now theme.js and each stylesheet has come or failed; one that was cut has no rules. loading.js,
+// which opens the page again when one failed, may be late or lost itself.
+const styles = [...document.querySelectorAll('link[rel="stylesheet"]')];
+window.aeonWhole = Boolean(window.aeonTheme) && styles.every((link) => link.sheet?.cssRules.length > 0);
+if (window.aeonSettle?.() ?? window.aeonWhole) boot();

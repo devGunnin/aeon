@@ -40,6 +40,7 @@ const FILES: &[(&str, &[u8])] = &[
     embed!("dictation.css"),
     embed!("setup.css"),
     embed!("packs.css"),
+    embed!("loading.js"),
     embed!("theme.js"),
     embed!("app.js"),
     embed!("api.js"),

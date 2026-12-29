@@ -1,6 +1,6 @@
 // One item: its facts, what it was asked, how it ended, its live log and its diff.
 
-import { get, post } from "./api.js";
+import { get, getThrough, post } from "./api.js";
 import { choices } from "./agents.js";
 import { diffFiles } from "./diff.js";
 import { assert, clock, cost, duration, h, icon, pageTitle, present, readingPlace, returnToPlace, toast, tokens } from "./dom.js";
@@ -374,7 +374,7 @@ export function mountItem(root, id) {
     shelfRead = true;
     loadShelf(id).catch((err) => toast(`Could not load the assets of #${id}: ${err.message}`, "error"));
   };
-  get(`/api/items/${id}`, { signal })
+  getThrough(`/api/items/${id}`, { signal })
     .then(({ item }) => {
       if (signal.aborted) return;
       assert(item?.id === id, "the detail response matches the requested id");
