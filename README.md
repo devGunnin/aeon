@@ -147,9 +147,13 @@ The operator has the same command, plus `aeon chat TEXT`, `aeon repo add|remove`
 
 Keep durable preferences in **Profile** in the web app, or edit the Markdown files under
 `$AEON_HOME/profile/` by hand. `global.md` lives at a fixed position in the orchestrator's
-system prompt. `repos/<name>.md` comes into the current turn when the operator names that
+system prompt. `repos/<name>.md` comes into the conversation when the operator names that
 repo or references one of its items, or when the queue reports news for it. Other repos
-appear as names in a one-line index. The orchestrator reads the repo's rules before
+appear as names in a one-line index. A Claude Code session gets each of these rules, and the
+directives, once and again when they change. Its system prompt holds them too, and brings
+them back when Claude Code compacts the conversation. Rules too large for the system
+prompt's command-line argument travel in the turn every time. Other engines get the
+directives and relevant repo profiles every turn. The orchestrator reads the repo's rules before
 queueing and writes the applicable instructions into the worker's brief. The queue
 confirmation repeats the repo rules for the orchestrator. Aeon asks the orchestrator to
 condense profiles above roughly 1500 tokens globally or 1000 per repo.

@@ -210,6 +210,13 @@ exec git "$@"
         log.split("=== session=").skip(1).map(str::to_string).collect()
     }
 
+    /// The system prompt of each orchestrator run, empty where there was none.
+    pub fn orchestrator_systems(&self) -> Vec<String> {
+        let log =
+            fs::read_to_string(self.home.join("orchestrator-systems.log")).unwrap_or_default();
+        log.split("=== system\n").skip(1).map(str::to_string).collect()
+    }
+
     /// The engine, model, effort and `resumed=yes` or `resumed=` of each orchestrator run.
     pub fn orchestrator_choices(&self) -> Vec<String> {
         let log =
