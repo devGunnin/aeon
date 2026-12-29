@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 
 use crate::profile::write_markdown;
 
@@ -41,16 +41,44 @@ impl RulesFile {
         &self.path
     }
 
+    /// What a turn says after its rules if they could not be saved, as the engine still reads the
+    /// old file. Codex goes on with old rules unless each one is named. This is only about that
+    /// turn: the next one may save the file again.
+    pub(super) fn replacement(&self, rules: &str) -> String {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let old = std::fs::read(&self.path).unwrap_or_default();
+        let old = String::from_utf8_lossy(&old).replace('\0', "");
+        let mut text = format!(
+            "\n# This message replaces {name}\n\
+             Aeon could not update {name}, so your copy is out of date. For this message, ignore \
+             all of it and follow only the rules given here.\n"
+        );
+        let managed = old.split_once(END).map_or("", |(managed, _)| managed);
+        for heading in managed.lines().filter(|line| line.starts_with('#')) {
+            if !rules.lines().any(|line| line == heading) {
+                text.push_str(&format!("\n{heading}\n[Withdrawn. No longer applies.]\n(none)\n"));
+            }
+        }
+        // The engine reads no more than this of it either.
+        let own: String = own_text(&old).chars().take(self.limit).collect();
+        if !own.trim().is_empty() {
+            text.push_str(&format!(
+                "\n# The operator's own text in {name}, which still applies\n{own}\n"
+            ));
+        }
+        text
+    }
+
     /// How many bytes of rules fit beside the operator's own text.
     pub(super) fn room(&self) -> usize {
         let own = self.now.as_deref().map_or(0, |now| own_text(now).len());
         self.limit.saturating_sub(END.len() + own)
     }
 
-    pub(super) fn save(self, rules: &str) -> Result<()> {
-        let now = self.now?;
-        let next = format!("{rules}{END}{}", own_text(&now));
-        if next == now { Ok(()) } else { write_markdown(&self.path, &next) }
+    pub(super) fn save(&self, rules: &str) -> Result<()> {
+        let now = self.now.as_ref().map_err(|err| anyhow!("{err:#}"))?;
+        let next = format!("{rules}{END}{}", own_text(now));
+        if next == *now { Ok(()) } else { write_markdown(&self.path, &next) }
     }
 }
 

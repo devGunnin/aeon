@@ -15,8 +15,8 @@ use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
-    ContextParts, Rules, SILENT_REPLY, Standing, may_stay_silent, profile_for_prompt, turn_prompt,
-    turn_repos, turn_state, worker_models,
+    CHANGED_IN_FILE, CHANGED_IN_MESSAGE, ContextParts, Rules, SILENT_REPLY, Standing,
+    may_stay_silent, profile_for_prompt, turn_prompt, turn_repos, turn_state, worker_models,
 };
 use crate::daemon::Ctx;
 use crate::engines::{self, Catalog};
@@ -543,7 +543,7 @@ fn turn_spec(
     let standing =
         file.as_ref().map_or(Standing::SystemPrompt, |file| Standing::File { bytes: file.room() });
     let global_profile = profile_for_prompt(&ctx.store, None);
-    let (system, rules) = delivered.rules.update(
+    let (system, mut rules) = delivered.rules.update(
         &ctx.store,
         inbox,
         &parts.directives,
@@ -552,14 +552,18 @@ fn turn_spec(
         standing,
     )?;
     rules_file::clear(&cwd, file.as_ref().map(RulesFile::path));
-    let extra_system = match file.map(|file| file.save(&system)) {
-        Some(Ok(())) => None,
-        // Tau puts the text before the prompt of an engine without a system prompt.
-        Some(Err(err)) => {
-            eprintln!("aeon: every turn repeats the rules: {err:#}");
-            Some(system)
-        }
+    let extra_system = match file {
         None => Some(system),
+        Some(file) => match file.save(&system) {
+            Ok(()) => None,
+            // Tau puts the text before the prompt of an engine without a system prompt.
+            Err(err) => {
+                eprintln!("aeon: every turn repeats the rules: {err:#}");
+                rules = rules.replace(CHANGED_IN_FILE, CHANGED_IN_MESSAGE);
+                rules.push_str(&file.replacement(&format!("{system}\n{rules}")));
+                Some(system)
+            }
+        },
     };
     let mut saved_state = turn_state(&parts, fresh);
     {

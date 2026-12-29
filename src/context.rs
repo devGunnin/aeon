@@ -102,8 +102,12 @@ pub(crate) struct Rules {
     held: BTreeSet<String>,
 }
 
-const CHANGED_IN_FILE: &str =
+pub(crate) const CHANGED_IN_FILE: &str =
     "[Changed. The text in your AGENTS.md instructions is current and replaces the earlier one.]";
+
+/// Stands in for [`CHANGED_IN_FILE`] when Aeon could not write the file.
+pub(crate) const CHANGED_IN_MESSAGE: &str =
+    "[Changed. The text at the start of this message replaces the earlier one.]";
 
 /// Where an engine keeps the text that outlasts a compaction.
 #[derive(Debug, Clone, Copy, PartialEq)]

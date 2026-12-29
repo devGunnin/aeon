@@ -349,6 +349,77 @@ async fn a_rules_file_that_aeon_cannot_read_stops_no_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_replaces_the_old_rules_in_a_file_that_aeon_cannot_write() {
+    for (engine, model) in [("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon")] {
+        let world = World::new(&format!("settings-rules-stale-{engine}"), Delivery::Local);
+        let store = world.store();
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
+        store.set_profile(None, "Be brief.", None).unwrap();
+        store.set_profile(Some("demo"), "Run make test.", None).unwrap();
+        let file = world.home.join("orchestrator/AGENTS.md");
+        let daemon = world.start().await;
+        say_and_wait(&world, daemon.addr, "SAY: one").await;
+        let own = "Text the operator keeps in the file.\n";
+        let old = fs::read_to_string(&file).unwrap() + own;
+        fs::write(&file, &old).unwrap();
+
+        // The temporary file of the replacement cannot be opened.
+        let block = world.home.join("orchestrator/.AGENTS.md.tmp");
+        fs::create_dir(&block).unwrap();
+        store.set_profile(None, "Be thorough.", None).unwrap();
+        store.set_profile(Some("demo"), "", None).unwrap();
+        say_and_wait(&world, daemon.addr, "SAY: two").await;
+        assert_eq!(fs::read_to_string(&file).unwrap(), old);
+        fs::remove_dir(&block).unwrap();
+        say_and_wait(&world, daemon.addr, "SAY: three").await;
+        daemon.stop().await.unwrap();
+
+        let (systems, prompts) = (world.orchestrator_systems(), world.orchestrator_prompts());
+        // The fake Tau adds what the engine reads of the file.
+        let sent = systems[1].replace(old.trim_end(), "");
+        assert!(sent.contains("Be thorough.") && !sent.contains("Run make test."), "{sent}");
+        let turn = &prompts[1];
+        assert!(turn.contains("[Changed. The text at the start of this message"), "{turn}");
+        assert!(turn.contains("for demo\n[Changed. Replaces the earlier text.]\n(none)"), "{turn}");
+        assert!(turn.contains("# This message replaces AGENTS.md") && turn.contains(own), "{turn}");
+        assert!(!turn.contains("AGENTS.md instructions is current"), "{turn}");
+        let now = fs::read_to_string(&file).unwrap();
+        assert!(now.contains("Be thorough.") && !now.contains("Run make test."), "{now}");
+        assert!(now.ends_with(own) && !prompts[2].contains("This message replaces"), "{now}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_hears_which_rules_in_a_stale_file_are_withdrawn() {
+    let world = World::new("settings-rules-withdrawn", Delivery::Local);
+    let store = world.store();
+    store
+        .set_settings(&[("orchestrator_engine", "codex"), ("orchestrator_model", "gpt-6.3-astra")])
+        .unwrap();
+    store.set_directive("Finish tonight.", None).unwrap();
+    store.set_profile(None, "Be brief.", None).unwrap();
+    store.set_profile(Some("demo"), "Run make test.", None).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: one").await;
+    daemon.stop().await.unwrap();
+
+    fs::create_dir(world.home.join("orchestrator/.AGENTS.md.tmp")).unwrap();
+    store.clear_directive(1).unwrap();
+    store.set_profile(None, "", None).unwrap();
+    store.set_profile(Some("demo"), "", None).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: two").await;
+    daemon.stop().await.unwrap();
+    let turn = &world.orchestrator_prompts()[1];
+    assert_eq!(turn.matches("\n[Withdrawn. No longer applies.]\n(none)\n").count(), 3, "{turn}");
+    for old in ["# Global operator profile\n[W", "until cleared)\n[W", "profile for demo\n[W"] {
+        assert!(turn.contains(old), "{old}: {turn}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_claude_code_turn_says_a_changed_global_profile_once() {
     let world = World::new("settings-profile", Delivery::Local);
     let store = world.store();

@@ -159,7 +159,8 @@ gone, and Codex adds the whole file to the conversation again. Rules that do not
 32 KiB and agy 24 KB. You can keep text of your own below the last line Aeon writes to
 `AGENTS.md`; it uses up some of that room. If you keep an `AGENTS.override.md` there, Codex
 reads only that one, so Aeon writes to it in the same way. If Aeon cannot read or write the
-file (it must be UTF-8), every turn carries the rules instead. The orchestrator reads the repo's rules before
+file (it must be UTF-8), every turn carries the rules instead and
+says that those in the file are out of date. The orchestrator reads the repo's rules before
 queueing and writes the applicable instructions into the worker's brief. The queue
 confirmation repeats the repo rules for the orchestrator. Aeon asks the orchestrator to
 condense profiles above roughly 1500 tokens globally or 1000 per repo.
