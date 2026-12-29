@@ -33,6 +33,8 @@ use crate::worker::Stop;
 mod rules_file;
 mod standby;
 
+use rules_file::RulesFile;
+
 const ACTIVITY_CHARS: usize = 200;
 const PART_CHARS: usize = 4000;
 const MAX_PARTS: usize = 50;
@@ -537,9 +539,9 @@ fn turn_spec(
     let fresh = resume.is_none();
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
-    let file = rules_file::RulesFile::open(&cwd)?;
+    let file = RulesFile::of(&engine, &cwd);
     let standing =
-        file.room(&engine).map_or(Standing::SystemPrompt, |bytes| Standing::File { bytes });
+        file.as_ref().map_or(Standing::SystemPrompt, |file| Standing::File { bytes: file.room() });
     let global_profile = profile_for_prompt(&ctx.store, None);
     let (system, rules) = delivered.rules.update(
         &ctx.store,
@@ -549,12 +551,15 @@ fn turn_spec(
         !fresh,
         standing,
     )?;
-    let extra_system = if standing == Standing::SystemPrompt {
-        file.save("")?;
-        Some(system)
-    } else {
-        file.save(&system)?;
-        None
+    rules_file::clear(&cwd, file.as_ref().map(RulesFile::path));
+    let extra_system = match file.map(|file| file.save(&system)) {
+        Some(Ok(())) => None,
+        // Tau puts the text before the prompt of an engine without a system prompt.
+        Some(Err(err)) => {
+            eprintln!("aeon: every turn repeats the rules: {err:#}");
+            Some(system)
+        }
+        None => Some(system),
     };
     let mut saved_state = turn_state(&parts, fresh);
     {

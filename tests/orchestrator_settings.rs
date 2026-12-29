@@ -269,10 +269,10 @@ async fn a_session_hears_each_rule_once_and_again_when_it_changes() {
         let said = |text: &str| -> Vec<bool> { prompts.iter().map(|p| p.contains(text)).collect() };
         assert_eq!(said("Run make test."), [false; 4]);
         // Claude Code ignores a changed system prompt, so the turn has to say it. Codex and agy
-        // take up the changed file.
-        let changed = [false, false, engine == "claude-code", false];
-        for text in ["Be thorough.", "Finish tomorrow.", "[Changed."] {
-            assert_eq!(said(text), changed, "{engine}: {text}");
+        // take up the changed file, so the turn only says that it changed.
+        assert_eq!(said("[Changed."), [false, false, true, false], "{engine}");
+        for text in ["Be thorough.", "Finish tomorrow."] {
+            assert_eq!(said(text), [false, false, engine == "claude-code", false], "{engine}");
         }
         assert_eq!(systems[0], systems[1]);
         assert_eq!(systems[2], systems[3]);
@@ -288,6 +288,63 @@ async fn a_session_hears_each_rule_once_and_again_when_it_changes() {
         if engine == "claude-code" {
             assert_eq!(fs::read_to_string(&file).unwrap(), own);
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_gets_the_rules_in_the_override_file_it_reads_instead() {
+    let world = World::new("settings-rules-override", Delivery::Local);
+    let store = world.store();
+    store
+        .set_settings(&[("orchestrator_engine", "codex"), ("orchestrator_model", "gpt-6.3-astra")])
+        .unwrap();
+    store.set_profile(None, "Be brief.", None).unwrap();
+    let file = |name: &str| world.home.join("orchestrator").join(name);
+    let read = |name: &str| fs::read_to_string(file(name)).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: one").await;
+    assert!(read("AGENTS.md").contains("Be brief."));
+    let own = "Text the operator keeps in the override.\n";
+    fs::write(file("AGENTS.override.md"), own).unwrap();
+    say_and_wait(&world, daemon.addr, "SAY: two").await;
+    let text = read("AGENTS.override.md");
+    assert!(text.contains("Be brief.") && text.ends_with(own), "{text}");
+    assert!(!file("AGENTS.md").exists(), "Codex does not read this one now");
+
+    put(
+        daemon.addr,
+        json!({ "orchestrator_engine": "agy", "orchestrator_model": "gemini-4-neon" }),
+    )
+    .await;
+    say_and_wait(&world, daemon.addr, "SAY: three").await;
+    assert!(read("AGENTS.md").contains("Be brief."));
+    assert_eq!(read("AGENTS.override.md"), own);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rules_file_that_aeon_cannot_read_stops_no_turn() {
+    for (engine, model) in
+        [("claude-code", "opus"), ("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon")]
+    {
+        let world = World::new(&format!("settings-rules-unread-{engine}"), Delivery::Local);
+        let store = world.store();
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
+        store.set_profile(None, "Be brief.", None).unwrap();
+        let file = world.home.join("orchestrator/AGENTS.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let own = b"\xff\xfeA\0";
+        fs::write(&file, own).unwrap();
+        let daemon = world.start().await;
+        say_and_wait(&world, daemon.addr, "SAY: one").await;
+        say_and_wait(&world, daemon.addr, "SAY: two").await;
+        daemon.stop().await.unwrap();
+        let systems = world.orchestrator_systems();
+        assert_eq!(systems.len(), 2);
+        assert!(systems.iter().all(|system| system.contains("Be brief.")), "{engine}");
+        assert_eq!(fs::read(&file).unwrap(), own);
     }
 }
 

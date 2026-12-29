@@ -381,23 +381,34 @@ fn a_file_holds_every_rule_that_fits_and_the_turn_says_only_the_rest() {
     let first = turn("Be brief.", "web", false);
     assert!(first.0.contains("web rule") && first.0.contains("api rule") && first.1.is_empty());
     assert_eq!(turn("Be brief.", "api", true), first);
-    // The engine takes up a changed file by itself, so the turn stays silent.
+    // The engine takes up a changed file by itself. The turn only says that the rule changed.
     let (file, said) = turn("Be thorough.", "Anything else?", true);
-    assert!(file.contains("Be thorough.") && !file.contains("Be brief.") && said.is_empty());
+    assert!(file.contains("Be thorough.") && !file.contains("Be brief."));
+    assert!(
+        said.contains("[Changed. The text in your AGENTS.md") && !said.contains("Be thorough.")
+    );
+    assert_eq!(turn("Be thorough.", "Anything else?", true), (file, String::new()));
 
     // Both repos no longer fit. The one that this turn is not about makes room.
     let (api, web) = ("api".repeat(1000), "web".repeat(1000));
     store.set_profile(Some("api"), &api, None).unwrap();
     store.set_profile(Some("web"), &web, None).unwrap();
     let (file, said) = turn("", "web", true);
-    assert!(file.contains(&web) && !file.contains(&api) && said.is_empty(), "{said}");
+    assert!(file.contains(&web) && !file.contains(&api) && !said.contains(&web), "{said}");
+    assert!(
+        said.contains("# Global operator profile\n[Changed. Replaces the earlier text.]\n(none)")
+    );
     assert_eq!(turn("", "Anything else?", true), (file, String::new()));
     let (file, said) = turn("", "api and web", true);
     assert!(file.contains(&api) && !file.contains(&web), "{file}");
-    assert_eq!(said, format!("\n## Operator profile for web\n{web}\n"));
-    // Only the conversation holds web's old rules, so a turn has to say that they are gone.
+    assert!(said.contains("## Operator profile for api\n[Changed. The text in your AGENTS.md"));
+    assert!(said.ends_with(&format!("\n## Operator profile for web\n{web}\n")), "{said}");
+    // Only the conversation holds web's old rules. Turns that are not about web change nothing
+    // about that: once they are gone, a turn has to say so.
+    assert_eq!(turn("", "Anything else?", true).1, "");
     store.set_profile(Some("web"), "", None).unwrap();
-    assert!(turn("", "api and web", true).1.ends_with("text.]\n(none)\n"));
+    let gone = "\n## Operator profile for web\n[Changed. Replaces the earlier text.]\n(none)\n";
+    assert_eq!(turn("", "api and web", true).1, gone);
     assert_eq!(turn("", "api and web", true).1, "");
 }
 

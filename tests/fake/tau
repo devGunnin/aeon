@@ -58,7 +58,9 @@ log=$PWD.prompts.log
   printf '%s %s %s resumed=%s\n' "$engine" "$model" "$effort" "${resume:+yes}" >> "$AEON_HOME/orchestrator-choices.log"
 # Codex and agy read this file at every start and resume.
 if [ "$AEON_AGENT" = orchestrator ] && [ "$engine" != claude-code ]; then
-  extra=$extra$(cat AGENTS.md)
+  file=AGENTS.md
+  [ "$engine" = codex ] && [ -f AGENTS.override.md ] && file=AGENTS.override.md
+  extra=$extra$(iconv -c -f UTF-8 -t UTF-8 "$file" | tr -d '\000')
 fi
 [ "$AEON_AGENT" = orchestrator ] &&
   printf '=== system\n%s\n' "$extra" >> "$AEON_HOME/orchestrator-systems.log"

@@ -96,9 +96,14 @@ const DIRECTIVES_HEADING: &str =
 /// engine reads again when it compacts the conversation; see [`Standing`].
 #[derive(Debug, Default)]
 pub(crate) struct Rules {
-    previous: BTreeMap<String, String>,
-    overflow: BTreeSet<String>,
+    /// The latest text the session got of each section, in whichever way.
+    given: BTreeMap<String, String>,
+    /// The sections in the latest standing text.
+    held: BTreeSet<String>,
 }
+
+const CHANGED_IN_FILE: &str =
+    "[Changed. The text in your AGENTS.md instructions is current and replaces the earlier one.]";
 
 /// Where an engine keeps the text that outlasts a compaction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,8 +112,10 @@ pub(crate) enum Standing {
     /// so the turn says each change too.
     SystemPrompt,
     /// The `AGENTS.md` of Codex and agy, of which they read this many bytes. A resumed session
-    /// takes up a changed one by itself, and Codex adds all of it to the conversation again. So
-    /// it holds the profiles of all repos from the start if they fit.
+    /// takes up a changed one by itself, but may go on from what the conversation still shows. So
+    /// the turn names each changed section and says which are gone. Codex adds a changed file to
+    /// the conversation as a whole, so it holds the profiles of all repos from the start if they
+    /// fit.
     File { bytes: usize },
 }
 
@@ -144,63 +151,72 @@ impl Rules {
         let relevant: BTreeSet<_> = relevant.iter().map(|r| repo_profile_heading(r)).collect();
         for repo in store.profiled_repos()? {
             let heading = repo_profile_heading(&repo);
-            if in_file || relevant.contains(&heading) || self.previous.contains_key(&heading) {
+            if in_file || relevant.contains(&heading) || self.given.contains_key(&heading) {
                 now.insert(heading, profile_for_prompt(store, Some(&repo)));
             }
         }
         // A profile that is gone no longer applies, which the session has to hear too.
-        for heading in self.previous.keys() {
+        for heading in self.given.keys() {
             now.entry(heading.clone()).or_default();
         }
-        let section = |heading: &str, text: &str| format!("\n\n{heading}\n{}", text.trim_end());
+        for text in now.values_mut() {
+            text.truncate(text.trim_end().len());
+        }
+        let section = |heading: &str, text: &str| match text {
+            "" => String::new(),
+            _ => format!("\n\n{heading}\n{text}"),
+        };
         // A file is small. If not all fit, add only the repos this turn is about, and if those do
         // not fit either, drop the others. A repo returns when it comes up.
         for keep_earlier in [true, false] {
             let size: usize = now.iter().map(|(heading, text)| section(heading, text).len()).sum();
             if in_file && ORCHESTRATOR_PROMPT.len() + size > standing.bytes() {
-                now.retain(|heading, _| {
+                now.retain(|heading, text| {
                     !heading.starts_with(REPO_PROFILE_HEADING)
+                        || text.is_empty()
                         || relevant.contains(heading)
-                        || keep_earlier && self.previous.contains_key(heading)
+                        || keep_earlier && self.held.contains(heading)
                 });
             }
         }
         // Whole sections that do not fit travel in the turn, over stdin.
-        let prior_overflow = std::mem::take(&mut self.overflow);
+        let held_before = std::mem::take(&mut self.held);
         let mut system = ORCHESTRATOR_PROMPT.to_owned();
         let mut turn = String::new();
         for (heading, text) in &now {
-            let text = text.trim_end();
             let section = section(heading, text);
-            let overflow = !text.is_empty()
-                && (system.len() + section.len() > standing.bytes() || text.contains('\0'));
-            if overflow {
-                self.overflow.insert(heading.clone());
-            } else if !text.is_empty() {
+            let fits = system.len() + section.len() <= standing.bytes() && !text.contains('\0');
+            if fits && !text.is_empty() {
                 system.push_str(&section);
+                self.held.insert(heading.clone());
             }
-            let had = self.previous.get(heading).map(|had| had.trim_end());
-            let changed = resumed && had.unwrap_or_default() != text;
-            let was_said = prior_overflow.contains(heading);
+            let had = self.given.get(heading);
+            let changed = resumed && had.map_or("", String::as_str) != text;
             let lacks_it = match standing {
-                // A compaction may have dropped the previous turn's overflow, even when
-                // this section now fits in the (still ignored) updated system prompt.
-                Standing::SystemPrompt => changed || was_said,
-                // Only the conversation holds the old text of a rule that did not fit.
-                Standing::File { .. } => changed && was_said,
+                // A compaction may have dropped what only the previous turn said, even when this
+                // section now fits in the (still ignored) updated system prompt.
+                Standing::SystemPrompt => {
+                    changed
+                        || had.is_some_and(|had| !had.is_empty() && !held_before.contains(heading))
+                }
+                // The conversation still shows the old rule, or answers that followed it.
+                Standing::File { .. } => changed && had.is_some(),
             };
-            if !overflow && !lacks_it {
+            if fits && !lacks_it {
                 continue;
             }
-            let replaces = if changed && had.is_some() {
-                "[Changed. Replaces the earlier text.]\n"
-            } else {
-                ""
+            let replaces = match (changed && had.is_some(), text.as_str()) {
+                (false, _) => "",
+                (true, text) if in_file && fits && !text.is_empty() => {
+                    turn.push_str(&format!("\n{heading}\n{CHANGED_IN_FILE}\n"));
+                    continue;
+                }
+                (true, _) => "[Changed. Replaces the earlier text.]\n",
             };
             let text = if text.is_empty() { "(none)" } else { text };
             turn.push_str(&format!("\n{heading}\n{replaces}{text}\n"));
         }
-        self.previous = now;
+        self.given.extend(now);
         Ok((system, turn))
     }
 }

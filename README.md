@@ -154,10 +154,12 @@ once and again when they change. Claude Code's system prompt holds them too, and
 back when it compacts the conversation. Codex and agy have no system prompt to set. Aeon
 writes the same text to `$AEON_HOME/orchestrator/AGENTS.md`, which both read when a session
 starts, resumes and compacts (checked with Codex 0.180 and agy 1.6.5). That file holds the
-profiles of all repos if they fit. When it changes, Codex adds the whole file to the
-conversation again. Rules that do not fit travel in the turn: Claude Code takes 127 KiB, Codex
+profiles of all repos if they fit. When it changes, the turn says which rules changed or are
+gone, and Codex adds the whole file to the conversation again. Rules that do not fit travel in the turn: Claude Code takes 127 KiB, Codex
 32 KiB and agy 24 KB. You can keep text of your own below the last line Aeon writes to
-`AGENTS.md`; it uses up some of that room. The orchestrator reads the repo's rules before
+`AGENTS.md`; it uses up some of that room. If you keep an `AGENTS.override.md` there, Codex
+reads only that one, so Aeon writes to it in the same way. If Aeon cannot read or write the
+file (it must be UTF-8), every turn carries the rules instead. The orchestrator reads the repo's rules before
 queueing and writes the applicable instructions into the worker's brief. The queue
 confirmation repeats the repo rules for the orchestrator. Aeon asks the orchestrator to
 condense profiles above roughly 1500 tokens globally or 1000 per repo.
