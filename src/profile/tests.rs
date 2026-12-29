@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::chat::operator_says;
 use crate::context::{
-    ContextParts, ORCHESTRATOR_PROMPT, Rules, profile_for_prompt, session_start,
-    state_without_directives, system_prompt, turn_repo_profiles, turn_repos, turn_start,
+    ContextParts, ORCHESTRATOR_PROMPT, Rules, Standing, profile_for_prompt, session_start,
+    turn_repos, turn_state,
 };
 use crate::model::{Delivery, NewItem, Repo};
 
@@ -221,8 +221,11 @@ fn the_turn_loads_one_or_three_touched_repos_and_indexes_the_rest() {
     let (item, _) = store.queue_item(&new).unwrap();
     let mut delivered = Default::default();
     let mut context = |messages: &[ChatMessage]| {
+        let (rules, _) = Rules::default()
+            .update(&store, messages, &[], "", false, Standing::SystemPrompt)
+            .unwrap();
         turn_repos(&store, messages, &mut delivered).unwrap()
-            + &turn_repo_profiles(&store, messages).unwrap()
+            + rules.strip_prefix(ORCHESTRATOR_PROMPT).unwrap()
     };
     let one = context(&[message("operator", "Queue a change in web.")]);
     let inbox = [
@@ -243,7 +246,7 @@ fn the_turn_loads_one_or_three_touched_repos_and_indexes_the_rest() {
     assert_eq!(other.trim(), index);
     let parts = ContextParts::load(&store).unwrap();
     assert!(!session_start(&parts).contains("rule contents"));
-    assert!(!turn_start(&parts).contains("rule contents"));
+    assert!(!turn_state(&parts, false).contains("rule contents"));
 }
 
 #[test]
@@ -254,18 +257,26 @@ fn global_profile_uses_a_fixed_system_position_across_repo_turns() {
     store.set_profile(None, "Keep status replies short.", None).unwrap();
     store.set_profile(Some("demo"), "Only demo gets this.", None).unwrap();
     let global = profile_for_prompt(&store, None);
-    let system = system_prompt(&global);
+    let system = |text: &str| {
+        let global = profile_for_prompt(&store, None);
+        Rules::default()
+            .update(
+                &store,
+                &[message("operator", text)],
+                &[],
+                &global,
+                false,
+                Standing::SystemPrompt,
+            )
+            .unwrap()
+            .0
+    };
+    let demo = system("Queue for demo");
+    let system = system("hello");
     let profile_offset = ORCHESTRATOR_PROMPT.len() + "\n\n# Global operator profile\n".len();
     assert_eq!(&system[..ORCHESTRATOR_PROMPT.len()], ORCHESTRATOR_PROMPT);
     assert_eq!(&system[profile_offset..], global);
-    let inbox = [message("operator", "Queue for demo")];
-    let turn = turn_repo_profiles(&store, &inbox).unwrap();
-    assert!(turn.contains("Only demo gets this.") && !turn.contains(&global));
-    assert_eq!(system_prompt(&profile_for_prompt(&store, None)), system);
-    store.set_profile(None, "New global preference.", None).unwrap();
-    let updated = system_prompt(&profile_for_prompt(&store, None));
-    assert_eq!(&updated[..profile_offset], &system[..profile_offset]);
-    assert_eq!(&updated[profile_offset..], "New global preference.");
+    assert_eq!(demo, format!("{system}\n\n## Operator profile for demo\nOnly demo gets this."));
 }
 
 #[test]
@@ -280,7 +291,8 @@ fn a_rule_is_always_in_the_system_prompt_and_in_a_turn_only_when_the_session_lac
     let mut rules = Rules::default();
     let mut turn = |global: &str, text: &str, resumed: bool| {
         let directives = store.directives().unwrap();
-        rules.update(&store, &[message("operator", text)], &directives, global, resumed).unwrap()
+        let inbox = [message("operator", text)];
+        rules.update(&store, &inbox, &directives, global, resumed, Standing::SystemPrompt).unwrap()
     };
 
     let (system, said) = turn("Be brief.", "Change web", false);
@@ -325,7 +337,8 @@ fn rules_that_outgrow_one_argument_follow_the_turn_until_they_fit_again() {
     store.set_profile(Some("web"), &large, None).unwrap();
     let mut rules = Rules::default();
     let mut turn = |global: &str, resumed: bool| {
-        rules.update(&store, &[message("operator", "web")], &[], global, resumed).unwrap()
+        let inbox = [message("operator", "web")];
+        rules.update(&store, &inbox, &[], global, resumed, Standing::SystemPrompt).unwrap()
     };
     for resumed in [false, true] {
         let (system, said) = turn("Be brief.", resumed);
@@ -348,7 +361,59 @@ fn rules_that_outgrow_one_argument_follow_the_turn_until_they_fit_again() {
 }
 
 #[test]
-fn state_without_directives_keeps_everything_else() {
+fn a_file_holds_every_rule_that_fits_and_the_turn_says_only_the_rest() {
+    let home = Home::new();
+    let store = home.open();
+    for name in ["api", "web"] {
+        add_repo(&store, name);
+        store.set_profile(Some(name), &format!("{name} rule"), None).unwrap();
+    }
+    let bytes = ORCHESTRATOR_PROMPT.len() + 5000;
+    let mut rules = Rules::default();
+    let mut turn = |global: &str, text: &str, resumed: bool| {
+        let inbox = [message("operator", text)];
+        let standing = Standing::File { bytes };
+        let (file, said) = rules.update(&store, &inbox, &[], global, resumed, standing).unwrap();
+        assert!(file.starts_with(ORCHESTRATOR_PROMPT) && file.len() <= bytes);
+        (file, said)
+    };
+    // Codex adds a changed file to the conversation as a whole, so a new repo must not change it.
+    let first = turn("Be brief.", "web", false);
+    assert!(first.0.contains("web rule") && first.0.contains("api rule") && first.1.is_empty());
+    assert_eq!(turn("Be brief.", "api", true), first);
+    // The engine takes up a changed file by itself. The turn only says that the rule changed.
+    let (file, said) = turn("Be thorough.", "Anything else?", true);
+    assert!(file.contains("Be thorough.") && !file.contains("Be brief."));
+    assert!(
+        said.contains("[Changed. The text in your AGENTS.md") && !said.contains("Be thorough.")
+    );
+    assert_eq!(turn("Be thorough.", "Anything else?", true), (file, String::new()));
+
+    // Both repos no longer fit. The one that this turn is not about makes room.
+    let (api, web) = ("api".repeat(1000), "web".repeat(1000));
+    store.set_profile(Some("api"), &api, None).unwrap();
+    store.set_profile(Some("web"), &web, None).unwrap();
+    let (file, said) = turn("", "web", true);
+    assert!(file.contains(&web) && !file.contains(&api) && !said.contains(&web), "{said}");
+    assert!(
+        said.contains("# Global operator profile\n[Changed. Replaces the earlier text.]\n(none)")
+    );
+    assert_eq!(turn("", "Anything else?", true), (file, String::new()));
+    let (file, said) = turn("", "api and web", true);
+    assert!(file.contains(&api) && !file.contains(&web), "{file}");
+    assert!(said.contains("## Operator profile for api\n[Changed. The text in your AGENTS.md"));
+    assert!(said.ends_with(&format!("\n## Operator profile for web\n{web}\n")), "{said}");
+    // Only the conversation holds web's old rules. Turns that are not about web change nothing
+    // about that: once they are gone, a turn has to say so.
+    assert_eq!(turn("", "Anything else?", true).1, "");
+    store.set_profile(Some("web"), "", None).unwrap();
+    let gone = "\n## Operator profile for web\n[Changed. Replaces the earlier text.]\n(none)\n";
+    assert_eq!(turn("", "api and web", true).1, gone);
+    assert_eq!(turn("", "api and web", true).1, "");
+}
+
+#[test]
+fn a_turns_state_lacks_only_the_directives() {
     let home = Home::new();
     let store = home.open();
     store.set_directive("Finish tonight.", None).unwrap();
@@ -356,12 +421,11 @@ fn state_without_directives_keeps_everything_else() {
         store.remember(&format!("memory {n} {}", "word ".repeat(20)), None).unwrap();
     }
     let parts = ContextParts::load(&store).unwrap();
-    for (full, fresh) in [(session_start(&parts), true), (turn_start(&parts), false)] {
-        let rest = state_without_directives(&parts, fresh);
-        let (heading, _) = full.split_once("## Directives").unwrap();
-        let (_, memory) = full.split_once("## Memory index").unwrap();
-        assert_eq!(rest, format!("{heading}## Memory index{memory}"));
-    }
+    let full = session_start(&parts);
+    let (heading, _) = full.split_once("## Directives").unwrap();
+    let (_, memory) = full.split_once("## Memory index").unwrap();
+    assert_eq!(turn_state(&parts, true), format!("{heading}## Memory index{memory}"));
+    assert!(turn_state(&parts, false).ends_with(&format!("## Memory index{memory}")));
 }
 
 #[test]
@@ -447,7 +511,7 @@ fn vision_conflict_rules_reach_the_orchestrator_without_inline_text() {
     let unnamed = turn("Choose the right repository.");
     assert_eq!(unnamed, "\nVision: api@1/c1.\n");
 
-    let system = system_prompt("");
+    let system = ORCHESTRATOR_PROMPT;
     assert!(system.contains("aeon vision show --repo R"));
     assert!(system.contains("aeon ask for a task-only exception"));
     assert!(system.contains("explicitly granted for that scope"));

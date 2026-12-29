@@ -236,44 +236,201 @@ async fn a_change_reaches_the_next_turn_and_only_a_new_engine_starts_a_fresh_ses
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claude_code_session_hears_each_rule_once_and_other_engines_every_turn() {
-    let world = World::new("settings-rules", Delivery::Local);
+async fn a_session_hears_each_rule_once_and_again_when_it_changes() {
+    for (engine, model) in
+        [("claude-code", "opus"), ("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon")]
+    {
+        let world = World::new(&format!("settings-rules-{engine}"), Delivery::Local);
+        let store = world.store();
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
+        store.set_directive("Finish tonight.", None).unwrap();
+        store.set_profile(None, "Be brief.", None).unwrap();
+        store.set_profile(Some("demo"), "Run make test.", None).unwrap();
+        let own = "Text the operator keeps in the file.\n";
+        let file = world.home.join("orchestrator/AGENTS.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, own).unwrap();
+        let daemon = world.start().await;
+        let addr = daemon.addr;
+        say_and_wait(&world, addr, "Change demo").await;
+        say_and_wait(&world, addr, "Go on with demo").await;
+        store.set_profile(None, "Be thorough.", None).unwrap();
+        store.set_directive("Finish tomorrow.", Some(1)).unwrap();
+        say_and_wait(&world, addr, "Is demo done?").await;
+        say_and_wait(&world, addr, "And demo now?").await;
+        daemon.stop().await.unwrap();
+
+        let prompts = world.orchestrator_prompts();
+        let systems = world.orchestrator_systems();
+        assert_eq!((prompts.len(), systems.len()), (4, 4));
+        assert!(prompts[1..].iter().all(|prompt| prompt.contains("resumed=yes")), "{prompts:#?}");
+        let said = |text: &str| -> Vec<bool> { prompts.iter().map(|p| p.contains(text)).collect() };
+        assert_eq!(said("Run make test."), [false; 4]);
+        // Claude Code ignores a changed system prompt, so the turn has to say it. Codex and agy
+        // take up the changed file, so the turn only says that it changed.
+        assert_eq!(said("[Changed."), [false, false, true, false], "{engine}");
+        for text in ["Be thorough.", "Finish tomorrow."] {
+            assert_eq!(said(text), [false, false, engine == "claude-code", false], "{engine}");
+        }
+        assert_eq!(systems[0], systems[1]);
+        assert_eq!(systems[2], systems[3]);
+        for system in &systems[..2] {
+            assert!(system.contains("Be brief.") && system.contains("Finish tonight."), "{system}");
+        }
+        for system in &systems[2..] {
+            assert!(system.contains("Be thorough.") && system.contains("Finish tomorrow."));
+            assert!(!system.contains("Be brief.") && !system.contains("Finish tonight."));
+        }
+        assert!(systems.iter().all(|system| system.contains("Run make test.")));
+        assert!(fs::read_to_string(&file).unwrap().ends_with(own), "{engine}");
+        if engine == "claude-code" {
+            assert_eq!(fs::read_to_string(&file).unwrap(), own);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_gets_the_rules_in_the_override_file_it_reads_instead() {
+    let world = World::new("settings-rules-override", Delivery::Local);
     let store = world.store();
+    store
+        .set_settings(&[("orchestrator_engine", "codex"), ("orchestrator_model", "gpt-6.3-astra")])
+        .unwrap();
+    store.set_profile(None, "Be brief.", None).unwrap();
+    let file = |name: &str| world.home.join("orchestrator").join(name);
+    let read = |name: &str| fs::read_to_string(file(name)).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: one").await;
+    assert!(read("AGENTS.md").contains("Be brief."));
+    let own = "Text the operator keeps in the override.\n";
+    fs::write(file("AGENTS.override.md"), own).unwrap();
+    say_and_wait(&world, daemon.addr, "SAY: two").await;
+    let text = read("AGENTS.override.md");
+    assert!(text.contains("Be brief.") && text.ends_with(own), "{text}");
+    assert!(!file("AGENTS.md").exists(), "Codex does not read this one now");
+
+    put(
+        daemon.addr,
+        json!({ "orchestrator_engine": "agy", "orchestrator_model": "gemini-4-neon" }),
+    )
+    .await;
+    say_and_wait(&world, daemon.addr, "SAY: three").await;
+    assert!(read("AGENTS.md").contains("Be brief."));
+    assert_eq!(read("AGENTS.override.md"), own);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rules_file_that_aeon_cannot_read_stops_no_turn() {
+    for (engine, model) in
+        [("claude-code", "opus"), ("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon")]
+    {
+        let world = World::new(&format!("settings-rules-unread-{engine}"), Delivery::Local);
+        let store = world.store();
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
+        store.set_profile(None, "Be brief.", None).unwrap();
+        let file = world.home.join("orchestrator/AGENTS.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let own = b"\xff\xfeA\0";
+        fs::write(&file, own).unwrap();
+        let daemon = world.start().await;
+        say_and_wait(&world, daemon.addr, "SAY: one").await;
+        say_and_wait(&world, daemon.addr, "SAY: two").await;
+        daemon.stop().await.unwrap();
+        let systems = world.orchestrator_systems();
+        assert_eq!(systems.len(), 2);
+        assert!(systems.iter().all(|system| system.contains("Be brief.")), "{engine}");
+        assert_eq!(fs::read(&file).unwrap(), own);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_replaces_the_old_rules_in_a_file_that_aeon_cannot_write() {
+    for (engine, model) in [("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon")] {
+        let world = World::new(&format!("settings-rules-stale-{engine}"), Delivery::Local);
+        let store = world.store();
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
+        store.set_profile(None, "Be brief.", None).unwrap();
+        store.set_profile(Some("demo"), "Run make test.", None).unwrap();
+        let file = world.home.join("orchestrator/AGENTS.md");
+        let daemon = world.start().await;
+        say_and_wait(&world, daemon.addr, "SAY: one").await;
+        let own = "Text the operator keeps in the file.\n";
+        let old = fs::read_to_string(&file).unwrap() + own;
+        fs::write(&file, &old).unwrap();
+
+        // The temporary file of the replacement cannot be opened.
+        let block = world.home.join("orchestrator/.AGENTS.md.tmp");
+        fs::create_dir(&block).unwrap();
+        store.set_profile(None, "Be thorough.", None).unwrap();
+        store.set_profile(Some("demo"), "", None).unwrap();
+        say_and_wait(&world, daemon.addr, "SAY: two").await;
+        assert_eq!(fs::read_to_string(&file).unwrap(), old);
+        fs::remove_dir(&block).unwrap();
+        say_and_wait(&world, daemon.addr, "SAY: three").await;
+        daemon.stop().await.unwrap();
+
+        let (systems, prompts) = (world.orchestrator_systems(), world.orchestrator_prompts());
+        // The fake Tau adds what the engine reads of the file.
+        let sent = systems[1].replace(old.trim_end(), "");
+        assert!(sent.contains("Be thorough.") && !sent.contains("Run make test."), "{sent}");
+        let turn = &prompts[1];
+        assert!(turn.contains("[Changed. The text at the start of this message"), "{turn}");
+        assert!(turn.contains("for demo\n[Changed. Replaces the earlier text.]\n(none)"), "{turn}");
+        assert!(turn.contains("# This message replaces AGENTS.md") && turn.contains(own), "{turn}");
+        assert!(!turn.contains("AGENTS.md instructions is current"), "{turn}");
+        let now = fs::read_to_string(&file).unwrap();
+        assert!(now.contains("Be thorough.") && !now.contains("Run make test."), "{now}");
+        assert!(now.ends_with(own) && !prompts[2].contains("This message replaces"), "{now}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_hears_which_rules_in_a_stale_file_are_withdrawn() {
+    let world = World::new("settings-rules-withdrawn", Delivery::Local);
+    let store = world.store();
+    store
+        .set_settings(&[("orchestrator_engine", "codex"), ("orchestrator_model", "gpt-6.3-astra")])
+        .unwrap();
     store.set_directive("Finish tonight.", None).unwrap();
+    store.set_directive("Keep it short.", None).unwrap();
     store.set_profile(None, "Be brief.", None).unwrap();
     store.set_profile(Some("demo"), "Run make test.", None).unwrap();
     let daemon = world.start().await;
-    let addr = daemon.addr;
-    say_and_wait(&world, addr, "Change demo").await;
-    say_and_wait(&world, addr, "Go on with demo").await;
-    // A running session ignores a changed system prompt, so the turn has to say it.
-    store.set_profile(None, "Be thorough.", None).unwrap();
-    store.set_directive("Finish tomorrow.", Some(1)).unwrap();
-    say_and_wait(&world, addr, "Is demo done?").await;
-    say_and_wait(&world, addr, "And demo now?").await;
-    put(addr, json!({ "orchestrator_engine": "codex", "orchestrator_model": "gpt-x" })).await;
-    say_and_wait(&world, addr, "Change demo again").await;
-    say_and_wait(&world, addr, "Go on with demo again").await;
+    say_and_wait(&world, daemon.addr, "SAY: one").await;
     daemon.stop().await.unwrap();
 
-    let prompts = world.orchestrator_prompts();
-    let systems = world.orchestrator_systems();
-    assert_eq!((prompts.len(), systems.len()), (6, 6));
-    let said = |text: &str| -> Vec<bool> { prompts.iter().map(|p| p.contains(text)).collect() };
-    assert_eq!(said("Run make test."), [false, false, false, false, true, true]);
-    assert_eq!(said("Be thorough."), [false, false, true, false, false, false]);
-    assert_eq!(said("Finish tomorrow."), [false, false, true, false, true, true]);
-    assert_eq!(said("Finish tonight."), [false; 6]);
-    assert_eq!(said("[Changed."), [false, false, true, false, false, false]);
-    for system in &systems[..2] {
-        assert!(system.contains("Be brief.") && system.contains("Finish tonight."), "{system}");
+    fs::create_dir(world.home.join("orchestrator/.AGENTS.md.tmp")).unwrap();
+    store.clear_directive(1).unwrap();
+    store.set_profile(None, "", None).unwrap();
+    store.set_profile(Some("demo"), "", None).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: two").await;
+    daemon.stop().await.unwrap();
+    let turn = &world.orchestrator_prompts()[1];
+    // The heading is still present. Only the first directive was withdrawn.
+    assert!(turn.contains("[d1]\n[Withdrawn. No longer applies.]\n(none)"), "{turn}");
+    assert!(!turn.contains("[d2]\n[Withdrawn") && !turn.contains("Finish tonight."), "{turn}");
+    // Fake Tau appends the stale file to the current inline rules.
+    let system = &world.orchestrator_systems()[1];
+    assert_eq!(system.matches("[d2] Keep it short.").count(), 2, "{system}");
+    assert_eq!(system.matches("Finish tonight.").count(), 1, "{system}");
+
+    store.clear_directive(2).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: three").await;
+    daemon.stop().await.unwrap();
+    let turn = &world.orchestrator_prompts()[2];
+    assert_eq!(turn.matches("\n[Withdrawn. No longer applies.]\n(none)\n").count(), 3, "{turn}");
+    for old in ["# Global operator profile\n[W", "until cleared)\n[W", "profile for demo\n[W"] {
+        assert!(turn.contains(old), "{old}: {turn}");
     }
-    for system in &systems[2..4] {
-        assert!(system.contains("Be thorough.") && system.contains("Finish tomorrow."), "{system}");
-        assert!(!system.contains("Be brief.") && !system.contains("Finish tonight."), "{system}");
-    }
-    assert!(systems[..4].iter().all(|system| system.contains("Run make test.")));
-    assert!(systems[4].contains("Be thorough.") && systems[5].trim().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
