@@ -104,13 +104,15 @@ pub(crate) fn system_prompt(global_profile: &str) -> String {
 ///
 /// Claude Code reads its system prompt when a session starts and again when it compacts the
 /// conversation. A prompt that changed in between has no effect until then. So the system
-/// prompt always carries every rule, and a turn repeats only one the session does not have yet.
+/// prompt carries the rules, and a turn repeats changes and anything that did not fit.
 #[derive(Debug, Default)]
-pub(crate) struct Rules(BTreeMap<String, String>);
+pub(crate) struct Rules {
+    previous: BTreeMap<String, String>,
+    overflow: BTreeSet<String>,
+}
 
 impl Rules {
-    /// Takes in the rules as they are now. Returns the system prompt and, for a resumed
-    /// session, what its next turn has to say about them.
+    /// Returns the system prompt and what the turn itself needs to say about the rules.
     pub(crate) fn update(
         &mut self,
         store: &Store,
@@ -126,31 +128,47 @@ impl Rules {
         let relevant = relevant_repos(store, inbox)?;
         for repo in store.profiled_repos()? {
             let heading = repo_profile_heading(&repo);
-            if relevant.contains(&repo) || self.0.contains_key(&heading) {
+            if relevant.contains(&repo) || self.previous.contains_key(&heading) {
                 now.insert(heading, profile_for_prompt(store, Some(&repo)));
             }
         }
         // A profile that is gone no longer applies, which the session has to hear too.
-        for heading in self.0.keys() {
+        for heading in self.previous.keys() {
             now.entry(heading.clone()).or_default();
         }
+        // Tau takes the system prompt as one argument. Linux with 4 KiB pages allows
+        // 128 KiB. Leave 1 KiB for the flag, Tau's preamble and bus help, and the
+        // terminator. Send whole sections that cannot travel in argv over stdin.
+        const SYSTEM_BYTES: usize = 127 * 1024;
+        let prior_overflow = std::mem::take(&mut self.overflow);
         let mut system = ORCHESTRATOR_PROMPT.to_owned();
         let mut turn = String::new();
         for (heading, text) in &now {
             let text = text.trim_end();
-            if !text.is_empty() {
-                system.push_str(&format!("\n\n{heading}\n{text}"));
+            let section = format!("\n\n{heading}\n{text}");
+            let overflow = !text.is_empty()
+                && (system.len() + section.len() > SYSTEM_BYTES || text.contains('\0'));
+            if overflow {
+                self.overflow.insert(heading.clone());
+            } else if !text.is_empty() {
+                system.push_str(&section);
             }
-            let had = self.0.get(heading).map(|had| had.trim_end());
-            if !resumed || had.unwrap_or_default() == text {
+            let had = self.previous.get(heading).map(|had| had.trim_end());
+            let changed = resumed && had.unwrap_or_default() != text;
+            // A compaction may have dropped the previous turn's overflow, even when
+            // this section now fits in the (still ignored) updated system prompt.
+            if !overflow && !changed && !prior_overflow.contains(heading) {
                 continue;
             }
-            let replaces =
-                if had.is_some() { "[Changed. Replaces the earlier text.]\n" } else { "" };
+            let replaces = if changed && had.is_some() {
+                "[Changed. Replaces the earlier text.]\n"
+            } else {
+                ""
+            };
             let text = if text.is_empty() { "(none)" } else { text };
             turn.push_str(&format!("\n{heading}\n{replaces}{text}\n"));
         }
-        self.0 = now;
+        self.previous = now;
         Ok((system, turn))
     }
 }

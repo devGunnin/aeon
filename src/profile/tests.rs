@@ -317,6 +317,37 @@ fn a_rule_is_always_in_the_system_prompt_and_in_a_turn_only_when_the_session_lac
 }
 
 #[test]
+fn rules_that_outgrow_one_argument_follow_the_turn_until_they_fit_again() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "web");
+    let large = "é".repeat(66_000);
+    store.set_profile(Some("web"), &large, None).unwrap();
+    let mut rules = Rules::default();
+    let mut turn = |global: &str, resumed: bool| {
+        rules.update(&store, &[message("operator", "web")], &[], global, resumed).unwrap()
+    };
+    for resumed in [false, true] {
+        let (system, said) = turn("Be brief.", resumed);
+        assert!(system.contains("Be brief.") && !system.contains(&large));
+        assert_eq!(said.matches(&large).count(), 1);
+        assert!(!said.contains("[Changed."));
+    }
+    // Neither section alone is too large. Together they no longer fit.
+    let half = "x".repeat(66_000);
+    store.set_profile(Some("web"), &half, None).unwrap();
+    let (system, said) = turn(&"y".repeat(66_000), true);
+    assert!(!system.contains(&half) && said.contains(&half) && said.contains("[Changed."));
+    let (system, said) = turn("Be brief.", true);
+    assert!(system.contains(&half) && said.contains(&half));
+    assert_eq!(turn("Be brief.", true).1, "");
+    store.set_profile(Some("web"), &large, None).unwrap();
+    assert!(turn("Be brief.", true).1.contains(&large));
+    store.set_profile(Some("web"), "", None).unwrap();
+    assert!(turn("Be brief.", true).1.ends_with("(none)\n"));
+}
+
+#[test]
 fn state_without_directives_keeps_everything_else() {
     let home = Home::new();
     let store = home.open();
