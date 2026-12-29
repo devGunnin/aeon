@@ -2,7 +2,7 @@
 set -eu
 
 install_pair() {
-    aeon_version=v0.1.10
+    aeon_version=v0.1.11
     tau_version=v0.1.4
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) platform=linux-x86_64 ;;
