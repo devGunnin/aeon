@@ -399,6 +399,7 @@ async fn a_new_session_hears_which_rules_in_a_stale_file_are_withdrawn() {
         .set_settings(&[("orchestrator_engine", "codex"), ("orchestrator_model", "gpt-6.3-astra")])
         .unwrap();
     store.set_directive("Finish tonight.", None).unwrap();
+    store.set_directive("Keep it short.", None).unwrap();
     store.set_profile(None, "Be brief.", None).unwrap();
     store.set_profile(Some("demo"), "Run make test.", None).unwrap();
     let daemon = world.start().await;
@@ -413,6 +414,19 @@ async fn a_new_session_hears_which_rules_in_a_stale_file_are_withdrawn() {
     say_and_wait(&world, daemon.addr, "SAY: two").await;
     daemon.stop().await.unwrap();
     let turn = &world.orchestrator_prompts()[1];
+    // The heading is still present. Only the first directive was withdrawn.
+    assert!(turn.contains("[d1]\n[Withdrawn. No longer applies.]\n(none)"), "{turn}");
+    assert!(!turn.contains("[d2]\n[Withdrawn") && !turn.contains("Finish tonight."), "{turn}");
+    // Fake Tau appends the stale file to the current inline rules.
+    let system = &world.orchestrator_systems()[1];
+    assert_eq!(system.matches("[d2] Keep it short.").count(), 2, "{system}");
+    assert_eq!(system.matches("Finish tonight.").count(), 1, "{system}");
+
+    store.clear_directive(2).unwrap();
+    let daemon = world.start().await;
+    say_and_wait(&world, daemon.addr, "SAY: three").await;
+    daemon.stop().await.unwrap();
+    let turn = &world.orchestrator_prompts()[2];
     assert_eq!(turn.matches("\n[Withdrawn. No longer applies.]\n(none)\n").count(), 3, "{turn}");
     for old in ["# Global operator profile\n[W", "until cleared)\n[W", "profile for demo\n[W"] {
         assert!(turn.contains(old), "{old}: {turn}");

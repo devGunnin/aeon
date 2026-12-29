@@ -235,6 +235,16 @@ fn directive_lines(directives: &[Directive]) -> String {
     directives.iter().map(|directive| format!("[d{}] {}\n", directive.id, directive.text)).collect()
 }
 
+/// The directive labels in the managed part of an earlier rules file.
+pub(crate) fn directive_ids(managed: &str) -> impl Iterator<Item = i64> + '_ {
+    managed
+        .lines()
+        .skip_while(|line| *line != DIRECTIVES_HEADING)
+        .skip(1)
+        .take_while(|line| !line.starts_with(REPO_PROFILE_HEADING))
+        .filter_map(|line| line.strip_prefix("[d")?.split_once("] ")?.0.parse().ok())
+}
+
 pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
     let mut text = match store.profile(repo) {
         Ok(text) => text,

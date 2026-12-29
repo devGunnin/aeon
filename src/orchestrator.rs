@@ -560,7 +560,7 @@ fn turn_spec(
             Err(err) => {
                 eprintln!("aeon: every turn repeats the rules: {err:#}");
                 rules = rules.replace(CHANGED_IN_FILE, CHANGED_IN_MESSAGE);
-                rules.push_str(&file.replacement(&format!("{system}\n{rules}")));
+                rules.push_str(&file.replacement(&format!("{system}\n{rules}"), &parts.directives));
                 Some(system)
             }
         },

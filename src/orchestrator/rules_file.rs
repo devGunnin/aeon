@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::context::directive_ids;
+use crate::model::Directive;
 use crate::profile::write_markdown;
 
 const NAME: &str = "AGENTS.md";
@@ -44,7 +46,7 @@ impl RulesFile {
     /// What a turn says after its rules if they could not be saved, as the engine still reads the
     /// old file. Codex goes on with old rules unless each one is named. This is only about that
     /// turn: the next one may save the file again.
-    pub(super) fn replacement(&self, rules: &str) -> String {
+    pub(super) fn replacement(&self, rules: &str, directives: &[Directive]) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         let old = std::fs::read(&self.path).unwrap_or_default();
         let old = String::from_utf8_lossy(&old).replace('\0', "");
@@ -57,6 +59,14 @@ impl RulesFile {
         for heading in managed.lines().filter(|line| line.starts_with('#')) {
             if !rules.lines().any(|line| line == heading) {
                 text.push_str(&format!("\n{heading}\n[Withdrawn. No longer applies.]\n(none)\n"));
+            }
+        }
+        // If any directives remain, the heading alone cannot tell the engine which ones went away.
+        if !directives.is_empty() {
+            for id in directive_ids(managed) {
+                if !directives.iter().any(|d| d.id == id) {
+                    text.push_str(&format!("\n[d{id}]\n[Withdrawn. No longer applies.]\n(none)\n"));
+                }
             }
         }
         // The engine reads no more than this of it either.
