@@ -15,9 +15,8 @@ use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
-    ContextParts, Rules, SILENT_REPLY, may_stay_silent, profile_for_prompt, session_start,
-    state_without_directives, system_prompt, turn_prompt, turn_repo_profiles, turn_repos,
-    turn_start, worker_models,
+    ContextParts, Rules, SILENT_REPLY, Standing, may_stay_silent, profile_for_prompt, turn_prompt,
+    turn_repos, turn_state, worker_models,
 };
 use crate::daemon::Ctx;
 use crate::engines::{self, Catalog};
@@ -31,6 +30,7 @@ use crate::tau::{self, Cancel, Done, Event, RunSpec};
 use crate::usage::{Reading, SessionUsage, Usage};
 use crate::worker::Stop;
 
+mod rules_file;
 mod standby;
 
 const ACTIVITY_CHARS: usize = 200;
@@ -59,7 +59,6 @@ pub(crate) fn role_of(run: &str) -> &'static str {
 pub struct Session {
     pub id: Option<String>,
     pub turns: u32,
-    global_profile: String,
     delivered: Delivered,
     catalog: Catalog,
     catalog_probe: JoinSet<Result<Catalog, String>>,
@@ -83,7 +82,6 @@ pub struct Session {
 /// Context already sent to this session. A fresh session needs it all again.
 #[derive(Debug, Default)]
 struct Delivered {
-    /// Kept for Claude Code only.
     rules: Rules,
     vision_cards: BTreeSet<i64>,
     worker_models: BTreeSet<(&'static str, String)>,
@@ -152,31 +150,27 @@ impl Session {
 
     /// Why the next turn with `engine` starts a fresh session; `None` when it resumes this one.
     /// Only the engine decides this among the choices: a new model or effort resumes.
-    fn fresh_because(&self, engine: &str, profile: &str, max_turns: u32) -> Option<&'static str> {
-        let profile_changed = engine != "claude-code" && self.global_profile != profile;
+    fn fresh_because(&self, engine: &str, max_turns: u32) -> Option<&'static str> {
         if self.id.is_none() {
             Some("no conversation is open")
         } else if self.engine != engine {
             Some("the engine changed")
         } else if self.turns >= max_turns {
             Some("the session reached its turn limit")
-        } else if profile_changed {
-            Some("the profile changed")
         } else {
             None
         }
     }
 
-    fn prepare(&mut self, engine: &str, profile: &str, max_turns: u32) {
+    fn prepare(&mut self, engine: &str, max_turns: u32) {
         self.begin_run();
-        if self.fresh_because(engine, profile, max_turns).is_some() {
+        if self.fresh_because(engine, max_turns).is_some() {
             self.id = None;
             self.turns = 0;
             self.delivered = Delivered::default();
             self.own_usage = SessionUsage::default();
         }
         engine.clone_into(&mut self.engine);
-        profile.clone_into(&mut self.global_profile);
     }
 
     /// Returns what the turn used so far. On failure the last valid reading stays.
@@ -235,7 +229,6 @@ pub fn selected(store: &Store) -> Result<Choice> {
 
 /// Describes what the next turn does with the selected engine.
 pub fn takes_effect(ctx: &Ctx, engine: &str, max_turns: u32) -> Value {
-    let profile = profile_for_prompt(&ctx.store, None);
     let session = ctx.session.lock().expect("session lock");
     let standby = session.standby.as_ref().filter(|standby| standby.for_engine == engine);
     let next_engine = standby.map_or(engine, |standby| &standby.choice.engine);
@@ -248,7 +241,7 @@ pub fn takes_effect(ctx: &Ctx, engine: &str, max_turns: u32) -> Value {
         }),
         "turns": session.turns,
         "max_turns": max_turns,
-        "fresh_because": session.fresh_because(next_engine, &profile, max_turns),
+        "fresh_because": session.fresh_because(next_engine, max_turns),
     })
 }
 
@@ -414,10 +407,9 @@ async fn run_turn(
     choice: Choice,
 ) -> Result<Turn> {
     let max_turns = ctx.store.setting_number("max_session_turns")? as u32;
-    let global_profile = profile_for_prompt(&ctx.store, None);
     let (resume, before, mut prior, mut delivered) = {
         let mut session = ctx.session.lock().expect("session lock");
-        session.prepare(&choice.engine, &global_profile, max_turns.max(1));
+        session.prepare(&choice.engine, max_turns.max(1));
         let before = Usage { tokens: session.tokens, cost_usd: session.cost_usd };
         (session.id.clone(), before, session.own_usage, std::mem::take(&mut session.delivered))
     };
@@ -425,7 +417,7 @@ async fn run_turn(
     assert!(resumed || delivered.vision_cards.is_empty(), "a fresh session has no prior Vision");
     let calm = ctx.store.calm()?;
     let may_be_silent = may_stay_silent(calm, inbox);
-    let spec = turn_spec(ctx, inbox, calm, resume, choice, &global_profile, &mut delivered)?;
+    let spec = turn_spec(ctx, inbox, calm, resume, choice, &mut delivered)?;
     let mut acted = false;
     let mut done = tau::run(&ctx.tau, &spec, cancel, |event| {
         if !acted && matches!(event, Event::Tool { .. }) {
@@ -538,22 +530,33 @@ fn turn_spec(
     calm: bool,
     resume: Option<String>,
     choice: Choice,
-    global_profile: &str,
     delivered: &mut Delivered,
 ) -> Result<RunSpec> {
     let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
     let fresh = resume.is_none();
-    // Codex and agy have no system prompt: Tau puts this text before a session's first prompt.
-    let (extra_system, mut saved_state, rules) = if engine == "claude-code" {
-        let (system, changed) =
-            delivered.rules.update(&ctx.store, inbox, &parts.directives, global_profile, !fresh)?;
-        (Some(system), state_without_directives(&parts, fresh), changed)
+    let cwd = ctx.home.join("orchestrator");
+    std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
+    let file = rules_file::RulesFile::open(&cwd)?;
+    let standing =
+        file.room(&engine).map_or(Standing::SystemPrompt, |bytes| Standing::File { bytes });
+    let global_profile = profile_for_prompt(&ctx.store, None);
+    let (system, rules) = delivered.rules.update(
+        &ctx.store,
+        inbox,
+        &parts.directives,
+        &global_profile,
+        !fresh,
+        standing,
+    )?;
+    let extra_system = if standing == Standing::SystemPrompt {
+        file.save("")?;
+        Some(system)
     } else {
-        let state = if fresh { session_start(&parts) } else { turn_start(&parts) };
-        let system = fresh.then(|| system_prompt(global_profile));
-        (system, state, turn_repo_profiles(&ctx.store, inbox)?)
+        file.save(&system)?;
+        None
     };
+    let mut saved_state = turn_state(&parts, fresh);
     {
         let mut session = ctx.session.lock().expect("session lock");
         saved_state
@@ -561,8 +564,6 @@ fn turn_spec(
     }
     saved_state.push_str(&turn_repos(&ctx.store, inbox, &mut delivered.vision_cards)?);
     saved_state.push_str(&rules);
-    let cwd = ctx.home.join("orchestrator");
-    std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {
         eprintln!("aeon: the orchestrator has no asset shelf: {err:#}");
     }

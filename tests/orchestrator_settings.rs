@@ -236,44 +236,59 @@ async fn a_change_reaches_the_next_turn_and_only_a_new_engine_starts_a_fresh_ses
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claude_code_session_hears_each_rule_once_and_other_engines_every_turn() {
-    let world = World::new("settings-rules", Delivery::Local);
-    let store = world.store();
-    store.set_directive("Finish tonight.", None).unwrap();
-    store.set_profile(None, "Be brief.", None).unwrap();
-    store.set_profile(Some("demo"), "Run make test.", None).unwrap();
-    let daemon = world.start().await;
-    let addr = daemon.addr;
-    say_and_wait(&world, addr, "Change demo").await;
-    say_and_wait(&world, addr, "Go on with demo").await;
-    // A running session ignores a changed system prompt, so the turn has to say it.
-    store.set_profile(None, "Be thorough.", None).unwrap();
-    store.set_directive("Finish tomorrow.", Some(1)).unwrap();
-    say_and_wait(&world, addr, "Is demo done?").await;
-    say_and_wait(&world, addr, "And demo now?").await;
-    put(addr, json!({ "orchestrator_engine": "codex", "orchestrator_model": "gpt-x" })).await;
-    say_and_wait(&world, addr, "Change demo again").await;
-    say_and_wait(&world, addr, "Go on with demo again").await;
-    daemon.stop().await.unwrap();
+async fn a_session_hears_each_rule_once_and_again_when_it_changes() {
+    for (engine, model) in
+        [("claude-code", "opus"), ("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon")]
+    {
+        let world = World::new(&format!("settings-rules-{engine}"), Delivery::Local);
+        let store = world.store();
+        store
+            .set_settings(&[("orchestrator_engine", engine), ("orchestrator_model", model)])
+            .unwrap();
+        store.set_directive("Finish tonight.", None).unwrap();
+        store.set_profile(None, "Be brief.", None).unwrap();
+        store.set_profile(Some("demo"), "Run make test.", None).unwrap();
+        let own = "Text the operator keeps in the file.\n";
+        let file = world.home.join("orchestrator/AGENTS.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, own).unwrap();
+        let daemon = world.start().await;
+        let addr = daemon.addr;
+        say_and_wait(&world, addr, "Change demo").await;
+        say_and_wait(&world, addr, "Go on with demo").await;
+        store.set_profile(None, "Be thorough.", None).unwrap();
+        store.set_directive("Finish tomorrow.", Some(1)).unwrap();
+        say_and_wait(&world, addr, "Is demo done?").await;
+        say_and_wait(&world, addr, "And demo now?").await;
+        daemon.stop().await.unwrap();
 
-    let prompts = world.orchestrator_prompts();
-    let systems = world.orchestrator_systems();
-    assert_eq!((prompts.len(), systems.len()), (6, 6));
-    let said = |text: &str| -> Vec<bool> { prompts.iter().map(|p| p.contains(text)).collect() };
-    assert_eq!(said("Run make test."), [false, false, false, false, true, true]);
-    assert_eq!(said("Be thorough."), [false, false, true, false, false, false]);
-    assert_eq!(said("Finish tomorrow."), [false, false, true, false, true, true]);
-    assert_eq!(said("Finish tonight."), [false; 6]);
-    assert_eq!(said("[Changed."), [false, false, true, false, false, false]);
-    for system in &systems[..2] {
-        assert!(system.contains("Be brief.") && system.contains("Finish tonight."), "{system}");
+        let prompts = world.orchestrator_prompts();
+        let systems = world.orchestrator_systems();
+        assert_eq!((prompts.len(), systems.len()), (4, 4));
+        assert!(prompts[1..].iter().all(|prompt| prompt.contains("resumed=yes")), "{prompts:#?}");
+        let said = |text: &str| -> Vec<bool> { prompts.iter().map(|p| p.contains(text)).collect() };
+        assert_eq!(said("Run make test."), [false; 4]);
+        // Claude Code ignores a changed system prompt, so the turn has to say it. Codex and agy
+        // take up the changed file.
+        let changed = [false, false, engine == "claude-code", false];
+        for text in ["Be thorough.", "Finish tomorrow.", "[Changed."] {
+            assert_eq!(said(text), changed, "{engine}: {text}");
+        }
+        assert_eq!(systems[0], systems[1]);
+        assert_eq!(systems[2], systems[3]);
+        for system in &systems[..2] {
+            assert!(system.contains("Be brief.") && system.contains("Finish tonight."), "{system}");
+        }
+        for system in &systems[2..] {
+            assert!(system.contains("Be thorough.") && system.contains("Finish tomorrow."));
+            assert!(!system.contains("Be brief.") && !system.contains("Finish tonight."));
+        }
+        assert!(systems.iter().all(|system| system.contains("Run make test.")));
+        assert!(fs::read_to_string(&file).unwrap().ends_with(own), "{engine}");
+        if engine == "claude-code" {
+            assert_eq!(fs::read_to_string(&file).unwrap(), own);
+        }
     }
-    for system in &systems[2..4] {
-        assert!(system.contains("Be thorough.") && system.contains("Finish tomorrow."), "{system}");
-        assert!(!system.contains("Be brief.") && !system.contains("Finish tonight."), "{system}");
-    }
-    assert!(systems[..4].iter().all(|system| system.contains("Run make test.")));
-    assert!(systems[4].contains("Be thorough.") && systems[5].trim().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

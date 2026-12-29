@@ -3,6 +3,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aeon::context::ORCHESTRATOR_PROMPT;
 use aeon::items::outcome_line;
 use aeon::model::{Delivery, ItemState};
 use common::{World, http, wait_for};
@@ -47,10 +48,13 @@ async fn changing_engines_starts_a_new_session_with_the_system_prompt() {
     daemon.stop().await.unwrap();
     let runs = world.orchestrator_prompts();
     assert_eq!(runs.len(), 4);
-    for run in runs {
-        assert!(run.contains("resumed= system=yes"), "{run}");
+    for (run, system) in runs.iter().zip(world.orchestrator_systems()) {
+        assert!(run.contains("resumed= "), "{run}");
         assert!(run.contains("# Session start"));
+        assert_eq!(system.matches(ORCHESTRATOR_PROMPT).count(), 1, "{system}");
     }
+    let file = world.home.join("orchestrator/AGENTS.md");
+    assert!(!file.exists(), "Claude Code has a system prompt instead");
 }
 
 #[tokio::test]
@@ -72,7 +76,7 @@ async fn codex_orchestrator_counts_prior_turns_and_helpers_once() {
 }
 
 #[tokio::test]
-async fn agy_orchestrator_resumes_without_the_system_prompt_and_adds_each_turn() {
+async fn agy_orchestrator_resumes_and_adds_each_turn() {
     let world = World::new("agy-orchestrator", Delivery::Local);
     let store = world.store();
     store
@@ -87,8 +91,8 @@ async fn agy_orchestrator_resumes_without_the_system_prompt_and_adds_each_turn()
     daemon.stop().await.unwrap();
     let runs = world.orchestrator_prompts();
     assert_eq!(runs.len(), 2);
-    assert!(runs[0].contains("resumed= system=yes"), "{}", runs[0]);
-    assert!(runs[1].contains("resumed=yes system=no"), "{}", runs[1]);
+    assert!(runs[0].contains("resumed= "), "{}", runs[0]);
+    assert!(runs[1].contains("resumed=yes "), "{}", runs[1]);
     assert_eq!((agent.tokens, agent.cost_usd), (150, None));
 }
 

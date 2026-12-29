@@ -91,28 +91,41 @@ const GLOBAL_PROFILE_HEADING: &str = "# Global operator profile";
 const DIRECTIVES_HEADING: &str =
     "## Directives (the operator's words; temporary, each applies until cleared)";
 
-pub(crate) fn system_prompt(global_profile: &str) -> String {
-    let mut prompt = ORCHESTRATOR_PROMPT.to_string();
-    if !global_profile.trim().is_empty() {
-        prompt.push_str(&format!("\n\n{GLOBAL_PROFILE_HEADING}\n{global_profile}"));
-    }
-    prompt
-}
-
-/// The operator's rules a Claude Code session has, by heading: the global profile, the
-/// directives and the profile of each repo it worked on.
-///
-/// Claude Code reads its system prompt when a session starts and again when it compacts the
-/// conversation. A prompt that changed in between has no effect until then. So the system
-/// prompt carries the rules, and a turn repeats changes and anything that did not fit.
+/// The operator's rules a session has, by heading: the global profile, the directives and the
+/// profile of each repo it worked on. They stand behind the orchestrator's prompt in a text the
+/// engine reads again when it compacts the conversation; see [`Standing`].
 #[derive(Debug, Default)]
 pub(crate) struct Rules {
     previous: BTreeMap<String, String>,
     overflow: BTreeSet<String>,
 }
 
+/// Where an engine keeps the text that outlasts a compaction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Standing {
+    /// Claude Code's system prompt. A resumed session ignores a changed one until it compacts,
+    /// so the turn says each change too.
+    SystemPrompt,
+    /// The `AGENTS.md` of Codex and agy, of which they read this many bytes. A resumed session
+    /// takes up a changed one by itself, and Codex adds all of it to the conversation again. So
+    /// it holds the profiles of all repos from the start if they fit.
+    File { bytes: usize },
+}
+
+impl Standing {
+    fn bytes(self) -> usize {
+        match self {
+            // Tau takes the system prompt as one argument. Linux with 4 KiB pages allows
+            // 128 KiB. Leave 1 KiB for the flag, Tau's preamble and bus help, and the
+            // terminator.
+            Standing::SystemPrompt => 127 * 1024,
+            Standing::File { bytes } => bytes,
+        }
+    }
+}
+
 impl Rules {
-    /// Returns the system prompt and what the turn itself needs to say about the rules.
+    /// Returns the standing text and what the turn itself needs to say about the rules.
     pub(crate) fn update(
         &mut self,
         store: &Store,
@@ -120,15 +133,18 @@ impl Rules {
         directives: &[Directive],
         global_profile: &str,
         resumed: bool,
+        standing: Standing,
     ) -> Result<(String, String)> {
         let mut now = BTreeMap::from([
             (GLOBAL_PROFILE_HEADING.to_owned(), global_profile.to_owned()),
             (DIRECTIVES_HEADING.to_owned(), directive_lines(directives)),
         ]);
+        let in_file = standing != Standing::SystemPrompt;
         let relevant = relevant_repos(store, inbox)?;
+        let relevant: BTreeSet<_> = relevant.iter().map(|r| repo_profile_heading(r)).collect();
         for repo in store.profiled_repos()? {
             let heading = repo_profile_heading(&repo);
-            if relevant.contains(&repo) || self.previous.contains_key(&heading) {
+            if in_file || relevant.contains(&heading) || self.previous.contains_key(&heading) {
                 now.insert(heading, profile_for_prompt(store, Some(&repo)));
             }
         }
@@ -136,18 +152,28 @@ impl Rules {
         for heading in self.previous.keys() {
             now.entry(heading.clone()).or_default();
         }
-        // Tau takes the system prompt as one argument. Linux with 4 KiB pages allows
-        // 128 KiB. Leave 1 KiB for the flag, Tau's preamble and bus help, and the
-        // terminator. Send whole sections that cannot travel in argv over stdin.
-        const SYSTEM_BYTES: usize = 127 * 1024;
+        let section = |heading: &str, text: &str| format!("\n\n{heading}\n{}", text.trim_end());
+        // A file is small. If not all fit, add only the repos this turn is about, and if those do
+        // not fit either, drop the others. A repo returns when it comes up.
+        for keep_earlier in [true, false] {
+            let size: usize = now.iter().map(|(heading, text)| section(heading, text).len()).sum();
+            if in_file && ORCHESTRATOR_PROMPT.len() + size > standing.bytes() {
+                now.retain(|heading, _| {
+                    !heading.starts_with(REPO_PROFILE_HEADING)
+                        || relevant.contains(heading)
+                        || keep_earlier && self.previous.contains_key(heading)
+                });
+            }
+        }
+        // Whole sections that do not fit travel in the turn, over stdin.
         let prior_overflow = std::mem::take(&mut self.overflow);
         let mut system = ORCHESTRATOR_PROMPT.to_owned();
         let mut turn = String::new();
         for (heading, text) in &now {
             let text = text.trim_end();
-            let section = format!("\n\n{heading}\n{text}");
+            let section = section(heading, text);
             let overflow = !text.is_empty()
-                && (system.len() + section.len() > SYSTEM_BYTES || text.contains('\0'));
+                && (system.len() + section.len() > standing.bytes() || text.contains('\0'));
             if overflow {
                 self.overflow.insert(heading.clone());
             } else if !text.is_empty() {
@@ -155,9 +181,15 @@ impl Rules {
             }
             let had = self.previous.get(heading).map(|had| had.trim_end());
             let changed = resumed && had.unwrap_or_default() != text;
-            // A compaction may have dropped the previous turn's overflow, even when
-            // this section now fits in the (still ignored) updated system prompt.
-            if !overflow && !changed && !prior_overflow.contains(heading) {
+            let was_said = prior_overflow.contains(heading);
+            let lacks_it = match standing {
+                // A compaction may have dropped the previous turn's overflow, even when
+                // this section now fits in the (still ignored) updated system prompt.
+                Standing::SystemPrompt => changed || was_said,
+                // Only the conversation holds the old text of a rule that did not fit.
+                Standing::File { .. } => changed && was_said,
+            };
+            if !overflow && !lacks_it {
                 continue;
             }
             let replaces = if changed && had.is_some() {
@@ -173,8 +205,10 @@ impl Rules {
     }
 }
 
+const REPO_PROFILE_HEADING: &str = "## Operator profile for ";
+
 fn repo_profile_heading(repo: &str) -> String {
-    format!("## Operator profile for {repo}")
+    format!("{REPO_PROFILE_HEADING}{repo}")
 }
 
 fn directive_lines(directives: &[Directive]) -> String {
@@ -259,20 +293,6 @@ pub(crate) fn turn_repos(
     let mut out = turn_vision(store, &visions, delivered, |repo| relevant.contains(repo))?;
     if !index.is_empty() {
         out.push_str(&format!("\nRepos with profile rules: {}.\n", index.join(", ")));
-    }
-    Ok(out)
-}
-
-/// The profiles of the repos this turn is about, in full. For an engine without a system
-/// prompt: nothing tells Aeon when it compacts them away, so every turn repeats them.
-pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result<String> {
-    let relevant = relevant_repos(store, inbox)?;
-    let mut out = String::new();
-    for repo in store.profiled_repos()?.into_iter().filter(|repo| relevant.contains(repo)) {
-        let profile = profile_for_prompt(store, Some(&repo));
-        if !profile.trim().is_empty() {
-            out.push_str(&format!("\n{}\n{profile}\n", repo_profile_heading(&repo)));
-        }
     }
     Ok(out)
 }
@@ -434,14 +454,9 @@ pub fn session_start(parts: &ContextParts) -> String {
     saved_state(parts, SESSION_START_HEADING, true, true)
 }
 
-/// The same state in front of a later turn of a session, so that it also survives
-/// whatever the engine compacts away. The conversation itself is still there.
-pub fn turn_start(parts: &ContextParts) -> String {
-    saved_state(parts, TURN_START_HEADING, false, true)
-}
-
-/// The same state for an engine that has the directives in its system prompt; see [`Rules`].
-pub(crate) fn state_without_directives(parts: &ContextParts, fresh: bool) -> String {
+/// The same state in front of a turn. The directives are left out: see [`Rules`]. A later turn
+/// has the conversation itself, so it needs no chat lines.
+pub(crate) fn turn_state(parts: &ContextParts, fresh: bool) -> String {
     let heading = if fresh { SESSION_START_HEADING } else { TURN_START_HEADING };
     saved_state(parts, heading, fresh, false)
 }
@@ -459,7 +474,7 @@ fn saved_state(
     if parts.directives.is_empty() {
         out.push_str("(none)\n");
     }
-    // They take their share of the budget in the system prompt too.
+    // They take their share of the budget outside this state too.
     let directive_tokens = estimate_tokens(&out);
     assert!(directive_tokens <= DIRECTIVES_BUDGET_TOKENS + 60, "directives exceed their budget");
     if !with_directives {
@@ -715,10 +730,9 @@ mod tests {
         let store = store();
         store.set_directive("Leave billing alone until Friday.", None).unwrap();
         let parts = ContextParts::load(&store).unwrap();
-        for start in [session_start(&parts), turn_start(&parts)] {
-            assert!(start.contains("temporary, each applies until cleared"), "{start}");
-            assert!(!start.contains("Standing"), "a directive is no lasting rule: {start}");
-        }
+        let start = session_start(&parts);
+        assert!(start.contains("temporary, each applies until cleared"), "{start}");
+        assert!(!start.contains("Standing"), "a directive is no lasting rule: {start}");
     }
 
     #[test]
@@ -837,9 +851,9 @@ mod tests {
         store.set_directive("Never merge on Fridays.", None).unwrap();
         store.post_chat("operator", "an earlier message", true).unwrap();
         let parts = ContextParts::load(&store).unwrap();
-        let later = turn_prompt(Path::new("/"), &turn_start(&parts), false, &inbox);
+        let later = turn_prompt(Path::new("/"), &turn_state(&parts, false), false, &inbox);
         assert!(later.starts_with("# Your saved state now"), "{later}");
-        assert!(later.contains("[d1] Never merge on Fridays."), "{later}");
+        assert!(!later.contains("Never merge on Fridays."), "`Rules` brings it: {later}");
         assert!(!later.contains("an earlier message"), "a later turn repeats no chat: {later}");
         assert!(later.ends_with("\n\n[operator] ship it\n[event] #3 \"x\" failed: boom\n"));
         assert!(session_start(&parts).contains("operator: an earlier message"));

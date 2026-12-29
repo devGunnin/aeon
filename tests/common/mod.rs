@@ -210,7 +210,7 @@ exec git "$@"
         log.split("=== session=").skip(1).map(str::to_string).collect()
     }
 
-    /// The system prompt of each orchestrator run, empty where there was none.
+    /// The system prompt of each orchestrator run, or the `AGENTS.md` it read instead.
     pub fn orchestrator_systems(&self) -> Vec<String> {
         let log =
             fs::read_to_string(self.home.join("orchestrator-systems.log")).unwrap_or_default();
