@@ -1,6 +1,6 @@
 //! Prompts for the orchestrator and workers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -88,6 +88,8 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 
 const GLOBAL_PROFILE_HEADING: &str = "# Global operator profile";
+const DIRECTIVES_HEADING: &str =
+    "## Directives (the operator's words; temporary, each applies until cleared)";
 
 pub(crate) fn system_prompt(global_profile: &str) -> String {
     let mut prompt = ORCHESTRATOR_PROMPT.to_string();
@@ -97,10 +99,86 @@ pub(crate) fn system_prompt(global_profile: &str) -> String {
     prompt
 }
 
-/// What a turn says when the global profile in the session's system prompt is out of date.
-pub(crate) fn profile_change(global_profile: &str) -> String {
-    let text = if global_profile.trim().is_empty() { "(none)" } else { global_profile };
-    format!("\n{GLOBAL_PROFILE_HEADING}\n[Changed. Replaces the earlier text.]\n{text}\n")
+/// The operator's rules a Claude Code session has, by heading: the global profile, the
+/// directives and the profile of each repo it worked on.
+///
+/// Claude Code reads its system prompt when a session starts and again when it compacts the
+/// conversation. A prompt that changed in between has no effect until then. So the system
+/// prompt carries the rules, and a turn repeats changes and anything that did not fit.
+#[derive(Debug, Default)]
+pub(crate) struct Rules {
+    previous: BTreeMap<String, String>,
+    overflow: BTreeSet<String>,
+}
+
+impl Rules {
+    /// Returns the system prompt and what the turn itself needs to say about the rules.
+    pub(crate) fn update(
+        &mut self,
+        store: &Store,
+        inbox: &[ChatMessage],
+        directives: &[Directive],
+        global_profile: &str,
+        resumed: bool,
+    ) -> Result<(String, String)> {
+        let mut now = BTreeMap::from([
+            (GLOBAL_PROFILE_HEADING.to_owned(), global_profile.to_owned()),
+            (DIRECTIVES_HEADING.to_owned(), directive_lines(directives)),
+        ]);
+        let relevant = relevant_repos(store, inbox)?;
+        for repo in store.profiled_repos()? {
+            let heading = repo_profile_heading(&repo);
+            if relevant.contains(&repo) || self.previous.contains_key(&heading) {
+                now.insert(heading, profile_for_prompt(store, Some(&repo)));
+            }
+        }
+        // A profile that is gone no longer applies, which the session has to hear too.
+        for heading in self.previous.keys() {
+            now.entry(heading.clone()).or_default();
+        }
+        // Tau takes the system prompt as one argument. Linux with 4 KiB pages allows
+        // 128 KiB. Leave 1 KiB for the flag, Tau's preamble and bus help, and the
+        // terminator. Send whole sections that cannot travel in argv over stdin.
+        const SYSTEM_BYTES: usize = 127 * 1024;
+        let prior_overflow = std::mem::take(&mut self.overflow);
+        let mut system = ORCHESTRATOR_PROMPT.to_owned();
+        let mut turn = String::new();
+        for (heading, text) in &now {
+            let text = text.trim_end();
+            let section = format!("\n\n{heading}\n{text}");
+            let overflow = !text.is_empty()
+                && (system.len() + section.len() > SYSTEM_BYTES || text.contains('\0'));
+            if overflow {
+                self.overflow.insert(heading.clone());
+            } else if !text.is_empty() {
+                system.push_str(&section);
+            }
+            let had = self.previous.get(heading).map(|had| had.trim_end());
+            let changed = resumed && had.unwrap_or_default() != text;
+            // A compaction may have dropped the previous turn's overflow, even when
+            // this section now fits in the (still ignored) updated system prompt.
+            if !overflow && !changed && !prior_overflow.contains(heading) {
+                continue;
+            }
+            let replaces = if changed && had.is_some() {
+                "[Changed. Replaces the earlier text.]\n"
+            } else {
+                ""
+            };
+            let text = if text.is_empty() { "(none)" } else { text };
+            turn.push_str(&format!("\n{heading}\n{replaces}{text}\n"));
+        }
+        self.previous = now;
+        Ok((system, turn))
+    }
+}
+
+fn repo_profile_heading(repo: &str) -> String {
+    format!("## Operator profile for {repo}")
+}
+
+fn directive_lines(directives: &[Directive]) -> String {
+    directives.iter().map(|directive| format!("[d{}] {}\n", directive.id, directive.text)).collect()
 }
 
 pub(crate) fn profile_for_prompt(store: &Store, repo: Option<&str>) -> String {
@@ -164,39 +242,48 @@ scope, without asking again. For an unresolved essential conflict, hold just tha
 ask --repo R for a task-only exception explaining the conflict and risk. Continue independent work \
 now. Leave Vision unchanged.";
 
-pub(crate) fn turn_repo_profiles(
+/// What a turn says about repos: the approved Vision this session lacks and which repos have
+/// profile rules.
+pub(crate) fn turn_repos(
     store: &Store,
     inbox: &[ChatMessage],
     delivered: &mut BTreeSet<i64>,
 ) -> Result<String> {
-    assert!(!inbox.is_empty(), "a turn needs at least one message");
     let visions = store.vision_index()?;
     let index = store.profiled_repos()?;
     if visions.is_empty() && index.is_empty() {
         delivered.clear();
         return Ok(String::new());
     }
-    let repos = touched_repos(store, inbox)?;
-    let mentioned: BTreeSet<_> = inbox
-        .iter()
-        .filter(|message| message.role == "operator")
-        .flat_map(|message| repo_words(&message.text))
-        .collect();
-    let relevant = |repo: &str| repos.contains(repo) || mentioned.contains(repo);
-    let mut out = turn_vision(store, &visions, delivered, relevant)?;
-    if index.is_empty() {
-        return Ok(out);
+    let relevant = relevant_repos(store, inbox)?;
+    let mut out = turn_vision(store, &visions, delivered, |repo| relevant.contains(repo))?;
+    if !index.is_empty() {
+        out.push_str(&format!("\nRepos with profile rules: {}.\n", index.join(", ")));
     }
-    out.push_str(&format!("\nRepos with profile rules: {}.\n", index.join(", ")));
-    for repo in index {
-        if relevant(&repo) {
-            let profile = profile_for_prompt(store, Some(&repo));
-            if !profile.trim().is_empty() {
-                out.push_str(&format!("\n## Operator profile for {repo}\n{profile}\n"));
-            }
+    Ok(out)
+}
+
+/// The profiles of the repos this turn is about, in full. For an engine without a system
+/// prompt: nothing tells Aeon when it compacts them away, so every turn repeats them.
+pub(crate) fn turn_repo_profiles(store: &Store, inbox: &[ChatMessage]) -> Result<String> {
+    let relevant = relevant_repos(store, inbox)?;
+    let mut out = String::new();
+    for repo in store.profiled_repos()?.into_iter().filter(|repo| relevant.contains(repo)) {
+        let profile = profile_for_prompt(store, Some(&repo));
+        if !profile.trim().is_empty() {
+            out.push_str(&format!("\n{}\n{profile}\n", repo_profile_heading(&repo)));
         }
     }
     Ok(out)
+}
+
+/// The repos this turn's messages are about, and every word of the operator's that could name one.
+fn relevant_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
+    assert!(!inbox.is_empty(), "a turn needs at least one message");
+    let mut repos = touched_repos(store, inbox)?;
+    let operator = inbox.iter().filter(|message| message.role == "operator");
+    repos.extend(operator.flat_map(|message| repo_words(&message.text)).map(str::to_owned));
+    Ok(repos)
 }
 
 fn turn_vision(
@@ -344,26 +431,40 @@ fn memory_index(store: &Store) -> Result<(Vec<String>, usize)> {
 /// The start of an orchestrator session: all directives in full, one line per memory,
 /// the open items and the last few chat lines, within `CONTEXT_BUDGET_TOKENS`.
 pub fn session_start(parts: &ContextParts) -> String {
-    saved_state(parts, "# Session start (your saved state, rebuilt by the harness)\n", true)
+    saved_state(parts, SESSION_START_HEADING, true, true)
 }
 
 /// The same state in front of a later turn of a session, so that it also survives
 /// whatever the engine compacts away. The conversation itself is still there.
 pub fn turn_start(parts: &ContextParts) -> String {
-    saved_state(parts, "# Your saved state now (rebuilt by the harness)\n", false)
+    saved_state(parts, TURN_START_HEADING, false, true)
 }
 
-fn saved_state(parts: &ContextParts, heading: &str, with_chat: bool) -> String {
-    let mut out = String::from(heading);
-    out.push_str("## Directives (the operator's words; temporary, each applies until cleared)\n");
-    for directive in &parts.directives {
-        out.push_str(&format!("[d{}] {}\n", directive.id, directive.text));
-    }
+/// The same state for an engine that has the directives in its system prompt; see [`Rules`].
+pub(crate) fn state_without_directives(parts: &ContextParts, fresh: bool) -> String {
+    let heading = if fresh { SESSION_START_HEADING } else { TURN_START_HEADING };
+    saved_state(parts, heading, fresh, false)
+}
+
+const SESSION_START_HEADING: &str = "# Session start (your saved state, rebuilt by the harness)\n";
+const TURN_START_HEADING: &str = "# Your saved state now (rebuilt by the harness)\n";
+
+fn saved_state(
+    parts: &ContextParts,
+    heading: &str,
+    with_chat: bool,
+    with_directives: bool,
+) -> String {
+    let mut out = format!("{heading}{DIRECTIVES_HEADING}\n{}", directive_lines(&parts.directives));
     if parts.directives.is_empty() {
         out.push_str("(none)\n");
     }
+    // They take their share of the budget in the system prompt too.
     let directive_tokens = estimate_tokens(&out);
     assert!(directive_tokens <= DIRECTIVES_BUDGET_TOKENS + 60, "directives exceed their budget");
+    if !with_directives {
+        out.truncate(heading.len());
+    }
 
     let items = section(&parts.item_lines, parts.item_lines.len(), ITEMS_SHARE_TOKENS, "aeon list");
     let headings = 40;

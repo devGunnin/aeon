@@ -15,8 +15,9 @@ use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
-    ContextParts, SILENT_REPLY, may_stay_silent, profile_change, profile_for_prompt, session_start,
-    system_prompt, turn_prompt, turn_repo_profiles, turn_start, worker_models,
+    ContextParts, Rules, SILENT_REPLY, may_stay_silent, profile_for_prompt, session_start,
+    state_without_directives, system_prompt, turn_prompt, turn_repo_profiles, turn_repos,
+    turn_start, worker_models,
 };
 use crate::daemon::Ctx;
 use crate::engines::{self, Catalog};
@@ -82,10 +83,10 @@ pub struct Session {
 /// Context already sent to this session. A fresh session needs it all again.
 #[derive(Debug, Default)]
 struct Delivered {
+    /// Kept for Claude Code only.
+    rules: Rules,
     vision_cards: BTreeSet<i64>,
     worker_models: BTreeSet<(&'static str, String)>,
-    /// The global profile changed since the resumed session's last turn.
-    new_profile: bool,
 }
 
 /// The engine, model and effort one turn runs with.
@@ -174,9 +175,6 @@ impl Session {
             self.delivered = Delivered::default();
             self.own_usage = SessionUsage::default();
         }
-        // Only a Claude Code session is resumed across a change. It ignores a changed system
-        // prompt until it compacts, so the turn has to say it.
-        self.delivered.new_profile = self.id.is_some() && self.global_profile != profile;
         engine.clone_into(&mut self.engine);
         profile.clone_into(&mut self.global_profile);
     }
@@ -545,23 +543,29 @@ fn turn_spec(
 ) -> Result<RunSpec> {
     let Choice { engine, model, effort } = choice;
     let parts = ContextParts::for_turn(&ctx.store, resume.is_none())?;
-    let mut saved_state = if resume.is_some() { turn_start(&parts) } else { session_start(&parts) };
+    let fresh = resume.is_none();
+    // Codex and agy have no system prompt: Tau puts this text before a session's first prompt.
+    let (extra_system, mut saved_state, rules) = if engine == "claude-code" {
+        let (system, changed) =
+            delivered.rules.update(&ctx.store, inbox, &parts.directives, global_profile, !fresh)?;
+        (Some(system), state_without_directives(&parts, fresh), changed)
+    } else {
+        let state = if fresh { session_start(&parts) } else { turn_start(&parts) };
+        let system = fresh.then(|| system_prompt(global_profile));
+        (system, state, turn_repo_profiles(&ctx.store, inbox)?)
+    };
     {
         let mut session = ctx.session.lock().expect("session lock");
         saved_state
             .push_str(&worker_models(&mut delivered.worker_models, session.latest_catalog()));
     }
-    saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, &mut delivered.vision_cards)?);
-    if delivered.new_profile {
-        saved_state.push_str(&profile_change(global_profile));
-    }
+    saved_state.push_str(&turn_repos(&ctx.store, inbox, &mut delivered.vision_cards)?);
+    saved_state.push_str(&rules);
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {
         eprintln!("aeon: the orchestrator has no asset shelf: {err:#}");
     }
-    // Codex and agy have no system prompt: Tau puts this text before a session's first prompt.
-    let needs_system = resume.is_none() || engine == "claude-code";
     let url = ctx.bus.lock().unwrap().url()?.to_owned();
     Ok(RunSpec {
         engine,
@@ -569,7 +573,7 @@ fn turn_spec(
         effort,
         cwd,
         resume,
-        extra_system: needs_system.then(|| system_prompt(global_profile)),
+        extra_system,
         prompt: turn_prompt(&ctx.home, &saved_state, calm, inbox),
         env: ctx.agent_env("orchestrator".into(), url)?,
         ..RunSpec::default()

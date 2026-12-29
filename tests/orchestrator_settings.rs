@@ -236,6 +236,47 @@ async fn a_change_reaches_the_next_turn_and_only_a_new_engine_starts_a_fresh_ses
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claude_code_session_hears_each_rule_once_and_other_engines_every_turn() {
+    let world = World::new("settings-rules", Delivery::Local);
+    let store = world.store();
+    store.set_directive("Finish tonight.", None).unwrap();
+    store.set_profile(None, "Be brief.", None).unwrap();
+    store.set_profile(Some("demo"), "Run make test.", None).unwrap();
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+    say_and_wait(&world, addr, "Change demo").await;
+    say_and_wait(&world, addr, "Go on with demo").await;
+    // A running session ignores a changed system prompt, so the turn has to say it.
+    store.set_profile(None, "Be thorough.", None).unwrap();
+    store.set_directive("Finish tomorrow.", Some(1)).unwrap();
+    say_and_wait(&world, addr, "Is demo done?").await;
+    say_and_wait(&world, addr, "And demo now?").await;
+    put(addr, json!({ "orchestrator_engine": "codex", "orchestrator_model": "gpt-x" })).await;
+    say_and_wait(&world, addr, "Change demo again").await;
+    say_and_wait(&world, addr, "Go on with demo again").await;
+    daemon.stop().await.unwrap();
+
+    let prompts = world.orchestrator_prompts();
+    let systems = world.orchestrator_systems();
+    assert_eq!((prompts.len(), systems.len()), (6, 6));
+    let said = |text: &str| -> Vec<bool> { prompts.iter().map(|p| p.contains(text)).collect() };
+    assert_eq!(said("Run make test."), [false, false, false, false, true, true]);
+    assert_eq!(said("Be thorough."), [false, false, true, false, false, false]);
+    assert_eq!(said("Finish tomorrow."), [false, false, true, false, true, true]);
+    assert_eq!(said("Finish tonight."), [false; 6]);
+    assert_eq!(said("[Changed."), [false, false, true, false, false, false]);
+    for system in &systems[..2] {
+        assert!(system.contains("Be brief.") && system.contains("Finish tonight."), "{system}");
+    }
+    for system in &systems[2..4] {
+        assert!(system.contains("Be thorough.") && system.contains("Finish tomorrow."), "{system}");
+        assert!(!system.contains("Be brief.") && !system.contains("Finish tonight."), "{system}");
+    }
+    assert!(systems[..4].iter().all(|system| system.contains("Run make test.")));
+    assert!(systems[4].contains("Be thorough.") && systems[5].trim().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_claude_code_turn_says_a_changed_global_profile_once() {
     let world = World::new("settings-profile", Delivery::Local);
     let store = world.store();
@@ -255,6 +296,10 @@ async fn a_resumed_claude_code_turn_says_a_changed_global_profile_once() {
     assert_eq!(prompts.len(), 4, "{prompts:#?}");
     let said = "# Global operator profile\n[Changed. Replaces the earlier text.]\n";
     for (prompt, text) in prompts.iter().zip([None, Some("Be thorough."), None, Some("(none)")]) {
+        assert_eq!(
+            prompt.matches("# Global operator profile").count(),
+            usize::from(text.is_some())
+        );
         match text {
             Some(text) => assert!(prompt.contains(&format!("{said}{text}\n")), "{prompt}"),
             None => assert!(!prompt.contains("# Global operator profile"), "{prompt}"),

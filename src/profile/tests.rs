@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::chat::operator_says;
 use crate::context::{
-    ContextParts, ORCHESTRATOR_PROMPT, profile_for_prompt, session_start, system_prompt,
-    turn_repo_profiles, turn_start,
+    ContextParts, ORCHESTRATOR_PROMPT, Rules, profile_for_prompt, session_start,
+    state_without_directives, system_prompt, turn_repo_profiles, turn_repos, turn_start,
 };
 use crate::model::{Delivery, NewItem, Repo};
 
@@ -220,8 +220,10 @@ fn the_turn_loads_one_or_three_touched_repos_and_indexes_the_rest() {
     };
     let (item, _) = store.queue_item(&new).unwrap();
     let mut delivered = Default::default();
-    let mut context =
-        |messages: &[ChatMessage]| turn_repo_profiles(&store, messages, &mut delivered).unwrap();
+    let mut context = |messages: &[ChatMessage]| {
+        turn_repos(&store, messages, &mut delivered).unwrap()
+            + &turn_repo_profiles(&store, messages).unwrap()
+    };
     let one = context(&[message("operator", "Queue a change in web.")]);
     let inbox = [
         message("operator", "Queue changes in web and api."),
@@ -257,13 +259,109 @@ fn global_profile_uses_a_fixed_system_position_across_repo_turns() {
     assert_eq!(&system[..ORCHESTRATOR_PROMPT.len()], ORCHESTRATOR_PROMPT);
     assert_eq!(&system[profile_offset..], global);
     let inbox = [message("operator", "Queue for demo")];
-    let turn = turn_repo_profiles(&store, &inbox, &mut Default::default()).unwrap();
+    let turn = turn_repo_profiles(&store, &inbox).unwrap();
     assert!(turn.contains("Only demo gets this.") && !turn.contains(&global));
     assert_eq!(system_prompt(&profile_for_prompt(&store, None)), system);
     store.set_profile(None, "New global preference.", None).unwrap();
     let updated = system_prompt(&profile_for_prompt(&store, None));
     assert_eq!(&updated[..profile_offset], &system[..profile_offset]);
     assert_eq!(&updated[profile_offset..], "New global preference.");
+}
+
+#[test]
+fn a_rule_is_always_in_the_system_prompt_and_in_a_turn_only_when_the_session_lacks_it() {
+    let home = Home::new();
+    let store = home.open();
+    for name in ["api", "web"] {
+        add_repo(&store, name);
+        store.set_profile(Some(name), &format!("{name} rule"), None).unwrap();
+    }
+    let directive = store.set_directive("Finish tonight.", None).unwrap();
+    let mut rules = Rules::default();
+    let mut turn = |global: &str, text: &str, resumed: bool| {
+        let directives = store.directives().unwrap();
+        rules.update(&store, &[message("operator", text)], &directives, global, resumed).unwrap()
+    };
+
+    let (system, said) = turn("Be brief.", "Change web", false);
+    assert!(system.starts_with(ORCHESTRATOR_PROMPT) && said.is_empty(), "{said}");
+    for rule in ["Be brief.", "Finish tonight.", "web rule"] {
+        assert_eq!(system.matches(rule).count(), 1, "{system}");
+    }
+    assert!(!system.contains("api rule"));
+    // Nothing changed: the same system prompt, and nothing to say.
+    assert_eq!(turn("Be brief.", "Go on with web", true), (system, String::new()));
+
+    // Another repo comes up. The system prompt keeps web's rules for the next compaction.
+    let (system, said) = turn("Be brief.", "Change api", true);
+    assert_eq!(said, "\n## Operator profile for api\napi rule\n");
+    assert!(system.contains("api rule") && system.contains("web rule"), "{system}");
+
+    // Each changed rule is said once, also for a repo this turn is not about.
+    store.set_profile(Some("web"), "new web rule", None).unwrap();
+    store.set_profile(Some("api"), "", None).unwrap();
+    store.clear_directive(directive.id).unwrap();
+    let (system, said) = turn("Be thorough.", "Anything else?", true);
+    let replaced = "[Changed. Replaces the earlier text.]\n";
+    for (heading, text) in [
+        ("# Global operator profile", "Be thorough."),
+        ("each applies until cleared)", "(none)"),
+        ("## Operator profile for web", "new web rule"),
+        ("## Operator profile for api", "(none)"),
+    ] {
+        assert!(said.contains(&format!("{heading}\n{replaced}{text}\n")), "{said}");
+    }
+    assert!(!system.contains("Finish tonight.") && !system.contains("api rule"), "{system}");
+    assert!(system.contains("Be thorough.") && system.contains("new web rule"), "{system}");
+    assert_eq!(turn("Be thorough.", "Anything else?", true).1, "");
+}
+
+#[test]
+fn rules_that_outgrow_one_argument_follow_the_turn_until_they_fit_again() {
+    let home = Home::new();
+    let store = home.open();
+    add_repo(&store, "web");
+    let large = "é".repeat(66_000);
+    store.set_profile(Some("web"), &large, None).unwrap();
+    let mut rules = Rules::default();
+    let mut turn = |global: &str, resumed: bool| {
+        rules.update(&store, &[message("operator", "web")], &[], global, resumed).unwrap()
+    };
+    for resumed in [false, true] {
+        let (system, said) = turn("Be brief.", resumed);
+        assert!(system.contains("Be brief.") && !system.contains(&large));
+        assert_eq!(said.matches(&large).count(), 1);
+        assert!(!said.contains("[Changed."));
+    }
+    // Neither section alone is too large. Together they no longer fit.
+    let half = "x".repeat(66_000);
+    store.set_profile(Some("web"), &half, None).unwrap();
+    let (system, said) = turn(&"y".repeat(66_000), true);
+    assert!(!system.contains(&half) && said.contains(&half) && said.contains("[Changed."));
+    let (system, said) = turn("Be brief.", true);
+    assert!(system.contains(&half) && said.contains(&half));
+    assert_eq!(turn("Be brief.", true).1, "");
+    store.set_profile(Some("web"), &large, None).unwrap();
+    assert!(turn("Be brief.", true).1.contains(&large));
+    store.set_profile(Some("web"), "", None).unwrap();
+    assert!(turn("Be brief.", true).1.ends_with("(none)\n"));
+}
+
+#[test]
+fn state_without_directives_keeps_everything_else() {
+    let home = Home::new();
+    let store = home.open();
+    store.set_directive("Finish tonight.", None).unwrap();
+    for n in 0..60 {
+        store.remember(&format!("memory {n} {}", "word ".repeat(20)), None).unwrap();
+    }
+    let parts = ContextParts::load(&store).unwrap();
+    for (full, fresh) in [(session_start(&parts), true), (turn_start(&parts), false)] {
+        let rest = state_without_directives(&parts, fresh);
+        let (heading, _) = full.split_once("## Directives").unwrap();
+        let (_, memory) = full.split_once("## Memory index").unwrap();
+        assert_eq!(rest, format!("{heading}## Memory index{memory}"));
+    }
 }
 
 #[test]
@@ -277,7 +375,7 @@ fn only_relevant_approved_vision_is_delivered_once_per_revision() {
     let inbox = [message("operator", "Work on web")];
     let mut delivered = Default::default();
     let mut context =
-        |messages: &[ChatMessage]| turn_repo_profiles(&store, messages, &mut delivered).unwrap();
+        |messages: &[ChatMessage]| turn_repos(&store, messages, &mut delivered).unwrap();
     assert_eq!(context(&inbox), "");
     let mut index = String::new();
     for base in [0, 1] {
@@ -341,7 +439,7 @@ fn vision_conflict_rules_reach_the_orchestrator_without_inline_text() {
     add_approved_vision(&store, "api", "Use local data. ".repeat(1100));
     let turn = |request| {
         let inbox = [message("operator", request)];
-        turn_repo_profiles(&store, &inbox, &mut Default::default()).unwrap()
+        turn_repos(&store, &inbox, &mut Default::default()).unwrap()
     };
     let oversized = turn("Change api.");
     assert!(oversized.contains("aeon vision show --repo api"));
@@ -367,7 +465,7 @@ fn a_multi_repo_turn_defers_whole_documents_that_do_not_fit() {
 
     let inbox = [message("operator", "Compare api and web.")];
     let mut delivered = Default::default();
-    let mut turn = || turn_repo_profiles(&store, &inbox, &mut delivered).unwrap();
+    let mut turn = || turn_repos(&store, &inbox, &mut delivered).unwrap();
     let first = turn();
     assert!(first.contains("End of api.") && !first.contains("# web"));
     assert!(first.contains("aeon vision show --repo web\n"));
