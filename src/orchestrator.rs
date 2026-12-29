@@ -15,8 +15,8 @@ use tokio::task::JoinSet;
 
 use crate::assets::{self, Owner};
 use crate::context::{
-    ContextParts, SILENT_REPLY, may_stay_silent, profile_for_prompt, session_start, system_prompt,
-    turn_prompt, turn_repo_profiles, turn_start, worker_models,
+    ContextParts, SILENT_REPLY, may_stay_silent, profile_change, profile_for_prompt, session_start,
+    system_prompt, turn_prompt, turn_repo_profiles, turn_start, worker_models,
 };
 use crate::daemon::Ctx;
 use crate::engines::{self, Catalog};
@@ -84,6 +84,8 @@ pub struct Session {
 struct Delivered {
     vision_cards: BTreeSet<i64>,
     worker_models: BTreeSet<(&'static str, String)>,
+    /// The global profile changed since the resumed session's last turn.
+    new_profile: bool,
 }
 
 /// The engine, model and effort one turn runs with.
@@ -172,6 +174,9 @@ impl Session {
             self.delivered = Delivered::default();
             self.own_usage = SessionUsage::default();
         }
+        // Only a Claude Code session is resumed across a change. It ignores a changed system
+        // prompt until it compacts, so the turn has to say it.
+        self.delivered.new_profile = self.id.is_some() && self.global_profile != profile;
         engine.clone_into(&mut self.engine);
         profile.clone_into(&mut self.global_profile);
     }
@@ -547,6 +552,9 @@ fn turn_spec(
             .push_str(&worker_models(&mut delivered.worker_models, session.latest_catalog()));
     }
     saved_state.push_str(&turn_repo_profiles(&ctx.store, inbox, &mut delivered.vision_cards)?);
+    if delivered.new_profile {
+        saved_state.push_str(&profile_change(global_profile));
+    }
     let cwd = ctx.home.join("orchestrator");
     std::fs::create_dir_all(&cwd).context("could not create the orchestrator's directory")?;
     if let Err(err) = assets::attach(&ctx.home, Owner::Orchestrator, &cwd) {
