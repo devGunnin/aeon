@@ -18,6 +18,8 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   connection, whichever spelling of the address it used, and refuses a change when it cannot tell
   whose connection it is. It cannot tell one that comes through a proxy or hides where it came from,
   and on macOS it tells none.
+- JSON, HTML, CSS and JavaScript are compressed with gzip for a client whose `Accept-Encoding`
+  allows it. Images, [agent files](#agent-files) and the WebSocket never are.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, card, memory, directive,
   pending profile suggestion, web file or path. Invalid requests return `400`, including
   unreadable bodies or queries. A failed settings transaction returns `500`.
@@ -236,8 +238,8 @@ Ids only grow, so a client can resume from the last one it saw.
 | `POST /api/cards/{id}/messages` `{"text": "..."}` | The operator asks the card agent something, in at most 4000 characters. `{"message": ...}`; the reply arrives later, as an event. |
 | `POST /api/cards/{id}/recheck` | Has the card agent read everything again and write the card anew. `{"card": ...}` |
 | `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"said": {"text", "revision"}}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. `{"words": "..."}` answers without naming a revision, so no change to the card refuses it. Words never merge or approve: on Profile and Vision cards they reject. For Vision choices send `{"vision":{"repo","base","revision","label"}}` with the displayed repository, approved base version, card revision and `Approve` or `Reject`. |
-| `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
-| `GET /api/items/{id}` | `{"item": ...}` |
+| `GET /api/items?all=true` | `{"items": [Item without brief and result, ...]}` in queue order: open items, or with `all` every item. |
+| `GET /api/items/{id}` | `{"item": ...}`, with its `brief` and `result`. |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
 | `POST /api/items/{id}/retry` | Queues a failed, cancelled or blocked item again, continuing in its worktree and session. `{"item": ...}` |
 | `GET /api/items/{id}/log?after=ID&limit=N` | `{"log": [Log entry, ...]}` after `ID`, oldest first (`after=0`: from the first entry); without `after`, the latest `N` (default 200, at most 1000). |
@@ -503,7 +505,8 @@ Reconnect for a fresh snapshot after a disconnect or `resync`.
 
 1. Read `last_event_id` from `/api/status` and save it.
 2. Load `/api/chat`, `/api/items?all=true` and `/api/agents`, and for the inbox
-   `/api/cards?all=true`.
+   `/api/cards?all=true`. The items come without `brief` and `result`: read
+   `/api/items/{id}` for the item that is shown.
 3. Connect to `/api/ws?after=ID` using the saved cursor to replay events that arrived
    while the snapshots were loading. Deduplicate replayed events by event ID and
    upsert items, cards and chat messages by their IDs since they can already be in the snapshots.

@@ -92,9 +92,11 @@ export function addNote(text) {
 
 export function putItem(item) {
   assert(Number.isInteger(item.id), "an item has a numeric id");
-  // Events carry items without their brief: keep the one already loaded.
-  const brief = item.brief ?? state.items.get(item.id)?.brief;
-  state.items.set(item.id, { ...item, brief });
+  // The list carries neither brief nor result, and events no brief: keep the ones already loaded.
+  // A result of null says that there is none.
+  const known = state.items.get(item.id);
+  const { brief = known?.brief, result = known?.result } = item;
+  state.items.set(item.id, { ...item, brief, result });
   emit("items", item.id);
 }
 
