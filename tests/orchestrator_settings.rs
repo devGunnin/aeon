@@ -277,6 +277,38 @@ async fn a_claude_code_session_hears_each_rule_once_and_other_engines_every_turn
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_claude_code_turn_says_a_changed_global_profile_once() {
+    let world = World::new("settings-profile", Delivery::Local);
+    let store = world.store();
+    store.set_profile(None, "Be brief.", None).unwrap();
+    let daemon = world.start().await;
+    let addr = daemon.addr;
+
+    say_and_wait(&world, addr, "SAY: one").await;
+    store.set_profile(None, "Be thorough.", None).unwrap();
+    say_and_wait(&world, addr, "SAY: two").await;
+    say_and_wait(&world, addr, "SAY: three").await;
+    store.set_profile(None, "", None).unwrap();
+    say_and_wait(&world, addr, "SAY: four").await;
+    daemon.stop().await.unwrap();
+
+    let prompts = world.orchestrator_prompts();
+    assert_eq!(prompts.len(), 4, "{prompts:#?}");
+    let said = "# Global operator profile\n[Changed. Replaces the earlier text.]\n";
+    for (prompt, text) in prompts.iter().zip([None, Some("Be thorough."), None, Some("(none)")]) {
+        assert_eq!(
+            prompt.matches("# Global operator profile").count(),
+            usize::from(text.is_some())
+        );
+        match text {
+            Some(text) => assert!(prompt.contains(&format!("{said}{text}\n")), "{prompt}"),
+            None => assert!(!prompt.contains("# Global operator profile"), "{prompt}"),
+        }
+    }
+    assert!(prompts[1..].iter().all(|prompt| prompt.contains("resumed=yes")), "{prompts:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_in_flight_finishes_on_its_own_choices_and_says_so() {
     let world = World::new("settings-in-flight", Delivery::Local);
     let daemon = world.start().await;
