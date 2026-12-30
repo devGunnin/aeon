@@ -62,12 +62,16 @@ for the regression controls.
 
 ## Submission and delivery
 
-**Start a fresh reference for `working-copy-v5`.** It keeps the v4 selection
+**`working-copy-v5` excludes Python bytecode.** It keeps the v4 selection
 rules but leaves Python bytecode (`__pycache__`, `*.pyc` and `*.pyo`) out of
 worker comparisons and out of every arm's submission. A cache file no longer
-makes a stacked worker look like a competing one. Older Aeon grades
-remain historical. The config distinguishes the new series and
-the gate rejects a cross-protocol baseline.
+makes a stacked worker look like a competing one. The default pinned gate
+remains usable. An explicit `--baseline PATH` rejects a v4 reference because
+its submission protocol differs. Older Aeon grades remain historical unless
+regraded. Where saved binary diffs are complete, offline regrading is possible.
+Replay affected selections and verifier checks before certifying a migrated
+reference. Otherwise, a fresh reference series is needed for an explicit
+stored-run comparison.
 The common prompt, tool pins, native and Tau working directories, declared
 artifacts, spend policy and verifier are unchanged. Historical direct controls
 can support descriptive comparisons only where task, prompt, tools, model,
