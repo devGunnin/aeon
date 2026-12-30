@@ -689,7 +689,9 @@ if text == 'stall':
     import subprocess
     descendant = subprocess.Popen(['/bin/sleep', '60'])
     (root / 'descendant').write_text(str(descendant.pid))
-    (root / 'stall').write_text(pid)
+    # The test stops this process once the file appears, so it must appear complete.
+    (root / 'stall.part').write_text(pid)
+    (root / 'stall.part').rename(root / 'stall')
     time.sleep(60)
 if text == 'flood':
     print('x' * 600000, flush=True)
