@@ -837,7 +837,7 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
 }
 
 #[tokio::test]
-async fn onto_pr_records_the_branch_that_delivered_and_leaves_the_reviewed_pr_mergeable() {
+async fn onto_pr_records_the_pull_request_that_was_opened_and_leaves_the_reviewed_pr_mergeable() {
     let world = World::new("onto-pr-switch", Delivery::Pr);
     git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
     world.selected_pr("main", false);
@@ -847,12 +847,14 @@ async fn onto_pr_records_the_branch_that_delivered_and_leaves_the_reviewed_pr_me
     let reviewed = world.wait_item(1, ItemState::Succeeded).await;
     assert_eq!(reviewed.pr_url.as_deref(), Some(SELECTED_PR_URL));
 
-    let brief = format!("RUN: git switch -c separate\n{}", pr_brief("extra"));
-    let (ok, text) = queue_on_pr(&world, "Separate change", &brief);
+    // The worktree stays on the reviewed branch; the commit goes to a branch of its own.
+    let brief = "RUN: git commit --allow-empty -qm extra && git push -q origin HEAD:refs/heads/separate\n\
+                 RUN: gh pr create --head separate --base main --title work --body work";
+    let (ok, text) = queue_on_pr(&world, "Separate change", brief);
     assert!(ok, "{text}");
     let separate = world.wait_item(2, ItemState::Succeeded).await;
     assert_eq!(separate.pr_url.as_deref(), Some(PR_URL));
-    assert_eq!(separate.branch.as_deref(), Some("separate"));
+    assert_eq!(separate.branch.as_deref(), Some("feature"), "a follow-up finds its worktree");
     assert_eq!(separate.commit_sha.unwrap(), git(&world.remote, &["rev-parse", "separate"]));
 
     let (ok, text) = queue_on_pr(&world, "Unpublished", "RUN: git commit --allow-empty -qm local");

@@ -9,7 +9,7 @@ use aeon::shell::Shell;
 use aeon::ship;
 use serde_json::json;
 
-use common::{PR_URL, World, git};
+use common::{PR_URL, SELECTED_PR_URL, World, git};
 
 const BRANCH: &str = "delivery/feature";
 const BASE: &str = "release";
@@ -138,19 +138,58 @@ async fn a_missing_or_stale_pull_request_is_a_note() {
     assert!(retry.pr_url.is_none());
     assert!(retry.summary(BRANCH).contains(&format!("Previously recorded pull request: {PR_URL}")));
 
-    let stale = json!([{"url": PR_URL, "headRefOid": item.start_sha}]);
+    let stale = json!([{"url": PR_URL, "headRefName": BRANCH, "headRefOid": item.start_sha}]);
     fs::write(world.root.join("gh-list.json"), stale.to_string()).unwrap();
     let shipped = deliver(&world, &item).await.unwrap();
     assert!(shipped.pr_url.is_none());
     assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
     assert!(shipped.summary(BRANCH).contains("Not pushed: pull request"));
 
-    let current = json!([{"url": PR_URL, "headRefOid": head}]);
+    let current = json!([{"url": PR_URL, "headRefName": BRANCH, "headRefOid": head}]);
     fs::write(world.root.join("gh-list.json"), current.to_string()).unwrap();
     let summary = deliver(&world, &item).await.unwrap().summary(BRANCH);
     assert_eq!(summary, format!("Recorded {head} on `{BRANCH}`. Pull request {PR_URL}."));
-    let list = world.gh_log().lines().last().unwrap().to_owned();
-    assert!(list.contains(&format!("--head {BRANCH} ")), "{list}");
+}
+
+#[tokio::test]
+async fn work_onto_a_branch_records_the_pull_request_that_carries_its_commit() {
+    let world = World::new("record-pr-branches", Delivery::Pr);
+    let mut item = work(&world, BASE);
+    item.onto = Some(BRANCH.into());
+    git(&world.repo, &["switch", "-qc", "separate"]);
+    let head = commit(&world);
+    let open = json!([
+        {"url": SELECTED_PR_URL, "headRefName": "other", "headRefOid": head},
+        {"url": PR_URL, "headRefName": "separate", "headRefOid": head},
+    ]);
+    fs::write(world.root.join("gh-list.json"), open.to_string()).unwrap();
+    let summary = deliver(&world, &item).await.unwrap().summary(BRANCH);
+    assert_eq!(summary, format!("Recorded {head} on `separate`. Pull request {PR_URL}."));
+
+    git(&world.repo, &["checkout", "-q", "--detach"]);
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.pr_url.as_deref(), Some(SELECTED_PR_URL));
+    assert!(shipped.summary(BRANCH).contains("on a detached HEAD, not on"));
+}
+
+/// The commit an item was given can be the head of the pull request it was asked to look at.
+#[tokio::test]
+async fn a_report_about_a_given_commit_delivers_no_pull_request() {
+    let world = World::new("record-given-commit", Delivery::Pr);
+    let mut item = work(&world, BASE);
+    item.onto_commit = item.start_sha.clone();
+    let list = |branch: &str| {
+        let open = json!([{"url": PR_URL, "headRefName": branch, "headRefOid": item.start_sha}]);
+        fs::write(world.root.join("gh-list.json"), open.to_string()).unwrap();
+    };
+    list("reviewed");
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert!(shipped.commit.is_none() && shipped.pr_url.is_none());
+    assert_eq!(shipped.summary(BRANCH), format!("No new commit. Branch `{BRANCH}`."));
+
+    list(BRANCH);
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!((shipped.commit, shipped.pr_url.as_deref()), (item.start_sha, Some(PR_URL)));
 }
 
 #[tokio::test]
@@ -405,6 +444,30 @@ async fn merging_a_reviewers_recorded_head_marks_both_deliveries_merged() {
         )),
         "{said}"
     );
+}
+
+/// A follow-up that pushes nothing keeps the review's record of a head that was superseded since.
+#[tokio::test]
+async fn a_recorded_head_that_was_superseded_does_not_vouch_when_pushed_back() {
+    let world = World::new("merge-superseded-record", Delivery::Pr);
+    let (item, latest) = merge_setup(&world, "OPEN", false);
+    let old = item.start_sha.clone().unwrap();
+    let store = world.store();
+    for head in [&old, &latest] {
+        let id = world.queue(&format!("Record {head}"), "Review the PR", |_| {}).id;
+        assert!(store.start_item(id).unwrap());
+        let outcome = Outcome {
+            commit_sha: Some(head.clone()),
+            pr_url: Some(PR_URL.into()),
+            ..Outcome::default()
+        };
+        store.finish_item(id, ItemState::Succeeded, &outcome).unwrap();
+    }
+    let status = json!({"state": "OPEN", "headRefOid": old, "baseRefName": BASE});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+    let (ok, said) = world.aeon(&["merge", "1", "--reviewed-by", "2", "--asked", ASKED]);
+    assert!(!ok && said.contains(&format!("queue a review of {old}")), "{said}");
+    assert!(!world.gh_log().contains("pr merge "));
 }
 
 #[tokio::test]

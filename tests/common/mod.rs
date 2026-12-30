@@ -132,20 +132,19 @@ root='{root}'
 echo "$*" >> "$root/gh.log"
 case "$*" in
     'pr list '*)
-        branch=$(cat "$root/gh-branch" 2>/dev/null || echo none)
-        args="$* "
-        if [ -f "$root/gh-list.json" ]; then
-            cat "$root/gh-list.json"
-        elif [ "${{args#*--head $branch }}" != "$args" ] && grep -q OPEN "$root/gh-status.json"; then
-            head=$(git --git-dir="$root/remote.git" rev-parse "refs/heads/$branch")
-            printf '[{{"url":"{PR_URL}","headRefOid":"%s"}}]\n' "$head"
-        elif [ "${{args#*--head feature }}" != "$args" ] &&
-            grep -q '"state":"OPEN"' "$root/gh-selected.json" 2>/dev/null; then
-            head=$(git --git-dir="$root/remote.git" rev-parse refs/heads/feature)
-            printf '[{{"url":"{SELECTED_PR_URL}","headRefOid":"%s"}}]\n' "$head"
-        else
-            echo '[]'
-        fi ;;
+        if [ -f "$root/gh-list.json" ]; then cat "$root/gh-list.json"; exit 0; fi
+        listed=
+        list() {{
+            head=$(git --git-dir="$root/remote.git" rev-parse "refs/heads/$2")
+            listed="$listed${{listed:+,}}{{\"url\":\"$1\",\"headRefName\":\"$2\",\"headRefOid\":\"$head\"}}"
+        }}
+        if [ -f "$root/gh-branch" ] && grep -q OPEN "$root/gh-status.json"; then
+            list {PR_URL} "$(cat "$root/gh-branch")"
+        fi
+        if grep -q '"state":"OPEN"' "$root/gh-selected.json" 2>/dev/null; then
+            list {SELECTED_PR_URL} feature
+        fi
+        echo "[$listed]" ;;
     'pr view 12 '*|'pr view {SELECTED_PR_URL} '*)
         head=$(git --git-dir="$root/remote.git" rev-parse refs/heads/feature)
         sed "s/@PR_HEAD@/$head/" "$root/gh-selected.json" ;;

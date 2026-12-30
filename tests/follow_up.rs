@@ -139,6 +139,21 @@ fn a_message_requires_failure_or_success_and_a_saved_session() {
     assert_eq!(store.item(item.id).unwrap().state, ItemState::Succeeded);
 }
 
+#[tokio::test]
+async fn a_failed_lookup_keeps_the_recorded_pull_request() {
+    let world = World::new("follow-up-gh-down", Delivery::Pr);
+    let daemon = world.start().await;
+    let first = delivered(&world).await;
+    fs::write(world.root.join("gh-list.json"), "HTTP 502").unwrap();
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: an answer"]);
+    assert!(ok, "{text}");
+    let answered = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((answered.attempt, answered.commit_sha), (2, first.commit_sha));
+    assert_eq!(answered.pr_url, first.pr_url);
+    assert!(answered.result.unwrap().contains("Could not check origin"));
+}
+
 /// A kept check firing: the PR was closed under the worker, so Aeon keeps the commit and says
 /// what is missing; the orchestrator's message has the worker open a new one.
 #[tokio::test]
