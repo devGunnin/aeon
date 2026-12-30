@@ -140,9 +140,12 @@ impl App {
                 json!({"say":say,"receipt":"Waiting for your tap in Aeon","link":link})
             }
             Outcome::Immediate(change) => {
-                // Record the attempt before dispatch, while there is still no receipt.
-                self.memory.append(dialogue, "activity", &format!("{name} · Attempt started"))?;
-                let (ok, receipt) = self.apply(dialogue, change).await?;
+                // Record the attempt before dispatch, while there is still no receipt. Name the
+                // message in both, as the Captain may make another request between them.
+                let message = value["agreed"].as_str().or(value["question"].as_str());
+                let about = format!("{name} · {} · ", clip(message.unwrap_or(""), 200));
+                self.memory.append(dialogue, "activity", &format!("{about}Attempt started"))?;
+                let (ok, receipt) = self.apply(dialogue, change, about).await?;
                 json!({"say":receipt,"receipt":receipt,"ok":ok})
             }
             Outcome::Review(review) => {
@@ -165,14 +168,19 @@ impl App {
 
     // Once dispatched, a write outlives playback and HTTP cancellation. Even an
     // uncertain outcome is a final receipt, never an invitation to retry the POST.
-    async fn apply(self: &Arc<Self>, dialogue: i64, change: Change) -> Result<(bool, String)> {
+    async fn apply(
+        self: &Arc<Self>,
+        dialogue: i64,
+        change: Change,
+        about: String,
+    ) -> Result<(bool, String)> {
         let job = self.clone();
         tokio::spawn(async move {
             let (ok, receipt) = match job.aeon.apply(change).await {
                 Ok(message) => (true, message),
                 Err(error) => (false, format!("{error:#}. Check Aeon before retrying.")),
             };
-            job.memory.append(dialogue, "activity", &receipt)?;
+            job.memory.append(dialogue, "activity", &format!("{about}{receipt}"))?;
             Ok((ok, receipt))
         })
         .await?
@@ -192,7 +200,7 @@ impl App {
         if let Some(pending) = pending
             && pending.accepts(dialogue, ticket.as_deref(), &text)
         {
-            let (ok, receipt) = self.apply(dialogue, pending.change).await?;
+            let (ok, receipt) = self.apply(dialogue, pending.change, String::new()).await?;
             return Ok(json!({"id":id,"text":text,"receipt":receipt,"ok":ok}));
         }
         Ok(json!({"id":id,"text":text}))

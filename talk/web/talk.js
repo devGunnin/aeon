@@ -30,7 +30,7 @@ async function api(name, body = {}, signal) {
     headers: { "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
-    if (signal?.aborted) throw err;
+    if (err.name === "AbortError") throw err;
     throw Error(UNREACHABLE);
   });
   if (!response.ok) {
@@ -236,7 +236,8 @@ async function speechEnd(pcm) {
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
       complete = activity(title, symbol);
       const immediate = action.tool === "send" || action.tool === "ask";
-      const request = api("tool", { dialogue, action }, immediate ? undefined : signal);
+      // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
+      const request = api("tool", { dialogue, action }, immediate ? AbortSignal.timeout(10000) : signal);
       if (immediate) sending = request;
       let tool;
       try {

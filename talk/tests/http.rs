@@ -136,7 +136,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let history = send("dialogues", json!({"open":dialogue})).await;
     assert_eq!(history["turns"].as_array().unwrap().len(), 2);
     assert_eq!(history["turns"][1]["role"], "activity");
-    assert_eq!(history["turns"][1]["text"], "send · Attempt started");
+    assert_eq!(history["turns"][1]["text"], "send · Seed delivery date? · Attempt started");
     release.notify_one();
     let sent = pending.await;
     assert_eq!(sent["say"], "Queued for the orchestrator as message 27.");
@@ -151,9 +151,13 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert!(messages.try_recv().is_err());
     let history = send("dialogues", json!({"open":dialogue})).await;
     assert_eq!(history["turns"][1]["role"], "activity");
-    assert_eq!(history["turns"][2]["text"], "Queued for the orchestrator as message 27.");
-    assert_eq!(history["turns"][3]["text"], "ask · Attempt started");
-    assert_eq!(history["turns"][4]["text"], "Asked the agent on card 8.");
+    // Another request may come before the receipt, so each receipt names its message.
+    assert_eq!(
+        history["turns"][2]["text"],
+        "send · Seed delivery date? · Queued for the orchestrator as message 27."
+    );
+    assert_eq!(history["turns"][3]["text"], "ask · Do the pots fit? · Attempt started");
+    assert_eq!(history["turns"][4]["text"], "ask · Do the pots fit? · Asked the agent on card 8.");
     // A failed write ends the turn too. Never put it back into the model's tool loop.
     let failed = tool(json!({"tool":"ask","id":9,"question":"When?"})).await;
     assert_eq!(failed["ok"], false);
