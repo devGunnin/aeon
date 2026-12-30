@@ -300,12 +300,15 @@ export async function start(onLost) {
   state.maxAgents = status.max_agents;
   state.lastEventId = status.last_event_id;
   setCalm(status.calm === true);
+  // An error that the daemon explains for one of them ends the tries for the others.
+  const over = new AbortController();
+  const through = (path) => getThrough(path, { signal: over.signal, onLost });
   const [chat, items, agents, inbox] = await Promise.all([
-    getThrough(`/api/chat?limit=${CHAT_PAGE}`, { onLost }),
-    getThrough("/api/items?all=true", { onLost }),
-    getThrough("/api/agents", { onLost }),
-    getThrough("/api/cards?all=true", { onLost }),
-  ]);
+    through(`/api/chat?limit=${CHAT_PAGE}`),
+    through("/api/items?all=true"),
+    through("/api/agents"),
+    through("/api/cards?all=true"),
+  ]).finally(() => over.abort());
   assert(Array.isArray(items.items) && Array.isArray(agents.agents), "items and agents come as lists");
   assert(Array.isArray(inbox.cards), "cards come as a list");
   items.items.forEach(putItem);

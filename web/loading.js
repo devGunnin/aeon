@@ -7,18 +7,24 @@
   const KEY = "aeon.reloads";
   const RETRY_MIN_MS = 800;
   const RETRY_MAX_MS = 10000;
+  // A reload fetches every file again, so its pause grows longer than the one between two questions.
+  const RELOAD_MAX_MS = 60000;
   // How long no file may arrive. It doubles with each reload, so that a slow connection gets through too.
   const SILENCE_MIN_MS = 10000;
   const SILENCE_MAX_MS = 80000;
   const SILENCE_ON_RETURN_MS = 1000;
   const PROBE_MS = 8000;
+  // A browser extension may add files of its own, which do not count.
+  const OWN_FILES = 'script[src^="/assets/"], link[rel="stylesheet"][href^="/assets/"]';
 
   const reloads = Number(window.sessionStorage.getItem(KEY)) || 0;
   const doubled = (from, most) => Math.min(from * 2 ** reloads, most);
-  let pause = doubled(RETRY_MIN_MS, RETRY_MAX_MS);
+  let pause = doubled(RETRY_MIN_MS, RELOAD_MAX_MS);
   let heard = performance.now();
   let lost = false;
-  let probing = false;
+  /** The question to the daemon under way, and when it was asked. */
+  let asking = null;
+  let askedAt = 0;
   let timer = 0;
 
   const files = new PerformanceObserver(() => { heard = performance.now(); });
@@ -51,15 +57,19 @@
 
   /** Reloads once the daemon answers: a reload without a connection would end on the browser's error page. */
   async function probe() {
-    if (probing) return;
-    probing = true;
     window.clearTimeout(timer);
+    const mine = asking = new AbortController();
+    askedAt = performance.now();
+    const limit = window.setTimeout(() => mine.abort(), PROBE_MS);
     try {
-      await (await fetch("/api/status", { signal: AbortSignal.timeout(PROBE_MS) })).json();
+      await (await fetch("/api/status", { signal: mine.signal })).json();
       window.sessionStorage.setItem(KEY, String(reloads + 1));
       window.location.reload();
     } catch {
-      probing = false;
+      window.clearTimeout(limit);
+      // Given up by a return, which has asked again.
+      if (asking !== mine) return;
+      asking = null;
       pause = Math.min(pause * 2, RETRY_MAX_MS);
       timer = window.setTimeout(probe, pause);
     }
@@ -68,11 +78,13 @@
   function onReturn() {
     if (document.hidden) return;
     if (!lost && quietFor(SILENCE_ON_RETURN_MS)) lose();
-    if (lost) probe();
+    if (!lost || (asking && performance.now() - askedAt < SILENCE_ON_RETURN_MS)) return;
+    asking?.abort();
+    probe();
   }
 
   function onError({ target }) {
-    if (target instanceof HTMLScriptElement || target?.rel === "stylesheet") lose();
+    if (target instanceof Element && target.matches(OWN_FILES)) lose();
   }
 
   window.addEventListener("error", onError, true);

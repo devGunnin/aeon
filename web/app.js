@@ -202,7 +202,8 @@ async function boot() {
 }
 
 // By now theme.js and each stylesheet has come or failed; one that was cut has no rules. loading.js,
-// which opens the page again when one failed, may be late or lost itself.
-const styles = [...document.querySelectorAll('link[rel="stylesheet"]')];
+// which opens the page again when one failed, may be late or lost itself. A browser extension may add
+// a stylesheet of its own, which does not count.
+const styles = [...document.querySelectorAll('link[rel="stylesheet"][href^="/assets/"]')];
 window.aeonWhole = Boolean(window.aeonTheme) && styles.every((link) => link.sheet?.cssRules.length > 0);
 if (window.aeonSettle?.() ?? window.aeonWhole) boot();
