@@ -7,8 +7,10 @@ mod memory;
 mod settings;
 mod speech;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -24,6 +26,9 @@ use clap::Parser;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::{Catalog, Settings};
+use tokio::sync::watch;
+
+type ToolReceipt = watch::Receiver<Option<Result<Value, String>>>;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -52,6 +57,7 @@ struct App {
     settings: Mutex<Settings>,
     catalog: Mutex<Option<Catalog>>,
     pending: Mutex<Option<dialogue::Pending>>,
+    tool_receipts: Mutex<HashMap<(i64, String), (Instant, ToolReceipt)>>,
     voice: speech::Speech,
     hearing: speech::Speech,
     agent: agent::Agent,
@@ -113,6 +119,7 @@ async fn main() -> Result<()> {
         settings: Mutex::new(Settings::load(&home)?),
         catalog: Mutex::default(),
         pending: Mutex::default(),
+        tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
         voice: speech::Speech::new(&home, speech::Mode::Speak),
         hearing: speech::Speech::new(&home, speech::Mode::Hear),
@@ -257,9 +264,43 @@ async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Repl
 struct Call {
     dialogue: i64,
     action: aeon::Tool,
+    request_id: Option<String>,
 }
 async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
-    Ok(Json(app.tool(call.dialogue, call.action).await?))
+    let Call { dialogue, action, request_id } = call;
+    let Some(id) =
+        request_id.filter(|_| matches!(action, aeon::Tool::Send { .. } | aeon::Tool::Ask { .. }))
+    else {
+        return Ok(Json(app.tool(dialogue, action).await?));
+    };
+    // Chromium can replay a POST on a reused connection after delivery but before
+    // response headers. Keep the same outcome for the browser's 10-second deadline.
+    let mut receipt = {
+        let mut receipts = app.tool_receipts.lock().unwrap();
+        receipts.retain(|_, (started, _)| started.elapsed() < Duration::from_secs(60));
+        receipts
+            .entry((dialogue, id))
+            .or_insert_with(|| {
+                let (sender, receiver) = watch::channel(None);
+                let app = app.clone();
+                // The first HTTP connection may disappear while the action is running.
+                tokio::spawn(async move {
+                    let result = app.tool(dialogue, action).await.map_err(|err| format!("{err:#}"));
+                    sender.send_replace(Some(result));
+                });
+                (Instant::now(), receiver)
+            })
+            .1
+            .clone()
+    };
+    let result = receipt
+        .wait_for(Option::is_some)
+        .await
+        .context("Talk action interrupted")?
+        .as_ref()
+        .unwrap()
+        .clone();
+    Ok(Json(result.map_err(anyhow::Error::msg)?))
 }
 
 #[derive(Deserialize)]
