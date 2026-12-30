@@ -137,6 +137,8 @@ On a merge card, the card agent can extend the fixed Merge action in `aeon card 
 Send that label and the displayed revision in `choice`. The orchestrator gets the label and
 any agent-supplied detail with the approval. Ordinary labels, suggestions, free text and
 voice handoffs grant no permission, even when they repeat the same words.
+An `also` that starts by putting the merge off, such as `later` or `if CI is green`, makes an
+ordinary answer too.
 
 **Canvas block**: an object with a `kind`. All text in it is written by an agent: insert it as text.
 

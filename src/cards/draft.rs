@@ -109,6 +109,21 @@ pub(super) fn split(text: &str) -> Result<(Ask, &str), String> {
     Ok((ask, &text[values.byte_offset()..]))
 }
 
+/// First words that put a merge off or set a condition, as in "later" or "but only if CI is green".
+const HOLDS_BACK: &[&str] = &[
+    "after", "before", "if", "later", "long", "never", "not", "once", "pending", "provided",
+    "soon", "tomorrow", "unless", "until", "wait", "when",
+];
+
+/// Whether `also` starts by holding back the merge it stands beside: that must not authorize it.
+/// A time named further on, as in "tag it once CI is green", is about what follows the merge.
+fn holds_back(also: &str) -> bool {
+    let words = also.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let mut words = words.map(str::to_lowercase);
+    let first = words.find(|word| !["but", "and", "only", "as"].contains(&word.as_str()));
+    first.is_some_and(|word| HOLDS_BACK.contains(&word.as_str()))
+}
+
 impl Ask {
     /// Returns the checked title, options and suggestion, or everything that is wrong. `notes`
     /// get what was saved differently from how it was written.
@@ -141,7 +156,14 @@ impl Ask {
             let also = offer.also.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let (label, merge) = match also {
                 Some(also) if kind == Kind::Merge && offer.label == MERGE.label => {
-                    (format!("Merge, {also}"), true)
+                    let held = holds_back(also);
+                    if held {
+                        notes.push(format!(
+                            "options[{at}] only answers: `{also}` puts the merge off or sets a \
+                             condition. `also` is for what to do beside a merge now"
+                        ));
+                    }
+                    (format!("Merge, {also}"), !held)
                 }
                 _ => {
                     if also.is_some() || kind == Kind::Merge && offer.label.starts_with("Merge,") {

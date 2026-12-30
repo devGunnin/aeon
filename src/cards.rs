@@ -38,6 +38,7 @@ pub(crate) use answers::{Handed, SENDER, holds, tell};
 pub use canvas::Block;
 pub(crate) use evidence::evidence;
 pub use frontend::Frontend;
+use kind::MERGE;
 pub use kind::{Effect, Kind};
 use patch::Patch;
 pub(crate) use preferences::{Author, EVENT as PREFERENCES_EVENT, MAX_BYTES as PREFERENCES_BYTES};
@@ -971,7 +972,14 @@ fn handed_back(
         (Effect::Merge, Some(item)) => {
             let commit: String =
                 record.commit_sha.as_deref().unwrap_or_default().chars().take(7).collect();
-            format!(" The operator authorized merging {commit}: run `aeon merge {item}`.")
+            let more = match answer.label.as_deref() == Some(MERGE.label) {
+                true => "",
+                false => {
+                    " The rest of the answer is the operator's instruction: follow it too, and if \
+                     it says when to merge, wait for that."
+                }
+            };
+            format!(" The operator authorized merging {commit}: run `aeon merge {item}`.{more}")
         }
         (Effect::Defer, _) => " Use your own judgement.".into(),
         _ if record.kind == Kind::Merge => " This is no authority to merge.".into(),

@@ -315,6 +315,40 @@ fn only_an_explicit_merge_option_on_a_merge_card_can_grant_permission() {
 }
 
 #[test]
+fn an_instruction_that_puts_the_merge_off_grants_nothing() {
+    let answered = |also: &str| {
+        let desk = Desk::new();
+        let item = desk.queue(&[]);
+        let shipped = desk.succeed(item, "abc1234def");
+        let draft = json!({ "options": [{ "label": "Merge", "also": also }] }).to_string();
+        let (card, notes) = desk.write(&desk.merge_card(item), &draft).unwrap();
+        let shown = card.options[2].clone();
+        assert_eq!(shown.label, format!("Merge, {also}"));
+        desk.choose(&card, &shown.label).unwrap();
+        let verdict = desk.store.merge_verdict(&shipped).unwrap();
+        let granted = matches!(verdict, Some(MergeVerdict::Granted { .. }));
+        assert_eq!(shown.detail == "nothing is merged", !granted, "{also}");
+        assert_eq!(notes.iter().any(|note| note.contains("puts the merge off")), !granted);
+        (granted, desk.events().pop().unwrap())
+    };
+    for also in [
+        "later",
+        "not yet",
+        "If CI is green",
+        "but only after review",
+        "as soon as CI is green",
+        "once v0.1.13 is out",
+    ] {
+        let (granted, told) = answered(also);
+        assert!(!granted && told.contains("no authority to merge"), "{also}: {told}");
+    }
+    for also in ["then tag it once CI is green", "don't release yet", "as a squash commit"] {
+        let (granted, told) = answered(also);
+        assert!(granted && told.contains("if it says when to merge, wait"), "{also}: {told}");
+    }
+}
+
+#[test]
 fn the_last_answer_about_a_commit_is_the_one_that_counts() {
     let desk = Desk::new();
     let item = desk.queue(&[]);
