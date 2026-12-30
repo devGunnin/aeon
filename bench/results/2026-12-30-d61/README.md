@@ -9,7 +9,7 @@
 
 **Two of Haiku's missing checks are a grading artefact.** On session windows repetition 2, stray Python cache files made one chain of stacked workers look like competing answers, so the unchanged input was graded (4/9). A later offline check rebuilt the final saved branch from its diffs and the official verifier gave it 6/9, which would make Haiku 202/288. The official score stays **200/288**. Every table here uses the original grades.
 
-This run measured Aeon v0.1.12 with Tau v0.1.4 only. Comparison arms are **reused** grades from earlier dates, so provider behavior and host load differ between the sides.
+This run measured Aeon v0.1.12 with Tau v0.1.4 only, using a Tau binary built on the benchmark host, not the one the installer downloads (see [release pins](#release-pins)). Comparison arms are **reused** grades from earlier dates, so provider behavior and host load differ between the sides.
 
 ## What the headline hides
 
@@ -69,7 +69,7 @@ A slot is dropped from both sides when either scored zero or the reference deliv
 
 ## Cost, tokens and wall time
 
-Each cell is v0.1.12 against the reference on shared slots. Positive percentages mean v0.1.12 used more.
+Each cell is v0.1.12 against the reference on shared slots. Positive percentages mean v0.1.12 used more. Where v0.1.12 is marked ≥, its percentage is a lower bound too, so a saving is an upper bound.
 
 | Model | v0.1.12 against | Slots | USD | Tokens | Wall |
 |---|---|---:|---|---|---|
@@ -89,8 +89,8 @@ Each cell is v0.1.12 against the reference on shared slots. Positive percentages
 | Sol | v0.1.5 (22 Dec), both delivered | 19 | ≥$4.83 vs $5.15 (−6.1%) | ≥14.05M vs 16.88M (−16.7%) | 4,835s vs 5,724s (−15.5%) |
 
 - **Against v0.1.10 and v0.1.9,** which ran closest in time, v0.1.12 cost more in dollars on Haiku (+6% and +25%). Haiku tokens were level with v0.1.10 and 10% above v0.1.9. Haiku wall time was 18.5% above v0.1.10.
-- On Sol, the extra usage against v0.1.10 and v0.1.9 goes with slots where the older release delivered nothing. On slots both delivered, v0.1.12 used 1.6–2.7% fewer tokens, though one incomplete record makes that a lower bound.
-- Against v0.1.8, Haiku used less and Sol used ≥21% more tokens, all of the extra coming from two slots v0.1.8 declined.
+- On Sol, the extra usage against v0.1.10 and v0.1.9 goes with slots where the older release delivered nothing. On slots both delivered, the observed v0.1.12 token use is 1.6–2.7% lower. One Sol helper's usage is incomplete, so that saving is an upper bound: the actual saving could be smaller or disappear.
+- Against v0.1.8, Haiku used less and Sol used ≥21% more tokens. The observed extra comes from two slots v0.1.8 declined.
 - **Exploratory Haiku usage rose sharply** against v0.1.9 (28.30M to 57.65M tokens) and v0.1.8 (39.73M to 57.65M) on shared slots. It stayed below v0.1.10 (≥63.91M). Risk replay alone used 53.09M over its two repetitions.
 - No speed claim is warranted. Removing the slots where other work overlapped turns the Haiku wall difference against v0.1.10 around (10,465s vs 13,205s on 14 pairs). The older series also ran several trials at once.
 
@@ -173,7 +173,7 @@ All 60 measured trials were graded, with no agent errors, infrastructure failure
 - 15 [locked Terminal-Bench 4.1.0 tasks](../../tasks.json) (12 scored, 3 exploratory), 2 repetitions, `claude-haiku-5-5` low and `gpt-6.2-sol` medium on subscription CLIs. No agent deadline. Same prompts and official separate verifier as earlier d61 runs. Submissions were collected by `working-copy-v4`.
 - One Aeon trial ran at a time on a shared 16 GB host. Median one-minute load was 3.27 and peak 21.13. Available memory fell to 4.80 GiB. Nine trials may have overlapped another job's build or browser checks (`host_overlap` in the ledger).
 - Dispatch paused twice between trials for host upgrades. No trial was lost and the tested binaries did not change.
-- v0.1.9, v0.1.10 and Tau grades come from a run that stopped early to free the host, with 147 trials graded and not published before. It ran up to four trials at once for its first 60 grades, then one at a time, with peak load 82.8. Its interrupted trials carry no grade. The ten remaining scored slots per model are missing on all three arms.
+- v0.1.9, v0.1.10 and Tau grades come from a run that stopped early to free the host, with 147 trials graded and not published before. It ran up to four trials at once for its first 60 grades, then one at a time, with peak load 82.8. Its interrupted trials carry no grade. Five scored slots per model, ten across both models, are missing on all three arms.
 - Native controls are 54 grades from 22 December and six Haiku second repetitions from 20–21 December.
 - USD is the Claude CLI's reported dollars, or Sol list-price equivalents at $2 input, $10 output and $0.10 cache read per million tokens. These are subscription estimates, not invoices. ≥ includes incomplete usage at observed rates. Wall seconds sum trials and include grading.
 
@@ -190,8 +190,10 @@ All 60 measured trials were graded, with no agent errors, infrastructure failure
 | Tool | Revision or version | SHA-256 |
 |---|---|---|
 | aeon 0.1.12 (published Linux x86_64 asset) | `3831314ac30a1ccec225744b2ae92167ee39e3c4` | `0e820937e72c89e422887c71962d62b5e445165894b86bc5aa02e06af91cda46` |
-| tau 0.1.4 | `326115faee3673c3bff7cb3a9864dc929b04c68e` | `8942cfc55f6f66a6b7efaf591df1554b6a0eab42e89adb380c4846bd9a827c8e` |
+| tau 0.1.4 (built on the benchmark host) | `326115faee3673c3bff7cb3a9864dc929b04c68e` | `8942cfc55f6f66a6b7efaf591df1554b6a0eab42e89adb380c4846bd9a827c8e` |
 | Claude Code | `2.1.346` | `b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06` |
 | Codex CLI | `0.179.0` | `edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316` |
+
+The benchmarked Tau reports `tau 0.1.4`, but its SHA-256 differs from the Linux x86_64 asset the installer downloads at the v0.1.4 tag (`7a6b24e311d3c1bbf7d041d203a50ab5607320b21eab776d025f6c4891ab7f9f`). The run scripts recorded its commit as a fixed value and did not read it from the binary. The Tau binary users install was therefore not measured. The reused v0.1.9, v0.1.10 and Tau grades used the same local binary.
 
 The reused v0.1.10 is `85a5e7b224dae6a92cf05078512f6b001584ea0b` and v0.1.9 is `451ebab28e294fce4a99631924d0657bfd67919d`.
