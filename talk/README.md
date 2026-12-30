@@ -1,0 +1,64 @@
+# Talk
+
+Talk is an optional voice companion for a running Aeon. It has its own executable, UI, tests, storage and model processes. You can leave Aeon working and interrupt Talk at any time. Nothing in the Aeon build or installer starts Talk or downloads speech models.
+
+## Start on the Aeon computer
+
+Use a Linux host with Rust 1.89 or later, standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. The tested combination was Linux x86-64, CPython 3.14 and Claude Code 2.1.358. Run Aeon from this checkout with Tau available for model discovery.
+
+Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off in the account throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token, including checks made during warm-up. Turning on paid extra usage during the session may go unnoticed until the cached check expires. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
+
+From this directory, in a second terminal, run
+
+```sh
+cargo run --locked --release
+```
+
+Open the private link printed by Talk. Its fragment pairs this browser tab for the life of that process. Keep the link private. Restarting Talk changes it. The defaults are Talk on `127.0.0.1:7422` and Aeon on `127.0.0.1:7420`. For other ports, append `-- --port 7432 --aeon-port 7430`.
+
+Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. The speaker control mutes replies, the mic pauses or interrupts, and the red button ends the conversation. Try headphones if background sound or echo causes interruptions.
+
+## What to say
+
+- “What’s waiting in my Inbox?” Then “Read card 42” or “Ask its agent if that also affects desktop.” Activity shows requests and receipts, including later replies. On a phone, tap the latest action for the full list.
+- “Answer with the second option.” Talk reads the card, choice and consequence. Say **approve** after it finishes. A free answer uses a whole original turn. Merges and changes to standing merge permission take you to Aeon for a tap.
+- “Read the global profile, the card preferences and the garden Vision.” Try “Change the garden Vision to say we grow herbs.” After the exact readback, **approve** applies the reviewed change. An interrupted or muted readback gives no approval. Say “cancel” or make a correction. For safety, use the Profile page for edits in or below an existing standing merge section.
+- “Let’s work out a plan.” When ready, ask for a handoff. Listen for your selected words and the agreed points. Say **send it** to queue it. Questions to card agents also use **send**. “What did the orchestrator reply?” reads back chat. A send receipt means Aeon accepted the event. If the connection fails during a write, check Aeon before retrying.
+
+Recognition can be wrong. Confirmations depend on the words the recognizer heard and do not identify a speaker. Keep the microphone away from untrusted audio. Speech may normalize punctuation, numbers and Markdown. Check the exact caption if spelling or formatting matters.
+
+## Recall and settings
+
+The clock opens saved conversations. Search by keyword, read a transcript, continue it from either device or delete it. Mentioning a keyword automatically supplies up to three ranked excerpts from other conversations, one per dialogue and up to 320 characters each. The activity list shows which conversations matched. Recent turns and a rolling note keep track of a longer discussion. Only original Captain turns in the active dialogue can be used as handoff excerpts. Resume an earlier conversation to send its original words.
+
+The sliders open reply preferences, model and effort. The defaults and quick/deep recommendations come from the Claude Code catalogue returned by Aeon’s `/api/engines`. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. These suggestions estimate relative speed by family. Model access can vary by account. The choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
+
+## Phone on a private tailnet
+
+Talk binds only to loopback. Use [private Tailscale Serve for Aeon](../README.md#open-it-from-another-device-tailnet) to make tap links available. For Talk, choose another unused HTTPS port on that same host, separate from the app and assets. Restrict access to trusted devices. **Never enable Funnel or a public proxy.** For example, with 10000 free and Talk on 7422, run
+
+```sh
+tailscale serve --bg --https=10000 http://127.0.0.1:7422
+cargo run --locked --release -- --tailscale
+```
+
+Open the printed HTTPS link on the phone. Talk checks Serve configuration at startup and refuses discovery with Funnel enabled. Requests that Tailscale marks as coming through Funnel are refused at any time. Restart after route changes. Only audio, captions and app data travel between Talk and the phone. No camera, screen sharing or remote control is needed. Keep the computer awake and the phone unlocked in a secure browser context.
+
+## Boundaries
+
+- Microphone audio travels to the host as 16 kHz mono PCM. Two independent CPU processes load [Parakeet Ultra](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8) and [Kokoro English](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2) only for voice. The downloader verifies model sizes and SHA-256 and checks the pinned [sherpa-onnx](https://pypi.org/project/sherpa-onnx/1.13.3/) wheels against PyPI release metadata. Workers exit after 90 seconds idle. No Python packages are installed globally.
+- The private directory defaults to `~/.local/share/aeon-talk` (override with `--home`). It contains `settings.json`, a plaintext SQLite dialogue library and a versioned cache in `talk/`. Talk saves text, including readbacks and action receipts. It does not save audio. To repair a damaged model, stop Talk and remove only its cache directory before reconnecting.
+- Claude receives text, relevant history, preferences and requested tool results. A fresh isolated CLI handles each generation with no native tools, plugins, hooks, MCP or project context. A spare can warm for 60 seconds without receiving a conversation. It starts when you begin to speak, along with the usage check and any unloaded speech model. Naming a list, such as your Inbox, reads it before the model is asked, which saves a model turn. A failed action goes back to the model, and other problems are spoken. Talk supports one active voice session at a time.
+- `src/aeon.rs` translates a closed set of requests into Aeon frontend calls. No URL, shell, code editing, worker, merge or general chat tool is exposed. A prepared write stays in memory. A ticket becomes available after ordered synthesis. The browser waits for playback to finish before attaching it to the next recording. Approval consumes the pending change once. Profile saves carry the old text, card choices carry the revision and Vision uses the existing proposal and scoped decision flow. A failure between those two Vision calls can leave a draft in Inbox.
+- The only addition to Aeon is [`POST /api/talk/handoff`](../docs/api.md). It queues an attributed, redacted event. Neither generated wording nor transcribed speech is eligible as operator chat for merge authorization. Requests still use the normal Aeon origin and caller protections.
+
+## Test separately
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+node --test tests/*.mjs
+```
+
+These tests use local fixtures and synthetic frames. They need no model download, subscription call, microphone, speakers or running Aeon. Use Node 22 or later for the browser audio tests.

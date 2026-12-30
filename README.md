@@ -780,6 +780,12 @@ time this was tried, but the choice is the model's. Other engines are not verifi
 Images are kept in `chat/` in Aeon's home and stay with the conversation. If one is deleted there,
 its place in the chat says so and the orchestrator is told that it is missing.
 
+### Talk
+
+[Talk](talk/README.md) is an optional, separate hands-free voice companion for desktop and phone.
+It speaks locally, remembers conversations and works through the Aeon frontend API.
+Build and run it separately from the `talk/` directory.
+
 ### Voice dictation
 
 ![Dictating into the chat](docs/screenshots/dictation/after/listening-1440-light.webp)

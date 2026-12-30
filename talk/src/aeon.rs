@@ -1,0 +1,501 @@
+//! The only connection to Aeon is a loopback client of the frontend API.
+//! Paths and answer types are built here, never supplied by the model.
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::{Client, Method, Url, redirect::Policy};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+use crate::memory::Memory;
+
+pub struct Aeon {
+    base: Url,
+    client: Client,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Tool {
+    Status,
+    Items,
+    Item { id: u64 },
+    Inbox,
+    Card { id: u64 },
+    Profile { repo: Option<String> },
+    Preferences,
+    Vision { repo: String },
+    Chat { after: Option<u64> },
+    Recall { query: String },
+    Ask { id: u64, question: String },
+    Answer { id: u64, label: Option<String>, turn: Option<i64> },
+    EditProfile { repo: Option<String>, old: String, new: String },
+    EditVision { repo: String, old: String, new: String, rationale: String, tradeoffs: String },
+    Send { turns: Vec<i64>, agreed: String },
+}
+
+pub enum Outcome {
+    Read(String, Value),
+    Review(Review),
+    Tap(String, String),
+}
+
+pub struct Review {
+    pub text: String,
+    pub change: Change,
+}
+
+// No serialization or deserialization. Only the reviewed snapshot can be applied.
+pub enum Change {
+    Handoff(Value),
+    Ask(u64, String),
+    Answer(u64, Value),
+    Profile(Option<String>, Value),
+    Vision(String, Value),
+}
+
+impl Change {
+    pub fn confirmation(&self) -> &'static str {
+        match self {
+            Self::Handoff(_) | Self::Ask(..) => "send",
+            _ => "approve",
+        }
+    }
+}
+
+impl Aeon {
+    pub fn new(port: u16) -> Result<Self> {
+        Ok(Self {
+            base: format!("http://127.0.0.1:{port}/api/").parse()?,
+            client: Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .timeout(Duration::from_secs(8))
+                .build()?,
+        })
+    }
+
+    fn url(&self, path: &str) -> Url {
+        self.base.join(path).expect("static Aeon route")
+    }
+
+    fn profile(&self, repo: &Option<String>) -> Url {
+        let mut url = self.url("profile/document");
+        if let Some(repo) = repo {
+            url.query_pairs_mut().append_pair("repo", repo);
+        }
+        url
+    }
+
+    fn vision(&self, repo: &str) -> Result<Url> {
+        ensure!(!matches!(repo, "" | "." | ".."), "Choose a repository from Profile.");
+        let mut url = self.url("vision");
+        url.path_segments_mut().unwrap().push(repo);
+        Ok(url)
+    }
+
+    async fn request(&self, method: Method, url: Url, body: Option<Value>) -> Result<Value> {
+        let mut req = self.client.request(method, url);
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let response =
+            req.send().await.context("Cannot reach Aeon. Check aeon serve and its port")?;
+        let status = response.status();
+        let data: Value = response.json().await.context("Check the Aeon port and version")?;
+        if !status.is_success() {
+            bail!("{}", data["error"].as_str().unwrap_or("Check that Aeon supports this action."));
+        }
+        Ok(data)
+    }
+
+    pub async fn get(&self, path: &str) -> Result<Value> {
+        self.request(Method::GET, self.url(path), None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Value> {
+        self.request(Method::POST, self.url(path), Some(body)).await
+    }
+
+    pub async fn prepare(&self, tool: Tool, memory: &Memory, dialogue: i64) -> Result<Outcome> {
+        use Outcome::{Read, Tap};
+        use Tool::*;
+        let words = |id| memory.words(dialogue, id);
+        Ok(match tool {
+            Status => {
+                let status = self.get("status").await?;
+                Read(short(&status["text"]), status)
+            }
+            Items | Inbox => {
+                let inbox = matches!(tool, Inbox);
+                let list = if inbox { "cards" } else { "items" };
+                let mut data = self.get(list).await?;
+                let rows = data[list].as_array_mut().context("Expected a list from Aeon")?;
+                let count = rows.len();
+                for row in rows {
+                    if let Some(row) = row.as_object_mut() {
+                        row.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "id" | "kind"
+                                    | "repo"
+                                    | "title"
+                                    | "question"
+                                    | "state"
+                                    | "item_id"
+                                    | "revision"
+                                    | "work"
+                            )
+                        });
+                    }
+                }
+                Read(format!("{count} open {list}"), data)
+            }
+            Item { id } => {
+                let item = self.get(&format!("items/{id}")).await?;
+                Read(short(&item["item"]["title"]), item)
+            }
+            Card { id } => {
+                let mut data = self.get(&format!("cards/{id}")).await?;
+                if matches!(data["card"]["kind"].as_str(), Some("profile" | "vision")) {
+                    data["change"] =
+                        self.get(&format!("cards/{id}/evidence")).await?["diff"].take();
+                }
+                Read(short(&data["card"]["question"]), data)
+            }
+            Chat { after } => {
+                let path = after.map_or_else(
+                    || "chat?limit=30".into(),
+                    |id| format!("chat?after={id}&limit=30"),
+                );
+                let mut data = self.get(&path).await?;
+                let messages = data["messages"].as_array_mut().context("Expected chat messages")?;
+                if after.is_none() {
+                    messages.reverse(); // keep the newest replies when context is clipped
+                }
+                Read(format!("{} messages", messages.len()), data)
+            }
+            Preferences => Read("Inbox preferences".into(), self.get("profile/cards").await?),
+            Profile { repo } => {
+                let index = self.get("profile").await?;
+                let document = self.request(Method::GET, self.profile(&repo), None).await?;
+                Read(
+                    "Working preferences".into(),
+                    json!({"repos":index["repos"], "mode": index["mode"], "text":document["text"]}),
+                )
+            }
+            Vision { repo } => {
+                let mut data = self.request(Method::GET, self.vision(&repo)?, None).await?;
+                data.as_object_mut().context("Missing Vision")?.remove("history");
+                Read(format!("Approved version {}", data["version"]), data)
+            }
+            Recall { query } => {
+                let matches = memory.recall(dialogue, &query)?;
+                Read(format!("{} matches for {query}", matches.len()), json!(matches))
+            }
+            Ask { id, question } => {
+                self.get(&format!("cards/{id}")).await?;
+                review(format!("Ask the agent on card {id}. {question}"), Change::Ask(id, question))
+            }
+            Answer { id, label, turn } => {
+                let data = self.get(&format!("cards/{id}")).await?;
+                let card = &data["card"];
+                let change = match card["kind"].as_str() {
+                    Some("merge") => {
+                        return Ok(Tap(
+                            format!(
+                                "Card {id} is a merge for {}, item {}, commit {}, into {}. Open Inbox and tap your choice.",
+                                short(&card["repo"]),
+                                card["item_id"],
+                                short(&card["commit_sha"]),
+                                short(&card["lands"]["into"])
+                            ),
+                            format!("inbox/{id}"),
+                        ));
+                    }
+                    Some("profile") if !card["grants"].is_null() => {
+                        return Ok(Tap(
+                            "Standing merge permission needs your tap in Inbox.".into(),
+                            format!("inbox/{id}"),
+                        ));
+                    }
+                    Some("vision") => Some(self.get(&format!("cards/{id}/vision")).await?),
+                    Some("profile") => Some(self.get(&format!("cards/{id}/evidence")).await?),
+                    _ => None,
+                };
+                answer(card, id, label, turn.map(words).transpose()?, change)?
+            }
+            Send { turns, agreed } => {
+                let excerpts = turns.into_iter().map(words).collect::<Result<Vec<_>>>()?;
+                ensure!(
+                    !excerpts.is_empty(),
+                    "Choose the Captain's original request by turn number."
+                );
+                let text = format!(
+                    "To the orchestrator. Your words. {} Agreed points. {agreed}",
+                    excerpts.join(" ")
+                );
+                review(text, Change::Handoff(json!({"words": excerpts, "agreed": agreed})))
+            }
+            EditProfile { repo, old, new } => {
+                let base = self.request(Method::GET, self.profile(&repo), None).await?;
+                let base = base["text"].as_str().context("Missing profile")?;
+                let (text, delta) = edit(base, &old, &new)?;
+                if repo.is_some() && touches_authority(base, &text) {
+                    return Ok(Tap(
+                        "This edit could change standing merge permission. Review it in Profile by tap.".into(),
+                        "profile".into()
+                    ));
+                }
+                let scope = repo.as_deref().unwrap_or("global");
+                review(
+                    format!("Change the {scope} profile. {delta}"),
+                    Change::Profile(repo, json!({"base":base,"text":text})),
+                )
+            }
+            EditVision { repo, old, new, rationale, tradeoffs } => {
+                let doc = self.request(Method::GET, self.vision(&repo)?, None).await?;
+                let (text, delta) =
+                    edit(doc["text"].as_str().context("Missing Vision")?, &old, &new)?;
+                let body = json!({"text":text, "path":doc["path"],"base":doc["version"], "rationale":rationale, "tradeoffs":tradeoffs});
+                review(
+                    format!(
+                        "Change {repo} Vision, version {}. {delta} Reason. {rationale} Tradeoffs. {tradeoffs}",
+                        doc["version"]
+                    ),
+                    Change::Vision(repo, body),
+                )
+            }
+        })
+    }
+
+    pub async fn apply(&self, change: Change) -> Result<String> {
+        match change {
+            Change::Handoff(body) => {
+                let sent = self.post("talk/handoff", body).await?;
+                Ok(format!("Queued for the orchestrator as message {}.", sent["message"]["id"]))
+            }
+            Change::Ask(id, text) => {
+                self.post(
+                    &format!("cards/{id}/messages"),
+                    json!({"text":format!("Question via Talk: {text}")}),
+                )
+                .await?;
+                Ok(format!("Asked the agent on card {id}."))
+            }
+            Change::Answer(id, answer) => {
+                self.post(&format!("cards/{id}/resolve"), answer).await?;
+                Ok(format!("Answered card {id}."))
+            }
+            Change::Profile(repo, body) => {
+                self.request(Method::PUT, self.profile(&repo), Some(body)).await?;
+                Ok("Updated the profile.".into())
+            }
+            Change::Vision(repo, body) => {
+                let created =
+                    self.request(Method::POST, self.vision(&repo)?, Some(body.clone())).await?;
+                let card = &created["card"];
+                let id = card["id"].as_u64().context("Check the new Vision card in Inbox")?;
+                let result = async {
+                    let draft = self.get(&format!("cards/{id}/vision")).await?;
+                    for field in ["path","base","text","rationale","tradeoffs"] {
+                        ensure!(draft[field] == body[field], "Aeon changed the draft.");
+                    }
+                    ensure!(draft["repo"]==repo && card["kind"]=="vision", "The repository changed.");
+                    let choice = json!({"vision":{"repo":repo,"base":draft["base"],"revision":card["revision"],"label":"Approve"}});
+                    self.post(&format!("cards/{id}/resolve"),choice).await
+                }.await;
+                result
+                    .with_context(|| format!("Check Vision card {id} in Inbox before retrying"))?;
+                Ok(format!("Adopted the {repo} Vision on card {id}."))
+            }
+        }
+    }
+}
+
+fn short(value: &Value) -> String {
+    value.as_str().unwrap_or("unavailable").chars().take(140).collect()
+}
+
+fn review(text: String, change: Change) -> Outcome {
+    Outcome::Review(Review {
+        text: format!("{text} Say {} to confirm.", change.confirmation()),
+        change,
+    })
+}
+
+fn answer(
+    card: &Value,
+    id: u64,
+    label: Option<String>,
+    turn: Option<String>,
+    change: Option<Value>,
+) -> Result<Outcome> {
+    ensure!(card["state"] == "open", "Card {id} has closed. Read it again.");
+    let revision = card["revision"].as_u64().context("Read this card again")?;
+    let kind = card["kind"].as_str().context("Missing card kind")?;
+    let (description, body) = match (kind, label, turn) {
+        ("question" | "direction", None, Some(text)) => {
+            (text.clone(), json!({"said":{"revision":revision,"text":text}}))
+        }
+        ("question" | "direction", Some(label), None) => {
+            let option = card["options"]
+                .as_array()
+                .context("No options")?
+                .iter()
+                .find(|o| {
+                    o["label"] == label && matches!(o["effect"].as_str(), Some("answer" | "defer"))
+                })
+                .context("Choose one of the current options")?;
+            (
+                format!("{label}. {}", option["detail"].as_str().unwrap_or("")),
+                json!({"choice":{"label":label,"revision":revision}}),
+            )
+        }
+        ("profile" | "vision", Some(label), None)
+            if matches!(label.as_str(), "Approve" | "Reject") && card["grants"].is_null() =>
+        {
+            let change = change.context("Read this proposal in Inbox")?;
+            let body = if kind == "vision" {
+                json!({"vision":{"label":label,"revision":revision,"repo":change["repo"],"base":change["base"]}})
+            } else {
+                json!({"choice":{"label":label,"revision":revision}})
+            };
+            let diff = change["diff"].as_str().context("Reopen this proposal in Inbox")?;
+            let mut lines = Vec::new();
+            for line in diff.lines().skip(3) {
+                match line.as_bytes().first() {
+                    Some(b'-') => lines.push(format!("Remove. {}", &line[1..])),
+                    Some(b'+') => lines.push(format!("Add. {}", &line[1..])),
+                    Some(b'@') => lines.push("Further down.".into()),
+                    Some(b'\\') => lines.push("That line ends without a newline.".into()),
+                    _ => lines.push(line.into()),
+                }
+            }
+            ensure!(!lines.is_empty(), "Reopen this proposal in Inbox");
+            (format!("{label} this {kind} proposal. {}", lines.join("\n")), body)
+        }
+        _ => bail!(
+            "Choose an option or an original answer for an ordinary card. Merges need a tap in Inbox."
+        ),
+    };
+    Ok(review(
+        format!(
+            "Close card {id}. {} Answer. {description}",
+            card["question"].as_str().unwrap_or("")
+        ),
+        Change::Answer(id, body),
+    ))
+}
+
+// Keep a standing grant and everything below it byte-for-byte. Also keep
+// fences and comments above it, since removing one could unhide a grant.
+fn touches_authority(base: &str, text: &str) -> bool {
+    fn protected(text: &str) -> Option<(&str, Vec<&str>)> {
+        let at = text.to_ascii_lowercase().find("standing merge authority")?;
+        let start = text[..at].rfind('\n').map_or(0, |index| index + 1);
+        let markup = text[..start]
+            .lines()
+            .filter(|line| {
+                line.trim_start().starts_with("```")
+                    || line.trim_start().starts_with("~~~")
+                    || line.contains("<!--")
+                    || line.contains("-->")
+            })
+            .collect();
+        Some((&text[start..], markup))
+    }
+    protected(base) != protected(text)
+}
+
+// Operate on complete lines so the spoken delta includes the entire affected rule.
+fn edit(base: &str, old: &str, new: &str) -> Result<(String, String)> {
+    if old.is_empty() {
+        ensure!(!new.trim().is_empty(), "Give the wording to append.");
+        let separator = if base.is_empty() || base.ends_with('\n') { "" } else { "\n" };
+        return Ok((format!("{base}{separator}{new}"), format!("Append. {new}")));
+    }
+    let mut starts = base.match_indices(old).filter_map(|(i, _)| {
+        let end = i + old.len();
+        ((i == 0 || base[..i].ends_with('\n'))
+            && (end == base.len() || base[end..].starts_with('\n')))
+        .then_some(i)
+    });
+    let at =
+        starts.next().context("Read the document again and name the exact lines to replace.")?;
+    ensure!(starts.next().is_none() && old != new, "Choose a unique passage and its replacement.");
+    let mut text = base.to_string();
+    let mut end = at + old.len();
+    let delta = if new.is_empty() {
+        if end < base.len() {
+            end += 1;
+        }
+        format!("Remove. {old}")
+    } else {
+        format!("Replace. {old}\nWith. {new}")
+    };
+    text.replace_range(at..end, new);
+    Ok((text, delta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ordinary_answer_quotes_an_option_or_an_original_turn_with_revision() {
+        let mut card = json!({"kind":"direction","revision":9,"state":"open",
+            "options":[{"label":"Now","detail":"Ship the demo","effect":"answer"}]});
+        let choose = |card: &Value| answer(card, 42, Some("Now".into()), None, None);
+        let Outcome::Review(review) = choose(&card).unwrap() else { panic!() };
+        assert!(review.text.contains("Ship the demo"));
+        let Change::Answer(42, choice) = review.change else { panic!() };
+        assert_eq!(choice, json!({"choice":{"revision":9,"label":"Now"}}));
+        let Outcome::Review(review) =
+            answer(&card, 42, None, Some("Next week".into()), None).unwrap()
+        else {
+            panic!()
+        };
+        let Change::Answer(42, free) = review.change else { panic!() };
+        assert_eq!(free, json!({"said":{"revision":9,"text":"Next week"}}));
+        card["options"][0]["effect"] = "merge".into();
+        assert!(choose(&card).is_err());
+        card["kind"] = "merge".into();
+        assert!(answer(&card, 42, Some("Merge".into()), None, None).is_err());
+        assert!(answer(&card, 42, None, Some("Merge".into()), None).is_err());
+    }
+
+    #[test]
+    fn document_cards_read_the_change_and_only_vision_has_a_scoped_choice() {
+        let mut card = json!({"kind":"vision","revision":1,"state":"open"});
+        let change = json!({"diff":"--- old\n+++ new\n@@ -1 +1 @@\n-Red\n+Blue\n@@ -9 +9 @@\n-Old\n\\ No newline at end of file\n+New\n","base":4,"repo":"garden"});
+        let approve =
+            |card: &Value| answer(card, 3, Some("Approve".into()), None, Some(change.clone()));
+        let Outcome::Review(review) = approve(&card).unwrap() else { panic!() };
+        assert!(
+            review.text.contains("Remove. Red\nAdd. Blue\nFurther down.\nRemove. Old\nThat line ends without a newline.\nAdd. New")
+        );
+        let Change::Answer(3, body) = review.change else { panic!() };
+        assert_eq!(
+            body,
+            json!({"vision":{"label":"Approve","repo":"garden","revision":1,"base":4}})
+        );
+        card["kind"] = "profile".into();
+        assert!(approve(&card).is_ok());
+        card["grants"] = "Merge without asking: yes".into();
+        assert!(approve(&card).is_err());
+    }
+
+    #[test]
+    fn exact_edits_and_no_activation_of_standing_authority() {
+        assert_eq!(edit("a\nb\nc", "b", "B").unwrap().0, "a\nB\nc");
+        assert_eq!(edit("a\nb\nc", "b", "").unwrap().0, "a\nc");
+        assert_eq!(edit("a\n", "", "b").unwrap().0, "a\nb");
+        assert!(edit("a\na", "a", "B").is_err());
+        assert!(edit("a word", "word", "no").is_err());
+        assert!(touches_authority("", "# Standing Merge Authority\nMerge without asking: yes"));
+        assert!(touches_authority("## STANDING MERGE AUTHORITY", ""));
+        let grant = "## Standing merge authority\nMerge without asking: yes";
+        assert!(touches_authority(&format!("```\n{grant}"), grant));
+        assert!(!touches_authority(&format!("Red\n{grant}"), &format!("Blue\n{grant}")));
+    }
+}

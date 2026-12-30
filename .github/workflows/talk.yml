@@ -1,0 +1,35 @@
+# Talk is a separate program: Aeon's own CI neither builds nor waits for it.
+name: Talk
+
+on:
+  pull_request:
+    paths: ["talk/**", ".github/workflows/talk.yml"]
+  push:
+    branches: [main]
+    paths: ["talk/**", ".github/workflows/talk.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: talk
+
+jobs:
+  talk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: talk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: node --test tests/*.mjs

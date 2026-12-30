@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Talk · Aeon</title>
+<link rel="stylesheet" href="talk.css">
+<script type="module" src="talk.js"></script>
+<svg width="0" height="0" id="icons" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M9 5a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1m-7 8v4"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm12 0q3 3 0 6m3-9q6 6 0 12"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13 0 6 6m-6 0 6-6"/></symbol>
+  <symbol id="i-end" viewBox="0 0 24 24"><path d="M3 16q-2 0-1-3 2-6 10-6t10 6q1 3-1 3l-4-1q-1-1-1-3-4-2-8 0 0 2-1 3z"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 1 7M4 5v5h5m3-3v5l3 2"/></symbol>
+  <symbol id="i-options" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m5 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13.5 6 5h12l3 8.5V19H3zM3 13.5h5.5c0 4.5 7 4.5 7 0H21"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m2 10 20-8-7 20-4-9zM11 13 22 2"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 24 24"><path d="M4 15a9 9 0 1 1 5 5l-6 1zM8 10h8m-8 4h4"/></symbol>
+  <symbol id="i-read" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM9 10h6m-6 4h4"/></symbol>
+  <symbol id="i-answer" viewBox="0 0 24 24"><path d="M13 4H3v16h16v-8M8 10l4 4 9-10"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+</svg>
+<header>
+  <a id="brand" target="_blank" rel="noopener">
+    <svg width="32" height="32" viewBox="0 0 32 32"><path fill="currentColor" d="M1 28 13.5 4h5L6 28zm9 0L20 9l11 19h-5.6L20 18l-5.2 10z"/><circle cx="20" cy="26" r="2.4" fill="#ed5417"/></svg>Aeon
+  </a>
+  <span>/</span><h1>Talk</h1>
+  <button id="library" title="Saved conversations" aria-label="Saved conversations"><svg class="icon"><use href="#i-history"/></svg></button>
+  <button id="options" title="Talk settings" aria-label="Talk settings"><svg class="icon"><use href="#i-options"/></svg></button>
+</header>
+<main>
+  <section id="stage" data-mode="idle">
+    <div id="art" aria-hidden="true">
+      <svg viewBox="0 0 400 400" fill="none">
+        <defs>
+          <linearGradient id="thread" x1="0%" y1="0%" x2="95%" y2="90%"><stop stop-color="#ffc460"/><stop offset=".32" stop-color="#ff8d27"/><stop offset=".68" stop-color="#f1440a"/><stop offset="1" stop-color="#b72703"/></linearGradient>
+          <g id="wave" stroke="url(#thread)" stroke-width="1.23" opacity=".93"></g>
+        </defs>
+        <g class="turn"><use class="flow" href="#wave"/><g transform="rotate(167 200 200)"><use class="flow" href="#wave"/></g></g>
+      </svg>
+    </div>
+    <div id="indicator"><div class="meter"><i></i><i></i><i></i><i></i><i></i></div><span id="state">Ready</span></div>
+    <div id="caption" aria-live="polite">Tap the mic to start talking.</div>
+    <div id="controls">
+      <button id="sound" aria-label="Mute replies" title="Mute replies"><svg class="icon"><use href="#i-sound"/></svg></button>
+      <button id="mic" aria-label="Start talking" title="Start talking"><svg class="icon"><use href="#i-mic"/></svg></button>
+      <button id="end" aria-label="End conversation" title="End conversation"><svg class="icon"><use href="#i-end"/></svg></button>
+    </div>
+    <div id="hint">Hands-free · Saved on this computer</div>
+  </section>
+  <aside>
+    <button id="expand" aria-expanded="false" aria-label="Show activity"><span id="latest"></span><svg class="icon"><use href="#i-up"/></svg></button>
+    <div id="timeline">
+      <h2>Activity</h2>
+      <p id="meta">This conversation</p>
+      <div id="log" aria-live="polite"></div>
+      <p id="empty">Tool calls and replies will appear here.</p>
+    </div>
+  </aside>
+</main>
+<dialog id="settings">
+  <form>
+    <div class="row"><h2>Talk settings</h2><button class="close" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></div>
+    <p>Claude Code subscription · Text and relevant context go to Claude. Voice stays on your devices.</p>
+    <div class="row"><label>Model<select id="model" required></select></label><label>Effort<select id="effort" required></select></label></div>
+    <div class="row"><button class="choice" type="button" id="quick">Quick chat</button><button class="choice" type="button" id="deep">Deeper thinking</button></div>
+    <p>Estimates by model family and effort. Deeper answers may take longer. Check available usage in Claude.</p>
+    <label>How Talk replies<textarea id="prompt" rows="6"></textarea></label>
+    <p id="settings-error" role="alert"></p>
+    <div class="row"><button type="button" id="reset">Restore default prompt</button><button class="primary">Save</button></div>
+  </form>
+</dialog>
+<dialog id="saved">
+  <div class="row"><h2>Conversations</h2><button class="close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></div>
+  <div class="row"><input type="search" placeholder="Search by keyword" aria-label="Search by keyword"><button class="primary" id="new">New</button></div>
+  <div id="results"></div>
+</dialog>
+</html>

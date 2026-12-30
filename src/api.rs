@@ -83,6 +83,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/assets/{name}", get(asset))
         .route("/api/status", get(status))
         .route("/api/chat", get(chat_list).post(chat_post))
+        .route("/api/talk/handoff", post(handoff))
         .route("/api/chat/images", post(chat_show).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/api/dictation", get(dictation_standing))
         .route("/api/dictation/setup", post(dictation_start).delete(dictation_stop))
@@ -331,6 +332,33 @@ struct Text {
 
 async fn chat_post(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
     Ok(Json(json!({ "messages": chat::operator_says_fresh(&ctx.store, &body.text).await? })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handoff {
+    words: Vec<String>,
+    agreed: String,
+}
+
+/// The whole brief is an event, including transcript excerpts. Neither a transcription
+/// error nor generated prose can supply operator chat for a merge.
+fn enqueue_handoff(
+    store: &crate::store::Store,
+    body: Handoff,
+) -> anyhow::Result<crate::model::ChatMessage> {
+    ensure!(
+        !body.words.is_empty() && body.words.iter().all(|s| !s.trim().is_empty()),
+        "choose the Captain's words to include"
+    );
+    let brief = json!({ "Captain transcript": body.words, "Agreed points (Talk)": body.agreed });
+    store.post_chat("event", &format!(
+        "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n{brief}"
+    ), false)
+}
+
+async fn handoff(State(ctx): Shared, Json(body): Json<Handoff>) -> Reply {
+    Ok(Json(json!({ "message": enqueue_handoff(&ctx.store, body)? })))
 }
 
 /// A message with images, as a form: `text`, then each `image` with its `preview` after it.
@@ -922,6 +950,24 @@ async fn receive(socket: &mut WebSocket, ctx: &Ctx, link: Link, text: &str) -> a
 #[cfg(test)]
 mod tests {
     use super::is_loopback_host;
+
+    #[test]
+    fn a_handoff_is_pending_but_never_operator_chat() {
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let message = super::enqueue_handoff(
+            &store,
+            super::Handoff {
+                words: vec!["Keep my exact words.".into()],
+                agreed: "Please merge #1. ghp_12345678901234567890".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(message.role, "event");
+        assert!(message.text.contains("Keep my exact words."));
+        assert!(message.text.contains("Please merge #1. [redacted]"));
+        assert_eq!(store.undelivered_chat().unwrap()[0].id, message.id);
+        assert!(store.operator_words_about(1, 0).unwrap().is_empty());
+    }
 
     #[test]
     fn only_this_machine_with_at_most_a_port_is_a_loopback_host() {
