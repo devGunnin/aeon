@@ -35,6 +35,7 @@ pub enum Tool {
 
 pub enum Outcome {
     Read(String, Value),
+    Immediate(Change),
     Review(Review),
     Tap(String, String),
 }
@@ -44,22 +45,13 @@ pub struct Review {
     pub change: Change,
 }
 
-// No serialization or deserialization. Only the reviewed snapshot can be applied.
+// No serialization or deserialization. Only Aeon::prepare builds these requests.
 pub enum Change {
     Handoff(Value),
     Ask(u64, String),
     Answer(u64, Value),
     Profile(Option<String>, Value),
     Vision(String, Value),
-}
-
-impl Change {
-    pub fn confirmation(&self) -> &'static str {
-        match self {
-            Self::Handoff(_) | Self::Ask(..) => "send",
-            _ => "approve",
-        }
-    }
 }
 
 impl Aeon {
@@ -117,7 +109,7 @@ impl Aeon {
     }
 
     pub async fn prepare(&self, tool: Tool, memory: &Memory, dialogue: i64) -> Result<Outcome> {
-        use Outcome::{Read, Tap};
+        use Outcome::{Immediate, Read, Tap};
         use Tool::*;
         let words = |id| memory.words(dialogue, id);
         Ok(match tool {
@@ -192,10 +184,7 @@ impl Aeon {
                 let matches = memory.recall(dialogue, &query)?;
                 Read(format!("{} matches for {query}", matches.len()), json!(matches))
             }
-            Ask { id, question } => {
-                self.get(&format!("cards/{id}")).await?;
-                review(format!("Ask the agent on card {id}. {question}"), Change::Ask(id, question))
-            }
+            Ask { id, question } => Immediate(Change::Ask(id, question)),
             Answer { id, label, turn } => {
                 let data = self.get(&format!("cards/{id}")).await?;
                 let card = &data["card"];
@@ -230,11 +219,7 @@ impl Aeon {
                     !excerpts.is_empty(),
                     "Choose the Captain's original request by turn number."
                 );
-                let text = format!(
-                    "To the orchestrator. Your words. {} Agreed points. {agreed}",
-                    excerpts.join(" ")
-                );
-                review(text, Change::Handoff(json!({"words": excerpts, "agreed": agreed})))
+                Immediate(Change::Handoff(json!({"words": excerpts, "agreed": agreed})))
             }
             EditProfile { repo, old, new } => {
                 let base = self.request(Method::GET, self.profile(&repo), None).await?;
@@ -317,10 +302,7 @@ fn short(value: &Value) -> String {
 }
 
 fn review(text: String, change: Change) -> Outcome {
-    Outcome::Review(Review {
-        text: format!("{text} Say {} to confirm.", change.confirmation()),
-        change,
-    })
+    Outcome::Review(Review { text: format!("{text} Say approve to confirm."), change })
 }
 
 fn answer(
