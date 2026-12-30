@@ -1,0 +1,55 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { detector, phrases, AudioCall } from "../web/audio.mjs";
+
+test("ignore isolated clicks and quiet leakage, interrupt on sustained speech", () => {
+  const starts = [], recordings = [];
+  let ticket;
+  const hear = detector(value => starts.push(value), pcm => recordings.push(pcm), () => ticket);
+  function frames(count, level, playing = true) {
+    for (let n = 0; n < count; n++) hear({ samples: new Int16Array(640), level }, playing);
+  }
+  frames(1, .2);
+  frames(30, .009);
+  frames(3, .08);
+  assert.equal(starts.length, 0);
+  ticket = "finished"; // the last phrase ended part way through the attack
+  frames(1, .08, false);
+  assert.deepEqual(starts, [undefined]);
+  frames(14, 0, false);
+  assert.equal(recordings.length, 0);
+  frames(1, 0, false);
+  assert.equal(recordings[0].length, 25 * 640);
+  frames(3, .1, false);
+  frames(20, 0, false);
+  assert.deepEqual(starts, [undefined, "finished"]);
+  assert.equal(recordings.length, 2);
+});
+
+test("readback chunks preserve exact text and UTF-8 characters", () => {
+  for (const text of ["Change. Remove red.\nAdd blue. Say approve to confirm.",
+    "On the other hand, " + "a".repeat(408) + "!", "a".repeat(179) + "🌱".repeat(200)]) {
+    const chunks = phrases(text);
+    assert.ok(chunks.length > 1);
+    assert.equal(chunks.map(c => Buffer.from(c).toString()).join(""), text);
+  }
+});
+
+test("barge-in stops audio and discards the prefetched phrase", async () => {
+  const call = new AudioCall();
+  const controller = new AbortController();
+  let started = 0, stopped = 0;
+  call.context = {
+    state: "running",
+    decodeAudioData: async bytes => bytes,
+    createBufferSource: () => ({
+      connect() {},
+      start() { started++; },
+      stop() { stopped++; this.onended(); },
+    }),
+  };
+  await assert.rejects(call.say("First. Second.", async s => s, controller.signal,
+    () => queueMicrotask(() => controller.abort())), { name: "AbortError" });
+  assert.equal(started, 1);
+  assert.equal(stopped, 1);
+});

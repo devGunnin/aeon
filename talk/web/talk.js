@@ -1,0 +1,388 @@
+import { AudioCall } from "./audio.mjs";
+
+const $ = id => document.getElementById(id);
+const node = (tag, text) => {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  return el;
+};
+
+// Interpolate the two boundary curves of the motion study.
+const outer = [197,36,318,22,398,202,308,302,223,396,16,339,47,186,62,111,128,44,197,36];
+const inner = [240,155,320,125,360,280,234,279,125,278,52,246,129,124,207,12,151,191,240,155];
+for (let n = 0; n < 42; n++) {
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  const coords = outer.map((v, i) => v + (inner[i] - v) * n / 41);
+  path.setAttribute("d", "M" + coords.slice(0, 2).join(" ") + "C" + coords.slice(2).join(" ") + "Z");
+  path.setAttribute("transform", "rotate(" + (-119 * n / 41) + " 200 200)");
+  $("wave").append(path);
+}
+
+if (location.hash) {
+  sessionStorage.setItem("talk", location.hash.slice(1));
+  history.replaceState(null, "", location.pathname);
+}
+async function api(name, body = {}, signal) {
+  const audio = body instanceof Int16Array;
+  const response = await fetch("/api/" + name, {
+    method: "POST", signal, body: audio ? body : JSON.stringify(body),
+    headers: { "x-talk": sessionStorage.getItem("talk") || "",
+      "Content-Type": audio ? "application/octet-stream" : "application/json" },
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text;
+    try { message = JSON.parse(text).error; } catch { /* Plain HTTP error */ }
+    throw Error(message || "Check the connection to Talk.");
+  }
+  return name === "speak" ? response : response.json();
+}
+
+const actions = {
+  inbox: ["Read Inbox","inbox"], card: ["Read card","inbox"], ask: ["Ask Inbox agent","ask"],
+  answer: ["Answer card","answer"], chat: ["Read orchestrator chat","ask"], send: ["Message orchestrator","send"],
+  items: ["Read queue"], item: ["Read item"], status: ["Check status"], recall: ["Recall conversations","history"],
+  profile: ["Read profile"], vision: ["Read Vision"], preferences: ["Read card preferences"],
+  edit_profile: ["Update profile"], edit_vision: ["Update Vision"],
+};
+
+function showLatest() {
+  const last = $("log").lastElementChild;
+  $("latest").replaceChildren(last ? last.cloneNode(true) : "Activity");
+}
+showLatest();
+$("expand").onclick = () => {
+  const open = $("expand").getAttribute("aria-expanded") === "true";
+  $("expand").setAttribute("aria-expanded", String(!open));
+  $("expand").setAttribute("aria-label", open ? "Show activity" : "Hide activity");
+  $("timeline").scrollTop = $("timeline").scrollHeight;
+};
+
+function activity(title, symbol = "read") {
+  const row = node("div");
+  row.className = "event pending";
+  const badge = node("span");
+  badge.className = "badge";
+  const icon = $("mic").firstElementChild.cloneNode(true);
+  icon.firstElementChild.setAttribute("href", "#i-" + symbol);
+  badge.append(icon);
+  const body = node("div");
+  const detail = node("small", "Working…");
+  body.append(node("b", title), detail, node("time", new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+  row.append(badge, body);
+  $("log").append(row);
+  showLatest();
+  $("timeline").scrollTop = $("timeline").scrollHeight;
+  return (text, ok = true) => {
+    row.className = ok ? "event done" : "event failed";
+    detail.textContent = text;
+    showLatest();
+  };
+}
+
+let config, session, call, work, dialogue, ticket, pendingTitle;
+let canInterrupt = false;
+let muted = false;
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+function display(mode, state, words, hint) {
+  $("stage").dataset.mode = mode;
+  $("state").textContent = state;
+  if (words !== undefined) {
+    $("caption").textContent = words;
+    $("caption").classList.toggle("long", words.length > 105);
+    $("caption").scrollTop = 0;
+  }
+  if (hint !== undefined) $("hint").textContent = hint;
+}
+
+function control(id, label) {
+  if (id === "mic") canInterrupt = label === "Interrupt";
+  $(id).title = label;
+  $(id).setAttribute("aria-label", label);
+}
+function interrupt() {
+  work?.abort();
+  work = new AbortController();
+  ticket = null;
+  return work.signal;
+}
+
+function listening(words) {
+  display("listening", "Listening", words, ticket ? "Waiting for your confirmation" : "Speak anytime · Tap the mic to pause");
+  control("mic", "Pause microphone");
+}
+
+function pause(message = "Tap the mic to continue.") {
+  interrupt();
+  session?.abort();
+  call = session = null;
+  $("art").style.scale = "";
+  display("idle", "Paused", message, "Saved on this computer");
+  control("mic", "Resume talking");
+}
+
+function end() {
+  pause();
+  display("idle", "Ready", dialogue ? "Conversation saved." : "Tap the mic to start talking.", "Tap the mic for a new conversation");
+  control("mic", "Start talking");
+  dialogue = null;
+}
+
+async function start() {
+  session = new AbortController();
+  const { signal } = session;
+  try {
+    call = new AudioCall(speechStart, speechEnd, level => {
+      if (!motion.matches) $("art").style.scale = 1 + Math.min(.10, level * .9);
+    }, pause, () => ticket);
+    display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
+    control("mic", "Cancel connection");
+    await call.open(signal);
+    signal.throwIfAborted();
+    if (!config) await loadSettings();
+    signal.throwIfAborted();
+    display("thinking", "Starting voice", "Preparing your local voice.", "First use downloads the speech models. You can cancel anytime.");
+    await api("prepare", {}, signal);
+    signal.throwIfAborted();
+    if (!dialogue) {
+      $("log").replaceChildren();
+      showLatest();
+    }
+    call.ready = true;
+    listening("I’m listening, Captain.");
+    follow(signal);
+  } catch (err) {
+    if (!signal.aborted) pause(err.name === "NotAllowedError" ? "Allow the microphone in your browser, then tap to try again." : err.message);
+  }
+}
+
+// The playhead reaching the end of the readback is what arms the next utterance.
+// Starting speech early, muting, losing focus or hanging up discards the ticket.
+let spokenAfter;
+function speechStart(atOnset) {
+  spokenAfter = atOnset;
+  interrupt();
+  display("listening", "Listening", "…", "Pause when you’re done");
+  control("mic", "Pause microphone");
+}
+
+async function speechEnd(pcm) {
+  const { signal } = work;
+  const confirmation = muted ? null : spokenAfter;
+  spokenAfter = null;
+  display("thinking", "Transcribing", undefined, "On this computer");
+  control("mic", "Interrupt");
+  let complete;
+  try {
+    if (!dialogue) {
+      const result = await api("dialogues", "new", signal);
+      signal.throwIfAborted();
+      dialogue = result.id;
+    }
+    let url = "hear?dialogue=" + dialogue;
+    if (confirmation) {
+      url += "&ticket=" + encodeURIComponent(confirmation);
+      complete = activity(pendingTitle, "answer");
+    }
+    const heard = await api(url, pcm, signal);
+    signal.throwIfAborted();
+    if (heard.receipt) {
+      complete?.(heard.receipt, heard.ok);
+      complete = null;
+      return await reply({ say: heard.receipt }, signal);
+    }
+    complete?.("Not confirmed. No change made.");
+    complete = null;
+    if (!heard.text) return listening("I didn’t catch that.");
+    if (confirmation && /^(cancel|no|stop|never mind|nevermind)[.!]?$/i.test(heard.text.trim())) {
+      return await reply({ say: "Cancelled." }, signal);
+    }
+    display("thinking", "Thinking", heard.text, "Speak to interrupt");
+    control("mic", "Interrupt");
+    const observations = [];
+    while (observations.length < 8) {
+      const result = await api("think", { dialogue, turn: heard.id, observations }, signal);
+      signal.throwIfAborted();
+      if (result.recalled) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
+      if (result.say) return await reply(result, signal);
+      const { action } = result;
+      const [name, symbol] = actions[action.tool];
+      const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
+      complete = activity(title, symbol);
+      const tool = await api("tool", { dialogue, action }, signal);
+      signal.throwIfAborted();
+      complete(tool.receipt);
+      complete = null;
+      if (tool.say) {
+        pendingTitle = title;
+        return await reply(tool, signal);
+      }
+      observations.push(tool.observation);
+    }
+    listening("There’s more to check. What should I focus on?");
+  } catch (err) {
+    complete?.(signal.aborted ? "Interrupted. Check activity before retrying." : err.message, false);
+    if (!signal.aborted) listening(err.message);
+  }
+}
+
+async function reply(result, signal) {
+  const { say, link } = result;
+  if (muted) listening(say);
+  else display("thinking", "Preparing voice", say, "Speak to interrupt");
+  if (link && config.aeon) {
+    const open = node("a", "Open in Aeon ↗");
+    open.href = config.aeon + "/#/" + link;
+    open.target = "_blank";
+    open.rel = "noopener";
+    $("caption").append(open);
+  }
+  if (muted) {
+    if (result.review) $("hint").textContent = "Unmute and ask again to hear the readback.";
+    return;
+  }
+  control("mic", "Interrupt");
+  let confirmation;
+  let cursor = 0;
+  await call.say(say, async text => {
+    const wave = await api("speak", { text, review: result.review }, signal);
+    confirmation = wave.headers.get("x-confirm");
+    return wave.arrayBuffer();
+  }, signal, part => {
+    display("speaking", "Speaking");
+    const caption = $("caption");
+    if (caption.scrollHeight > caption.clientHeight) {
+      caption.scrollTop = caption.scrollHeight * cursor / say.length;
+    }
+    cursor += part.length;
+  });
+  signal.throwIfAborted();
+  ticket = confirmation;
+  listening();
+}
+
+$("mic").onclick = () => {
+  if (!session) start();
+  else if (canInterrupt) { interrupt(); listening("I’m listening."); }
+  else pause();
+};
+$("end").onclick = end;
+$("sound").onclick = () => {
+  muted = !muted;
+  control("sound", muted ? "Unmute replies" : "Mute replies");
+  $("sound").querySelector("use").setAttribute("href", muted ? "#i-mute" : "#i-sound");
+  if (muted) spokenAfter = null;
+  if (muted && (ticket || $("stage").dataset.mode === "speaking" || $("state").textContent === "Preparing voice")) {
+    interrupt();
+    listening();
+  }
+};
+window.addEventListener("pagehide", () => pause());
+document.addEventListener("visibilitychange", () => { if (document.hidden && session) pause(); });
+
+async function follow(signal) {
+  let after, offline = false;
+  while (!signal.aborted) {
+    try {
+      const data = await api("updates", { after }, signal);
+      if (signal.aborted) return;
+      after = data.after;
+      for (const [title, detail] of data.updates) activity(title, "ask")(detail);
+      offline = false;
+    } catch (err) {
+      if (!offline && !signal.aborted) activity("Waiting for Aeon")(err.message, false);
+      offline = true;
+    }
+    await new Promise(resolve => setTimeout(resolve, offline ? 5000 : 2500));
+  }
+}
+
+async function loadSettings() {
+  config = await api("settings");
+  if (config.aeon) $("brand").href = config.aeon;
+  for (const key of ["model", "effort"]) {
+    $(key).replaceChildren(...config.catalog[key + "s"].map(value => new Option(value, value)));
+    $(key).value = config.config[key];
+  }
+  $("prompt").value = config.config.prompt;
+  for (const [key, title] of [["quick","Quick chat"], ["deep","Deeper thinking"]]) {
+    const [model, effort] = config[key];
+    $(key).replaceChildren(node("b", title), model + " · " + effort);
+    $(key).onclick = () => { $("model").value = model; $("effort").value = effort; };
+  }
+}
+$("options").onclick = async () => {
+  if (session) pause();
+  $("settings").showModal();
+  $("settings-error").textContent = "Checking available models…";
+  try { await loadSettings(); $("settings-error").textContent = ""; }
+  catch (err) { $("settings-error").textContent = err.message; }
+};
+$("reset").onclick = () => { if (config) $("prompt").value = config.defaultPrompt; };
+$("settings").querySelector("form").onsubmit = async event => {
+  event.preventDefault();
+  const next = { model: $("model").value, effort: $("effort").value, prompt: $("prompt").value };
+  try {
+    await api("configure", next);
+    config.config = next;
+    $("settings").close();
+  } catch (err) { $("settings-error").textContent = err.message; }
+};
+document.querySelectorAll(".close").forEach(button => { button.onclick = () => button.closest("dialog").close(); });
+
+const search = $("saved").querySelector("input");
+const results = $("results");
+let page = 0;
+async function library() {
+  const current = ++page;
+  try {
+    const { dialogues } = await api("dialogues", { list: search.value });
+    if (page !== current) return;
+    results.replaceChildren(...dialogues.map(({ title, keywords, id, at }) => {
+      const row = node("button", title);
+      row.append(node("small", new Date(at * 1000).toLocaleDateString() + " · " + keywords.join(", ")));
+      row.onclick = () => openConversation(id).catch(err => { results.textContent = err.message; });
+      return row;
+    }));
+    if (!dialogues.length) results.textContent = "No saved conversations found.";
+  } catch (err) { results.textContent = err.message; }
+}
+async function openConversation(id) {
+  const current = ++page;
+  const { turns } = await api("dialogues", { open: id });
+  if (current !== page) return;
+  const resume = node("button", "Continue this conversation");
+  resume.onclick = () => {
+    dialogue = id;
+    $("saved").close();
+    $("log").replaceChildren();
+    for (const turn of turns.filter(t => t.role === "activity")) activity("Earlier activity")(turn.text);
+    showLatest();
+    start();
+  };
+  const back = node("button", "← All conversations");
+  back.onclick = library;
+  const forget = node("button", "Delete conversation");
+  forget.onclick = async () => {
+    if (!confirm("Delete this conversation from this computer?")) return;
+    try {
+      await api("dialogues", { forget: id });
+      if (dialogue === id) end();
+      library();
+    } catch (err) { results.textContent = err.message; }
+  };
+  results.replaceChildren(back, resume, ...turns.filter(t => t.role !== "note").map(t => {
+    const p = node("p", t.text);
+    p.prepend(node("b", { captain: "You", talk: "Talk", activity: "Activity" }[t.role]));
+    return p;
+  }), forget);
+}
+$("library").onclick = () => {
+  if (session) pause();
+  $("saved").showModal();
+  search.value = "";
+  library();
+};
+$("new").onclick = () => { end(); $("saved").close(); start(); };
+search.oninput = library;
+loadSettings().catch(err => { if (!session) display("idle", "Setup", err.message); });
