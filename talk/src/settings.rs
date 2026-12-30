@@ -92,6 +92,23 @@ impl Catalog {
         )
     }
 
+    pub fn default_choice(&self) -> (&str, &str) {
+        let (quick_model, quick_effort) = self.suggest(false);
+        let sonnet = self
+            .models
+            .iter()
+            .filter_map(|model| {
+                let version = model.strip_prefix("claude-sonnet-")?;
+                let version = version
+                    .split(['-', '.', '_'])
+                    .map_while(|part| part.parse::<u64>().ok())
+                    .collect::<Vec<_>>();
+                Some((model.as_str(), version))
+            })
+            .max_by(|(_, a), (_, b)| a.cmp(b));
+        (sonnet.map_or(quick_model, |(model, _)| model), quick_effort)
+    }
+
     pub fn validate(&self, settings: &Settings) -> Result<()> {
         ensure!(
             self.models.contains(&settings.model) && self.efforts.contains(&settings.effort),
@@ -114,11 +131,22 @@ mod tests {
         ]})).unwrap();
         assert_eq!(catalog.suggest(false), ("claude-haiku-test", "low"));
         assert_eq!(catalog.suggest(true), ("claude-opus-test", "high"));
+        assert_eq!(catalog.default_choice(), ("claude-haiku-test", "low"));
         assert!(
             Catalog::from_engines(json!({"engines":[
                 {"id":"claude-code","state":"ready","models":["haiku"],"efforts":[]}
             ]}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn default_uses_newest_sonnet_even_in_an_unordered_catalog() {
+        let catalog = Catalog::from_engines(json!({"engines":[
+            {"id":"claude-code","state":"ready","models":["sonnet","claude-sonnet-5-6","claude-haiku-6-1","claude-sonnet-5-10","claude-opus-6-1","claude-sonnet-4-5-20250929"],"efforts":["high","medium","low"]}
+        ]})).unwrap();
+        assert_eq!(catalog.default_choice(), ("claude-sonnet-5-10", "low"));
+        assert_eq!(catalog.suggest(false), ("claude-haiku-6-1", "low"));
+        assert_eq!(catalog.suggest(true), ("claude-opus-6-1", "high"));
     }
 }

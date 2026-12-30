@@ -39,7 +39,7 @@ Recognition can be wrong. Confirmations depend on the words the recognizer heard
 
 The clock opens saved conversations. Search by keyword, read a transcript, continue it from either device or delete it. Mentioning a keyword automatically supplies up to three ranked excerpts from other conversations, one per dialogue and up to 320 characters each. The activity list shows which conversations matched. Recent turns and a rolling note keep track of a longer discussion. Only original Captain turns in the active dialogue can be used as handoff excerpts. Resume an earlier conversation to send its original words.
 
-The sliders open reply preferences, model and effort. The defaults and quick/deep recommendations come from the Claude Code catalogue returned by Aeon’s `/api/engines`. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. These suggestions estimate relative speed by family. Model access can vary by account. The choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
+The sliders open reply preferences, model and effort. On first run, Talk defaults to the newest Sonnet in the Claude Code catalogue returned by Aeon’s `/api/engines`, at low effort. If Sonnet is unavailable, Talk uses the Quick chat recommendation. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. Model access can vary by account. Saved choices take precedence over the first-run default, and the choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
 
 ## Phone on a private tailnet
 
