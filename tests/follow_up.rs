@@ -4,7 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use aeon::model::{Delivery, Item, ItemState};
-use common::{PR_URL, World, commit_brief, git, pr_brief, wait_for, worker_notes};
+use common::{PR_URL, SELECTED_PR_URL, World, commit_brief, git, pr_brief, wait_for, worker_notes};
+use serde_json::json;
 
 async fn delivered(world: &World) -> Item {
     world.queue("Handle input", &pr_brief("input"), |_| {});
@@ -152,6 +153,52 @@ async fn a_failed_lookup_keeps_the_recorded_pull_request() {
     assert_eq!((answered.attempt, answered.commit_sha), (2, first.commit_sha));
     assert_eq!(answered.pr_url, first.pr_url);
     assert!(answered.result.unwrap().contains("Could not check origin"));
+}
+
+#[tokio::test]
+async fn an_unchanged_follow_up_does_not_redirect_to_another_pull_request() {
+    let world = World::new("follow-up-other-pr", Delivery::Pr);
+    git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
+    let brief = "RUN: git commit --allow-empty -qm extra && git push -q origin HEAD:refs/heads/separate\n\
+                 RUN: gh pr create --head separate --base main --title work --body work";
+    let item = world.queue("Separate change", brief, |new| new.onto = Some("feature".into()));
+    let daemon = world.start().await;
+    let first = world.wait_item(item.id, ItemState::Succeeded).await;
+    assert_eq!(first.pr_url.as_deref(), Some(PR_URL));
+    assert_eq!(first.branch.as_deref(), Some("feature"));
+    git(&world.repo, &["push", "origin", "feature"]);
+    let list = world.root.join("gh-list.json");
+    let other =
+        json!({"url": SELECTED_PR_URL, "headRefName": "feature", "headRefOid": first.commit_sha});
+    let original =
+        json!({"url": PR_URL, "headRefName": "separate", "headRefOid": first.commit_sha});
+    fs::write(&list, json!([other, original]).to_string()).unwrap();
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: an answer"]);
+    assert!(ok, "{text}");
+    let answered = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(answered.pr_url, first.pr_url);
+    assert!(answered.result.unwrap().contains(&format!("Pull request {PR_URL}.")));
+
+    // The original PR moves. Another PR still points at the delivered commit.
+    git(&world.repo, &["push", "--force", "origin", "main:refs/heads/separate"]);
+    let original = json!({"url": PR_URL, "headRefName": "separate", "headRefOid": first.start_sha});
+    fs::write(&list, json!([other, original]).to_string()).unwrap();
+    let (ok, text) = world.aeon(&["retry", "1", "--message", "SAY: another answer"]);
+    assert!(ok, "{text}");
+    let answered = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!((answered.attempt, answered.commit_sha), (3, first.commit_sha));
+    assert_eq!(answered.pr_url, first.pr_url);
+    let result = answered.result.unwrap();
+    assert!(
+        result.contains("queue a review onto that PR") && result.contains("The work is kept."),
+        "{result}"
+    );
+    let asked = "Merge item #1";
+    world.store().post_chat("operator", asked, true).unwrap();
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
+    assert!(!ok && text.contains("not the recorded"), "{text}");
+    assert!(!world.gh_log().contains("pr merge "));
 }
 
 /// A kept check firing: the PR was closed under the worker, so Aeon keeps the commit and says

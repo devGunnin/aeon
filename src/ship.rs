@@ -249,7 +249,7 @@ struct ListedPullRequest {
 
 /// Records the open pull request that ends at the worktree's `head`: the one on the checked-out
 /// branch, else on the item's. Work onto an existing branch can also leave that branch checked
-/// out and push its commit to a new one, so there any pull request with that commit is it.
+/// out and push its commit to a new one, so there a unique PR with that commit can be it.
 async fn find_pull_request(
     shell: &Shell,
     dir: &Path,
@@ -266,19 +266,59 @@ async fn find_pull_request(
     let open: Vec<ListedPullRequest> =
         serde_json::from_str(&output).context("could not read pull requests from gh")?;
     let committed = item.start_sha.as_deref() != Some(head);
+    let recorded = item.pr_url.as_deref();
+    let preferred = recorded.or_else(|| item.onto_pr.as_ref().map(|pr| pr.url.as_str()));
+    let unchanged = recorded.is_some() && item.commit_sha.as_deref() == Some(head);
     let on = |pr: &ListedPullRequest, name: Option<&str>| Some(pr.head_ref_name.as_str()) == name;
-    let at_head = || open.iter().filter(|pr| pr.head_ref_oid == head);
-    let found = at_head()
-        .find(|pr| on(pr, current))
-        .or_else(|| at_head().find(|pr| on(pr, item.branch.as_deref())))
-        .or_else(|| at_head().find(|_| item.onto.is_some() && committed));
-    if let Some(pr) = found {
+    let rank = |pr: &ListedPullRequest| {
+        let known = Some(pr.url.as_str()) == preferred;
+        let branch = if unchanged {
+            // A follow-up about the same commit must not redirect an existing delivery.
+            if !known {
+                return None;
+            }
+            0
+        } else if on(pr, current) {
+            0
+        } else if on(pr, item.branch.as_deref()) {
+            1
+        } else if item.onto.is_some() && committed {
+            2
+        } else {
+            return None;
+        };
+        Some((branch, !known))
+    };
+    let candidates = || {
+        open.iter()
+            .filter(|pr| pr.head_ref_oid == head)
+            .filter_map(|pr| rank(pr).map(|rank| (rank, pr)))
+    };
+    if let Some((best, pr)) = candidates().min_by_key(|(rank, _)| *rank) {
+        if candidates().filter(|(rank, _)| *rank == best).count() > 1 {
+            shipped.note(format!(
+                "Several open pull requests carry {head}; queue onto the intended PR with `--onto #N` to record its head."
+            ));
+            return Ok(());
+        }
         ensure!(
             pr.url.starts_with("https://") || pr.url.starts_with("http://"),
             "gh returned an invalid pull request URL"
         );
         shipped.pr_url = Some(pr.url.clone());
         shipped.branch = current.filter(|name| on(pr, Some(name))).map(str::to_owned);
+        return Ok(());
+    }
+    if let Some(url) = recorded.filter(|_| unchanged) {
+        shipped.note(match open.iter().find(|pr| pr.url == url) {
+            Some(pr) => format!(
+                "Recorded pull request {url} is at {}, not {head}; queue a review onto that PR to confirm its current head.",
+                pr.head_ref_oid
+            ),
+            None => format!(
+                "Recorded pull request {url} is no longer listed as open; queue onto the intended open PR to record its head."
+            ),
+        });
         return Ok(());
     }
     if !committed && item.onto_pr.is_none() && item.pr_url.is_none() {

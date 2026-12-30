@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use aeon::items::Outcome;
-use aeon::model::{Delivery, Item, ItemState};
+use aeon::model::{Delivery, Item, ItemState, PullRequestTarget};
 use aeon::shell::Shell;
 use aeon::ship;
 use serde_json::json;
@@ -168,8 +168,26 @@ async fn work_onto_a_branch_records_the_pull_request_that_carries_its_commit() {
 
     git(&world.repo, &["checkout", "-q", "--detach"]);
     let shipped = deliver(&world, &item).await.unwrap();
-    assert_eq!(shipped.pr_url.as_deref(), Some(SELECTED_PR_URL));
+    assert!(shipped.pr_url.is_none(), "neither PR is distinguished by a branch");
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
+    assert!(shipped.summary(BRANCH).contains("Several open pull requests"));
     assert!(shipped.summary(BRANCH).contains("on a detached HEAD, not on"));
+
+    fs::write(world.root.join("gh-list.json"), json!([open[0]]).to_string()).unwrap();
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.pr_url.as_deref(), Some(SELECTED_PR_URL));
+
+    let open = json!([
+        {"url": PR_URL, "headRefName": BRANCH, "headRefOid": head},
+        {"url": SELECTED_PR_URL, "headRefName": BRANCH, "headRefOid": head},
+    ]);
+    fs::write(world.root.join("gh-list.json"), open.to_string()).unwrap();
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert!(shipped.pr_url.is_none(), "a shared branch does not distinguish PRs either");
+    item.onto_pr =
+        Some(PullRequestTarget { number: 12, base: BASE.into(), url: SELECTED_PR_URL.into() });
+    let shipped = deliver(&world, &item).await.unwrap();
+    assert_eq!(shipped.pr_url.as_deref(), Some(SELECTED_PR_URL));
 }
 
 /// The commit an item was given can be the head of the pull request it was asked to look at.
