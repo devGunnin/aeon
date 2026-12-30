@@ -1,8 +1,10 @@
 // Opens the page again when one of the app's own files is cut or stops coming: app.js, which asks
 // again for everything else, cannot run without them. It needs no other file, and none waits for it.
+// Every script in index.html is async: WebKit runs none of those while another holds up the parsing,
+// so one that stopped coming would keep this one from running.
 (function () {
   "use strict";
-  // app.js sets `aeonWhole` when it runs: whether every file is there.
+  // app.js sets `aeonWhole` once every file is there.
   if (window.aeonWhole) return;
   const KEY = "aeon.reloads";
   const RETRY_MIN_MS = 800;
@@ -91,9 +93,8 @@
   window.addEventListener("online", onReturn);
   document.addEventListener("visibilitychange", onReturn);
 
-  /** For app.js, once it has set `aeonWhole`: whether to start. If not, the page is about to reload. */
+  /** For app.js, once every file is there: whether to start. If not, the page is about to reload. */
   window.aeonSettle = () => {
-    if (!window.aeonWhole) lose();
     if (lost) return false;
     window.clearInterval(watch);
     files.disconnect();
@@ -103,5 +104,4 @@
     window.sessionStorage.removeItem(KEY);
     return true;
   };
-  if (window.aeonWhole === false) lose();
 })();

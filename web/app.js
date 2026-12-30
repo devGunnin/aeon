@@ -201,9 +201,19 @@ async function boot() {
   mountRouter(view, nav);
 }
 
-// By now theme.js and each stylesheet has come or failed; one that was cut has no rules. loading.js,
-// which opens the page again when one failed, may be late or lost itself. A browser extension may add
-// a stylesheet of its own, which does not count.
-const styles = [...document.querySelectorAll('link[rel="stylesheet"][href^="/assets/"]')];
-window.aeonWhole = Boolean(window.aeonTheme) && styles.every((link) => link.sheet?.cssRules.length > 0);
-if (window.aeonSettle?.() ?? window.aeonWhole) boot();
+/** Whether the page, theme.js and the app's own stylesheets are there. A browser extension may add others. */
+function whole() {
+  if (document.readyState === "loading" || !window.aeonTheme) return false;
+  const styles = [...document.querySelectorAll('link[rel="stylesheet"][href^="/assets/"]')];
+  try {
+    return styles.every((link) => link.sheet?.cssRules.length > 0);
+  } catch {
+    // WebKit does not let a stylesheet that was cut be read; in Chromium it has no rules.
+    return false;
+  }
+}
+
+// No file waits for another. When one is lost, loading.js opens the page again; it may be lost itself.
+while (!whole()) await new Promise((resolve) => window.setTimeout(resolve, 20));
+window.aeonWhole = true;
+if (window.aeonSettle?.() ?? true) boot();

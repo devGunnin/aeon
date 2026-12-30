@@ -290,6 +290,35 @@ describe("the app opens by itself", { concurrency: 6 }, () => {
     });
   }
 
+  // WebKit runs loading.js, like every async script, only once the page is parsed.
+  for (const file of ["base.css", "theme.js", "state.js", "app.js", "loading.js"]) {
+    it(`the page is parsed while ${file} is silent`, { timeout: 60_000 }, async (t) => {
+      const early = 'document.addEventListener("DOMContentLoaded", () => { window.parsed = true; });';
+      const app = await App.open(t, { [`/assets/${file}`]: ["stall"] }, { early });
+      await app.untilAsked(`/assets/${file}`, 1, 20);
+      await app.until("window.parsed", 6, "nothing holds it up");
+      assert.equal(app.asked("/").length, 1, "before any reload");
+    });
+  }
+
+  for (const file of ["base.css", "theme.js"]) {
+    it(`the app waits for ${file} when that comes last`, { timeout: 60_000 }, async (t) => {
+      const app = await App.open(t, { [`/assets/${file}`]: [{ lasts: 3000 }] });
+      await app.until(OPENED, 20, "the app opens");
+      assert.equal(await app.evaluate("getComputedStyle(document.body).margin"), "0px", "with its styles");
+      assert.equal(app.asked("/").length, 1, "without a reload");
+    });
+  }
+
+  it("the page is not shown before its theme is known", { timeout: 60_000 }, async (t) => {
+    const app = await App.open(t, { "/assets/theme.js": [{ lasts: 3000 }] });
+    await app.until(OPENED, 20, "the app opens");
+    const paint = 'performance.getEntriesByType("paint")[0]?.startTime';
+    await app.until(paint, 5, "the page is shown");
+    const theme = await app.evaluate('performance.getEntriesByName(new URL("/assets/theme.js", location).href)[0].responseEnd');
+    assert.ok(await app.evaluate(paint) >= theme, "first the theme, then the page");
+  });
+
   it("the pause between two reloads grows", { timeout: 60_000 }, async (t) => {
     const app = await App.open(t, { "/assets/state.js": Array(50).fill("cut") });
     await app.untilAsked("/", 4, 30);
