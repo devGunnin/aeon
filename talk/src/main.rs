@@ -167,7 +167,8 @@ async fn authorize(State(app): Shared, request: Request, next: Next) -> Response
         && (headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(origin)
             || headers.get("x-talk").and_then(|h| h.to_str().ok()) != Some(&app.pairing))
     {
-        return (StatusCode::FORBIDDEN, "Open the private link printed by Talk.").into_response();
+        return (StatusCode::FORBIDDEN, "Tap Talk in the Aeon chat to open it here.")
+            .into_response();
     }
     let mut response = next.run(request).await;
     let out = response.headers_mut();

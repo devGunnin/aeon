@@ -8,7 +8,7 @@ Tap **Talk** in the Chat header on your computer or phone. It opens a paired tab
 
 Install the separate `aeon-talk` executable beside `aeon` on the Aeon computer. For a source build, put both release binaries in the same directory. Stop any manually started copy once to free its port. The button starts its own copy and reuses it until it or Aeon stops. No background service is needed. Both ways of starting Talk use the same default conversations and model cache.
 
-For [phone access](#phone-on-a-private-tailnet), set up the private Serve routes before tapping. Use `http://127.0.0.1` targets for both apps. Talk listens two ports above Aeon (7422 by default, 7432 for Aeon on 7430). Leave the app and assets on their own HTTPS ports. Aeon checks the routes on each phone tap and never changes them. If you change a route, stop Talk once and tap again.
+For [phone access](#phone-on-a-private-tailnet), set up the private Serve routes before tapping. Use `http://127.0.0.1` targets for both apps. Talk listens two ports above Aeon (7422 by default, 7432 for Aeon on 7430). Leave the app and assets on their own HTTPS ports. Aeon checks the routes on each phone tap and never changes them. If you add or change a route, tap again on the phone. Talk restarts with the new route.
 
 ## Start manually on the Aeon computer
 

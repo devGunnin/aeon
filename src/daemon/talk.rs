@@ -56,19 +56,20 @@ impl Launcher {
                 "Use private Tailscale Serve for Chat and a separate HTTPS port for Talk at {pc}. Keep Funnel off. You can also open Talk on the Aeon computer."
             ))?,
         };
+        // Only a phone tap gets here with Talk up. Talk reads its routes at startup, so one
+        // that started without this route, such as before Serve was ready, starts again.
         let talk = if let Some(talk) = running.as_mut()
             && talk.alive()
+            && talk.remote == remote
         {
             talk
         } else {
+            if let Some(mut old) = running.take() {
+                // Waits for it to end, which frees the port.
+                let _ = old.child.kill().await;
+            }
             running.insert(self.start(ctx, port, &pc, remote.clone()).await?)
         };
-        if phone.is_some() && talk.remote != remote {
-            return Err(
-                "The phone route changed. Stop Talk on the Aeon computer, then tap Talk again."
-                    .into(),
-            );
-        }
         Ok(format!("{destination}/#{}", talk.pairing))
     }
 

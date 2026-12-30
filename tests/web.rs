@@ -199,6 +199,8 @@ async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
     assert!(open(&pc).await.2.contains("--talk"));
     let program = world.bin.join("aeon-talk");
     let marker = world.root.join("starts");
+    let https = world.root.join("https");
+    std::fs::write(&https, "8444").unwrap();
     script(
         &program,
         &format!(
@@ -207,13 +209,14 @@ set -eu
 echo "$$" >> '{}'
 test "$1 $3 $4 $5" = "--port --aeon-port {} --tailscale"
 key=$(printf '%048x' "$$")
-for address in "http://127.0.0.1:$2" "https://aeon.example.ts.net:8444"; do
+for address in "http://127.0.0.1:$2" "https://aeon.example.ts.net:$(cat '{}')"; do
     echo "Private Talk link (keep it to yourself)  $address/#$key" >&2
 done
 exec sleep 60
 "#,
             marker.display(),
-            addr.port()
+            addr.port(),
+            https.display()
         ),
     );
 
@@ -259,8 +262,22 @@ exec sleep 60
     status["Foreground"] = json!({});
     save(&status);
 
+    // A phone route set up or moved after Talk started needs no visit to the computer.
+    let moved = status["Web"].as_object_mut().unwrap().remove("aeon.example.ts.net:8444").unwrap();
+    status["Web"]["aeon.example.ts.net:9443"] = moved;
+    status["TCP"]["9443"] = json!({"HTTPS":true});
+    save(&status);
+    std::fs::write(&https, "9443").unwrap();
+    let moved = url(open(&phone).await);
+    let key = moved.strip_prefix("https://aeon.example.ts.net:9443/#").unwrap();
+    assert!(!first.ends_with(key));
+    assert!(url(open(&pc).await).ends_with(key));
+    let starts = std::fs::read_to_string(&marker).unwrap();
+    let [old, starts] = starts.lines().collect::<Vec<_>>()[..] else { panic!("{starts}") };
+    assert!(!Command::new("kill").args(["-0", old]).status().await.unwrap().success());
+
     // Stop our fixture. The next tap must obtain a fresh pair, even on a phone.
-    assert!(Command::new("kill").arg(starts.trim()).status().await.unwrap().success());
+    assert!(Command::new("kill").arg(starts).status().await.unwrap().success());
     timeout(EDGE_WAIT, async {
         while url(open(&phone).await).ends_with(key) {
             tokio::time::sleep(Duration::from_millis(20)).await;
