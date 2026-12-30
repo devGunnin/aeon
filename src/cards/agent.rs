@@ -542,8 +542,11 @@ fn about_kind(record: &Record) -> String {
         ),
         Kind::Merge => format!(
             "It asks for the right to merge. It has the answers {fixed}; add up to {most} \
-             `options` only for a real alternative, such as a split or a change to ask for \
-             first.\n"
+             `options` only for real alternatives. For a merge now plus an instruction, use \
+             {{\"label\":\"Merge\",\"also\":\"add to the release\"}}. The displayed label (also for \
+             `suggest`) is `Merge, add to the release`. Only a tap on Merge or such a variant \
+             authorizes this commit. For a condition, delay or change to ask for first, use an \
+             ordinary label, which never authorizes a merge.\n"
         ),
         Kind::Vision => {
             "Discuss the proposed project direction. Reply only. Never write or decide this card.\n"

@@ -222,7 +222,7 @@ pub struct CardMessage {
 /// The operator's last word on a merge, given on a card.
 #[derive(Debug, PartialEq)]
 pub(crate) enum MergeVerdict {
-    Granted { card: i64, shown: Shown },
+    Granted { card: i64, label: String, shown: Shown },
     Refused(Refusal),
 }
 
@@ -662,7 +662,8 @@ impl Store {
             let shown = record.evidence.with_context(unseen)?;
             let into = shown.lands.with_context(unseen)?.into;
             let shown = Shown { into, from: shown.from.with_context(unseen)? };
-            return Ok(Some(MergeVerdict::Granted { card, shown }));
+            let label = answer.label.context("a merge approval has a chosen option")?;
+            return Ok(Some(MergeVerdict::Granted { card, label, shown }));
         }
         let said = answer.label.or(answer.words).context("an answer has content")?;
         let after = record.settled_after.context("an answer has its place in the events")?;
@@ -952,7 +953,18 @@ fn handed_back(
         }
         // Aeon applied or dropped the profile itself, which chat says already.
         _ if record.kind == Kind::Profile => return Ok(None),
-        (Some(label), None) => format!("{} answered: {label}.", record.name()),
+        (Some(label), None) => {
+            let mut line = format!("{} answered: {label}", record.name());
+            if let Some(offer) = record
+                .body
+                .iter()
+                .flat_map(|body| &body.options)
+                .find(|offer| offer.merge && offer.label == *label && !offer.detail.is_empty())
+            {
+                line.push_str(&format!(" ({})", offer.detail));
+            }
+            format!("{line}.")
+        }
         (None, None) => bail!("card c{id} has an answer without content"),
     };
     let next = match (answer.effect, record.item_id) {

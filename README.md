@@ -371,8 +371,10 @@ weighed. Without a line of the diff they are marked as its judgement.
 - A card that changes while you read it names what you had picked and asks you to pick again: an
   answer counts only for what the card showed when you gave it. That holds for your own words too.
   Once you have answered, a rewrite still under way is refused.
-- **Merge** on a merge card is your authorization, for the commit the card shows, into the branch it
-  shows, and no other. It is offered once Aeon has read what the merge brings.
+- On a merge card, tap **Merge** or a choice marked **authorizes this commit, no other**.
+  For example, **Merge, add to the release** sends the extra instruction and your approval to
+  the orchestrator together. Other choices say **nothing is merged**. Talk cannot give approval.
+  Aeon offers the merge once it has read what the commit brings into the branch shown.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
   counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
   card, and the authorization does not carry over. Words never authorize a merge. If the item

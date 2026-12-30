@@ -22,7 +22,7 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   pending profile suggestion, web file or path. Invalid requests return `400`, including
   unreadable bodies or queries. A failed settings transaction returns `500`.
 - There is deliberately no endpoint that merges. The operator asks the orchestrator for it in
-  chat, or answers Merge on a merge card, which authorizes the orchestrator to merge that commit.
+  chat, or taps an option with `effect: "merge"` on a merge card to authorize that commit.
 
 ## Objects
 
@@ -90,7 +90,8 @@ the card agent composed to show this decision.
              "quote": "export of one year: 41.2 s before, 3.8 s after", "source": "report"}],
  "backed": true,
  "options": [{"label": "Merge", "detail": "authorizes this commit, no other", "effect": "merge"},
-             {"label": "Not yet", "detail": "nothing is merged", "effect": "answer"}],
+             {"label": "Not yet", "detail": "nothing is merged", "effect": "answer"},
+             {"label": "Merge, add to the release", "detail": "authorizes this commit, no other", "effect": "merge"}],
  "suggest": "Merge",
  "facets": [{"key": "data", "label": "Data", "level": 2, "value": "1 index added",
              "basis": "cited", "evidence": [{"file": "db/0007_audit.sql", "at": 41}],
@@ -115,7 +116,7 @@ the card agent composed to show this decision.
 | `change` | The size of the change behind the card, in words, or `null`. |
 | `canvas` | What the card agent composed, top to bottom: a list of blocks, described below. Can be empty. |
 | `backed` | Whether the canvas has something the operator can see for themselves: a file, a comparison, a measurement, a quote, a diff or facets read from one. A view has to say when it does not. |
-| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (a Profile or Vision proposal). |
+| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (a Profile or Vision proposal). Only a merge card can offer `merge`. Show its detail and require a tap for each such option. |
 | `withheld` | Why an open merge card does not offer Merge: Aeon has not read yet what the merge brings, could not read it, or the card no longer fits its item. Otherwise `null`. |
 | `unpictured` | For a merge that changes an interface while `canvas` compares no before with its after: `{"files", "first"}`, how many such files and one of them. Otherwise `null`. Aeon goes by the names of the files. A view has to say it. |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
@@ -130,6 +131,12 @@ the card agent composed to show this decision.
 | `settled_why` | Why the card was withdrawn or overtaken, if known. |
 | `taken_back_by` | On a card answered Merge, the later merge card whose answer ended that permission before it was used. |
 | `agent` | What the card agent has used on this card, replies included. |
+
+On a merge card, the card agent can extend the fixed Merge action in `aeon card write` with
+`{"label":"Merge","also":"add to the release"}`. Aeon supplies the full label shown above.
+Send that label and the displayed revision in `choice`. The orchestrator gets the label and
+any agent-supplied detail with the approval. Ordinary labels, suggestions, free text and
+voice handoffs grant no permission, even when they repeat the same words.
 
 **Canvas block**: an object with a `kind`. All text in it is written by an agent: insert it as text.
 
@@ -213,7 +220,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `card_preferences` | `{}`. The card preferences changed. |
 | `card` | A Card, with its `item_id` if it is about an item. Sent whenever the card itself changed. |
 | `card_message` | A Card message. |
-| `merge` | `{"asked": "the operator's words"}` for `item_id`, or `"inbox card c5, answered Merge"`. |
+| `merge` | `{"asked": "the operator's words"}` for `item_id`, or the card and full chosen label, e.g. `{"asked":"inbox card c5, answered Merge, add to the release"}`. |
 | `worktree` | `{"kept": "/path", "files": 2}` or `{"kept": "/path", "why": "..."}`: a shipped item's worktree was kept, for its uncommitted files or because it could not be removed. |
 | `limit` | `{"limit": "time limit of 60 s reached", "tokens": ..}` for `item_id`. |
 | `setting`, `repo` | The change. A `setting` is `{"key", "value"}`. |

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::canvas::Block;
 use super::draft::{Body, Offer};
 use super::facets::{FACETS, REACH, Reading};
+use super::kind::{MERGE, NOT_YET};
 use super::proof;
 use super::{
     Card, Choice, Effect, FacetView, Frontend, Kind, Lands, Resolution, Spent, State, Told,
@@ -188,8 +189,19 @@ impl Record {
             effect: fixed.effect,
         });
         let own = self.body.iter().flat_map(|body| body.options.iter().cloned());
-        let own =
-            own.map(|Offer { label, detail }| Choice { label, detail, effect: Effect::Answer });
+        let own = own.map(|Offer { label, detail, merge }| {
+            if self.kind != Kind::Merge {
+                return Choice { label, detail, effect: Effect::Answer };
+            }
+            // Show the consequence before the tap, even when two labels sound alike.
+            let action = if merge { MERGE } else { NOT_YET };
+            let detail = if detail.is_empty() {
+                action.detail.into()
+            } else {
+                format!("{}. {detail}", action.detail)
+            };
+            Choice { label, detail, effect: action.effect }
+        });
         match self.kind.own_first() {
             true => own.chain(fixed).collect(),
             false => fixed.chain(own).collect(),
