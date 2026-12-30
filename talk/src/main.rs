@@ -156,6 +156,10 @@ fn router(app: Arc<App>) -> Router {
 // Neither browser-supplied paths nor model output can name a proxy destination.
 async fn authorize(State(app): Shared, request: Request, next: Next) -> Response {
     let headers = request.headers();
+    // Serve marks what came from the public internet, also when Funnel is turned on after startup.
+    if headers.contains_key("tailscale-funnel-request") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let origin = app.origins.iter().find(|o| o.split_once("://").map(|(_, h)| h) == host);
     let Some(origin) = origin else { return StatusCode::FORBIDDEN.into_response() };
@@ -226,9 +230,14 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
 }
 
 async fn prepare(State(app): Shared) -> Reply {
-    // Serialize first use to limit peak memory and disk activity.
-    app.hearing.prepare().await?;
-    app.voice.prepare().await?;
+    let speech = async {
+        // Serialize first use to limit peak memory and disk activity.
+        app.hearing.prepare().await?;
+        app.voice.prepare().await
+    };
+    // Whatever keeps the model from starting is told on the turn that needs it.
+    let (speech, _) = tokio::join!(speech, app.warm());
+    speech?;
     Ok(Json(json!({})))
 }
 

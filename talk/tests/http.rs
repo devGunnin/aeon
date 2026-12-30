@@ -51,6 +51,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     for request in [
         post("settings"),
         private("settings").header("Host", "example.org"),
+        private("settings").header("Tailscale-Funnel-Request", "?1"),
+        client.get(origin).header("Tailscale-Funnel-Request", "?1"),
         client
             .post(format!("{origin}/api/settings"))
             .header("x-talk", secret)

@@ -34,19 +34,22 @@ const SETTINGS: &str = r#"{
 }"#;
 
 const IDLE: Duration = Duration::from_secs(60);
+/// How long an affirmative usage check covers new turns.
+const INCLUDED: Duration = Duration::from_secs(300);
 const DEADLINE: Duration = Duration::from_secs(90);
 const OUTPUT_BYTES: u64 = 512 * 1024;
 
 pub struct Agent {
     home: PathBuf,
     state: Arc<Mutex<State>>,
+    // Held through a check, so a turn waits for one that warming began instead of repeating it.
+    included: tokio::sync::Mutex<Option<(String, Instant)>>,
 }
 
 #[derive(Default)]
 struct State {
     active: Option<oneshot::Sender<()>>,
     spare: Option<Spare>,
-    included: Option<(String, Instant)>,
 }
 
 struct Spare {
@@ -65,7 +68,68 @@ impl Drop for State {
 
 impl Agent {
     pub fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), state: Arc::default() }
+        Self { home: home.to_owned(), state: Arc::default(), included: Default::default() }
+    }
+
+    /// Gets the slow steps of the next turn out of its way while the Captain still speaks:
+    /// the usage check and the start of a CLI. Sends the model nothing.
+    pub async fn warm(&self, system: &str, model: &str, effort: &str) -> Result<()> {
+        let host = Host::local()?;
+        let token = host.subscription()?;
+        self.check(&token, INCLUDED / 2).await?;
+        self.warm_with(&host, [system, model, effort], IDLE, &token)
+    }
+
+    fn warm_with(
+        &self,
+        host: &Host,
+        options: [&str; 3],
+        idle: Duration,
+        token: &str,
+    ) -> Result<()> {
+        host.check_policy()?;
+        let spare = self.take_spare();
+        let cli = match spare {
+            Some(cli) if cli.fits(options, token)? => cli,
+            _ => Cli::start(host, &self.home, options, token)?,
+        };
+        self.keep(cli, idle);
+        Ok(())
+    }
+
+    async fn check(&self, token: &str, max_age: Duration) -> Result<()> {
+        let mut included = self.included.lock().await;
+        if !included.as_ref().is_some_and(|(of, at)| of == token && at.elapsed() < max_age) {
+            *included = None;
+            check_included(token).await?;
+            *included = Some((token.to_owned(), Instant::now()));
+        }
+        Ok(())
+    }
+
+    fn take_spare(&self) -> Option<Cli> {
+        self.state.lock().unwrap().spare.take().map(|spare| {
+            spare.timer.abort();
+            spare.cli
+        })
+    }
+
+    fn keep(&self, cli: Cli, idle: Duration) {
+        let mut state = self.state.lock().unwrap();
+        let weak = Arc::downgrade(&self.state);
+        let deadline = Instant::now() + idle;
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            if let Some(state) = weak.upgrade() {
+                let mut state = state.lock().unwrap();
+                if state.spare.as_ref().is_some_and(|spare| spare.deadline <= Instant::now()) {
+                    state.spare.take();
+                }
+            }
+        });
+        if let Some(old) = state.spare.replace(Spare { cli, deadline, timer }) {
+            old.timer.abort();
+        }
     }
 
     pub async fn ask(
@@ -77,13 +141,7 @@ impl Agent {
     ) -> Result<String> {
         let host = Host::local()?;
         let token = host.subscription()?;
-        let verified = self.state.lock().unwrap().included.as_ref().is_some_and(|(checked, at)| {
-            *checked == token && at.elapsed() < Duration::from_secs(300)
-        });
-        if !verified {
-            check_included(&token).await?;
-            self.state.lock().unwrap().included = Some((token.clone(), Instant::now()));
-        }
+        self.check(&token, INCLUDED).await?;
         self.ask_with(&host, [system, model, effort], input, IDLE, &token).await
     }
 
@@ -96,63 +154,46 @@ impl Agent {
         verified: &str,
     ) -> Result<String> {
         let (cancel, mut cancelled) = oneshot::channel();
-        let spare = {
-            let mut state = self.state.lock().unwrap();
-            // Closing the previous sender interrupts a blocked read or write.
-            state.active = Some(cancel);
-            state.spare.take().map(|spare| {
-                spare.timer.abort();
-                spare.cli
-            })
-        };
+        // Closing the previous sender interrupts a blocked read or write.
+        self.state.lock().unwrap().active = Some(cancel);
+        let spare = self.take_spare();
 
         let generate = async {
             host.check_policy()?;
             let token = host.subscription()?;
             ensure!(token == verified, "Claude login changed. Please ask again.");
             let mut cli = match spare {
-                Some(cli)
-                    if cli.options == options && cli.token == token && cli.ready_for_input()? =>
-                {
-                    cli
-                }
+                Some(cli) if cli.fits(options, &token)? => cli,
                 _ => Cli::start(host, &self.home, options, &token)?,
             };
             cli.room.check()?;
+            // The answer may ask for a read that takes milliseconds, so the CLI for the turn
+            // after it starts now. Warming is opportunistic and cannot fail this answer.
+            let next = Cli::start(host, &self.home, options, &token).ok();
             let answer = cli.generate(input).await?;
             cli.room.check()?;
             drop(cli);
             host.check_policy()?;
             let current = host.subscription()?;
             ensure!(current == token, "Claude subscription changed during generation");
-            Ok::<_, anyhow::Error>((answer, token))
+            Ok::<_, anyhow::Error>((answer, next))
         };
-        let (answer, token) = tokio::select! {
+        let (answer, next) = tokio::select! {
             biased;
             _ = &mut cancelled => bail!("Talk generation superseded"),
             result = timeout(DEADLINE, generate) => result.context("Talk generation timed out")??,
         };
 
-        let mut state = self.state.lock().unwrap();
-        ensure!(
-            matches!(cancelled.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
-            "Talk generation superseded"
-        );
-        state.active.take();
-        // Warming is opportunistic. Failure here cannot invalidate a completed answer.
-        if let Ok(cli) = Cli::start(host, &self.home, options, &token) {
-            let weak = Arc::downgrade(&self.state);
-            let deadline = Instant::now() + idle;
-            let timer = tokio::spawn(async move {
-                tokio::time::sleep_until(deadline).await;
-                if let Some(state) = weak.upgrade() {
-                    let mut state = state.lock().unwrap();
-                    if state.spare.as_ref().is_some_and(|spare| spare.deadline <= Instant::now()) {
-                        state.spare.take();
-                    }
-                }
-            });
-            state.spare = Some(Spare { cli, deadline, timer });
+        {
+            let mut state = self.state.lock().unwrap();
+            ensure!(
+                matches!(cancelled.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+                "Talk generation superseded"
+            );
+            state.active.take();
+        }
+        if let Some(cli) = next {
+            self.keep(cli, idle);
         }
         Ok(answer)
     }
@@ -454,6 +495,10 @@ impl Cli {
         })
     }
 
+    fn fits(&self, options: [&str; 3], token: &str) -> Result<bool> {
+        Ok(self.options == options && self.token == token && self.ready_for_input()?)
+    }
+
     fn ready_for_input(&self) -> Result<bool> {
         // A closed pipe or unsolicited output invalidates a spare. Check before
         // sending any input, so a dead spare can be replaced without a retry.
@@ -740,6 +785,21 @@ if text == 'bad-exit':
         .await
         .unwrap();
         assert!(f.agent.state.lock().unwrap().spare.is_none());
+    }
+
+    #[tokio::test]
+    async fn warming_starts_the_cli_that_answers_and_keeps_it() {
+        let f = Fixture::new();
+        let warm = || {
+            let options = ["system", "haiku", "low"];
+            f.agent.warm_with(&f.host, options, IDLE, "fake-subscription-token").unwrap()
+        };
+        warm();
+        let (pid, _) = f.spare();
+        warm();
+        assert_eq!(f.spare().0, pid);
+        assert_eq!(f.ask("question").await.unwrap()[0], pid.to_string());
+        assert_ne!(f.spare().0, pid);
     }
 
     #[tokio::test]

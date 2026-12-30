@@ -1,4 +1,4 @@
-import { AudioCall } from "./audio.mjs";
+import { AudioCall, likelyReads } from "./audio.mjs";
 
 const $ = id => document.getElementById(id);
 const node = (tag, text) => {
@@ -149,11 +149,21 @@ async function start() {
       showLatest();
     }
     call.ready = true;
+    stayAwake(signal);
     listening("I’m listening, Captain.");
     follow(signal);
   } catch (err) {
     if (!signal.aborted) pause(err.name === "NotAllowedError" ? "Allow the microphone in your browser, then tap to try again." : err.message);
   }
+}
+
+// Talking leaves the screen untouched, and a phone that locks would end the call.
+async function stayAwake(signal) {
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    if (signal.aborted) lock.release();
+    else signal.addEventListener("abort", () => lock.release(), { once: true });
+  } catch { /* An older browser or low battery. The call works until the screen locks. */ }
 }
 
 // The playhead reaching the end of the readback is what arms the next utterance.
@@ -162,6 +172,8 @@ let spokenAfter;
 function speechStart(atOnset) {
   spokenAfter = atOnset;
   interrupt();
+  // Have the voice, hearing and model ready by the time this sentence ends.
+  api("prepare", {}, session.signal).catch(() => {});
   display("listening", "Listening", "…", "Pause when you’re done");
   control("mic", "Pause microphone");
 }
@@ -191,39 +203,61 @@ async function speechEnd(pcm) {
       complete = null;
       return await reply({ say: heard.receipt }, signal);
     }
+    if (!heard.text) {
+      // A cough is no answer. The change that was read out still waits for one.
+      complete?.("Still waiting for your answer.");
+      ticket = confirmation;
+      return listening("I didn’t catch that.");
+    }
     complete?.("Not confirmed. No change made.");
     complete = null;
-    if (!heard.text) return listening("I didn’t catch that.");
     if (confirmation && /^(cancel|no|stop|never mind|nevermind)[.!]?$/i.test(heard.text.trim())) {
       return await reply({ say: "Cancelled." }, signal);
     }
     display("thinking", "Thinking", heard.text, "Speak to interrupt");
     control("mic", "Interrupt");
     const observations = [];
-    while (observations.length < 8) {
-      const result = await api("think", { dialogue, turn: heard.id, observations }, signal);
-      signal.throwIfAborted();
-      if (result.recalled) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
-      if (result.say) return await reply(result, signal);
-      const { action } = result;
+    // Shows the call while it runs. What went wrong goes back to the model, which can correct
+    // a detail or say it aloud. The Captain may not be looking.
+    const run = async action => {
       const [name, symbol] = actions[action.tool];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
       complete = activity(title, symbol);
-      const tool = await api("tool", { dialogue, action }, signal);
-      signal.throwIfAborted();
-      complete(tool.receipt);
-      complete = null;
-      if (tool.say) {
-        pendingTitle = title;
-        return await reply(tool, signal);
+      let tool;
+      try {
+        tool = await api("tool", { dialogue, action }, signal);
+        signal.throwIfAborted();
+        complete(tool.receipt);
+      } catch (err) {
+        signal.throwIfAborted();
+        complete(err.message, false);
+        tool = { observation: { tool: action.tool, error: err.message } };
       }
-      observations.push(tool.observation);
+      complete = null;
+      if (tool.say) pendingTitle = title;
+      else observations.push(tool.observation);
+      return tool;
+    };
+    for (const action of likelyReads(heard.text)) await run(action);
+    for (let turn = 0; turn < 8; turn++) {
+      const result = await api("think", { dialogue, turn: heard.id, observations }, signal);
+      signal.throwIfAborted();
+      if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
+      if (result.say) return await reply(result, signal);
+      const tool = await run(result.action);
+      if (tool.say) return await reply(tool, signal);
     }
-    listening("There’s more to check. What should I focus on?");
+    await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
     complete?.(signal.aborted ? "Interrupted. Check activity before retrying." : err.message, false);
-    if (!signal.aborted) listening(err.message);
+    if (!signal.aborted) await trouble(err.message, signal);
   }
+}
+
+// Say what went wrong, as the Captain may only be listening. Details stay on screen.
+async function trouble(message, signal) {
+  try { await reply({ say: message.split(": ")[0] }, signal); } catch { /* It is shown below. */ }
+  if (!signal.aborted) listening(message);
 }
 
 async function reply(result, signal) {

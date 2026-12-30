@@ -366,6 +366,8 @@ fn answer(
                 match line.as_bytes().first() {
                     Some(b'-') => lines.push(format!("Remove. {}", &line[1..])),
                     Some(b'+') => lines.push(format!("Add. {}", &line[1..])),
+                    Some(b'@') => lines.push("Further down.".into()),
+                    Some(b'\\') => {}
                     _ => lines.push(line.into()),
                 }
             }
@@ -465,12 +467,13 @@ mod tests {
     #[test]
     fn document_cards_read_the_change_and_only_vision_has_a_scoped_choice() {
         let mut card = json!({"kind":"vision","revision":1,"state":"open"});
-        let change =
-            json!({"diff":"--- old\n+++ new\n@@ -1 +1 @@\n-Red\n+Blue\n","base":4,"repo":"garden"});
+        let change = json!({"diff":"--- old\n+++ new\n@@ -1 +1 @@\n-Red\n+Blue\n@@ -9 +9 @@\n-Old\n\\ No newline at end of file\n+New\n","base":4,"repo":"garden"});
         let approve =
             |card: &Value| answer(card, 3, Some("Approve".into()), None, Some(change.clone()));
         let Outcome::Review(review) = approve(&card).unwrap() else { panic!() };
-        assert!(review.text.contains("Remove. Red\nAdd. Blue"));
+        assert!(
+            review.text.contains("Remove. Red\nAdd. Blue\nFurther down.\nRemove. Old\nAdd. New")
+        );
         let Change::Answer(3, body) = review.change else { panic!() };
         assert_eq!(
             body,

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { detector, phrases, AudioCall } from "../web/audio.mjs";
+import { detector, phrases, likelyReads, AudioCall } from "../web/audio.mjs";
 
 test("ignore isolated clicks and quiet leakage, interrupt on sustained speech", () => {
   const starts = [], recordings = [];
@@ -24,6 +24,13 @@ test("ignore isolated clicks and quiet leakage, interrupt on sustained speech", 
   frames(20, 0, false);
   assert.deepEqual(starts, [undefined, "finished"]);
   assert.equal(recordings.length, 2);
+});
+
+test("only a question that names a list reads it ahead", () => {
+  const tools = text => likelyReads(text).map(read => read.tool);
+  assert.deepEqual(tools("What is waiting in my inbox?"), ["inbox"]);
+  assert.deepEqual(tools("What's running, and what did the orchestrator say?"), ["status", "chat"]);
+  for (const text of ["Approve.", "Send it to the orchestrator.", "Read card 42."]) assert.deepEqual(tools(text), []);
 });
 
 test("readback chunks preserve exact text and UTF-8 characters", () => {

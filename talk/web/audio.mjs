@@ -59,6 +59,17 @@ export function phrases(text) {
   return result;
 }
 
+// Reads worth having before the model is asked, by what the Captain said. A wrong guess costs
+// milliseconds. A right one saves a whole model turn.
+export function likelyReads(text) {
+  return [
+    [/\b(inbox|cards|waiting (for|on) me|need(s)? me)\b/i, "inbox"],
+    [/\b(status|running|going on|progress|busy|working on)\b/i, "status"],
+    [/\b(orchestrator|it|they) (say|said|answer|answered|reply|replied)\b|\brepl(y|ies) from\b/i, "chat"],
+    [/\b(queue|queued)\b/i, "items"],
+  ].filter(([pattern]) => pattern.test(text)).map(([, tool]) => ({ tool })).slice(0, 2);
+}
+
 export class AudioCall {
   constructor(onStart, onEnd, level, lost, confirmation) {
     this.hear = detector(onStart, onEnd, confirmation);

@@ -145,9 +145,10 @@ def hearing(home):
     return lambda pcm: _hear(recognizer, pcm).encode("utf-8")
 
 
-KOKORO = "kokoro-int8-en-v0_19"
-MODEL_SHA256 = "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd"
-MODEL_BYTES = 103248205
+# The int8 export is a third of the size, but took over twice as long per sentence on x86-64.
+KOKORO = "kokoro-en-v0_19"
+MODEL_SHA256 = "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7"
+MODEL_BYTES = 319625534
 MODEL_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{KOKORO}.tar.bz2"
 
 
@@ -196,12 +197,12 @@ def kokoro_engine(home):
     config = runtime.OfflineTtsConfig(
         model=runtime.OfflineTtsModelConfig(
             kokoro=runtime.OfflineTtsKokoroModelConfig(
-                model=str(model / "model.int8.onnx"),
+                model=str(model / "model.onnx"),
                 voices=str(model / "voices.bin"),
                 tokens=str(model / "tokens.txt"),
                 data_dir=str(model / "espeak-ng-data"),
             ),
-            num_threads=2,
+            num_threads=4,
             provider="cpu",
             debug=False,
         ),
