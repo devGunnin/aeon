@@ -30,7 +30,25 @@ test("only a question that names a list reads it ahead", () => {
   const tools = text => likelyReads(text).map(read => read.tool);
   assert.deepEqual(tools("What is waiting in my inbox?"), ["inbox"]);
   assert.deepEqual(tools("What's running, and what did the orchestrator say?"), ["status", "chat"]);
-  for (const text of ["Approve.", "Send it to the orchestrator.", "Read card 42."]) assert.deepEqual(tools(text), []);
+  for (const text of ["Approve.", "Send it to the orchestrator.", "Read card 42.",
+    "Tell the orchestrator that my inbox is overloaded.", "Don't read my inbox.",
+    "What did they say?", "Tell me without reading the inbox."]) assert.deepEqual(tools(text), []);
+});
+
+test("confirmation recordings exclude the lead-in from before the readback ended", () => {
+  const starts = [], recordings = [];
+  let ticket;
+  const hear = detector(value => starts.push(value), pcm => recordings.push(pcm), () => ticket);
+  const frames = (count, level, sample, playing) => {
+    for (let n = 0; n < count; n++) hear({ samples: new Int16Array(640).fill(sample), level }, playing);
+  };
+  frames(10, .008, 123, true);
+  ticket = "finished";
+  frames(3, .1, 456, false);
+  frames(15, 0, 0, false);
+  assert.deepEqual(starts, ["finished"]);
+  assert.equal(recordings.length, 1);
+  assert.ok(!recordings[0].includes(123));
 });
 
 test("readback chunks preserve exact text and UTF-8 characters", () => {

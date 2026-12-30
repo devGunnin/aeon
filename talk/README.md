@@ -6,7 +6,7 @@ Talk is an optional voice companion for a running Aeon. It has its own executabl
 
 Use a Linux host with Rust 1.89 or later, standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. The tested combination was Linux x86-64, CPython 3.14 and Claude Code 2.1.358. Run Aeon from this checkout with Tau available for model discovery.
 
-Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token. Account changes can take time to appear. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
+Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off in the account throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token, including checks made during warm-up. Turning on paid extra usage during the session may go unnoticed until the cached check expires. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
 
 From this directory, in a second terminal, run
 

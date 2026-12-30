@@ -367,7 +367,7 @@ fn answer(
                     Some(b'-') => lines.push(format!("Remove. {}", &line[1..])),
                     Some(b'+') => lines.push(format!("Add. {}", &line[1..])),
                     Some(b'@') => lines.push("Further down.".into()),
-                    Some(b'\\') => {}
+                    Some(b'\\') => lines.push("That line ends without a newline.".into()),
                     _ => lines.push(line.into()),
                 }
             }
@@ -472,7 +472,7 @@ mod tests {
             |card: &Value| answer(card, 3, Some("Approve".into()), None, Some(change.clone()));
         let Outcome::Review(review) = approve(&card).unwrap() else { panic!() };
         assert!(
-            review.text.contains("Remove. Red\nAdd. Blue\nFurther down.\nRemove. Old\nAdd. New")
+            review.text.contains("Remove. Red\nAdd. Blue\nFurther down.\nRemove. Old\nThat line ends without a newline.\nAdd. New")
         );
         let Change::Answer(3, body) = review.change else { panic!() };
         assert_eq!(

@@ -80,7 +80,7 @@ function activity(title, symbol = "read") {
   };
 }
 
-let config, session, call, work, dialogue, ticket, pendingTitle;
+let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter;
 let canInterrupt = false;
 let muted = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -104,6 +104,7 @@ function interrupt() {
   work?.abort();
   work = new AbortController();
   ticket = null;
+  spokenAfter = null;
   return work.signal;
 }
 
@@ -168,10 +169,11 @@ async function stayAwake(signal) {
 
 // The playhead reaching the end of the readback is what arms the next utterance.
 // Starting speech early, muting, losing focus or hanging up discards the ticket.
-let spokenAfter;
 function speechStart(atOnset) {
-  spokenAfter = atOnset;
+  // A mute or interrupt can invalidate the ticket during the detector's attack.
+  const confirmation = !muted && atOnset === ticket ? atOnset : null;
   interrupt();
+  spokenAfter = confirmation;
   // Have the voice, hearing and model ready by the time this sentence ends.
   api("prepare", {}, session.signal).catch(() => {});
   display("listening", "Listening", "…", "Pause when you’re done");
@@ -181,7 +183,6 @@ function speechStart(atOnset) {
 async function speechEnd(pcm) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
-  spokenAfter = null;
   display("thinking", "Transcribing", undefined, "On this computer");
   control("mic", "Interrupt");
   let complete;
@@ -198,6 +199,9 @@ async function speechEnd(pcm) {
     }
     const heard = await api(url, pcm, signal);
     signal.throwIfAborted();
+    // Muting while recognition was in flight also invalidates an empty reply's ticket.
+    const retryTicket = !muted && spokenAfter === confirmation ? confirmation : null;
+    spokenAfter = null;
     if (heard.receipt) {
       complete?.(heard.receipt, heard.ok);
       complete = null;
@@ -205,8 +209,8 @@ async function speechEnd(pcm) {
     }
     if (!heard.text) {
       // A cough is no answer. The change that was read out still waits for one.
-      complete?.("Still waiting for your answer.");
-      ticket = confirmation;
+      complete?.(retryTicket ? "Still waiting for your answer." : "Confirmation cleared. Ask again.", !!retryTicket);
+      ticket = retryTicket;
       return listening("I didn’t catch that.");
     }
     complete?.("Not confirmed. No change made.");

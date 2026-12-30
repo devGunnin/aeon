@@ -6,13 +6,19 @@ export function detector(onStart, onEnd, confirmation = () => null) {
   let loud = 0;
   let quiet = 0;
   let floor = .003;
-  let ticket;
+  let ticket, frameTicket;
   const hear = ({ samples, level }, playing) => {
+    if (!active && !loud) {
+      const current = confirmation();
+      // A confirmation recording must not include lead-in from the readback itself.
+      if (current !== frameTicket) frames = [];
+      frameTicket = current;
+    }
     frames.push(samples);
     if (!active) {
       if (frames.length > 10) frames.shift();
       if (level > Math.max(playing ? .028 : .013, floor * 3)) {
-        if (!loud) ticket = confirmation();
+        if (!loud) ticket = frameTicket;
         loud++;
       } else {
         loud = 0;
@@ -62,10 +68,14 @@ export function phrases(text) {
 // Reads worth having before the model is asked, by what the Captain said. A wrong guess costs
 // milliseconds. A right one saves a whole model turn.
 export function likelyReads(text) {
+  // Only prefetch for a direct read request. A handoff can name the same lists,
+  // and a negative instruction must not cause the data to be fetched.
+  if (!/^(what|which|how many|show|read|list|tell me)\b/i.test(text.trim()) ||
+      /\b(not|never|don't|dont|without|except)\b/i.test(text)) return [];
   return [
     [/\b(inbox|cards|waiting (for|on) me|need(s)? me)\b/i, "inbox"],
     [/\b(status|running|going on|progress|busy|working on)\b/i, "status"],
-    [/\b(orchestrator|it|they) (say|said|answer|answered|reply|replied)\b|\brepl(y|ies) from\b/i, "chat"],
+    [/\borchestrator (say|said|answer|answered|reply|replied)\b|\brepl(y|ies) from (the )?orchestrator\b/i, "chat"],
     [/\b(queue|queued)\b/i, "items"],
   ].filter(([pattern]) => pattern.test(text)).map(([, tool]) => ({ tool })).slice(0, 2);
 }

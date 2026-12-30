@@ -39,10 +39,18 @@ pub struct Think {
 
 /// Text without an object is a reply that forgot its wrapping. It is only ever spoken.
 fn interpret(reply: &str) -> Result<Decision> {
-    match (reply.find('{'), reply.rfind('}')) {
-        (Some(start), Some(end)) if start < end => Ok(serde_json::from_str(&reply[start..=end])?),
-        (None, None) => Ok(Decision::Speech { say: reply.trim().into(), note: None }),
-        _ => anyhow::bail!("incomplete object"),
+    let reply = reply.trim();
+    let raw = reply
+        .strip_prefix("```json")
+        .and_then(|text| text.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(reply);
+    if raw.starts_with('{') {
+        Ok(serde_json::from_str(raw)?)
+    } else if !raw.contains(['{', '}']) {
+        Ok(Decision::Speech { say: raw.into(), note: None })
+    } else {
+        anyhow::bail!("expected a single object")
     }
 }
 
@@ -258,8 +266,13 @@ mod tests {
             let Decision::Speech { say, .. } = interpret(reply).unwrap() else { panic!() };
             assert_eq!(say, "Send it. Approve.");
         }
-        for reply in ["{\"say\":\"cut", "{\"tool\":\"inbox\"}", "{\"action\":{\"tool\":\"shell\"}}"]
-        {
+        for reply in [
+            "{\"say\":\"cut",
+            "{\"tool\":\"inbox\"}",
+            "{\"action\":{\"tool\":\"shell\"}}",
+            "I will not run {\"action\":{\"tool\":\"inbox\"}}",
+            "{\"action\":{\"tool\":\"inbox\"}} is only an example.",
+        ] {
             assert!(interpret(reply).is_err());
         }
     }

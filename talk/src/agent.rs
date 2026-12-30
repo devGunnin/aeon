@@ -88,6 +88,7 @@ impl Agent {
         token: &str,
     ) -> Result<()> {
         host.check_policy()?;
+        ensure!(host.subscription()? == token, "Claude login changed. Please ask again.");
         let spare = self.take_spare();
         let cli = match spare {
             Some(cli) if cli.fits(options, token)? => cli,
@@ -800,6 +801,16 @@ if text == 'bad-exit':
         assert_eq!(f.spare().0, pid);
         assert_eq!(f.ask("question").await.unwrap()[0], pid.to_string());
         assert_ne!(f.spare().0, pid);
+    }
+
+    #[test]
+    fn warming_rechecks_subscription_before_starting_a_cli() {
+        let f = Fixture::new();
+        let warm = |token| f.agent.warm_with(&f.host, ["system", "haiku", "low"], IDLE, token);
+        assert!(warm("stale-token").unwrap_err().to_string().contains("login changed"));
+        fs::write(&f.host.profile, r#"{"oauthAccount":{"hasExtraUsageEnabled":true}}"#).unwrap();
+        assert!(warm("fake-subscription-token").unwrap_err().to_string().contains("usage credits"));
+        assert!(f.agent.state.lock().unwrap().spare.is_none());
     }
 
     #[tokio::test]
