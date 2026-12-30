@@ -7,6 +7,8 @@
 | Haiku 5.5 low | 200/288 (69.4%) | 5/24 | $5.160 | 67.12M | 22,876s |
 | Sol medium | 274/288 (95.1%) | 16/24 | ≥$6.264 | ≥19.38M | 6,360s |
 
+**Two of Haiku's missing checks are a grading artefact.** On session windows repetition 2, stray Python cache files made one chain of stacked workers look like competing answers, so the unchanged input was graded (4/9). A later offline check rebuilt the final saved branch from its diffs and the official verifier gave it 6/9, which would make Haiku 202/288. The official score stays **200/288**. Every table here uses the original grades.
+
 This run measured Aeon v0.1.12 with Tau v0.1.4 only. Comparison arms are **reused** grades from earlier dates, so provider behavior and host load differ between the sides.
 
 ## What the headline hides
@@ -132,7 +134,7 @@ Cells give checks · full passes · USD · tokens · wall. Columns under "those 
 | telecom-entity-resolution | 20/20 · 2 · $0.847 · 3.74M · 819s | 10/20 · 1 · $0.681 · 3.11M · 640s | 20/20 · 2 · $0.847 · 3.74M · 819s | 0/20 · 0 · $0.008 · 0.03M · 52s |
 | **Total** | 274/288 · 16 · ≥$6.264 · ≥19.38M · 6,360s | 175/203 · 13 · $4.086 · 12.91M · 4,998s | 191/203 · 13 · ≥$4.616 · ≥14.81M · 5,014s | 259/288 · 16 · $5.514 · 16.05M · 6,395s |
 
-Against v0.1.10, the net Haiku loss comes from repetition 2. On session windows, competing worktree changes including Python caches left the unchanged input selected (4/9 vs 6/9). The CAD worker delivered unfused solids (0/8 vs 2/8). Telecom lost two precision checks (4/10 vs 6/10). On Sol's jointly delivered slots, CAD repetition 2 lost five geometry checks, finance lost one and batched evaluation gained two. The logs do not isolate a defect in what the release changed.
+Against v0.1.10, the net Haiku loss comes from repetition 2. On session windows, the collection artefact described above accounts for two checks (4/9 vs 6/9). The CAD worker delivered unfused solids (0/8 vs 2/8). Telecom lost two precision checks (4/10 vs 6/10). On Sol's jointly delivered slots, CAD repetition 2 lost five geometry checks, finance lost one and batched evaluation gained two. The logs do not isolate a defect in what the release changed.
 
 ## Controls
 
