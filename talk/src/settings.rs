@@ -99,11 +99,17 @@ impl Catalog {
             .iter()
             .filter_map(|model| {
                 let version = model.strip_prefix("claude-sonnet-")?;
+                // Claude's dated snapshots end in YYYYMMDD. Compare that date
+                // only between models with the same numeric version.
+                let (version, date) = version
+                    .rsplit_once(['-', '.', '_'])
+                    .filter(|(_, date)| date.len() == 8 && date.bytes().all(|c| c.is_ascii_digit()))
+                    .map_or((version, None), |(version, date)| (version, Some(date)));
                 let version = version
                     .split(['-', '.', '_'])
                     .map_while(|part| part.parse::<u64>().ok())
                     .collect::<Vec<_>>();
-                Some((model.as_str(), version))
+                Some((model.as_str(), (version, date)))
             })
             .max_by(|(_, a), (_, b)| a.cmp(b));
         (sonnet.map_or(quick_model, |(model, _)| model), quick_effort)
@@ -148,5 +154,21 @@ mod tests {
         assert_eq!(catalog.default_choice(), ("claude-sonnet-5-10", "low"));
         assert_eq!(catalog.suggest(false), ("claude-haiku-6-1", "low"));
         assert_eq!(catalog.suggest(true), ("claude-opus-6-1", "high"));
+    }
+
+    #[test]
+    fn sonnet_release_dates_only_break_ties_between_equal_versions() {
+        let mut catalog = Catalog {
+            models: vec![
+                "claude-sonnet-4-20250514".into(),
+                "claude-sonnet-4-6".into(),
+                "claude-sonnet-4-5-20250929".into(),
+            ],
+            efforts: vec!["low".into()],
+        };
+        assert_eq!(catalog.default_choice(), ("claude-sonnet-4-6", "low"));
+        catalog.models =
+            vec!["claude-sonnet-4-5-20251001".into(), "claude-sonnet-4-5-20250929".into()];
+        assert_eq!(catalog.default_choice(), ("claude-sonnet-4-5-20251001", "low"));
     }
 }
