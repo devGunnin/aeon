@@ -167,7 +167,8 @@ async fn authorize(State(app): Shared, request: Request, next: Next) -> Response
         && (headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(origin)
             || headers.get("x-talk").and_then(|h| h.to_str().ok()) != Some(&app.pairing))
     {
-        return (StatusCode::FORBIDDEN, "Open the private link printed by Talk.").into_response();
+        return (StatusCode::FORBIDDEN, "Tap Talk in the Aeon chat to open it here.")
+            .into_response();
     }
     let mut response = next.run(request).await;
     let out = response.headers_mut();
@@ -230,14 +231,11 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
 }
 
 async fn prepare(State(app): Shared) -> Reply {
-    let speech = async {
-        // Serialize first use to limit peak memory and disk activity.
-        app.hearing.prepare().await?;
-        app.voice.prepare().await
-    };
-    // Whatever keeps the model from starting is told on the turn that needs it.
-    let (speech, _) = tokio::join!(speech, app.warm());
-    speech?;
+    // Explain a blocked subscription before downloading or loading voice models.
+    app.warm().await?;
+    // Serialize first use to limit peak memory and disk activity.
+    app.hearing.prepare().await?;
+    app.voice.prepare().await?;
     Ok(Json(json!({})))
 }
 

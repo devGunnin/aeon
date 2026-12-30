@@ -224,6 +224,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | --- | --- |
 | `GET /api/status` | `{"version", "calm", "items": {"queued": 2, ...}, "max_agents", "last_event_id", "text"}`; `text` is what `/status` prints. |
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
+| `POST /api/talk/open` | Starts or reuses the optional Talk executable beside this daemon. Returns a private `{"url":"…"}` with `Cache-Control: no-store`. The fragment pairs one tab. Never log or share it. Requires the operator check and a matching Chat Origin and Host. Remote pairing requires dedicated private Tailscale Serve routes on the same host for this Aeon and Talk. Funnel is refused. |
 | `POST /api/talk/handoff` `{"words":["..."],"agreed":"..."}` | Returns `{"message": ...}` on local acceptance. Queues a redacted event for the orchestrator, separating transcript turns from Talk’s brief. No part can count as an operator chat quote. |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |

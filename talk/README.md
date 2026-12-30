@@ -2,7 +2,15 @@
 
 Talk is an optional voice companion for a running Aeon. It has its own executable, UI, tests, storage and model processes. You can leave Aeon working and interrupt Talk at any time. Nothing in the Aeon build or installer starts Talk or downloads speech models.
 
-## Start on the Aeon computer
+## Open from Chat
+
+Tap **Talk** in the Chat header on your computer or phone. It opens a paired tab and leaves your draft in Chat. Tap the mic there when you want to speak. If Talk stops or the computer restarts, open Aeon and tap **Talk** again.
+
+Install the separate `aeon-talk` executable beside `aeon` on the Aeon computer. For a source build, put both release binaries in the same directory. Stop any manually started copy once to free its port. The button starts its own copy and reuses it until it or Aeon stops. No background service is needed. Both ways of starting Talk use the same default conversations and model cache.
+
+For [phone access](#phone-on-a-private-tailnet), set up the private Serve routes before tapping. Use `http://127.0.0.1` targets for both apps. Talk listens two ports above Aeon (7422 by default, 7432 for Aeon on 7430). Leave the app and assets on their own HTTPS ports. Aeon checks the routes on each phone tap and never changes them. If you add or change a route, tap again on the phone. Talk restarts with the new route.
+
+## Start manually on the Aeon computer
 
 Use [the separate Talk installer option](../README.md#talk) on Linux x86_64 (glibc), the only tested host platform. Have standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. Tests used CPython 3.14 and Claude Code 2.1.358 with synthetic audio. A real phone, microphone and speakers have not been tried. Start Aeon with Tau available for model discovery.
 
@@ -22,10 +30,10 @@ Tap the mic once, grant audio access, and wait for **Listening**. First use down
 
 ## What to say
 
-- “What’s waiting in my Inbox?” Then “Read card 42” or “Ask its agent if that also affects desktop.” Activity shows requests and receipts, including later replies. On a phone, tap the latest action for the full list.
-- “Answer with the second option.” Talk reads the card, choice and consequence. Say **approve** after it finishes. A free answer uses a whole original turn. Merges and changes to standing merge permission take you to Aeon for a tap.
+- “What’s waiting in my Inbox?” Then “Read card 42” or “Ask its agent if that also affects desktop.” Questions go straight to the card agent and leave the card open. Activity shows requests, receipts and later replies. On a phone, tap the latest action for the full list.
+- “Answer with the second option.” Talk reads the card, choice and consequence. Say **approve**, or a natural form such as “Yes, I approve that,” after it finishes. A free answer uses a whole original turn. Merges and changes to standing merge permission take you to Aeon for a tap.
 - “Read the global profile, the card preferences and the garden Vision.” Try “Change the garden Vision to say we grow herbs.” After the exact readback, **approve** applies the reviewed change. An interrupted or muted readback gives no approval. Say “cancel” or make a correction. For safety, use the Profile page for edits in or below an existing standing merge section.
-- “Let’s work out a plan.” When ready, ask for a handoff. Listen for your selected words and the agreed points. Say **send it** to queue it. Questions to card agents also use **send**. “What did the orchestrator reply?” reads back chat. A send receipt means Aeon accepted the event. If the connection fails during a write, check Aeon before retrying.
+- “Ask the orchestrator when the build finishes.” Or work out a plan together, then say “Send that to the orchestrator.” Talk sends the relevant original turns and agreed points immediately, even with replies muted. Interrupting the receipt won’t cancel the send. The receipt means Aeon queued the message. Ask “What did the orchestrator reply?” to read back chat. If the connection fails during a write, check Aeon before retrying.
 
 Recognition can be wrong. Confirmations depend on the words the recognizer heard and do not identify a speaker. Keep the microphone away from untrusted audio. Speech may normalize punctuation, numbers and Markdown. Check the exact caption if spelling or formatting matters.
 
@@ -50,9 +58,9 @@ With the Chat button, run only the `tailscale serve` command, then tap **Talk** 
 
 - Microphone audio travels to the host as 16 kHz mono PCM. Two independent CPU processes load [Parakeet Ultra](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8) and [Kokoro English](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2) only for voice. The downloader verifies model sizes and SHA-256 and checks the pinned [sherpa-onnx](https://pypi.org/project/sherpa-onnx/1.13.3/) wheels against PyPI release metadata. Workers exit after 90 seconds idle. No Python packages are installed globally.
 - The private directory defaults to `~/.local/share/aeon-talk` (override with `--home`). It contains `settings.json`, a plaintext SQLite dialogue library and a versioned cache in `talk/`. Talk saves text, including readbacks and action receipts. It does not save audio. To repair a damaged model, stop Talk and remove only its cache directory before reconnecting.
-- Claude receives text, relevant history, preferences and requested tool results. A fresh isolated CLI handles each generation with no native tools, plugins, hooks, MCP or project context. A spare can warm for 60 seconds without receiving a conversation. It starts when you begin to speak, along with the usage check and any unloaded speech model. Naming a list, such as your Inbox, reads it before the model is asked, which saves a model turn. A failed action goes back to the model, and other problems are spoken. Talk supports one active voice session at a time.
-- `src/aeon.rs` translates a closed set of requests into Aeon frontend calls. No URL, shell, code editing, worker, merge or general chat tool is exposed. A prepared write stays in memory. A ticket becomes available after ordered synthesis. The browser waits for playback to finish before attaching it to the next recording. Approval consumes the pending change once. Profile saves carry the old text, card choices carry the revision and Vision uses the existing proposal and scoped decision flow. A failure between those two Vision calls can leave a draft in Inbox.
-- The only addition to Aeon is [`POST /api/talk/handoff`](../docs/api.md). It queues an attributed, redacted event. Neither generated wording nor transcribed speech is eligible as operator chat for merge authorization. Requests still use the normal Aeon origin and caller protections.
+- Claude receives text, relevant history, preferences and requested tool results. A fresh isolated CLI handles each generation with no native tools, plugins, hooks, MCP or project context. A spare can warm for 60 seconds without receiving a conversation. It starts when you begin to speak, along with the usage check and any unloaded speech model. Naming a list, such as your Inbox, reads it before the model is asked, which saves a model turn. The model can correct a failed read. A failed write ends the turn with a spoken error so the model won’t repeat it. Talk supports one active voice session at a time.
+- `src/aeon.rs` translates a closed set of requests into Aeon frontend calls. No URL, shell, code editing, worker, merge or general chat tool is exposed. Card decisions and document edits stay in memory until approved. A ticket becomes available after ordered synthesis. The browser waits for playback to finish before attaching it to the next recording. Approval consumes the pending change once. Profile saves carry the old text, card choices carry the revision and Vision uses the existing proposal and scoped decision flow. A failure between those two Vision calls can leave a draft in Inbox.
+- [`POST /api/talk/open`](../docs/api.md) pairs the browser without posting in chat. [`POST /api/talk/handoff`](../docs/api.md) queues an attributed, redacted event. Neither generated wording nor transcribed speech is eligible as operator chat for merge authorization. Requests still use the normal Aeon origin and caller protections.
 
 ## Test separately
 

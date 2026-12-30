@@ -1,4 +1,4 @@
-//! Read existing Serve routes only after both loopback listeners have bound.
+//! Read existing private Serve routes for the app and its companion listeners.
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -8,6 +8,15 @@ use tokio::process::Command;
 use crate::origin::AllowedOrigin;
 
 pub(super) async fn discover(app: u16, assets: u16) -> Result<(AllowedOrigin, AllowedOrigin)> {
+    origins(&status().await?, app, assets)
+}
+
+// The standalone Talk executable recognizes only numeric loopback targets.
+pub(super) async fn talk(app: u16, talk: u16) -> Result<(AllowedOrigin, AllowedOrigin)> {
+    routes(&status().await?, app, talk, false)
+}
+
+async fn status() -> Result<Value> {
     let output = tokio::time::timeout(
         Duration::from_secs(5),
         Command::new("tailscale").args(["serve", "status", "--json"]).kill_on_drop(true).output(),
@@ -20,7 +29,7 @@ pub(super) async fn discover(app: u16, assets: u16) -> Result<(AllowedOrigin, Al
         "tailscale serve status failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    origins(&serde_json::from_slice(&output.stdout)?, app, assets)
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
 // Foreground sessions can have their own AllowFunnel maps.
@@ -39,6 +48,15 @@ fn private(value: &Value) -> bool {
 }
 
 fn origins(status: &Value, app: u16, assets: u16) -> Result<(AllowedOrigin, AllowedOrigin)> {
+    routes(status, app, assets, true)
+}
+
+fn routes(
+    status: &Value,
+    app: u16,
+    other: u16,
+    localhost_ok: bool,
+) -> Result<(AllowedOrigin, AllowedOrigin)> {
     ensure!(private(status), "refusing Tailscale discovery with Funnel enabled");
     let web = status["Web"].as_object().context("no Tailscale Serve web routes")?;
     let route = |local: u16| -> Result<AllowedOrigin> {
@@ -51,6 +69,7 @@ fn origins(status: &Value, app: u16, assets: u16) -> Result<(AllowedOrigin, Allo
         let (authority, site) =
             matches.next().with_context(|| format!("no Tailscale Serve root proxy to {target}"))?;
         ensure!(matches.next().is_none(), "multiple Tailscale Serve routes to {target}");
+        ensure!(localhost_ok || site["Handlers"]["/"]["Proxy"] == target, "use {target} for Talk");
         let (host, port) = authority.rsplit_once(':').context("expected a Serve host and port")?;
         ensure!(
             host.ends_with(".ts.net")
@@ -62,12 +81,12 @@ fn origins(status: &Value, app: u16, assets: u16) -> Result<(AllowedOrigin, Allo
         AllowedOrigin::parse(&format!("https://{origin}"))
     };
     let app = route(app)?;
-    let assets = route(assets)?;
+    let other = route(other)?;
     ensure!(
-        app.host_name() == assets.host_name() && !app.is_same(&assets),
-        "expected separate app and asset ports on one Tailscale host"
+        app.host_name() == other.host_name() && !app.is_same(&other),
+        "expected separate HTTPS ports on one Tailscale host"
     );
-    Ok((app, assets))
+    Ok((app, other))
 }
 
 #[cfg(test)]
@@ -105,6 +124,7 @@ mod tests {
         duplicate["Web"]["aeon.example.ts.net:443"]["Handlers"]["/"]["Proxy"] =
             json!("http://localhost:7430");
         assert!(resolve(&duplicate).is_ok());
+        assert!(routes(&duplicate, 7430, 17430, false).is_err());
         duplicate["TCP"]["8443"] = json!({"HTTPS":true});
         duplicate["Web"]["aeon.example.ts.net:8443"] =
             status["Web"]["aeon.example.ts.net:443"].clone();

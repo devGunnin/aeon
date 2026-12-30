@@ -70,6 +70,10 @@ impl Site {
         Site { port, origins, app_origins }
     }
 
+    pub(crate) fn is_asset(&self, origin: &AllowedOrigin) -> bool {
+        self.origins.iter().any(|asset| asset.is_same(origin))
+    }
+
     /// Whether a proxy is set to serve agent files, as opposed to this machine alone.
     pub(crate) fn has_proxy_origin(&self) -> bool {
         !self.origins.is_empty()

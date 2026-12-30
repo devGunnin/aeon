@@ -22,18 +22,22 @@ if (location.hash) {
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
+const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it again.";
 async function api(name, body = {}, signal) {
   const audio = body instanceof Int16Array;
   const response = await fetch("/api/" + name, {
     method: "POST", signal, body: audio ? body : JSON.stringify(body),
     headers: { "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
+  }).catch(err => {
+    if (signal?.aborted) throw err;
+    throw Error(UNREACHABLE);
   });
   if (!response.ok) {
     const text = await response.text();
     let message = text;
     try { message = JSON.parse(text).error; } catch { /* Plain HTTP error */ }
-    throw Error(message || "Check the connection to Talk.");
+    throw Error(message || UNREACHABLE);
   }
   return name === "speak" ? response : response.json();
 }
@@ -80,7 +84,7 @@ function activity(title, symbol = "read") {
   };
 }
 
-let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter;
+let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let canInterrupt = false;
 let muted = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -185,7 +189,7 @@ async function speechEnd(pcm) {
   const confirmation = muted ? null : spokenAfter;
   display("thinking", "Transcribing", undefined, "On this computer");
   control("mic", "Interrupt");
-  let complete;
+  let complete, sendDeadline;
   try {
     if (!dialogue) {
       const result = await api("dialogues", "new", signal);
@@ -220,26 +224,34 @@ async function speechEnd(pcm) {
     }
     display("thinking", "Thinking", heard.text, "Speak to interrupt");
     control("mic", "Interrupt");
+    // An interrupted send still runs. Let its receipt reach history before
+    // asking the model whether the preceding request still needs to be sent.
+    await sending?.catch(() => {});
+    signal.throwIfAborted();
     const observations = [];
-    // Shows the call while it runs. What went wrong goes back to the model, which can correct
-    // a detail or say it aloud. The Captain may not be looking.
+    // Only the server knows whether a failed call is safe to correct. A lost
+    // response can mean Aeon already has the message, so end the turn on error.
     const run = async action => {
       const [name, symbol] = actions[action.tool];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
       complete = activity(title, symbol);
+      const immediate = action.tool === "send" || action.tool === "ask";
+      // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
+      if (immediate) sendDeadline = AbortSignal.timeout(10000);
+      const request = api("tool", { dialogue, action }, sendDeadline ?? signal);
+      if (immediate) sending = request;
       let tool;
       try {
-        tool = await api("tool", { dialogue, action }, signal);
-        signal.throwIfAborted();
-        complete(tool.receipt);
-      } catch (err) {
-        signal.throwIfAborted();
-        complete(err.message, false);
-        tool = { observation: { tool: action.tool, error: err.message } };
+        tool = await request;
+        sendDeadline = null;
+      } finally {
+        if (sending === request) sending = null;
       }
+      complete(tool.receipt, tool.ok);
       complete = null;
-      if (tool.say) pendingTitle = title;
-      else observations.push(tool.observation);
+      signal.throwIfAborted();
+      if (tool.review) pendingTitle = title;
+      if (tool.observation) observations.push(tool.observation);
       return tool;
     };
     for (const action of likelyReads(heard.text)) await run(action);
@@ -253,8 +265,11 @@ async function speechEnd(pcm) {
     }
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
-    complete?.(signal.aborted ? "Interrupted. Check activity before retrying." : err.message, false);
-    if (!signal.aborted) await trouble(err.message, signal);
+    // The browser can time out even after Aeon has received the message.
+    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying."
+      : signal.aborted ? "Interrupted. Check activity before retrying." : err.message;
+    complete?.(message, false);
+    if (!signal.aborted) await trouble(message, signal);
   }
 }
 
