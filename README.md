@@ -618,14 +618,19 @@ Retrying that item reattaches it when the branch still points to the same commit
 If the branch has moved, Aeon reports the path so the edits can be reconciled.
 
 With `--onto #N`, Aeon selects an open, same-repository pull request on `origin`
-and records its base. The worker pushes to that pull request, which is also the target
-of any later `aeon merge`. It can rebase it by any method; Aeon records the head it
-finds and merges only that head.
+and records its base. At delivery, Aeon looks for the open PR whose head is the worktree
+commit, preferring the checked-out branch, then the item's branch. For work onto a branch
+with a new commit, it can also find a PR on another branch. If several PRs match equally,
+Aeon keeps the work and asks the orchestrator to queue onto the intended PR. An item
+with an unchanged commit keeps its recorded PR, and an unpublished commit leaves the
+PR's last confirmed head intact. With `--onto SHA`, the worker can also publish the
+starting commit from its own branch without making another commit.
 
 A request for readiness alone never authorizes a merge. If the operator asks in chat
 and repo rules allow it, merge an item that recorded the reviewed head. A review of a
-pull request with no changes records the head it reviewed, so it can be merged too. The merge command treats `#42` as an
-item number, even in “merge PR #42”.
+pull request with no changes records the head it reviewed, so it can be merged too.
+The review's recorded commit is evidence while it is the latest recorded head of that
+PR. The merge command treats `#42` as an item number, even in “merge PR #42”.
 
 Limits per run: `--time-limit` (off by default, 0 for none) covers the
 agent's run, not the delivery after it; `--spend-limit` (off by default) is checked

@@ -593,6 +593,7 @@ pub async fn ship_item(ctx: &Ctx, id: i64, repo: &Repo) -> Result<()> {
     let outcome = Outcome {
         commit_sha: shipped.commit,
         pr_url: shipped.pr_url,
+        branch: shipped.branch,
         result: Some(result),
         error: None,
     };

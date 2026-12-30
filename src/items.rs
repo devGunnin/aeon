@@ -17,6 +17,8 @@ pub(crate) const RETRY_NOTE: &str = "its worktree and session are kept for a ret
 pub struct Outcome {
     pub commit_sha: Option<String>,
     pub pr_url: Option<String>,
+    /// Replaces the recorded branch when the worker delivered from another one.
+    pub branch: Option<String>,
     pub result: Option<String>,
     pub error: Option<String>,
 }
@@ -398,8 +400,13 @@ impl Store {
         assert!(cleanup_repo_path.is_none() || state == ItemState::Succeeded);
         assert!(delivery.is_none() || state == ItemState::Succeeded);
         self.write(|tx| {
+            // A recorded pull request stays until another commit is recorded without it: a
+            // failed lookup must not lose it.
             let sql = "UPDATE items SET state = ?2, commit_sha = COALESCE(?3, commit_sha),
-                         pr_url = COALESCE(?4, pr_url), result = COALESCE(?5, result), error = ?6,
+                         branch = COALESCE(?8, branch),
+                         pr_url = CASE WHEN COALESCE(?3, commit_sha) IS commit_sha
+                                       THEN COALESCE(?4, pr_url) ELSE ?4 END,
+                         result = COALESCE(?5, result), error = ?6,
                          activity = NULL, pid = NULL, waiting = NULL, finished_at = ?7,
                          cancel_requested = 0
                        WHERE id = ?1 AND state IN ('running', 'shipping')";
@@ -415,7 +422,8 @@ impl Store {
                 outcome.pr_url,
                 result,
                 error,
-                now()
+                now(),
+                outcome.branch
             ];
             ensure!(tx.execute(sql, args)? == 1, "item #{id} is not active");
             if state == ItemState::Succeeded

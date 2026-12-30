@@ -25,6 +25,8 @@ pub struct Shipped {
     /// no pull request. Later runs record and check it again even without a new commit.
     pub commit: Option<String>,
     pub pr_url: Option<String>,
+    /// The checked-out branch, when it is the one `pr_url` is on.
+    pub(crate) branch: Option<String>,
     /// Uncommitted files, ignored files excluded. `None` when Git could not tell.
     uncommitted: Option<usize>,
     /// Steps the worker still has to take, one line each, for the orchestrator.
@@ -40,6 +42,7 @@ impl Shipped {
 
     /// One line for the outcome event: what was recorded and what is still missing.
     pub fn summary(&self, branch: &str) -> String {
+        let branch = self.branch.as_deref().unwrap_or(branch);
         let mut text = match &self.commit {
             Some(sha) => format!("Recorded {sha} on `{branch}`."),
             None => format!("No new commit. Branch `{branch}`."),
@@ -176,21 +179,29 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item) -> Result<Shipped> {
         Ok(count) => shipped.uncommitted = Some(count),
         Err(err) => shipped.note(format!("Could not check for uncommitted changes: {err:#}.")),
     }
+    let mode = delivery(repo, item);
     let known_pr = item.onto_pr.is_some() || item.pr_url.is_some();
-    if head == start && !known_pr {
+    // A worker can publish the commit it was given without adding a commit.
+    // Ordinary report-only runs on generated branches need no GitHub call.
+    let targeted = item.onto_commit.is_some() || item.onto.is_some();
+    if head == start && !known_pr && !(targeted && mode == Delivery::Pr) {
         return Ok(shipped);
     }
-    let current = shell.ask("git", dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
-    if current.as_deref() != Some(branch) {
+    let reference = shell.ask("git", dir, &["symbolic-ref", "--quiet", "HEAD"]).await?;
+    let current = reference.as_deref().and_then(|name| name.strip_prefix("refs/heads/"));
+    let checked = match mode {
+        Delivery::Local => Ok(()),
+        Delivery::Push => check_pushed(shell, dir, branch, &head, &mut shipped).await,
+        Delivery::Pr => find_pull_request(shell, dir, item, current, &head, &mut shipped).await,
+    };
+    if head != start || known_pr || shipped.pr_url.is_some() {
+        shipped.commit = Some(head);
+    }
+    let branch = shipped.branch.as_deref().unwrap_or(branch);
+    if shipped.commit.is_some() && current != Some(branch) {
         let on = current.map_or("a detached HEAD".to_owned(), |name| format!("`{name}`"));
         shipped.note(format!("The worktree is on {on}, not on the item's branch `{branch}`."));
     }
-    shipped.commit = Some(head.clone());
-    let checked = match delivery(repo, item) {
-        Delivery::Local => Ok(()),
-        Delivery::Push => check_pushed(shell, dir, branch, &head, &mut shipped).await,
-        Delivery::Pr => find_pull_request(shell, dir, branch, &head, &mut shipped).await,
-    };
     if let Err(err) = checked {
         shipped.note(format!("Could not check origin: {err:#}."));
     }
@@ -232,37 +243,95 @@ async fn check_pushed(
 #[serde(rename_all = "camelCase")]
 struct ListedPullRequest {
     url: String,
+    head_ref_name: String,
     head_ref_oid: String,
 }
 
+/// Records the open pull request that ends at the worktree's `head`: the one on the checked-out
+/// branch, else on the item's. Work onto an existing branch can also leave that branch checked
+/// out and push its commit to a new one, so there a unique PR with that commit can be it.
 async fn find_pull_request(
     shell: &Shell,
     dir: &Path,
-    branch: &str,
+    item: &Item,
+    current: Option<&str>,
     head: &str,
     shipped: &mut Shipped,
 ) -> Result<()> {
     let remote = shell.git(dir, &["remote", "get-url", "origin"]).await?;
     let origin = gh_repository(shell, dir, &remote).await?;
-    let list = ["pr", "list", "--repo", &origin, "--state", "open", "--head", branch];
-    let output = shell.run("gh", dir, &[&list[..], &["--json", "url,headRefOid"]].concat()).await?;
+    let list = ["pr", "list", "--repo", &origin, "--state", "open", "--limit", "1000"];
+    let fields = ["--json", "url,headRefName,headRefOid"];
+    let output = shell.run("gh", dir, &[&list[..], &fields].concat()).await?;
     let open: Vec<ListedPullRequest> =
         serde_json::from_str(&output).context("could not read pull requests from gh")?;
-    let Some(pr) = open.into_iter().next() else {
-        shipped.note(format!("No open pull request for `{branch}`."));
-        return Ok(());
+    let committed = item.start_sha.as_deref() != Some(head);
+    let recorded = item.pr_url.as_deref();
+    let preferred = recorded.or_else(|| item.onto_pr.as_ref().map(|pr| pr.url.as_str()));
+    let unchanged = recorded.is_some() && item.commit_sha.as_deref() == Some(head);
+    let on = |pr: &ListedPullRequest, name: Option<&str>| Some(pr.head_ref_name.as_str()) == name;
+    let rank = |pr: &ListedPullRequest| {
+        let known = Some(pr.url.as_str()) == preferred;
+        let branch = if unchanged {
+            // A follow-up about the same commit must not redirect an existing delivery.
+            if !known {
+                return None;
+            }
+            0
+        } else if on(pr, current) {
+            0
+        } else if on(pr, item.branch.as_deref()) {
+            1
+        } else if item.onto.is_some() && committed {
+            2
+        } else {
+            return None;
+        };
+        Some((branch, !known))
     };
-    ensure!(
-        pr.url.starts_with("https://") || pr.url.starts_with("http://"),
-        "gh returned an invalid pull request URL"
-    );
-    ensure!(!pr.head_ref_oid.is_empty(), "gh reported no head commit for {}", pr.url);
-    if pr.head_ref_oid != head {
-        let url = &pr.url;
-        shipped
-            .note(format!("Not pushed: pull request {url} is at {}, not {head}.", pr.head_ref_oid));
+    let candidates = || {
+        open.iter()
+            .filter(|pr| pr.head_ref_oid == head)
+            .filter_map(|pr| rank(pr).map(|rank| (rank, pr)))
+    };
+    if let Some((best, pr)) = candidates().min_by_key(|(rank, _)| *rank) {
+        if candidates().filter(|(rank, _)| *rank == best).count() > 1 {
+            shipped.note(format!(
+                "Several open pull requests carry {head}; queue onto the intended PR with `--onto #N` to record its head."
+            ));
+            return Ok(());
+        }
+        ensure!(
+            pr.url.starts_with("https://") || pr.url.starts_with("http://"),
+            "gh returned an invalid pull request URL"
+        );
+        shipped.pr_url = Some(pr.url.clone());
+        shipped.branch = current.filter(|name| on(pr, Some(name))).map(str::to_owned);
+        return Ok(());
     }
-    shipped.pr_url = Some(pr.url);
+    if let Some(url) = recorded.filter(|_| unchanged) {
+        shipped.note(match open.iter().find(|pr| pr.url == url) {
+            Some(pr) => format!(
+                "Recorded pull request {url} is at {}, not {head}; queue a review onto that PR to confirm its current head.",
+                pr.head_ref_oid
+            ),
+            None => format!(
+                "Recorded pull request {url} is no longer listed as open; queue onto the intended open PR to record its head."
+            ),
+        });
+        return Ok(());
+    }
+    if !committed && item.onto_pr.is_none() && item.pr_url.is_none() {
+        // A report about the given commit misses no delivery step.
+        return Ok(());
+    }
+    let Some(branch) = current.or(item.branch.as_deref()) else { return Ok(()) };
+    shipped.note(match open.iter().find(|pr| on(pr, Some(branch))) {
+        Some(pr) => {
+            format!("Not pushed: pull request {} is at {}, not {head}.", pr.url, pr.head_ref_oid)
+        }
+        None => format!("No open pull request for `{branch}`."),
+    });
     Ok(())
 }
 
@@ -484,17 +553,20 @@ pub async fn merge(
     let authored_head = item.commit_sha.clone();
     let mut evidence = None;
     if let Some(review_id) = reviewed_by {
-        let url =
-            item.pr_url.as_deref().context("--reviewed-by requires a recorded pull request")?;
+        let Route::PullRequest(url) = route(&repo, &item)? else {
+            bail!("--reviewed-by requires a recorded pull request")
+        };
         let pr = read_pr_status(shell, Path::new(&repo.path), url).await?;
         let head = pr.head_ref_oid;
         let review = store.item(review_id).with_context(|| {
             format!("merge refused: cannot read review item #{review_id}; queue a review of {head}")
         })?;
-        // A recorded commit vouches only when the review recorded it on this PR. On its own
-        // branch, a follow-up records the worktree's unchanged HEAD again, whatever it said.
+        // A recorded commit vouches only when the review recorded it on this PR, as its latest
+        // head. A follow-up records the worktree's unchanged HEAD again, whatever it said.
+        let latest = store.shipped_pr_head(url)?;
         let matched = if review.commit_sha.as_deref() == Some(head.as_str())
             && review.pr_url == item.pr_url
+            && latest.is_none_or(|sha| sha == head)
         {
             Some(format!("recorded commit {head}"))
         } else {

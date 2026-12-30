@@ -1366,6 +1366,7 @@ async fn a_delivery_note_is_not_review_evidence() {
     let moved = git(&world.remote, &["rev-parse", "refs/heads/feature"]);
     assert_ne!(Some(moved.as_str()), author.commit_sha.as_deref());
     assert_eq!(review.commit_sha, author.commit_sha, "the reviewer saw the author's head only");
+    assert!(review.pr_url.is_none());
     let result = review.result.as_deref().unwrap();
     assert!(result.contains(&format!("is at {moved}")), "{result}");
     assert_eq!(common::worker_notes(result), "Merge-ready.");
