@@ -225,25 +225,18 @@ async function speechEnd(pcm) {
     display("thinking", "Thinking", heard.text, "Speak to interrupt");
     control("mic", "Interrupt");
     const observations = [];
-    // Shows the call while it runs. What went wrong goes back to the model, which can correct
-    // a detail or say it aloud. The Captain may not be looking.
+    // Only the server knows whether a failed call is safe to correct. A lost
+    // response can mean Aeon already has the message, so end the turn on error.
     const run = async action => {
       const [name, symbol] = actions[action.tool];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
       complete = activity(title, symbol);
-      let tool;
-      try {
-        tool = await api("tool", { dialogue, action }, signal);
-        signal.throwIfAborted();
-        complete(tool.receipt);
-      } catch (err) {
-        signal.throwIfAborted();
-        complete(err.message, false);
-        tool = { observation: { tool: action.tool, error: err.message } };
-      }
+      const tool = await api("tool", { dialogue, action }, signal);
+      signal.throwIfAborted();
+      complete(tool.receipt, tool.ok);
       complete = null;
-      if (tool.say) pendingTitle = title;
-      else observations.push(tool.observation);
+      if (tool.review) pendingTitle = title;
+      if (tool.observation) observations.push(tool.observation);
       return tool;
     };
     for (const action of likelyReads(heard.text)) await run(action);

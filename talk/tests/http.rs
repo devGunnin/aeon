@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use axum::{Json, Router, routing::get};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -19,7 +22,23 @@ impl Drop for Home {
 
 #[tokio::test]
 async fn private_link_saved_preferences_and_no_voice_side_effects() {
+    let (sent, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let questions = sent.clone();
     let aeon=Router::new()
+        .route("/api/talk/handoff", post(async move |Json(body): Json<Value>| {
+            sent.send(body).unwrap();
+            Json(json!({"message":{"id":27}}))
+        }))
+        .route("/api/cards/8/messages", post(async move |Json(body): Json<Value>| {
+            questions.send(body).unwrap();
+            Json(json!({"message":{"id":28}}))
+        }))
+        .route("/api/cards/9/messages", post(async || {
+            (StatusCode::BAD_REQUEST, Json(json!({"error":"Card has closed"})))
+        }))
+        .route("/api/cards/4",get(async ||Json(json!({"card":{
+            "kind":"profile","grants":"Merge without asking: yes"
+        }}))))
         .route("/api/engines",get(async ||Json(json!({"engines":[{
             "id":"claude-code", "state":"ready", "models":["claude-sonnet-test"], "efforts":["low"]
         }]}))))
@@ -88,6 +107,47 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let dialogue = send("dialogues", json!("new")).await["id"].clone();
     let tool =
         async |action: Value| send("tool", json!({"action":action,"dialogue":dialogue})).await;
+    // Seed a recognizer transcript without starting either speech worker.
+    let words = "Hey, could you ask the orchestrator when the seeds arrive?";
+    let db = rusqlite::Connection::open(home.0.join("memory.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO turns(dialogue,role,text) VALUES(?1,'captain',?2)",
+        (dialogue.as_i64().unwrap(), words),
+    )
+    .unwrap();
+    let turn = db.last_insert_rowid();
+    let missing =
+        tool(json!({"tool":"send","turns":[turn+1],"agreed":"Seed delivery date?"})).await;
+    assert_eq!(missing["ok"], false);
+    assert!(missing["observation"]["error"].is_string());
+    assert!(messages.try_recv().is_err());
+    let sent = tool(json!({"tool":"send","turns":[turn],"agreed":"Seed delivery date?"})).await;
+    assert_eq!(
+        messages.try_recv().unwrap(),
+        json!({"words":[words],"agreed":"Seed delivery date?"})
+    );
+    assert_eq!(sent["say"], "Queued for the orchestrator as message 27.");
+    let ask = tool(json!({"tool":"ask","id":8,"question":"Do the pots fit?"})).await;
+    assert_eq!(messages.try_recv().unwrap(), json!({"text":"Question via Talk: Do the pots fit?"}));
+    assert_eq!(ask["say"], "Asked the agent on card 8.");
+    for reply in [sent, ask] {
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["say"], reply["receipt"]);
+        assert!(reply.get("review").is_none());
+    }
+    assert!(messages.try_recv().is_err());
+    let history = send("dialogues", json!({"open":dialogue})).await;
+    assert_eq!(history["turns"][1]["role"], "activity");
+    assert_eq!(history["turns"][1]["text"], "Queued for the orchestrator as message 27.");
+    // A failed write ends the turn too. Never put it back into the model's tool loop.
+    let failed = tool(json!({"tool":"ask","id":9,"question":"When?"})).await;
+    assert_eq!(failed["ok"], false);
+    assert!(failed["say"].as_str().unwrap().contains("Card has closed"));
+    assert!(failed.get("observation").is_none());
+
+    let grant = tool(json!({"tool":"answer","id":4,"label":"Approve"})).await;
+    assert_eq!(grant["link"], "inbox/4");
+    assert!(grant.get("review").is_none());
     let merge = tool(json!({"tool":"answer","id":3,"label":"Merge"})).await;
     assert_eq!(merge["link"], "inbox/3");
     assert!(merge.get("review").is_none());
