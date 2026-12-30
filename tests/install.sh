@@ -4,6 +4,7 @@ set -eu
 bin=$1
 platform=$2
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+tau_version=$(sed -n 's/^ *tau_version=//p' install.sh)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" PATH="$tmp:$PATH"
@@ -23,7 +24,7 @@ cp "dist/$asset" "dist/$asset.sha256" "$dir/"
 installed=$HOME/.local/bin
 if [ "$bin" = aeon ]; then
     # Only the Aeon and Tau downloads exist here.
-    tau=$releases/tau/releases/download/v0.1.4
+    tau=$releases/tau/releases/download/$tau_version
     mkdir -p "$tau"
     (cd "$tau" && echo fixture > "tau-$platform" && shasum -a 256 "tau-$platform" > "tau-$platform.sha256")
     set --
