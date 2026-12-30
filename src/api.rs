@@ -83,6 +83,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/assets/{name}", get(asset))
         .route("/api/status", get(status))
         .route("/api/chat", get(chat_list).post(chat_post))
+        .route("/api/talk/open", post(open_talk))
         .route("/api/talk/handoff", post(handoff))
         .route("/api/chat/images", post(chat_show).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)))
         .route("/api/dictation", get(dictation_standing))
@@ -332,6 +333,29 @@ struct Text {
 
 async fn chat_post(State(ctx): Shared, Json(body): Json<Text>) -> Reply {
     Ok(Json(json!({ "messages": chat::operator_says_fresh(&ctx.store, &body.text).await? })))
+}
+
+async fn open_talk(State(ctx): Shared, headers: HeaderMap) -> Response {
+    // In addition to the normal caller and origin checks, require the exact
+    // Chat origin, even for another loopback page. Never pair via Funnel.
+    let host = headers[header::HOST].to_str().expect("checked Host");
+    let local = is_loopback_host(host);
+    let scheme = if local { "http" } else { "https" };
+    let origin = format!("{scheme}://{host}");
+    if headers.get(header::ORIGIN).is_none_or(|o| o != origin.as_str())
+        || headers.contains_key("tailscale-funnel-request")
+        || (local && origin::port_of(host).unwrap_or(80) != ctx.talk.app_port)
+    {
+        let error =
+            "Open Chat on the Aeon computer or through private Tailscale Serve. Turn off Funnel.";
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": error }))).into_response();
+    }
+
+    let (status, body) = match ctx.talk.open(&ctx, (!local).then_some(origin)).await {
+        Ok(url) => (StatusCode::OK, json!({ "url": url })),
+        Err(error) => (StatusCode::BAD_REQUEST, json!({ "error": error })),
+    };
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
 #[derive(Deserialize)]

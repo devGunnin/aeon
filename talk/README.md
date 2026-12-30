@@ -2,7 +2,15 @@
 
 Talk is an optional voice companion for a running Aeon. It has its own executable, UI, tests, storage and model processes. You can leave Aeon working and interrupt Talk at any time. Nothing in the Aeon build or installer starts Talk or downloads speech models.
 
-## Start on the Aeon computer
+## Open from Chat
+
+Tap **Talk** in the Chat header on your computer or phone. It opens a paired tab and leaves your draft in Chat. Tap the mic there when you want to speak. If Talk stops or the computer restarts, open Aeon and tap **Talk** again.
+
+Install the separate `aeon-talk` executable beside `aeon` on the Aeon computer. For a source build, put both release binaries in the same directory. Stop any manually started copy once to free its port. The button starts its own copy and reuses it until it or Aeon stops. No background service is needed. Both ways of starting Talk use the same default conversations and model cache.
+
+For [phone access](#phone-on-a-private-tailnet), set up the private Serve routes before tapping. Use `http://127.0.0.1` targets for both apps. Talk listens two ports above Aeon (7422 by default, 7432 for Aeon on 7430). Leave the app and assets on their own HTTPS ports. Aeon checks the routes on each phone tap and never changes them. If you add or change a route, tap again on the phone. Talk restarts with the new route.
+
+## Start manually on the Aeon computer
 
 Use a Linux host with Rust 1.89 or later, standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. The tested combination was Linux x86-64, CPython 3.14 and Claude Code 2.1.358. Run Aeon from this checkout with Tau available for model discovery.
 
@@ -50,7 +58,7 @@ Open the printed HTTPS link on the phone. Talk checks Serve configuration at sta
 - The private directory defaults to `~/.local/share/aeon-talk` (override with `--home`). It contains `settings.json`, a plaintext SQLite dialogue library and a versioned cache in `talk/`. Talk saves text, including readbacks and action receipts. It does not save audio. To repair a damaged model, stop Talk and remove only its cache directory before reconnecting.
 - Claude receives text, relevant history, preferences and requested tool results. A fresh isolated CLI handles each generation with no native tools, plugins, hooks, MCP or project context. A spare can warm for 60 seconds without receiving a conversation. It starts when you begin to speak, along with the usage check and any unloaded speech model. Naming a list, such as your Inbox, reads it before the model is asked, which saves a model turn. A failed action goes back to the model, and other problems are spoken. Talk supports one active voice session at a time.
 - `src/aeon.rs` translates a closed set of requests into Aeon frontend calls. No URL, shell, code editing, worker, merge or general chat tool is exposed. A prepared write stays in memory. A ticket becomes available after ordered synthesis. The browser waits for playback to finish before attaching it to the next recording. Approval consumes the pending change once. Profile saves carry the old text, card choices carry the revision and Vision uses the existing proposal and scoped decision flow. A failure between those two Vision calls can leave a draft in Inbox.
-- The only addition to Aeon is [`POST /api/talk/handoff`](../docs/api.md). It queues an attributed, redacted event. Neither generated wording nor transcribed speech is eligible as operator chat for merge authorization. Requests still use the normal Aeon origin and caller protections.
+- [`POST /api/talk/open`](../docs/api.md) pairs the browser without posting in chat. [`POST /api/talk/handoff`](../docs/api.md) queues an attributed, redacted event. Neither generated wording nor transcribed speech is eligible as operator chat for merge authorization. Requests still use the normal Aeon origin and caller protections.
 
 ## Test separately
 

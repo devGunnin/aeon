@@ -3,6 +3,7 @@
 
 mod snapshot;
 mod tailscale;
+mod talk;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -87,6 +88,7 @@ pub struct Ctx {
     pub(crate) knows_agents: bool,
     pub(crate) allow_origins: Vec<AllowedOrigin>,
     pub(crate) site: Site,
+    pub(crate) talk: talk::Launcher,
     pub session: Mutex<Session>,
     pub(crate) engine_checks: Mutex<crate::engines::Checks>,
     pub(crate) setup: Mutex<crate::setup::Desk>,
@@ -291,6 +293,7 @@ impl Daemon {
             knows_agents: crate::caller::KNOWS_AGENTS && !config.callers_untold,
             allow_origins,
             site,
+            talk: talk::Launcher::new(addr.port()),
             session: Mutex::new(Session::default()),
             engine_checks: Mutex::default(),
             setup: Mutex::default(),

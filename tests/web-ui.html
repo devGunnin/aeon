@@ -4067,6 +4067,40 @@
         closeShelf();
       }
     },
+    async talk_opens_only_on_a_tap_and_keeps_chat_in_place() {
+      const original = { open: window.open, fetch: window.fetch };
+      let destination, closed = false, starts = 0;
+      const tab = {
+        document: { body: {} }, opener: window, close() { closed = true; },
+        location: { replace(url) { destination = url; } },
+      };
+      const link = "http://127.0.0.1:7422/#private";
+      window.open = () => tab;
+      window.fetch = async (path, options) => {
+        if (path !== "/api/talk/open") return original.fetch(path, options);
+        assert(options.method === "POST", "opening Talk goes through the operator check");
+        starts++;
+        return starts === 1 ? Response.json({ url: link }) : Response.json({ error: "Install Talk" }, { status: 400 });
+      };
+      try {
+        unmount = mountChat(view);
+        const button = view.querySelector(".chat-head .open-talk");
+        const draft = view.querySelector(".composer textarea");
+        draft.value = "Unsent";
+        assert(button.textContent === "Talk" && button.offsetWidth > 0 && starts === 0, "Talk waits in the header");
+        button.click();
+        button.click();
+        await until(() => destination, "the tab opens");
+        assert(starts === 1 && destination === link && !tab.opener, "one private navigation");
+        assert(draft.value === "Unsent" && !view.innerHTML.includes(link), "chat only keeps the draft");
+        button.click();
+        await until(() => closed, "a failed launch closes its tab");
+        assert(!button.disabled && document.querySelector("#toasts").textContent.includes("Install Talk"), "shows how to retry");
+        draft.value = "";
+      } finally {
+        Object.assign(window, original);
+      }
+    },
     async dictation_waits_in_the_composer_without_loading_or_asking_anything() {
       const loaded = () => performance.getEntriesByType("resource").map(({ name }) => name)
         .filter((name) => /dictation-(session|setup|mic|worklet)/.test(name));

@@ -22,18 +22,22 @@ if (location.hash) {
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
+const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it again.";
 async function api(name, body = {}, signal) {
   const audio = body instanceof Int16Array;
   const response = await fetch("/api/" + name, {
     method: "POST", signal, body: audio ? body : JSON.stringify(body),
     headers: { "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
+  }).catch(err => {
+    if (signal?.aborted) throw err;
+    throw Error(UNREACHABLE);
   });
   if (!response.ok) {
     const text = await response.text();
     let message = text;
     try { message = JSON.parse(text).error; } catch { /* Plain HTTP error */ }
-    throw Error(message || "Check the connection to Talk.");
+    throw Error(message || UNREACHABLE);
   }
   return name === "speak" ? response : response.json();
 }

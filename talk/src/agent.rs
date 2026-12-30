@@ -226,7 +226,7 @@ struct Account {
     credits_enabled: bool,
 }
 
-const CREDIT_CHECK: &str = "Cannot verify that Claude usage credits are off. Disable usage credits in Claude Settings > Usage, then run `claude auth login` with that subscription";
+const CREDIT_CHECK: &str = "Talk needs paid extra usage off. In Claude Settings → Usage, turn off usage credits and auto-reload. Then sign in again on the Aeon computer with claude auth login.";
 
 // Claude's local account cache can lag a change to paid overflow. Check the
 // signed-in account too, once per login and at most five minutes before a turn.
@@ -689,7 +689,9 @@ if text == 'stall':
     import subprocess
     descendant = subprocess.Popen(['/bin/sleep', '60'])
     (root / 'descendant').write_text(str(descendant.pid))
-    (root / 'stall').write_text(pid)
+    # The test stops this process once the file appears, so it must appear complete.
+    (root / 'stall.part').write_text(pid)
+    (root / 'stall.part').rename(root / 'stall')
     time.sleep(60)
 if text == 'flood':
     print('x' * 600000, flush=True)
