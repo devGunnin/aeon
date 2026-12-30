@@ -84,7 +84,7 @@ function activity(title, symbol = "read") {
   };
 }
 
-let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter;
+let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let canInterrupt = false;
 let muted = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -224,6 +224,10 @@ async function speechEnd(pcm) {
     }
     display("thinking", "Thinking", heard.text, "Speak to interrupt");
     control("mic", "Interrupt");
+    // An interrupted send still runs. Let its receipt reach history before
+    // asking the model whether the preceding request still needs to be sent.
+    await sending?.catch(() => {});
+    signal.throwIfAborted();
     const observations = [];
     // Only the server knows whether a failed call is safe to correct. A lost
     // response can mean Aeon already has the message, so end the turn on error.
@@ -231,10 +235,18 @@ async function speechEnd(pcm) {
       const [name, symbol] = actions[action.tool];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
       complete = activity(title, symbol);
-      const tool = await api("tool", { dialogue, action }, signal);
-      signal.throwIfAborted();
+      const immediate = action.tool === "send" || action.tool === "ask";
+      const request = api("tool", { dialogue, action }, immediate ? undefined : signal);
+      if (immediate) sending = request;
+      let tool;
+      try {
+        tool = await request;
+      } finally {
+        if (sending === request) sending = null;
+      }
       complete(tool.receipt, tool.ok);
       complete = null;
+      signal.throwIfAborted();
       if (tool.review) pendingTitle = title;
       if (tool.observation) observations.push(tool.observation);
       return tool;

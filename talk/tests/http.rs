@@ -2,6 +2,7 @@
 //! microphone, model files or an Aeon installation.
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
@@ -24,9 +25,12 @@ impl Drop for Home {
 async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let (sent, mut messages) = tokio::sync::mpsc::unbounded_channel();
     let questions = sent.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let delayed = release.clone();
     let aeon=Router::new()
         .route("/api/talk/handoff", post(async move |Json(body): Json<Value>| {
             sent.send(body).unwrap();
+            delayed.notified().await;
             Json(json!({"message":{"id":27}}))
         }))
         .route("/api/cards/8/messages", post(async move |Json(body): Json<Value>| {
@@ -121,11 +125,20 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(missing["ok"], false);
     assert!(missing["observation"]["error"].is_string());
     assert!(messages.try_recv().is_err());
-    let sent = tool(json!({"tool":"send","turns":[turn],"agreed":"Seed delivery date?"})).await;
-    assert_eq!(
-        messages.try_recv().unwrap(),
-        json!({"words":[words],"agreed":"Seed delivery date?"})
-    );
+    let pending = tool(json!({"tool":"send","turns":[turn],"agreed":"Seed delivery date?"}));
+    tokio::pin!(pending);
+    tokio::select! {
+        message = messages.recv() => assert_eq!(message.unwrap(),
+            json!({"words":[words],"agreed":"Seed delivery date?"})),
+        _ = &mut pending => panic!("receipt returned before Aeon answered"),
+    }
+    // An interrupted turn must see the attempt even before the HTTP receipt arrives.
+    let history = send("dialogues", json!({"open":dialogue})).await;
+    assert_eq!(history["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(history["turns"][1]["role"], "activity");
+    assert_eq!(history["turns"][1]["text"], "send · Attempt started");
+    release.notify_one();
+    let sent = pending.await;
     assert_eq!(sent["say"], "Queued for the orchestrator as message 27.");
     let ask = tool(json!({"tool":"ask","id":8,"question":"Do the pots fit?"})).await;
     assert_eq!(messages.try_recv().unwrap(), json!({"text":"Question via Talk: Do the pots fit?"}));
@@ -138,7 +151,9 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert!(messages.try_recv().is_err());
     let history = send("dialogues", json!({"open":dialogue})).await;
     assert_eq!(history["turns"][1]["role"], "activity");
-    assert_eq!(history["turns"][1]["text"], "Queued for the orchestrator as message 27.");
+    assert_eq!(history["turns"][2]["text"], "Queued for the orchestrator as message 27.");
+    assert_eq!(history["turns"][3]["text"], "ask · Attempt started");
+    assert_eq!(history["turns"][4]["text"], "Asked the agent on card 8.");
     // A failed write ends the turn too. Never put it back into the model's tool loop.
     let failed = tool(json!({"tool":"ask","id":9,"question":"When?"})).await;
     assert_eq!(failed["ok"], false);
