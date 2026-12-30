@@ -683,6 +683,8 @@ only the API below.
   as the turn unfolds. Type `/` for commands
   (`/calm`, `/status`, `/cancel 3`, `/directive ...`, `/help`). Paste, drop or pick
   images to show the orchestrator something, or dictate with **Ctrl+M** (see below).
+  For a hands-free conversation, tap **Talk** in the Chat header. It starts the
+  [optional Talk companion](talk/README.md#open-from-chat) on demand and opens it in a new tab.
 - **Live work** beside Chat shows active workers, their running subagents and the reasons
   other items are waiting. Open a worker to see its item, or open **Agents** for one line
   per agent with its subagents below it. Click an agent for its activity, model, usage

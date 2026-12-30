@@ -137,7 +137,16 @@ async fn proxy_access_is_opt_in_and_exact_across_routes() {
 }
 
 async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAddr) {
-    let mut child = Command::new(aeon_bin())
+    serve_binary(&aeon_bin(), world, flags, env).await
+}
+
+async fn serve_binary(
+    binary: &Path,
+    world: &World,
+    flags: &[&str],
+    env: &str,
+) -> (Child, SocketAddr) {
+    let mut child = Command::new(binary)
         .arg("--home")
         .arg(&world.home)
         .args(["serve", "--port", "0", "--tau"])
@@ -173,6 +182,93 @@ async fn serve_cli(world: &World, flags: &[&str], env: &str) -> (Child, SocketAd
     let result = timeout(EDGE_WAIT, get(asset_addr, "/")).await.unwrap();
     assert_eq!(result.0, 404, "the reported asset listener must serve HTTP");
     (child, addr)
+}
+
+#[tokio::test]
+async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
+    let world = World::new("web-talk", Delivery::Local);
+    let binary = world.bin.join("aeon");
+    std::fs::hard_link(aeon_bin(), &binary).unwrap();
+    let routes = world.root.join("serve.json");
+    script(&world.bin.join("tailscale"), &format!("#!/bin/sh\ncat '{}'\n", routes.display()));
+    let (mut daemon, addr) = serve_binary(&binary, &world, &[], PROXY_ORIGIN).await;
+    let pc = format!("Host: {addr}\r\nOrigin: http://{addr}\r\n");
+    let phone = format!("Host: {PROXY_HOST}\r\nOrigin: {PROXY_ORIGIN}\r\n");
+    let path = "/api/talk/open";
+    let open = async |headers: &str| exchange(addr, "POST", path, headers, None).await;
+    assert!(open(&pc).await.2.contains("--talk"));
+    let program = world.bin.join("aeon-talk");
+    let marker = world.root.join("starts");
+    script(
+        &program,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+echo "$$" >> '{}'
+test "$1 $3 $4 $5" = "--port --aeon-port {} --tailscale"
+key=$(printf '%048x' "$$")
+for address in "http://127.0.0.1:$2" "https://aeon.example.ts.net:8444"; do
+    echo "Private Talk link (keep it to yourself)  $address/#$key" >&2
+done
+exec sleep 60
+"#,
+            marker.display(),
+            addr.port()
+        ),
+    );
+
+    let port = addr.port() + 2;
+    let mut status = json!({
+        "TCP":{"443":{"HTTPS":true},"8444":{"HTTPS":true}},
+        "Web":{
+            "aeon.example.ts.net:443":{"Handlers":{"/":{"Proxy":format!("http://{addr}")}}},
+            "aeon.example.ts.net:8444":{"Handlers":{"/":{"Proxy":format!("http://127.0.0.1:{port}")}}}
+        }
+    });
+    let save = |s: &Value| std::fs::write(&routes, s.to_string()).unwrap();
+    assert!(open(&phone).await.2.contains("private Tailscale"));
+    save(&status);
+    for headers in [
+        format!("Host: {addr}\r\n"),
+        format!("Host: {addr}\r\nOrigin: http://localhost:9999\r\n"),
+        "Host: localhost:9999\r\nOrigin: http://localhost:9999\r\n".into(),
+        format!("{phone}Tailscale-Funnel-Request: ?1\r\n"),
+    ] {
+        assert_eq!(open(&headers).await.0, 403);
+    }
+    assert_ne!(get(addr, path).await.0, 200);
+    assert!(!marker.exists());
+
+    let (desktop, mobile) = tokio::join!(open(&pc), open(&phone));
+    let url = |(code, head, body): (u16, String, String)| {
+        assert_eq!(code, 200, "{body}");
+        assert!(head.contains("cache-control: no-store"));
+        serde_json::from_str::<Value>(&body).unwrap()["url"].as_str().unwrap().to_owned()
+    };
+    let first = url(desktop);
+    let key = first.strip_prefix(&format!("http://127.0.0.1:{port}/#")).unwrap();
+    assert_eq!(url(mobile), format!("https://aeon.example.ts.net:8444/#{key}"));
+    let starts = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(starts.lines().count(), 1);
+    status["Foreground"] = json!({"session":{"AllowFunnel":{"site":true}}});
+    save(&status);
+    let (code, _, body) = open(&phone).await;
+    assert_ne!(code, 200);
+    assert!(!body.contains(key));
+    assert_eq!(url(open(&pc).await), first);
+    status["Foreground"] = json!({});
+    save(&status);
+
+    // Stop our fixture. The next tap must obtain a fresh pair, even on a phone.
+    assert!(Command::new("kill").arg(starts.trim()).status().await.unwrap().success());
+    timeout(EDGE_WAIT, async {
+        while url(open(&phone).await).ends_with(key) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    daemon.kill().await.unwrap();
 }
 
 #[tokio::test]

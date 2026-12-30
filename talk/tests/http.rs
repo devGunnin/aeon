@@ -34,8 +34,16 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let dir = std::env::temp_dir().join(format!("talk-api-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let home = Home(dir);
+    std::fs::write(
+        home.0.join(".claude.json"),
+        r#"{"oauthAccount":{"hasExtraUsageEnabled":true}}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/bin/false", home.0.join("claude")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
         .env_clear()
+        .env("HOME", &home.0)
+        .env("PATH", &home.0)
         .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
         .arg(&home.0)
         .stderr(Stdio::piped())
@@ -86,6 +94,9 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());
+    let blocked = private("prepare").json(&json!({})).send().await.unwrap();
+    assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
+    assert!(blocked.text().await.unwrap().contains("paid extra usage"));
     assert!(!home.0.join("talk").exists());
     child.kill().await.unwrap();
 }

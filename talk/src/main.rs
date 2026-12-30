@@ -230,14 +230,11 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
 }
 
 async fn prepare(State(app): Shared) -> Reply {
-    let speech = async {
-        // Serialize first use to limit peak memory and disk activity.
-        app.hearing.prepare().await?;
-        app.voice.prepare().await
-    };
-    // Whatever keeps the model from starting is told on the turn that needs it.
-    let (speech, _) = tokio::join!(speech, app.warm());
-    speech?;
+    // Explain a blocked subscription before downloading or loading voice models.
+    app.warm().await?;
+    // Serialize first use to limit peak memory and disk activity.
+    app.hearing.prepare().await?;
+    app.voice.prepare().await?;
     Ok(Json(json!({})))
 }
 

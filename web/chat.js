@@ -285,10 +285,36 @@ function wireDialogue(log, scroll, jump, assets) {
   };
 }
 
+// Open during the tap while the browser still permits a new tab. Keep the
+// chat draft here and the pairing fragment out of links and page content.
+async function openTalk(event) {
+  const button = event.currentTarget;
+  const tab = window.open();
+  if (tab) {
+    tab.opener = null;
+    tab.document.title = "Talk · Aeon";
+    tab.document.body.textContent = "Opening Talk…";
+  }
+  button.disabled = true;
+  try {
+    const { url } = await post("/api/talk/open");
+    if (tab) tab.location.replace(url);
+    else window.location.assign(url);
+  } catch (err) {
+    tab?.close();
+    toast(err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 /** Mounts the conversation and its live work panel. */
 export function mountChat(root) {
   const picker = mountOrchestrator();
-  const heading = h("header.chat-head", {}, h("h1", {}, "Chat"), picker.el);
+  const talk = h("button.button.open-talk", {
+    type: "button", title: "Open Talk for a voice conversation", onclick: openTalk,
+  }, icon("wave", 19), "Talk");
+  const heading = h("header.chat-head", {}, h("h1", {}, "Chat"), picker.el, talk);
   const log = h("div.dialogue", { role: "log", "aria-label": "Conversation" });
   const parts = h("div.draft-parts");
   const draft = h("article.turn.reply.draft", { hidden: true },
