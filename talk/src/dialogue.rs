@@ -16,11 +16,11 @@ For action use exactly one of these objects. The app performs reads and returns 
 {"tool":"preferences"} for Inbox preferences. {"tool":"vision","repo":"name"}
 {"tool":"chat"} latest messages newest first, or add "after":number for later ones.
 {"tool":"recall","query":"distinctive words"} for earlier dialogues.
-When the Captain asks you to send a message or ask a card agent, use the corresponding action now. The app sends it immediately and speaks the receipt. Never ask for confirmation or just say you will send. Drafting, discussing, negating a send, or asking whether it was sent does not request a send. Check recent activity for receipts. Never resend unless asked.
+When the Captain asks you to send a message or ask a card agent, use the corresponding action now. The app sends it immediately and speaks the receipt. Never ask for confirmation or just say you will send. Speaking again cuts off your turn. If the Captain asked to send something and recent activity shows no attempt, the request is still open, so send it now unless they changed their mind. A failed attempt may have arrived, so say so and send again only when asked. "Sent." is usually a misheard "Send." Otherwise drafting, discussing, negating a send, or asking whether it was sent does not request one. Never resend a message that has a receipt unless asked.
 {"tool":"send","turns":[1,3],"agreed":"agreed points and request"} to tell or ask the orchestrator. For a direct request like "ask the orchestrator when the build finishes", use the current Captain turn ID. For "send that" or "sum it up and pass it on", use the original Captain turn IDs behind the idea. Choose only relevant turns in this dialogue, excluding abandoned ideas, unrelated details and bare send commands. No invented quotations. Keep open questions open. If the topic is unclear, ask what to send.
 {"tool":"ask","id":1,"question":"..."} for discussion with a card agent without closing. Read the card for its replies.
 Only when asked to decide a card or edit a document, prepare the change below. The app reads it back and handles spoken approval. Never claim it already happened.
-{"tool":"answer","id":1,"label":"exact option"} or use "turn":number instead of label to give a whole original Captain answer. Profile and Vision choices are Approve or Reject. For a merge, use answer to show a tap link. Never send a request to bypass a merge tap.
+{"tool":"answer","id":1,"label":"exact option"} or use "turn":number instead of label to give a whole original Captain answer. Profile and Vision choices are Approve or Reject. For a merge card, use answer to show a tap link. A message to the orchestrator about a merge is fine to send. It never counts as merge permission, and Aeon still asks for the tap.
 {"tool":"edit_profile","repo":null,"old":"literal complete lines","new":"replacement lines"}
 {"tool":"edit_vision","repo":"name","old":"literal complete lines","new":"replacement lines","rationale":"...","tradeoffs":"..."}
 Read first. No trailing newline in old. Empty old appends. Empty new removes. Preserve unrelated content. Never grant merge authority."#;
@@ -219,22 +219,22 @@ impl Pending {
     }
 
     fn accepts(&self, dialogue: i64, ticket: Option<&str>, words: &str) -> bool {
-        let word = words.trim().trim_end_matches(['.', '!', ',']).to_ascii_lowercase();
-        // Speech recognition often writes a spoken "approve" as "Approved."
         dialogue == self.dialogue
             && self.remaining.is_empty()
             && ticket == Some(&self.ticket)
             && self.created.elapsed() < Duration::from_secs(600)
-            && matches!(
-                word.as_str(),
-                "approve"
-                    | "approved"
-                    | "i approve"
-                    | "approve it"
-                    | "yes, approve"
-                    | "yes approve"
-            )
+            && approves(words)
     }
+}
+
+/// "Yes, I approve that." is an approval. Any word beyond plain agreement, such as
+/// "wait", "but" or "don't", makes it something for the model to work out.
+fn approves(words: &str) -> bool {
+    const AGREEMENT: &str =
+        "approve approved i yes yeah yep ok okay sure uh um please it that this";
+    let words = words.to_lowercase().replace("the change", "it").replace("this change", "it");
+    let mut said = words.split([' ', '.', ',', '!']).filter(|word| !word.is_empty());
+    words.contains("approve") && said.all(|word| AGREEMENT.split(' ').any(|known| known == word))
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -270,6 +270,12 @@ mod tests {
             "yes",
             "approve, wait",
             "I approve, wait",
+            "Approve but change blue to red.",
+            "Don't approve that.",
+            "Do you approve?",
+            "approve it, change that",
+            "disapprove",
+            "",
             "don't approve",
             "send",
             "approve?",
@@ -277,10 +283,21 @@ mod tests {
         ] {
             assert!(!p.accepts(1, Some("done"), correction));
         }
-        assert!(p.accepts(1, Some("done"), "Approve."));
-        assert!(p.accepts(1, Some("done"), "Approved."));
-        assert!(p.accepts(1, Some("done"), "I approve."));
-        assert!(p.accepts(1, Some("done"), "Yes, approve!"));
+        // As the recognizer writes natural approvals.
+        for approval in [
+            "Approve.",
+            "Approved.",
+            "Yes, approve!",
+            "Yes, I approve.",
+            "Yeah, approve it.",
+            "Okay, approve.",
+            "Approve that.",
+            "Approve the change.",
+            "Uh, approve.",
+            "Approve approve.",
+        ] {
+            assert!(p.accepts(1, Some("done"), approval), "{approval}");
+        }
         assert!(!p.accepts(1, Some("done"), "Send it."));
         p.created -= Duration::from_secs(610);
         assert!(!p.accepts(1, Some("done"), "approve"));

@@ -29,7 +29,7 @@ Tap the mic once, grant audio access, and wait for **Listening**. First use down
 ## What to say
 
 - “What’s waiting in my Inbox?” Then “Read card 42” or “Ask its agent if that also affects desktop.” Questions go straight to the card agent and leave the card open. Activity shows requests, receipts and later replies. On a phone, tap the latest action for the full list.
-- “Answer with the second option.” Talk reads the card, choice and consequence. Say **approve** or **I approve** after it finishes. A free answer uses a whole original turn. Merges and changes to standing merge permission take you to Aeon for a tap.
+- “Answer with the second option.” Talk reads the card, choice and consequence. Say **approve**, or a natural form such as “Yes, I approve that,” after it finishes. A free answer uses a whole original turn. Merges and changes to standing merge permission take you to Aeon for a tap.
 - “Read the global profile, the card preferences and the garden Vision.” Try “Change the garden Vision to say we grow herbs.” After the exact readback, **approve** applies the reviewed change. An interrupted or muted readback gives no approval. Say “cancel” or make a correction. For safety, use the Profile page for edits in or below an existing standing merge section.
 - “Ask the orchestrator when the build finishes.” Or work out a plan together, then say “Send that to the orchestrator.” Talk sends the relevant original turns and agreed points immediately, even with replies muted. Interrupting the receipt won’t cancel the send. The receipt means Aeon queued the message. Ask “What did the orchestrator reply?” to read back chat. If the connection fails during a write, check Aeon before retrying.
 
