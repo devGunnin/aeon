@@ -8,7 +8,7 @@ Use [the separate Talk installer option](../README.md#talk) on Linux x86_64 (gli
 
 Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off in the account throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token, including checks made during warm-up. Turning on paid extra usage during the session may go unnoticed until the cached check expires. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
 
-With Aeon running, start the installed binary in a second terminal with
+Normally you [tap **Talk** in Chat](../README.md#talk) and start nothing yourself. Start it by hand only if you aren’t using that button, and stop that copy before you tap it. With Aeon running, start the installed binary in a second terminal with
 
 ```sh
 aeon-talk
@@ -44,7 +44,7 @@ tailscale serve --bg --https=10000 http://127.0.0.1:7422
 aeon-talk --tailscale
 ```
 
-Open the printed HTTPS link on the phone. Talk checks Serve configuration at startup and refuses discovery with Funnel enabled. Requests that Tailscale marks as coming through Funnel are refused at any time. Restart after route changes. Only audio, captions and app data travel between Talk and the phone. No camera, screen sharing or remote control is needed. Keep the computer awake and the phone unlocked in a secure browser context.
+With the Chat button, run only the `tailscale serve` command, then tap **Talk** on the phone. Otherwise open the printed HTTPS link on the phone. Talk checks Serve configuration at startup and refuses discovery with Funnel enabled. Requests that Tailscale marks as coming through Funnel are refused at any time. Restart after route changes. Only audio, captions and app data travel between Talk and the phone. No camera, screen sharing or remote control is needed. Keep the computer awake and the phone unlocked in a secure browser context.
 
 ## Boundaries
 

@@ -791,16 +791,17 @@ Talk also needs standard CPython 3, curl and Claude Code signed in with a person
 subscription. **Keep paid extra usage, usage credits and auto-reload off for the
 whole session.** Talk caches the usage check for up to five minutes.
 
-In another terminal, install just Talk and start it with
+Install just Talk with
 
 ```sh
 script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.13/install.sh) &&
-  sh -c "$script" install.sh --talk &&
-  "$HOME/.local/bin/aeon-talk"
+  sh -c "$script" install.sh --talk
 ```
 
-Open the private link it prints. The first time you use the mic, Talk downloads
-about 1 GB for local speech. Text goes to Claude. Stop Talk with Ctrl-C.
+Keep `aeon-talk` in the same directory as `aeon`, then tap **Talk** in the Chat header.
+Aeon starts Talk and opens a paired tab. Don’t also start it by hand. Stop any copy
+you already run once, so the button can use the port. The first time you use the mic,
+Talk downloads about 1 GB for local speech. Text goes to Claude. Talk stops with Aeon.
 See the [Talk guide](talk/README.md) for tested versions, source builds and
 private phone access. A physical phone, microphone and speakers have not been tested.
 
