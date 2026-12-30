@@ -85,7 +85,7 @@ async fn worker_reports_mask_the_active_bus_token_before_storage() {
     assert!(result.ends_with(&ending), "the clipped result should end in the mask");
     let notice = chat_texts(&world, "event").remove(0);
     assert!(notice.contains(&expected) && !notice.contains(token), "{notice}");
-    assert!(notice.ends_with("…\nMore: aeon show 1"), "{notice}");
+    assert!(notice.ends_with(&format!("{expected} {padding}{masked_url}_ continue")), "{notice}");
     assert!(!result.contains(token));
 }
 

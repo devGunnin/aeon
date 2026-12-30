@@ -821,19 +821,28 @@ class BoundaryTests(unittest.TestCase):
 
     def test_only_declared_artifacts_cross_the_boundary(self):
         def copy_archive(command, *, stdout, **kwargs):
-            self.assertIn("fixture:/app/.", command)
+            self.assertIn(command[2], ("fixture:/app/.", "fixture:/trial/delivered/."))
             with tarfile.open(fileobj=stdout, mode="w") as archive:
-                for name in ("result/data", "result/.git/index", "other", "result-copy/data"):
+                for name in (
+                    "result/data",
+                    "result/.git/index",
+                    "other",
+                    "result-copy/data",
+                    "result/__pycache__/data.cpython-314.pyc",
+                    "result/data.pyc",
+                    "result/data.pyo",
+                ):
                     member = tarfile.TarInfo(name)
                     member.size = 2
                     archive.addfile(member, io.BytesIO(b"ok"))
 
         with patch.object(trial.subprocess, "run", copy_archive):
-            stream = io.BytesIO()
-            trial.transfer("fixture", "/app", ["/app/result"], stream)
-            with tarfile.open(fileobj=stream) as files:
-                self.assertEqual(files.getnames(), ["result/data"])
-                self.assertEqual(files.extractfile("result/data").read(), b"ok")
+            for work in ("/app", "/trial/delivered"):
+                stream = io.BytesIO()
+                trial.transfer("fixture", work, ["/app/result"], stream)
+                with tarfile.open(fileobj=stream) as files:
+                    self.assertEqual(files.getnames(), ["result/data"])
+                    self.assertEqual(files.extractfile("result/data").read(), b"ok")
             with self.assertRaisesRegex(ValueError, "worktree"):
                 trial.transfer("fixture", "/trial/aeon/worktrees/task/../../", ["/app"], stream)
 

@@ -16,11 +16,15 @@ APP = Path("/app")
 TRIAL = Path("/trial")
 
 
+def python_cache(path):
+    return "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo")
+
+
 def outputs(work, roots, parent=Path()):
     """Walk declared paths without following links into unrelated directories."""
     for path in (work / parent).iterdir():
         name = path.relative_to(work)
-        if path.name == ".git":
+        if path.name == ".git" or python_cache(name):
             continue
         included = any(name.is_relative_to(root) for root in roots)
         if not path.is_symlink() and path.is_dir():
@@ -105,7 +109,9 @@ def committed(revision, roots):
     for entry in git("ls-tree", "-rz", revision, "--", *roots).split(b"\0")[:-1]:
         meta, name = entry.split(b"\t", 1)
         mode, _, oid = meta.decode().split()
-        files[os.fsdecode(name)] = (mode, oid)
+        name = os.fsdecode(name)
+        if not python_cache(Path(name)):
+            files[name] = (mode, oid)
     return files
 
 

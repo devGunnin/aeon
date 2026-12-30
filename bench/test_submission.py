@@ -172,6 +172,30 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(self.collect()["selected"], 3)
         self.assertEqual(self.files, {"answer": b"part"})
 
+    def test_python_caches_do_not_make_stacked_workers_compete(self):
+        self.roots = [Path(".")]
+        self.baseline()
+        first = self.worker()
+        (first / "answer.py").write_text("draft")
+        tip = self.items[0]["commit_sha"] = self.commit(first)
+        cache = first / "__pycache__"
+        cache.mkdir()
+        (cache / "answer.cpython-314.pyc").write_bytes(b"cache")
+        review = self.worker(tip)
+        (review / "answer.pyc").write_bytes(b"legacy cache")
+        tip = self.items[1]["commit_sha"] = self.commit(review)
+        final = self.worker(tip)
+        (final / "answer.py").write_text("complete")
+        self.items[2]["commit_sha"] = self.commit(final)
+        (self.app / "answer.pyo").write_bytes(b"optimized cache")
+        self.assertEqual(submission.committed(tip, self.roots), submission.blobs(review, self.roots))
+        report = self.collect()
+        self.assertEqual(report["selected"], 3)
+        self.assertEqual(report["source_changes"], [])
+        self.assertEqual(report["writers"], {1: ["answer.py"], 3: ["answer.py"]})
+        self.assertEqual(self.files["answer.py"], b"complete")
+        self.assertNotIn("answer.pyc", self.files)
+
     def test_a_revert_does_not_make_the_parent_a_descendant(self):
         work = self.worker()
         (work / "answer").write_text("draft")
