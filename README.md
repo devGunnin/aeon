@@ -805,7 +805,7 @@ Aeon starts Talk and opens a paired tab. Don’t also start it by hand. Stop any
 you already run once, so the button can use the port. The first time you use the mic,
 Talk downloads about 1 GB for local speech. Text goes to Claude. Talk stops with Aeon.
 See the [Talk guide](talk/README.md) for tested versions, source builds and
-private phone access. A physical phone, microphone and speakers have not been tested.
+private phone access. A real voice, physical phone, microphone and speakers have not been tested.
 
 ### Voice dictation
 
