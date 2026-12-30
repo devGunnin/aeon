@@ -17,6 +17,7 @@ TRIAL = Path("/trial")
 
 
 def python_cache(path):
+    """Whether a file is Python bytecode. A directory merely named `x.pyc` is not."""
     return "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo")
 
 
@@ -24,13 +25,13 @@ def outputs(work, roots, parent=Path()):
     """Walk declared paths without following links into unrelated directories."""
     for path in (work / parent).iterdir():
         name = path.relative_to(work)
-        if path.name == ".git" or python_cache(name):
+        if path.name in (".git", "__pycache__"):
             continue
         included = any(name.is_relative_to(root) for root in roots)
         if not path.is_symlink() and path.is_dir():
             if included or any(root.is_relative_to(name) for root in roots):
                 yield from outputs(work, roots, name)
-        elif not included:
+        elif not included or python_cache(name):
             continue
         elif path.is_symlink():
             if name != Path(".aeon/assets"):

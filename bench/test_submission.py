@@ -196,6 +196,20 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(self.files["answer.py"], b"complete")
         self.assertNotIn("answer.pyc", self.files)
 
+    def test_only_bytecode_files_count_as_python_cache(self):
+        self.roots = [Path(".")]
+        self.baseline()
+        work = self.worker()
+        kept = ["data.pyc.json", "module.pyc/answer", "my__pycache__/answer"]
+        for name in [*kept, "module.pyc/answer.pyc", "module.pyc/__pycache__/answer"]:
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            (work / name).write_text("result")
+        tip = self.items[0]["commit_sha"] = self.commit(work)
+        self.assertEqual(submission.committed(tip, self.roots), submission.blobs(work, self.roots))
+        report = self.collect()
+        self.assertEqual(report["selected"], 1)
+        self.assertEqual(report["writers"], {1: kept})
+
     def test_a_revert_does_not_make_the_parent_a_descendant(self):
         work = self.worker()
         (work / "answer").write_text("draft")
