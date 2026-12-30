@@ -155,6 +155,7 @@ async fn a_pr_closed_under_a_follow_up_is_a_note_the_orchestrator_resolves() {
     let branch = first.branch.unwrap();
     let tip = git(&world.remote, &["rev-parse", &branch]);
     assert_eq!(noted.commit_sha.as_deref(), Some(tip.as_str()), "the work is kept and pushed");
+    assert!(noted.pr_url.is_none(), "the previous PR does not carry this commit");
     let event = world.store().chat(None, 20).unwrap().into_iter().rev().find(|m| m.role == "event");
     let event = event.unwrap().text;
     assert!(event.contains(&format!("No open pull request for `{branch}`.")), "{event}");

@@ -837,6 +837,62 @@ async fn onto_pr_delivers_to_the_selected_pull_request_and_base() {
 }
 
 #[tokio::test]
+async fn onto_pr_records_the_branch_that_delivered_and_leaves_the_reviewed_pr_mergeable() {
+    let world = World::new("onto-pr-switch", Delivery::Pr);
+    git(&world.repo, &["push", "origin", "main:refs/heads/feature"]);
+    world.selected_pr("main", false);
+    let (ok, text) = queue_on_pr(&world, "Review", "SAY: ready");
+    assert!(ok, "{text}");
+    let daemon = world.start().await;
+    let reviewed = world.wait_item(1, ItemState::Succeeded).await;
+    assert_eq!(reviewed.pr_url.as_deref(), Some(SELECTED_PR_URL));
+
+    let brief = format!("RUN: git switch -c separate\n{}", pr_brief("extra"));
+    let (ok, text) = queue_on_pr(&world, "Separate change", &brief);
+    assert!(ok, "{text}");
+    let separate = world.wait_item(2, ItemState::Succeeded).await;
+    assert_eq!(separate.pr_url.as_deref(), Some(PR_URL));
+    assert_eq!(separate.branch.as_deref(), Some("separate"));
+    assert_eq!(separate.commit_sha.unwrap(), git(&world.remote, &["rev-parse", "separate"]));
+
+    let (ok, text) = queue_on_pr(&world, "Unpublished", "RUN: git commit --allow-empty -qm local");
+    assert!(ok, "{text}");
+    let unpublished = world.wait_item(3, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_ne!(unpublished.commit_sha, reviewed.commit_sha);
+    assert!(unpublished.pr_url.is_none());
+    assert!(unpublished.result.unwrap().contains("Not pushed"));
+
+    let asked = "Merge item #1";
+    world.store().post_chat("operator", asked, true).unwrap();
+    let (ok, text) = world.aeon(&["merge", "1", "--asked", asked]);
+    assert!(ok, "{text}");
+    assert!(
+        world.gh_log().contains(&format!("--match-head-commit {}", reviewed.commit_sha.unwrap()))
+    );
+}
+
+#[tokio::test]
+async fn onto_commit_can_publish_the_starting_commit_on_retry() {
+    let world = World::new("onto-commit-pr", Delivery::Pr);
+    git(&world.repo, &["checkout", "-qb", "ready"]);
+    git(&world.repo, &["commit", "--allow-empty", "-qm", "ready to publish"]);
+    let head = git(&world.repo, &["rev-parse", "HEAD"]);
+    world.queue("Publish", "SAY: waiting", |new| new.onto_commit = Some(head.clone()));
+    let daemon = world.start().await;
+    let first = world.wait_item(1, ItemState::Succeeded).await;
+    assert!(first.commit_sha.is_none() && first.pr_url.is_none());
+    let publish = format!("{PUSH}\n{OPEN_PR}");
+    let (ok, text) = world.aeon(&["retry", "1", "--message", &publish]);
+    assert!(ok, "{text}");
+    let done = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(done.start_sha.as_deref(), Some(head.as_str()));
+    assert_eq!(done.commit_sha, done.start_sha);
+    assert_eq!(done.pr_url.as_deref(), Some(PR_URL));
+}
+
+#[tokio::test]
 async fn onto_pr_fetches_the_selected_head_in_a_single_branch_checkout() {
     let world = World::new("onto-pr-single-branch", Delivery::Pr);
     git(&world.repo, &["checkout", "-qb", "feature"]);

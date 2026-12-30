@@ -25,6 +25,7 @@ pub struct Shipped {
     /// no pull request. Later runs record and check it again even without a new commit.
     pub commit: Option<String>,
     pub pr_url: Option<String>,
+    pub(crate) pr_branch: Option<String>,
     /// Uncommitted files, ignored files excluded. `None` when Git could not tell.
     uncommitted: Option<usize>,
     /// Steps the worker still has to take, one line each, for the orchestrator.
@@ -40,6 +41,7 @@ impl Shipped {
 
     /// One line for the outcome event: what was recorded and what is still missing.
     pub fn summary(&self, branch: &str) -> String {
+        let branch = self.pr_branch.as_deref().unwrap_or(branch);
         let mut text = match &self.commit {
             Some(sha) => format!("Recorded {sha} on `{branch}`."),
             None => format!("No new commit. Branch `{branch}`."),
@@ -176,21 +178,31 @@ pub async fn ship(shell: &Shell, repo: &Repo, item: &Item) -> Result<Shipped> {
         Ok(count) => shipped.uncommitted = Some(count),
         Err(err) => shipped.note(format!("Could not check for uncommitted changes: {err:#}.")),
     }
+    let mode = delivery(repo, item);
     let known_pr = item.onto_pr.is_some() || item.pr_url.is_some();
-    if head == start && !known_pr {
+    // A worker can publish the commit it was given without adding a commit.
+    // Ordinary report-only runs on generated branches need no GitHub call.
+    let targeted = item.onto_commit.is_some() || item.onto.is_some();
+    if head == start && !known_pr && !(targeted && mode == Delivery::Pr) {
         return Ok(shipped);
     }
-    let current = shell.ask("git", dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
-    if current.as_deref() != Some(branch) {
+    let reference = shell.ask("git", dir, &["symbolic-ref", "--quiet", "HEAD"]).await?;
+    let current = reference.as_deref().and_then(|name| name.strip_prefix("refs/heads/"));
+    let checked = match mode {
+        Delivery::Local => Ok(()),
+        Delivery::Push => check_pushed(shell, dir, branch, &head, &mut shipped).await,
+        Delivery::Pr => match current {
+            Some(name) => find_pull_request(shell, dir, name, &head, &mut shipped).await,
+            None => Ok(()),
+        },
+    };
+    if head != start || known_pr || shipped.pr_url.is_some() {
+        shipped.commit = Some(head);
+    }
+    if current != Some(branch) && shipped.pr_url.is_none() {
         let on = current.map_or("a detached HEAD".to_owned(), |name| format!("`{name}`"));
         shipped.note(format!("The worktree is on {on}, not on the item's branch `{branch}`."));
     }
-    shipped.commit = Some(head.clone());
-    let checked = match delivery(repo, item) {
-        Delivery::Local => Ok(()),
-        Delivery::Push => check_pushed(shell, dir, branch, &head, &mut shipped).await,
-        Delivery::Pr => find_pull_request(shell, dir, branch, &head, &mut shipped).await,
-    };
     if let Err(err) = checked {
         shipped.note(format!("Could not check origin: {err:#}."));
     }
@@ -261,7 +273,9 @@ async fn find_pull_request(
         let url = &pr.url;
         shipped
             .note(format!("Not pushed: pull request {url} is at {}, not {head}.", pr.head_ref_oid));
+        return Ok(());
     }
+    shipped.pr_branch = Some(branch.to_owned());
     shipped.pr_url = Some(pr.url);
     Ok(())
 }

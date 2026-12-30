@@ -141,7 +141,8 @@ async fn a_missing_or_stale_pull_request_is_a_note() {
     let stale = json!([{"url": PR_URL, "headRefOid": item.start_sha}]);
     fs::write(world.root.join("gh-list.json"), stale.to_string()).unwrap();
     let shipped = deliver(&world, &item).await.unwrap();
-    assert_eq!(shipped.pr_url.as_deref(), Some(PR_URL));
+    assert!(shipped.pr_url.is_none());
+    assert_eq!(shipped.commit.as_deref(), Some(head.as_str()));
     assert!(shipped.summary(BRANCH).contains("Not pushed: pull request"));
 
     let current = json!([{"url": PR_URL, "headRefOid": head}]);
