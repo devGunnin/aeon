@@ -530,7 +530,7 @@ async fn approve_with_instruction(world: &World, addr: SocketAddr) {
     let note = writes(
         world,
         r#"{"title":"Ship it?", "suggest":"Merge, add to v0.1.13",
-            "options":[{"label":"Merge","also":"add to v0.1.13",
+            "options":[{"label":"Merge","also":"add to v0.1.13","merge_now":true,
                         "detail":"Include the fix in the release notes"}]}"#,
     );
     let args = ["ask", "--merge", "--item", "1", "--note", &note];
@@ -559,7 +559,7 @@ async fn one_tap_authorizes_the_shown_merge_and_delivers_the_extra_instruction()
         told.contains(label) && told.contains("Include the fix in the release notes"),
         "{told}"
     );
-    assert!(told.contains(&format!("authorized merging {}", &head[..7])), "{told}");
+    assert!(told.contains(&format!("authorizing merging {}", &head[..7])), "{told}");
     let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
     assert!(ok, "{said}");
     assert!(world.gh_log().contains(&format!("--match-head-commit {head}")));

@@ -278,9 +278,9 @@ fn only_an_explicit_merge_option_on_a_merge_card_can_grant_permission() {
     let item = desk.queue(&[]);
     let shipped = desk.succeed(item, "abc1234def");
     let label = "Merge, add to the release";
-    let draft = r#"{"options":[{"label":"Merge","also":"add to the release"},
+    let draft = r#"{"options":[{"label":"Merge","also":"add to the release","merge_now":true},
         {"label":"Merge if green","effect":"merge"},
-        {"label":"Don't merge","also":"wait"},
+        {"label":"Don't merge","also":"wait","merge_now":true},
         {"label":"Ship it","detail":"Merge, add to the release"}]}"#;
     let ordinary = desk.ask("What next?", |_| {}).unwrap();
     let (ordinary, _) = desk.write(&ordinary, draft).unwrap();
@@ -303,8 +303,12 @@ fn only_an_explicit_merge_option_on_a_merge_card_can_grant_permission() {
     let (old, notes) = desk.write(&card, plain).unwrap();
     assert!(notes.iter().any(|note| note.contains("also")));
     assert_eq!(old.options[2].detail, "nothing is merged");
-    let (new, _) =
-        desk.write(&old, r#"{"options":[{"label":"Merge","also":"add to the release"}]}"#).unwrap();
+    let (new, _) = desk
+        .write(
+            &old,
+            r#"{"options":[{"label":"Merge","also":"add to the release","merge_now":true}]}"#,
+        )
+        .unwrap();
     assert!(desk.choose(&old, label).unwrap_err().to_string().contains("changed while"));
     desk.choose(&new, label).unwrap();
     let changed = Item { commit_sha: Some("fff".into()), ..shipped.clone() };
@@ -315,36 +319,49 @@ fn only_an_explicit_merge_option_on_a_merge_card_can_grant_permission() {
 }
 
 #[test]
-fn an_instruction_that_puts_the_merge_off_grants_nothing() {
-    let answered = |also: &str| {
+fn combined_choices_need_an_explicit_merge_now_declaration() {
+    let answered = |also: &str, detail: &str, merge_now: Option<bool>| {
         let desk = Desk::new();
         let item = desk.queue(&[]);
         let shipped = desk.succeed(item, "abc1234def");
-        let draft = json!({ "options": [{ "label": "Merge", "also": also }] }).to_string();
-        let (card, notes) = desk.write(&desk.merge_card(item), &draft).unwrap();
+        let mut offer = json!({ "label": "Merge", "also": also, "detail": detail });
+        if let Some(now) = merge_now {
+            offer["merge_now"] = json!(now);
+        }
+        let draft = json!({ "options": [offer] }).to_string();
+        let (card, _) = desk.write(&desk.merge_card(item), &draft).unwrap();
         let shown = card.options[2].clone();
         assert_eq!(shown.label, format!("Merge, {also}"));
         desk.choose(&card, &shown.label).unwrap();
         let verdict = desk.store.merge_verdict(&shipped).unwrap();
         let granted = matches!(verdict, Some(MergeVerdict::Granted { .. }));
-        assert_eq!(shown.detail == "nothing is merged", !granted, "{also}");
-        assert_eq!(notes.iter().any(|note| note.contains("puts the merge off")), !granted);
-        (granted, desk.events().pop().unwrap())
+        let consequence =
+            if granted { "authorizes this commit, no other" } else { "nothing is merged" };
+        assert!(shown.detail.starts_with(consequence), "{shown:?}");
+        let told = desk.events().pop().unwrap();
+        if !detail.is_empty() {
+            assert!(told.contains(detail), "{told}");
+        }
+        (granted, told)
     };
     for also in [
         "later",
         "not yet",
         "If CI is green",
-        "but only after review",
-        "as soon as CI is green",
-        "once v0.1.13 is out",
+        "tonight",
+        "hold off until reviewed",
+        "add to the release",
     ] {
-        let (granted, told) = answered(also);
-        assert!(!granted && told.contains("no authority to merge"), "{also}: {told}");
+        for declaration in [None, Some(false)] {
+            let (granted, told) = answered(also, "", declaration);
+            assert!(!granted && told.contains("no authority to merge"), "{also}: {told}");
+        }
     }
-    for also in ["then tag it once CI is green", "don't release yet", "as a squash commit"] {
-        let (granted, told) = answered(also);
-        assert!(granted && told.contains("if it says when to merge, wait"), "{also}: {told}");
+    let (granted, told) = answered("add to the release", "Merge only after review", None);
+    assert!(!granted && told.contains("no authority to merge"), "{told}");
+    for also in ["then tag it once CI is green", "don't release yet", "not in the release notes"] {
+        let (granted, told) = answered(also, "", Some(true));
+        assert!(granted && told.contains("ask for fresh approval when ready"), "{also}: {told}");
     }
 }
 

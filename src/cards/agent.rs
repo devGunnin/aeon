@@ -543,10 +543,12 @@ fn about_kind(record: &Record) -> String {
         Kind::Merge => format!(
             "It asks for the right to merge. It has the answers {fixed}; add up to {most} \
              `options` only for real alternatives. For a merge now plus an instruction, use \
-             {{\"label\":\"Merge\",\"also\":\"add to the release\"}}. The displayed label (also for \
-             `suggest`) is `Merge, add to the release`. Only a tap on Merge or such a variant \
-             authorizes this commit. For a condition, delay or change to ask for first, use an \
-             ordinary label, which never authorizes a merge.\n"
+             {{\"label\":\"Merge\",\"also\":\"add to the release\",\"merge_now\":true}}. The displayed \
+             label (also for `suggest`) is `Merge, add to the release`. Declare `merge_now: true` \
+             only if the entire choice, including its detail, unconditionally authorizes the \
+             merge now. If it delays the merge, sets any condition on it, or asks for a change \
+             first, write an ordinary answer with that wording and leave out `merge_now`. It \
+             grants no permission. A condition on a separate action after the merge is fine.\n"
         ),
         Kind::Vision => {
             "Discuss the proposed project direction. Reply only. Never write or decide this card.\n"

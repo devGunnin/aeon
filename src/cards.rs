@@ -956,12 +956,9 @@ fn handed_back(
         _ if record.kind == Kind::Profile => return Ok(None),
         (Some(label), None) => {
             let mut line = format!("{} answered: {label}", record.name());
-            if let Some(offer) = record
-                .body
-                .iter()
-                .flat_map(|body| &body.options)
-                .find(|offer| offer.merge && offer.label == *label && !offer.detail.is_empty())
-            {
+            if let Some(offer) = record.body.iter().flat_map(|body| &body.options).find(|offer| {
+                record.kind == Kind::Merge && offer.label == *label && !offer.detail.is_empty()
+            }) {
                 line.push_str(&format!(" ({})", offer.detail));
             }
             format!("{line}.")
@@ -972,14 +969,15 @@ fn handed_back(
         (Effect::Merge, Some(item)) => {
             let commit: String =
                 record.commit_sha.as_deref().unwrap_or_default().chars().take(7).collect();
-            let more = match answer.label.as_deref() == Some(MERGE.label) {
-                true => "",
-                false => {
-                    " The rest of the answer is the operator's instruction: follow it too, and if \
-                     it says when to merge, wait for that."
-                }
-            };
-            format!(" The operator authorized merging {commit}: run `aeon merge {item}`.{more}")
+            if answer.label.as_deref() == Some(MERGE.label) {
+                format!(" The operator authorized merging {commit}: run `aeon merge {item}`.")
+            } else {
+                format!(
+                    " This choice is marked as authorizing merging {commit}. Follow the full answer, and run \
+                     `aeon merge {item}` if it approves merging now. If the answer delays or \
+                     conditions the merge itself, ask for fresh approval when ready."
+                )
+            }
         }
         (Effect::Defer, _) => " Use your own judgement.".into(),
         _ if record.kind == Kind::Merge => " This is no authority to merge.".into(),

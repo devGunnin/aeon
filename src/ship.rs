@@ -780,8 +780,8 @@ async fn merge_pr(
             |sha| sha == shipped || Some(sha) == authored_head && consent.shown.is_none()
         ),
         "pull request {url} has a superseding recorded delivery; item #{} cannot merge {shipped}. \
-         Merge the item that recorded the new head, or queue a review onto the PR to record it \
-         first. Without standing merge authority that item needs a fresh tap",
+         Use the item that recorded the new head, or queue a review onto the PR to record it \
+         first. Get a fresh tap for that head unless standing merge authority applies",
         item.id
     );
     let pr = pr_status(shell, &dir, item.id, url, shipped).await?;
@@ -828,8 +828,8 @@ async fn pr_status(
         "pull request {url} is at {}, not the recorded {shipped} for item #{id}. A card for the \
          old head cannot approve this one. Check the PR state, queue a review of {} with \
          `--onto '#N'` if still open, then ask for a fresh tap with `aeon ask --merge --item ID` \
-         on the item that recorded that head. Under standing merge authority no tap is needed: \
-         pass the review's item ID with --reviewed-by",
+         on the item that recorded that head. If standing merge authority applies, pass the \
+         review's item ID with --reviewed-by instead",
         pr.head_ref_oid,
         pr.head_ref_oid
     );

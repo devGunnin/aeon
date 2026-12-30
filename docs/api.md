@@ -133,12 +133,13 @@ the card agent composed to show this decision.
 | `agent` | What the card agent has used on this card, replies included. |
 
 On a merge card, the card agent can extend the fixed Merge action in `aeon card write` with
-`{"label":"Merge","also":"add to the release"}`. Aeon supplies the full label shown above.
+`{"label":"Merge","also":"add to the release","merge_now":true}`. Aeon supplies the full label shown above.
 Send that label and the displayed revision in `choice`. The orchestrator gets the label and
 any agent-supplied detail with the approval. Ordinary labels, suggestions, free text and
 voice handoffs grant no permission, even when they repeat the same words.
-An `also` that starts by putting the merge off, such as `later` or `if CI is green`, makes an
-ordinary answer too.
+The card agent must set `merge_now: true` only when the whole choice, including its detail,
+unconditionally authorizes merging now. Leave it out for a delay, condition or change needed
+before merging. Its default is false, so the choice only answers.
 
 **Canvas block**: an object with a `kind`. All text in it is written by an agent: insert it as text.
 
