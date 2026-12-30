@@ -17,17 +17,18 @@ you ── chat ──▶ orchestrator ── aeon queue ───▶ queue ─�
 
 ## Install
 
-On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.12 and Tau v0.1.4 together.
+On Linux x86_64 (glibc) or macOS arm64, install Aeon v0.1.13 and Tau v0.1.4 together.
 The script checks both SHA-256 sums before replacing either binary in
 `~/.local/bin`. It needs `curl` and either `sha256sum` or `shasum`.
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.12/install.sh) &&
+script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.13/install.sh) &&
   sh -c "$script" &&
   export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Add the `export` line to your shell profile to keep it across sessions.
+For optional hands-free voice on Linux x86_64, [install Talk separately](#talk).
 To build Aeon from source, use Rust 1.89+ and `cargo install --locked --path .`
 with Tau v0.1.4 on `PATH`.
 
@@ -782,9 +783,26 @@ its place in the chat says so and the orchestrator is told that it is missing.
 
 ### Talk
 
-[Talk](talk/README.md) is an optional, separate hands-free voice companion for desktop and phone.
-It speaks locally, remembers conversations and works through the Aeon frontend API.
-Build and run it separately from the `talk/` directory.
+Talk lets you check the Inbox, discuss a plan and send it to the orchestrator by voice.
+It runs separately on the Aeon computer. The default install skips Talk entirely.
+
+On **Linux x86_64 (glibc)**, install Aeon and Tau above and start `aeon serve`.
+Talk also needs standard CPython 3, curl and Claude Code signed in with a personal
+subscription. **Keep paid extra usage, usage credits and auto-reload off for the
+whole session.** Talk caches the usage check for up to five minutes.
+
+In another terminal, install just Talk and start it with
+
+```sh
+script=$(curl -fsSL https://raw.githubusercontent.com/devGunnin/aeon/v0.1.13/install.sh) &&
+  sh -c "$script" install.sh --talk &&
+  "$HOME/.local/bin/aeon-talk"
+```
+
+Open the private link it prints. The first time you use the mic, Talk downloads
+about 1 GB for local speech. Text goes to Claude. Stop Talk with Ctrl-C.
+See the [Talk guide](talk/README.md) for tested versions, source builds and
+private phone access. A physical phone, microphone and speakers have not been tested.
 
 ### Voice dictation
 

@@ -4,17 +4,19 @@ Talk is an optional voice companion for a running Aeon. It has its own executabl
 
 ## Start on the Aeon computer
 
-Use a Linux host with Rust 1.89 or later, standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. The tested combination was Linux x86-64, CPython 3.14 and Claude Code 2.1.358. Run Aeon from this checkout with Tau available for model discovery.
+Use [the separate Talk installer option](../README.md#talk) on Linux x86_64 (glibc), the only tested host platform. Have standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. Tests used CPython 3.14 and Claude Code 2.1.358 with synthetic audio. A real phone, microphone and speakers have not been tried. Start Aeon with Tau available for model discovery.
 
 Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off in the account throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token, including checks made during warm-up. Turning on paid extra usage during the session may go unnoticed until the cached check expires. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
 
-From this directory, in a second terminal, run
+With Aeon running, start the installed binary in a second terminal with
 
 ```sh
-cargo run --locked --release
+aeon-talk
 ```
 
-Open the private link printed by Talk. Its fragment pairs this browser tab for the life of that process. Keep the link private. Restarting Talk changes it. The defaults are Talk on `127.0.0.1:7422` and Aeon on `127.0.0.1:7420`. For other ports, append `-- --port 7432 --aeon-port 7430`.
+Open the private link printed by Talk. Its fragment pairs this browser tab for the life of that process. Keep the link private. Restarting Talk changes it. The defaults are Talk on `127.0.0.1:7422` and Aeon on `127.0.0.1:7420`. For other ports, use `aeon-talk --port 7432 --aeon-port 7430`.
+
+To build from source with Rust 1.89 or later, run `cargo run --locked --release` from the `talk/` directory. Put any flags after `--`.
 
 Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. The speaker control mutes replies, the mic pauses or interrupts, and the red button ends the conversation. Try headphones if background sound or echo causes interruptions.
 
@@ -39,7 +41,7 @@ Talk binds only to loopback. Use [private Tailscale Serve for Aeon](../README.md
 
 ```sh
 tailscale serve --bg --https=10000 http://127.0.0.1:7422
-cargo run --locked --release -- --tailscale
+aeon-talk --tailscale
 ```
 
 Open the printed HTTPS link on the phone. Talk checks Serve configuration at startup and refuses discovery with Funnel enabled. Requests that Tailscale marks as coming through Funnel are refused at any time. Restart after route changes. Only audio, captions and app data travel between Talk and the phone. No camera, screen sharing or remote control is needed. Keep the computer awake and the phone unlocked in a secure browser context.
