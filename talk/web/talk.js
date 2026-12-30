@@ -30,7 +30,7 @@ async function api(name, body = {}, signal) {
     headers: { "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
-    if (err.name === "AbortError") throw err;
+    if (signal?.aborted) throw err;
     throw Error(UNREACHABLE);
   });
   if (!response.ok) {
@@ -189,7 +189,7 @@ async function speechEnd(pcm) {
   const confirmation = muted ? null : spokenAfter;
   display("thinking", "Transcribing", undefined, "On this computer");
   control("mic", "Interrupt");
-  let complete;
+  let complete, sendDeadline;
   try {
     if (!dialogue) {
       const result = await api("dialogues", "new", signal);
@@ -237,11 +237,13 @@ async function speechEnd(pcm) {
       complete = activity(title, symbol);
       const immediate = action.tool === "send" || action.tool === "ask";
       // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
-      const request = api("tool", { dialogue, action }, immediate ? AbortSignal.timeout(10000) : signal);
+      if (immediate) sendDeadline = AbortSignal.timeout(10000);
+      const request = api("tool", { dialogue, action }, sendDeadline ?? signal);
       if (immediate) sending = request;
       let tool;
       try {
         tool = await request;
+        sendDeadline = null;
       } finally {
         if (sending === request) sending = null;
       }
@@ -263,8 +265,11 @@ async function speechEnd(pcm) {
     }
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
-    complete?.(signal.aborted ? "Interrupted. Check activity before retrying." : err.message, false);
-    if (!signal.aborted) await trouble(err.message, signal);
+    // The browser can time out even after Aeon has received the message.
+    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying."
+      : signal.aborted ? "Interrupted. Check activity before retrying." : err.message;
+    complete?.(message, false);
+    if (!signal.aborted) await trouble(message, signal);
   }
 }
 
