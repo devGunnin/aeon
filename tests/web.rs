@@ -16,7 +16,7 @@ use aeon::new_file::{DiffKind, new_file, open_worktree};
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
@@ -370,6 +370,108 @@ async fn the_built_in_web_app_is_served_with_its_headers() {
         assert_eq!(status, 404, "{path}: {body}");
         assert!(body["error"].is_string(), "{path}: {body}");
     }
+    daemon.stop().await.unwrap();
+}
+
+/// The body as it went over the wire, with the header block in lower case.
+async fn fetched(addr: SocketAddr, path: &str, accepts: &str) -> (String, Vec<u8>) {
+    let request =
+        format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\nAccept-Encoding: {accepts}\r\n\r\n");
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let end = response.windows(4).position(|four| four == b"\r\n\r\n").expect("a response");
+    let head = String::from_utf8(response[..end].to_vec()).unwrap().to_ascii_lowercase();
+    assert!(head.contains(" 200 ok"), "{path}: {head}");
+    (head, response.split_off(end + 4))
+}
+
+fn unzipped(bytes: &[u8]) -> Vec<u8> {
+    let mut whole = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(bytes), &mut whole).unwrap();
+    whole
+}
+
+/// The header lines that compression has no business with.
+fn lasting(head: &str) -> Vec<&str> {
+    let about_the_body = ["content-length", "content-encoding", "vary", "date"];
+    let name = |line: &str| line.split(':').next().unwrap().to_owned();
+    let mut lines: Vec<_> =
+        head.lines().filter(|line| !about_the_body.contains(&name(line).as_str())).collect();
+    lines.sort_unstable();
+    lines
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_is_compressed_for_a_client_that_accepts_it_and_nothing_else_changes() {
+    let world = World::new("web-gzip", Delivery::Local);
+    world.store().post_chat("system", &"The same words. ".repeat(500), false).unwrap();
+    std::fs::create_dir_all(world.home.join("assets/orchestrator")).unwrap();
+    std::fs::write(world.home.join("assets/orchestrator/page.html"), "0123456789".repeat(500))
+        .unwrap();
+    let daemon = world.start().await;
+
+    for path in ["/", "/assets/base.css", "/assets/app.js", "/api/chat"] {
+        let (plain_head, plain) = fetched(daemon.addr, path, "identity").await;
+        assert!(!plain_head.contains("content-encoding"), "{path}: {plain_head}");
+        let (head, small) = fetched(daemon.addr, path, "gzip, deflate, br").await;
+        assert!(head.contains("content-encoding: gzip"), "{path}: {head}");
+        assert!(head.contains("vary: accept-encoding"), "{path}: {head}");
+        assert!(small.len() < plain.len(), "{path}: {} of {}", small.len(), plain.len());
+        assert_eq!(unzipped(&small), plain, "{path}");
+        assert_eq!(lasting(&head), lasting(&plain_head), "{path}");
+    }
+    for path in ["/assets/icon-512.png", "/assets/apple-touch-icon.png"] {
+        let (head, picture) = fetched(daemon.addr, path, "gzip").await;
+        assert!(!head.contains("content-encoding"), "{path}: {head}");
+        assert_eq!(picture, std::fs::read(path.replace("/assets", "web")).unwrap());
+    }
+
+    // Agent files keep their exact ranges, whatever the client accepts.
+    let headers = format!("Host: {}\r\nAccept-Encoding: gzip\r\n", daemon.asset_addr);
+    let page = "/orchestrator/page.html";
+    let (_, head, body) = exchange(daemon.asset_addr, "GET", page, &headers, None).await;
+    assert!(head.contains("accept-ranges: bytes") && head.contains("content-length: 5000"));
+    assert!(!head.contains("content-encoding") && body.len() == 5000, "{head}");
+    let ranged = format!("{headers}Range: bytes=2-5\r\n");
+    let (status, head, body) = exchange(daemon.asset_addr, "GET", page, &ranged, None).await;
+    assert_eq!((status, body.as_str()), (206, "2345"));
+    assert!(head.contains("content-range: bytes 2-5/5000"), "{head}");
+
+    // A browser offers compression on the WebSocket's handshake too.
+    let mut request = format!("ws://{}/api/ws", daemon.addr).into_client_request().unwrap();
+    request.headers_mut().insert("Accept-Encoding", "gzip, deflate, br".parse().unwrap());
+    let (mut socket, answer) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert!(!answer.headers().contains_key("content-encoding"), "{answer:?}");
+    read_until(&mut socket, |frame| frame["type"] == "stream").await;
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_item_list_leaves_out_the_texts_that_one_item_has() {
+    let world = World::new("web-item-list", Delivery::Local);
+    let done = world.queue("Settled", &commit_brief("a.txt"), |_| {});
+    let daemon = world.start().await;
+    world.wait_item(done.id, ItemState::Succeeded).await;
+    let open = world.queue("Open", "SLEEP: 30", |_| {});
+    world.wait_item(open.id, ItemState::Running).await;
+
+    let (_, every) = http(daemon.addr, "GET", "/api/items?all=true", None).await;
+    let (_, opened) = http(daemon.addr, "GET", "/api/items", None).await;
+    let (every, opened) = (every["items"].as_array().unwrap(), opened["items"].as_array().unwrap());
+    assert_eq!((every.len(), opened.len()), (2, 1));
+    for item in every.iter().chain(opened) {
+        assert!(item["title"].is_string() && item["state"].is_string(), "{item}");
+        assert!(item.get("brief").is_none() && item.get("result").is_none(), "{item}");
+    }
+
+    let (_, whole) = http(daemon.addr, "GET", &format!("/api/items/{}", done.id), None).await;
+    assert_eq!(whole["item"]["brief"], commit_brief("a.txt"));
+    assert_eq!(worker_notes(whole["item"]["result"].as_str().unwrap()), "added a.txt");
+    let (_, whole) = http(daemon.addr, "GET", &format!("/api/items/{}", open.id), None).await;
+    assert_eq!(whole["item"]["brief"], "SLEEP: 30");
+    assert!(whole["item"]["result"].is_null(), "no report yet is said as null");
     daemon.stop().await.unwrap();
 }
 

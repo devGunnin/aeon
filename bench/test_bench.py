@@ -347,6 +347,22 @@ class MeterTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_snapshot_keeps_the_briefs_and_reports_the_list_leaves_out(self):
+        whole = {"id": 1, "state": "succeeded", "brief": "Solve it", "result": "Solved"}
+        replies = {
+            "items?all=true": {"items": [{"id": 1, "state": "succeeded"}]},
+            "items/1": {"item": whole},
+        }
+        with (
+            tempfile.TemporaryDirectory() as log,
+            patch.object(agent, "LOG", Path(log)),
+            patch.object(agent, "history", return_value=[]),
+            patch.object(agent, "api", side_effect=replies.__getitem__),
+        ):
+            _, items = agent.snapshot()
+            self.assertEqual(items, [whole])
+            self.assertEqual(json.loads((Path(log) / "items.json").read_text()), [whole])
+
     def test_final_usage_crossing_the_limit_is_counted_on_exit(self):
         process, meter = Mock(), Mock()
         process.poll.return_value = 0

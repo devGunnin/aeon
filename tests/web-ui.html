@@ -84,7 +84,7 @@
 
   const replies = {
     "/api/status": { last_event_id: 0, max_agents: 3 },
-    "/api/items?all=true": { items: [item, titled] },
+    "/api/items?all=true": { items: [item, titled].map(({ brief, ...listed }) => listed) },
     "/api/items/1": { item },
     "/api/items/1/log?limit=501": { log: [] },
     "/api/chat?limit=300": { messages: [] },
@@ -5149,6 +5149,57 @@
         assert(run?.getAttribute("href") === "#/setup", "and setup stays within reach");
       } finally {
         home.restore();
+      }
+    },
+    async an_item_shows_its_brief_and_report_whichever_arrives_first() {
+      const fetch = window.fetch;
+      const settled = { ...item, id: 61, state: "succeeded", finished_at: now };
+      const whole = { ...settled, brief: "The **whole** brief.", result: "The **whole** report." };
+      const event = (more) => frame({ type: "event", event: { id: ++lastEvent, kind: "item", data: { what: "succeeded", item: more } } });
+      const { brief, ...listed } = settled;
+      const shown = () => [".item-brief .prose", ".item-result .prose"].map((part) => view.querySelector(part)?.textContent.trim()).join(" ");
+      let answer;
+      window.fetch = (path, options) => {
+        if (path === "/api/items/61") return new Promise((resolve) => { answer = () => resolve(Response.json({ item: whole })); });
+        return path.startsWith("/api/items/61/log") ? Response.json({ log: [] }) : fetch(path, options);
+      };
+      const reopen = () => {
+        unmount?.();
+        state.items.delete(61);
+        putItem(listed);
+        unmount = mountItem(view, 61);
+      };
+      try {
+        reopen();
+        answer();
+        await until(() => view.querySelector(".item-state"), "the details load");
+        assert(shown() === "The whole brief. The whole report.", `the details bring both texts: ${shown()}`);
+
+        // An event without the texts comes before the details: they still bring both.
+        reopen();
+        event({ ...listed, title: "Renamed" });
+        const status = view.querySelector(".detail > .empty");
+        assert(!status.hidden && status.textContent === "Loading item #61.", "the page says that the texts are still to come");
+        answer();
+        await until(() => view.querySelector(".item-result"), "the report is not lost to the earlier event");
+        assert(shown() === "The whole brief. The whole report.", `both texts are there: ${shown()}`);
+        assert(view.querySelector("h1").textContent.includes("Renamed") && status.hidden, "beside what the event said");
+
+        // An event with a report of its own is newer than the details.
+        reopen();
+        event({ ...listed, result: "A newer report." });
+        answer();
+        await until(() => view.querySelector(".item-brief .prose").textContent, "the brief comes with the details");
+        assert(shown() === "The whole brief. A newer report.", `the newer report stays: ${shown()}`);
+
+        // Later events: silence about a text keeps it, and a report taken back goes.
+        event({ ...listed, title: "Again" });
+        assert(shown() === "The whole brief. A newer report.", `an event that names no text takes none away: ${shown()}`);
+        event({ ...listed, state: "queued", result: null });
+        assert(!view.querySelector(".item-result") && state.items.get(61).brief === whole.brief, "a report that is gone is not shown");
+      } finally {
+        window.fetch = fetch;
+        state.items.delete(61);
       }
     },
   };

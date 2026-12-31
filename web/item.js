@@ -142,7 +142,8 @@ function itemView(id) {
   function show(item) {
     assert(item.id === id && typeof item.title === "string", "the detail matches the requested item");
     assert(typeof item.state === "string", "the item has a state");
-    status.hidden = true;
+    // An event can come before the texts, which it may lack.
+    status.hidden = typeof item.brief === "string";
     header.hidden = false;
     title.textContent = item.title;
     document.title = `#${id} ${item.title} · Aeon`;
@@ -379,7 +380,9 @@ export function mountItem(root, id) {
       assert(item?.id === id, "the detail response matches the requested id");
       assert(typeof item.brief === "string", "the item detail includes its brief");
       const latest = state.items.get(id);
-      putItem(latest && latest !== initial ? { ...latest, brief: item.brief } : item);
+      // An event that came meanwhile is newer, but may lack the texts.
+      const { brief, result } = item;
+      putItem(latest && latest !== initial ? { ...latest, brief, result: latest.result === undefined ? result : latest.result } : item);
     })
     .catch((err) => {
       if (signal.aborted) return;

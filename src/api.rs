@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
+use tower_http::compression::CompressionLayer;
 
 use crate::caller::{self, Link};
 use crate::chat_images::{MAX_MESSAGE_BYTES, Upload};
@@ -130,7 +131,15 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .layer(middleware::from_fn(json_errors))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_caller))
         .layer(middleware::from_fn_with_state(ctx.clone(), check_origin))
+        .layer(CompressionLayer::new().gzip(true).compress_when(is_text))
         .with_state(ctx)
+}
+
+/// Pictures and recordings are compressed already, and a WebSocket's handshake has no body.
+fn is_text(_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions) -> bool {
+    let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok());
+    let kind = kind.and_then(|kind| kind.split(';').next());
+    matches!(kind, Some("application/json" | "text/html" | "text/css" | "text/javascript"))
 }
 
 async fn dictation_standing(State(ctx): Shared) -> Json<dictation::Standing> {
@@ -547,8 +556,15 @@ struct ItemsQuery {
     all: bool,
 }
 
+/// Without the briefs and reports: they are most of the bytes, and one item's page reads its own.
 async fn items(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
-    Ok(Json(json!({ "items": ctx.store.items(query.all)? })))
+    let mut items = json!(ctx.store.items(query.all)?);
+    for item in items.as_array_mut().expect("items are a list") {
+        let fields = item.as_object_mut().expect("an item is a JSON object");
+        fields.remove("brief");
+        fields.remove("result");
+    }
+    Ok(Json(json!({ "items": items })))
 }
 
 async fn item(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
