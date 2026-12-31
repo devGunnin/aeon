@@ -1,8 +1,8 @@
 // 40 ms frames. Ordinary speech can use a rolling lead-in. An answer must keep
 // *everything* since playback, even a quiet "do not" seconds before onset.
-export function detector(onStart, onEnd, confirmation = () => null) {
+export function detector(onStart, onEnd, confirmation = () => null, ready = () => {}) {
   let frames = [], loud = 0, quiet = 0, active = false, ticket;
-  let floor = .003;
+  let floor = .003, quietLead = true, peak = 0;
   const levels = [];
   function flush(reason) {
     const pcm = new Int16Array(frames.length * 640);
@@ -11,7 +11,9 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     active = reason === "chunk";
     quiet = loud = 0;
     ticket = null;
-    onEnd(pcm, reason);
+    const low = peak < .035; // only a hint for an empty, isolated transcription
+    peak = 0;
+    onEnd(pcm, reason, low);
   }
   const hear = ({ samples, level }, playing) => {
     // Even an abrupt, sustained rise (a fan starting) must eventually
@@ -21,30 +23,40 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     if (levels.length === 50) floor = Math.min(...levels);
     if (!active && !loud) {
       const next = confirmation();
-      if (next !== ticket) frames = [];
+      if (next !== ticket) { frames = []; quietLead = true; }
       ticket = next;
     }
     frames.push(samples);
+    if (ticket && frames.length <= 4) {
+      quietLead &&= level < .013;
+      if (frames.length === 4 && quietLead) ready();
+    }
     if (!active) {
       if (!ticket && frames.length > 20) frames.shift();
       if (level > (playing ? Math.max(.028, floor * 3) : Math.max(.013, floor * 1.8))) loud++;
       else loud = 0;
-      if (ticket && frames.length >= 200) {
+      // Allow 20 s to start, including an onset straddling the deadline.
+      if (ticket && frames.length >= 500 && !loud) {
         onStart(ticket);
         return flush("timeout");
       }
+      peak = loud ? Math.max(peak, level) : 0;
       if (loud < (playing ? 4 : 3)) return;
       active = true;
       onStart(ticket);
     }
-    quiet = level > Math.max(.008, floor * 1.35) ? 0 : quiet + 1;
+    peak = Math.max(peak, level);
+    // A long answer can raise the adaptive noise floor above speech.
+    // During confirmation only real quiet counts toward the server’s tail.
+    const silent = level <= Math.max(.008, floor * 1.35) && (!ticket || level < .013);
+    quiet = silent ? quiet + 1 : 0;
     if (quiet >= (ticket ? 40 : 15)) flush("quiet");
-    else if (ticket && frames.length >= 300) flush("timeout");
+    else if (ticket && frames.length >= 750) flush("timeout");
     else if (frames.length >= 2250) flush("chunk"); // never treat a size limit as an endpoint
   };
   hear.discard = () => {
     frames = [];
-    quiet = loud = 0;
+    quiet = loud = peak = 0;
     active = false;
     ticket = null;
   };
@@ -80,6 +92,7 @@ export class Intake {
   discard() {
     for (const part of this.parts) this.forget(part);
     this.parts = [];
+    this.focus = null;
     this.gap = false;
   }
 
@@ -88,7 +101,10 @@ export class Intake {
     if (this.missed.length > 60) this.missed.shift();
   }
 
-  enqueue(pcm) {
+  enqueue(pcm, possibleNoise = false) {
+    // Always transcribe, even a soft "stop". Only an empty, isolated
+    // automatic endpoint can be noise. Never bridge a gap between words.
+    const isolated = possibleNoise && !this.depth && !this.parts.length;
     if (this.depth >= 8) {
       this.gap = true;
       return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
@@ -103,7 +119,7 @@ export class Intake {
       if (parts !== this.parts) {
         if (heard.text) this.forget(heard);
       } else if (heard.text) parts.push(heard);
-      else this.gap = true;
+      else if (!isolated || this.depth > 1) this.gap = true;
       return heard;
     }).finally(() => this.depth--);
     this.tail = job.catch(() => { if (parts === this.parts) this.gap = true; });
@@ -130,7 +146,12 @@ export function phrases(text) {
     if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
     const phrase = text.slice(0, end);
     text = text.slice(end);
-    if (phrase.length < 24 && !/[\p{L}\p{N}]/u.test(phrase) && result.length) result[result.length - 1] += phrase;
+    // Leave the first phrase short. Group adjacent fragments such as
+    // "Choice. Merge." without changing any bytes of a ticketed review.
+    const previous = result.at(-1);
+    const punctuation = phrase.length < 24 && !/[\p{L}\p{N}]/u.test(phrase);
+    const fits = result.length > 1 && previous.length + phrase.length <= 100;
+    if (previous && (punctuation || fits)) result[result.length - 1] += phrase;
     else result.push(phrase);
   }
   return result;
@@ -138,24 +159,46 @@ export function phrases(text) {
 
 // Reads worth having before the model is asked, by what the Captain said. A wrong guess costs
 // milliseconds. A right one saves a whole model turn.
-export function likelyReads(text) {
-  // Only prefetch for a direct read request. A handoff can name the same lists,
-  // and a negative instruction must not cause the data to be fetched.
-  if (!/^(what|which|how many|show|read|list|tell me)\b/i.test(text.trim()) ||
-      /\b(not|never|don't|dont|without|except)\b/i.test(text)) return [];
-  const card = /^read (?:inbox )?card #?(\d+)[.!?]?$/i.exec(text.trim());
-  if (card && Number.isSafeInteger(+card[1])) return [{ tool: "card", id: +card[1] }];
-  return [
-    [/\b(inbox|cards|waiting (for|on) me|need(s)? me)\b/i, "inbox"],
-    [/\b(status|running|going on|progress|busy|working on)\b/i, "status"],
-    [/\borchestrator (say|said|answer|answered|reply|replied)\b|\brepl(y|ies) from (the )?orchestrator\b/i, "chat"],
-    [/\b(queue|queued)\b/i, "items"],
-  ].filter(([pattern]) => pattern.test(text)).map(([, tool]) => ({ tool })).slice(0, 2);
+const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+export function likelyReads(text, focus) {
+  const said = text.trim().replaceAll("’", "'");
+  if (/\b(no|not|never|dont|without|except)\b|n't\b|["“”]/i.test(said) ||
+      /\b(send|forward|relay|message|remind|pass (it|this|that) on)\b/i.test(said) ||
+      /\b(tell(?! me\b)|ask|let)\b.*\b(orchestrator|agent|worker)\b/i.test(said)) return [];
+  const numbered = /\b(card|item) (?:number )?#?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(said);
+  if (numbered) {
+    const id = NUMBERS[numbered[2].toLowerCase()] || +numbered[2];
+    if (!Number.isSafeInteger(id) || id < 1) return [];
+    if (numbered[1].toLowerCase() === "item") return [{ tool: "item", id }];
+    const card = { tool: "card", id };
+    if (/\b(change[ds]?|diff|lands?|risks?|risky|explain|how)\b/i.test(said)) card.evidence = true;
+    // Only a whole request to read one card or its options can skip thinking.
+    const form = said.replace(numbered[0], "CARD");
+    if (/^(?:please )?(?:(?:read|list)(?: out| me)? (?:the )?(?:(?:options|choices) (?:on|for) )?(?:inbox )?CARD|what are (?:the |my )?(?:options|choices) (?:on|for) CARD)[.!?]?$/i.test(form)) {
+      card.aloud = true;
+    }
+    return [card];
+  }
+  if (focus && /^(?:repeat|read (?:it|the options) again|what are (?:my|the) options)[.!?]?$/i.test(said)) {
+    return [{ tool: "card", id: focus.id, aloud: true }];
+  }
+  if (focus && /^(?:(?:answer|go) with |choose |pick |take )?(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh)(?: option| one| choice)?[.!]?$/i.test(said)) {
+    // An interrupted list needs a fresh read, never a guessed position.
+    return [{ tool: "card", id: focus.id, aloud: !focus.complete }];
+  }
+  const reads = [];
+  for (const [pattern, tool] of [
+    [/\b(inbox|cards?|waiting (for|on) me|needs? me|(blocked|stuck) on me|decisions?|merge|options?)\b/i, "inbox"],
+    [/\b(queue|queued|blocking|holding up|waiting on me)\b/i, "items"],
+    [/\b(status|running|going on|progress|busy|working on|happened|fail(ed|ing|ure)?|blocked|stuck|stands|summary|work going|finished|done)\b/i, "status"],
+    [/\borchestrator\b.{0,40}\b(say|said|says|answer|answered|reply|replied)\b|\brepl(y|ies) from (the )?orchestrator\b/i, "chat"],
+  ]) if (pattern.test(said)) reads.push({ tool });
+  return reads.slice(0, 2);
 }
 
 export class AudioCall {
-  constructor(onStart, onEnd, level, lost, confirmation, skipped = () => {}) {
-    this.hear = detector(onStart, onEnd, confirmation);
+  constructor(onStart, onEnd, level, lost, confirmation, skipped = () => {}, ready) {
+    this.hear = detector(onStart, onEnd, confirmation, ready);
     this.level = level;
     this.lost = lost;
     this.skipped = skipped;

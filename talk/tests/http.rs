@@ -46,6 +46,12 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
         .route("/api/engines",get(async ||Json(json!({"engines":[{
             "id":"claude-code", "state":"ready", "models":["claude-haiku-test","claude-sonnet-5-6","claude-sonnet-5-5"], "efforts":["low","medium"]
         }]}))))
+        .route("/api/cards/42",get(async ||Json(json!({"card":{
+            "kind":"merge","state":"open","id":42,"revision":3,"repo":"garden","item_id":76,
+            "question":"Ship the irrigation fix?", "pr_url":"https://example.invalid/garden/pull/128",
+            "lands":{"into":"main"},"withheld":"The branch moved.",
+            "options":[{"label":"Not yet","detail":"nothing is merged","effect":"answer"}]
+        }}))))
         .route("/api/cards/3",get(async ||Json(json!({"card":{
             "kind":"merge", "id":3,"repo":"garden","item_id":2,"lands":{"into":"main"},
             "commit_sha":"a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65",
@@ -234,6 +240,30 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let data: Value = serde_json::from_str(card["observation"]["data"].as_str().unwrap()).unwrap();
     assert_eq!(data["card"]["commit_sha"], "a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65");
     assert!(messages.try_recv().is_err());
+    let read = tool(json!({"tool":"card","id":42,"aloud":true})).await;
+    assert_eq!(read["revision"], 3);
+    let spoken = read["say"].as_str().unwrap();
+    for detail in [
+        "Card 42",
+        "PR 128",
+        "Item 76",
+        "branch moved",
+        "Option 1, Not yet",
+        "revokes unused permission",
+        "Skip",
+    ] {
+        assert!(spoken.contains(detail), "{spoken}");
+    }
+    assert!(read.get("review").is_none());
+    let changed = tool(json!({"tool":"answer","id":42,"label":"Not yet","revision":2})).await;
+    assert!(changed["say"].as_str().unwrap().contains(spoken));
+    assert!(changed.get("review").is_none());
+    let unavailable = tool(json!({"tool":"answer","id":42,"label":"Merge"})).await;
+    assert!(unavailable["say"].as_str().unwrap().contains("read card 42"));
+    assert!(unavailable.get("review").is_none());
+    let decline = tool(json!({"tool":"answer","id":42,"label":"Not yet","revision":3})).await;
+    assert!(decline["review"].is_string());
+    assert!(decline["say"].as_str().unwrap().contains("Say approve to confirm."));
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());

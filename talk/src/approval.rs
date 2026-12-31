@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+// 20 seconds to start, up to 30 total including the correction window.
+// Keep the original lease cap and leave room for upload, recognition and echo.
+pub const MAX_AUDIO: usize = 30 * 32000;
 const AGAIN: &str = "I couldn’t verify that. Nothing recorded. Shall I read it again?";
 
 #[derive(Default)]
@@ -127,7 +130,7 @@ impl Gate {
         let p = self.check(key, Step::Read)?;
         p.step = Step::Capture;
         p.earliest = Instant::now();
-        p.expires = p.expires.min(Instant::now() + Duration::from_secs(25));
+        p.expires = p.expires.min(Instant::now() + Duration::from_secs(50));
         p.ticket = access::nonce()?;
         Ok(json!({"ticket":p.ticket}))
     }
@@ -185,10 +188,10 @@ impl Gate {
 
 // Require full 40 ms frames, an unbroken quiet lead and correction window,
 // audible speech and no sustained clipping. Refuse noisy captures conservatively.
-fn clean(pcm: &[u8]) -> bool {
+fn clean(pcm: &[u8]) -> Result<(), &'static str> {
     const FRAME: usize = 1280;
-    if !pcm.len().is_multiple_of(FRAME) || !(48..=300).contains(&(pcm.len() / FRAME)) {
-        return false;
+    if !pcm.len().is_multiple_of(FRAME) || !(48 * FRAME..=MAX_AUDIO).contains(&pcm.len()) {
+        return Err(AGAIN);
     }
     let mut clipped = 0;
     let levels: Vec<_> = pcm
@@ -211,13 +214,18 @@ fn clean(pcm: &[u8]) -> bool {
             (energy / 640.).sqrt()
         })
         .collect();
+    if levels[..4].iter().any(|&v| v >= 0.013) {
+        return Err(
+            "I heard sound too early. Wait a beat after I finish. Nothing recorded. Shall I read it again?",
+        );
+    }
     // Don't rely on ASR to retain a separate correction after a pause.
     let mut quiet = 0;
     let mut started = false;
     for &level in &levels {
         if level > 0.018 {
             if started && quiet >= 18 {
-                return false;
+                return Err(AGAIN);
             }
             started = true;
             quiet = 0;
@@ -225,9 +233,13 @@ fn clean(pcm: &[u8]) -> bool {
             quiet += 1;
         }
     }
-    clipped < 80
-        && levels.iter().filter(|&&v| v > 0.022).count() >= 3
-        && levels[..4].iter().chain(&levels[levels.len() - 40..]).all(|&v| v < 0.013)
+    if clipped >= 80
+        || levels.iter().filter(|&&v| v > 0.022).count() < 3
+        || levels[levels.len() - 40..].iter().any(|&v| v >= 0.013)
+    {
+        return Err(AGAIN);
+    }
+    Ok(())
 }
 
 impl App {
@@ -237,7 +249,13 @@ impl App {
         if let Some(retry) = self.gate.lock().unwrap().begin(&key, audio.len())? {
             return Ok(retry);
         }
-        let text = if clean(audio) { self.hearing.transcribe(audio).await? } else { String::new() };
+        if let Err(say) = clean(audio) {
+            let mut gate = self.gate.lock().unwrap();
+            gate.check(&key, Step::Checking)?;
+            gate.clear();
+            return Ok(json!({"retry":true,"say":say}));
+        }
+        let text = self.hearing.transcribe(audio).await?;
         if !text.is_empty() {
             self.memory.append(key.dialogue, "captain", &text)?;
         }
@@ -337,16 +355,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let audio = synthetic(2000);
-        assert!(clean(&audio));
-        assert!(!clean(&audio[1280 * 4..]));
-        assert!(!clean(&audio[..1280 * 56]));
-        assert!(!clean(&audio[1..]));
+        clean(&audio).unwrap();
+        let mut late = vec![0; MAX_AUDIO - audio.len()];
+        late.extend_from_slice(&audio);
+        clean(&late).unwrap();
+        late.extend_from_slice(&[0; 1280]);
+        assert!(clean(&late).is_err());
+        assert!(clean(&audio[1280 * 4..]).unwrap_err().contains("too early"));
+        assert!(clean(&audio[..1280 * 56]).is_err());
+        assert!(clean(&audio[1..]).is_err());
         let mut split = audio.clone();
         split.extend_from_slice(&audio);
-        assert!(!clean(&split));
-        assert!(!clean(&synthetic(i16::MAX)));
-        assert!(!clean(&synthetic(10)));
-        assert!(!clean(&[32; 1280 * 60]));
+        assert!(clean(&split).is_err());
+        assert!(clean(&synthetic(i16::MAX)).is_err());
+        assert!(clean(&synthetic(10)).is_err());
+        assert!(clean(&[32; 1280 * 60]).is_err());
     }
 
     #[tokio::test]
