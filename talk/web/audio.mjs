@@ -105,10 +105,10 @@ export class Intake {
   }
 
   // Retry only saves, conversation creation and stops. Reuse the segment.
-  async upload(name, ...args) {
-    const parts = this.parts;
+  // `parts` is the request the save was made for, which may be gone before it starts.
+  async upload(name, body, signal, owner, parts = this.parts) {
     for (let attempt = 0; ; attempt++) {
-      try { return await this.api(name, ...args); }
+      try { return await this.api(name, body, signal, owner); }
       catch (err) {
         if (err.name !== "NetworkError" || attempt === 5) throw err;
         if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
@@ -148,7 +148,7 @@ export class Intake {
     if (!typed) this.speech++;
     const job = this.tail.then(async () => {
       this.dialogue ??= (await this.upload("dialogues", "new")).id;
-      const heard = typed ? await this.upload("type", { dialogue: this.dialogue, text: input, segment }, undefined, lease ?? null) :
+      const heard = typed ? await this.upload("type", { dialogue: this.dialogue, text: input, segment }, undefined, lease ?? null, parts) :
         await this.upload("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
       if (parts !== this.parts) return heard;
       if (heard.text) parts.push(typed ? { ...heard, typed } : heard);

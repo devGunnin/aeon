@@ -330,6 +330,18 @@ test("typed words survive a short outage unless they are replaced meanwhile", as
   }
 });
 
+test("words stopped before their conversation exists are not retried", async () => {
+  const calls = [];
+  const lane = new Intake(async path => {
+    calls.push(path);
+    if (calls.length === 1) lane.discard();
+    if (calls.length === 2) return { id: 1 };
+    throw new DOMException("offline", "NetworkError");
+  });
+  await assert.rejects(lane.enqueue("Hello", "typed"));
+  assert.deepEqual(calls, ["dialogues", "dialogues", "type"]);
+});
+
 test("noise while typing, a replacement, and speech after a failed save", async () => {
   const save = Promise.withResolvers();
   const lane = new Intake(async (path, body) => {
