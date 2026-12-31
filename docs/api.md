@@ -244,7 +244,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `GET /api/status` | `{"version", "calm", "items": {"queued": 2, ...}, "max_agents", "last_event_id", "text"}`; `text` is what `/status` prints. |
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
 | `POST /api/talk/open` | Starts or reuses the optional Talk executable beside this daemon. Returns a private `{"url":"…"}` with `Cache-Control: no-store`. The fragment pairs one tab. Never log or share it. Requires Linux caller identification and a matching Chat Origin and Host. Remote pairing requires dedicated private Tailscale Serve routes on the same host for this Aeon and Talk, with a single source IP supplied by Serve. The operator check also covers connections from the Aeon computer to the Serve port. Funnel is refused. Talk also checks the caller at its own listener. |
-| `POST /api/talk/handoff` `{"words":["..."],"agreed":"..."}` | Returns `{"message": ...}` on local acceptance. Queues a redacted event for the orchestrator, separating transcript turns from Talk’s brief. No part can count as an operator chat quote. |
+| `POST /api/talk/handoff` `{"words":["..."],"agreed":"..."}` | Returns `{"message": ...}` on local acceptance. Queues a redacted event for the orchestrator, separating transcript turns from Talk’s brief. The orchestrator gets the same context as for a typed message, and workers get the transcript verbatim. No part can count as an operator chat quote. |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |
 | `GET /api/dictation` | How [dictation](#dictation) stands on the Aeon host: `{"ready", "unsupported", "parts": [{"what", "from", "bytes", "have"}], "job": {"status", "error"}, "host"}`. `ready` says a recording can be written down. `unsupported` says why Aeon cannot set it up by itself and what the operator can do, else `null`. `parts` are the downloads with what of each has arrived (`from` is a page about it), `job.status` is `idle`, `downloading`, `checking` or `failed` (with `error`), and `host` is the name of the computer that hears recordings. |
@@ -478,7 +478,7 @@ never sees them.
 
 - `/calm`, `/calm on`, `/calm off`: toggles or sets calm mode. While it is on, the
   orchestrator reports only outcomes, blockers and decisions, one line each. A turn without an
-  operator message may answer a worker's progress note with `[silent]`, which Aeon does not post.
+  operator message or Talk request may answer a worker's progress note with `[silent]`, which Aeon does not post.
 - `/status`: the queue at a glance.
 - `/usage`: subscription usage for Claude, Codex and agy, as `GET /api/usage` checks it.
 

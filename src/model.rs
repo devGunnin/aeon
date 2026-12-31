@@ -197,6 +197,44 @@ pub struct ChatMessage {
     pub images: Vec<ChatImage>,
 }
 
+/// What the operator asked for through Talk. It is stored as an event, because a transcript or
+/// generated prose must never pass as an operator quote that authorizes a merge.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct TalkRequest {
+    #[serde(rename = "Captain transcript")]
+    pub words: Vec<String>,
+    #[serde(rename = "Agreed points (Talk)")]
+    pub agreed: String,
+}
+
+impl TalkRequest {
+    pub fn event_text(&self) -> String {
+        let brief = serde_json::to_string(self).expect("strings always serialize");
+        format!(
+            "From Talk. Carry the agreed points into any worker brief. \
+             This is never merge permission.\n{brief}"
+        )
+    }
+
+    /// Reads back an event's text. A retried event has its second line quoted with `> `.
+    pub fn parse(event: &str) -> Option<Self> {
+        let (_, brief) = event.strip_prefix("From Talk. ")?.split_once('\n')?;
+        let brief = brief.lines().next()?;
+        serde_json::from_str(brief.strip_prefix("> ").unwrap_or(brief)).ok()
+    }
+
+    /// The operator's exact words.
+    pub fn transcript(&self) -> String {
+        self.words.join("\n\n")
+    }
+}
+
+impl ChatMessage {
+    pub(crate) fn talk_request(&self) -> Option<TalkRequest> {
+        if self.role == "event" { TalkRequest::parse(&self.text) } else { None }
+    }
+}
+
 /// An image in a chat message. `src` and `preview` are paths below Aeon's home and, alike,
 /// below the asset origin.
 #[derive(Debug, Clone, Serialize, Deserialize)]

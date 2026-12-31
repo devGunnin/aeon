@@ -52,14 +52,14 @@ function replyHeader(time = null) {
   );
 }
 
-// Mirror enqueue_handoff, including for saved chats. Only the presentation changes.
-const TALK_HEADER = "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n";
+// Mirror TalkRequest::parse, including for saved chats. Only the presentation changes.
+const TALK_HEADER = "From Talk. ";
 
 function talkTurn(text, dataset, time) {
   if (!text.startsWith(TALK_HEADER)) return null;
   let brief;
   try {
-    brief = JSON.parse(text.slice(TALK_HEADER.length));
+    brief = JSON.parse(text.slice(text.indexOf("\n") + 1));
   } catch {
     return null;
   }

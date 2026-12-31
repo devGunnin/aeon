@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::chat::operator_says;
 use crate::context::{
-    ContextParts, ORCHESTRATOR_PROMPT, Rules, Standing, profile_for_prompt, session_start,
-    turn_repos, turn_state,
+    ContextParts, ORCHESTRATOR_PROMPT, Rules, Standing, may_stay_silent, profile_for_prompt,
+    session_start, turn_repos, turn_state,
 };
-use crate::model::{Delivery, NewItem, Repo};
+use crate::model::{Delivery, NewItem, Repo, TalkRequest};
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
@@ -537,4 +537,30 @@ fn a_multi_repo_turn_defers_whole_documents_that_do_not_fit() {
     assert!(next.contains("End of web.") && !next.contains("# api"));
     assert!(!next.contains("# web-old"));
     assert_eq!(turn(), "\nVision: api@1/c1, web@1/c2, web-old@1/c3.\n");
+}
+
+#[test]
+fn a_talk_request_brings_the_context_of_a_typed_one() {
+    let home = Home::new();
+    let store = home.open();
+    add_approved_vision(&store, "web", "Pages stay small.".into());
+    let request = TalkRequest {
+        words: vec!["Build the kettle page on the site.".into()],
+        agreed: "Build it in web.".into(),
+    };
+    // A retry quotes the event's lines and adds a note.
+    let retried = request.event_text().replace('\n', "\n> ") + "\n[system] Check existing work.";
+    for text in [request.event_text(), retried] {
+        let inbox = [message("event", &text)];
+        let said = turn_repos(&store, &inbox, &mut Default::default()).unwrap();
+        assert!(said.contains("Pages stay small."), "{said}");
+        assert!(!may_stay_silent(true, &inbox));
+    }
+    let other = [message("event", "item-1: From Talk. Build web.\n{}")];
+    assert!(may_stay_silent(true, &other));
+
+    // A new session still knows what was asked.
+    store.post_chat("event", &request.event_text(), true).unwrap();
+    let start = session_start(&ContextParts::load(&store).unwrap());
+    assert!(start.contains("operator via Talk: Build the kettle page on the site.\n"), "{start}");
 }

@@ -49,8 +49,8 @@ plays_for() {
 # else each `on-<word>` of the news. Card agent: `card-<word>` of the question, or `reply-<word>`.
 case $AEON_AGENT in
   orchestrator)
-    told=$(printf '%s\n' "$prompt" | grep '^\[\(operator\|event\)\] ')
-    play=$(plays_for when "$(printf '%s\n' "$told" | grep '^\[operator\] ')" | head -n 1)
+    told=$(printf '%s\n' "$prompt" | grep '^\[\(operator\( via Talk\)\{0,1\}\|event\)\] ')
+    play=$(plays_for when "$(printf '%s\n' "$told" | grep '^\[operator\( via Talk\)\{0,1\}\] ')" | head -n 1)
     [ -n "$play" ] || play=$(plays_for on "$(printf '%s\n' "$told" | grep '^\[event\] ')")
     news=$(printf '%s\n' "$told" | sed -n '/^\[event\] /{s/ (aeon show [0-9]*)$//;s/^\[event\] /- /p;}')
     said=$(json "Noted.~~$news" | tr '\n' '~') ;;

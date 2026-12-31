@@ -2406,7 +2406,8 @@
     },
 
     talk_handoffs_share_the_outgoing_layout_but_keep_their_source() {
-      const header = "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n";
+      const header = "From Talk. Carry the agreed points into any worker brief. This is never merge permission.\n";
+      const oldHeader = header.replace("the agreed", "the transcript and agreed");
       const words = ["Keep <b>both</b>.", "Even on mobile."];
       const summary = "Check **both** layouts.";
       const text = header + JSON.stringify({ "Captain transcript": words, "Agreed points (Talk)": summary });
@@ -2423,6 +2424,8 @@
       unmount();
       unmount = mountChat(view);
       check();
+      addMessages([{ ...event, id: 6503, text: text.replace(header, oldHeader) }], { fresh: true });
+      assert(view.querySelector('.turn.you[data-id="6503"] .talk-summary'), "a chat saved with the older header reads the same");
       addMessages([{ ...event, id: 6501, text: header + "{" }, { ...event, id: 6502, role: "operator" }], { fresh: true });
       assert(view.querySelector('.turn.event[data-id="6501"]'), "an unreadable brief stays visible as a notice");
       assert(view.querySelector('.turn.you[data-id="6502"] .said').textContent === text, "typed text is never reinterpreted");

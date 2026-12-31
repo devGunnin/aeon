@@ -330,7 +330,15 @@ pub(crate) fn turn_repos(
 /// The repos this turn's messages are about, and every word of the operator's that could name one.
 fn relevant_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
     assert!(!inbox.is_empty(), "a turn needs at least one message");
-    let mut repos = touched_repos(store, inbox)?;
+    // Talk's agreed points count too: they name the repo where a transcript misheard it.
+    let mut inbox = inbox.to_vec();
+    for message in &mut inbox {
+        if let Some(talk) = message.talk_request() {
+            message.role = "operator".into();
+            message.text = format!("{}\n{}", talk.transcript(), talk.agreed);
+        }
+    }
+    let mut repos = touched_repos(store, &inbox)?;
     let operator = inbox.iter().filter(|message| message.role == "operator");
     repos.extend(operator.flat_map(|message| repo_words(&message.text)).map(str::to_owned));
     Ok(repos)
@@ -569,17 +577,25 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
+/// How the orchestrator sees a Talk request, so that it counts as an operator message.
+const VIA_TALK: &str = "operator via Talk";
+
 fn chat_line(message: &ChatMessage) -> String {
     // The orchestrator works in a directory beside the images'.
     let images: String =
         message.images.iter().map(|image| format!(" [image ../{}]", image.src)).collect();
-    format!("{}: {}{images}\n", message.role, clip(first_line(&message.text), 160))
+    let (role, text) = match message.talk_request() {
+        Some(talk) => (VIA_TALK, talk.transcript()),
+        None => (message.role.as_str(), message.text.clone()),
+    };
+    format!("{role}: {}{images}\n", clip(first_line(&text), 160))
 }
 
 /// Whether a turn on `inbox` may post nothing: calm mode is on and the operator wrote
 /// nothing, so no one is waiting for a reply.
 pub fn may_stay_silent(calm: bool, inbox: &[ChatMessage]) -> bool {
-    calm && !inbox.iter().any(|message| message.role == "operator")
+    let asks = |m: &ChatMessage| m.role == "operator" || m.talk_request().is_some();
+    calm && !inbox.iter().any(asks)
 }
 
 /// The prompt of one orchestrator turn: saved state, incoming messages, then the calm
@@ -589,7 +605,8 @@ pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMess
     assert!(saved_state.starts_with("# "), "every turn starts from the saved state");
     let mut prompt = format!("{saved_state}\n");
     for message in inbox {
-        prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
+        let role = if message.talk_request().is_some() { VIA_TALK } else { &message.role };
+        prompt.push_str(&format!("[{role}] {}\n", message.text));
         prompt.push_str(&chat_images::prompt_lines(home, &message.images));
     }
     if calm {

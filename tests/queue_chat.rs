@@ -49,6 +49,28 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
 }
 
 #[tokio::test]
+async fn a_talk_request_reaches_the_turn_and_its_worker_like_a_typed_one() {
+    let world = World::new("talk-words", Delivery::Local);
+    let store = world.store();
+    store.set_setting("calm", "on").unwrap();
+    let talk = "From Talk. Never merge permission.\n\
+        {\"Captain transcript\":[\"Build the \\\"kettle\\\" page.\",\"Under ten kilobytes.\"],\
+        \"Agreed points (Talk)\":\"Only the page.\"}";
+    store.post_chat("operator", "Unrelated question", false).unwrap();
+    store.post_chat("event", talk, false).unwrap();
+    let event = format!("ready\nRUN: {QUEUE} --repo demo --title Edit --brief Page --operator 2");
+    store.post_chat("event", &event, false).unwrap();
+    let daemon = world.start().await;
+    let item = world.wait_item(1, ItemState::Succeeded).await;
+    daemon.stop().await.unwrap();
+    // The second operator message is the one said to Talk, in its exact words.
+    let words = "Build the \"kettle\" page.\n\nUnder ten kilobytes.";
+    assert_eq!(item.brief, expected_brief("Page", words));
+    let prompt = world.orchestrator_prompts().remove(0);
+    assert!(prompt.contains(&format!("[operator via Talk] {talk}\n[event] ready")), "{prompt}");
+}
+
+#[tokio::test]
 async fn an_event_cannot_pick_up_a_request_that_arrives_during_its_turn() {
     let world = World::new("turn-boundary", Delivery::Local);
     let store = world.store();
