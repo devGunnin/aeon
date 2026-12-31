@@ -56,7 +56,7 @@ function tab(inbox) {
 }
 tab(false);
 
-// The second half of a double tap must not press what the first one opened.
+// The second half of a double tap must not press what the first one uncovered.
 let shown = 0;
 cards.addEventListener("click", event => { if (performance.now() - shown < 350) event.stopPropagation(); }, true);
 
@@ -267,6 +267,7 @@ function clearReview() {
   hold.classList.remove("pressed");
   if (!$("decision").hidden) {
     $("decision").hidden = true;
+    shown = performance.now();
     if (cards.hidden) panel.classList.remove("open");
     else $("inbox").focus({preventScroll: true});
   }
