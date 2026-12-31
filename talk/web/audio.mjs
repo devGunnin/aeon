@@ -105,16 +105,15 @@ export class Intake {
   }
 
   // Retry only saves, conversation creation and stops. Reuse the segment.
-  // A typed retry must not wait behind a timer or cancel a newer read-back.
   async upload(name, ...args) {
     const parts = this.parts;
     for (let attempt = 0; ; attempt++) {
       try { return await this.api(name, ...args); }
       catch (err) {
-        if (err.name !== "NetworkError" || attempt === 4) throw err;
-        if (name === "type") {
-          if (attempt || parts !== this.parts) throw err;
-        } else await new Promise(resolve => setTimeout(resolve, 2000));
+        if (err.name !== "NetworkError" || attempt === 5) throw err;
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
+        // Typed words end a read-back. A replaced save must not end a newer one.
+        if (name === "type" && parts !== this.parts) throw err;
       }
     }
   }

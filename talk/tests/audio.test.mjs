@@ -310,6 +310,26 @@ test("only an open typed save retries, with its original segment and session", a
   }
 });
 
+test("typed words survive a short outage unless they are replaced meanwhile", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const replaced of [false, true]) {
+    let calls = 0;
+    const lane = new Intake(async (path, body) => {
+      if (++calls < 4) throw new DOMException("offline", "NetworkError");
+      return { id: 1, text: body.text };
+    }, 1);
+    const save = lane.enqueue("Hello", "typed").then(() => true, () => false);
+    for (let i = 0; i < 6; i++) {
+      await new Promise(setImmediate);
+      if (replaced && calls === 2) lane.discard();
+      t.mock.timers.tick(2000);
+    }
+    assert.equal(await save, !replaced);
+    assert.equal(calls, replaced ? 2 : 4);
+    assert.equal(lane.parts.length, replaced ? 0 : 1);
+  }
+});
+
 test("noise while typing, a replacement, and speech after a failed save", async () => {
   const save = Promise.withResolvers();
   const lane = new Intake(async (path, body) => {
