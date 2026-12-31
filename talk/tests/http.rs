@@ -32,10 +32,14 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
-    let remote = "https://aeon.example.ts.net:8444";
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    let proxy_port = proxy_addr.port().to_string();
+    let host = format!("aeon.example.ts.net:{proxy_port}");
+    let remote = &format!("https://{host}");
     let routes = json!({
-        "TCP":{"8444":{"HTTPS":true}},
-        "Web":{"aeon.example.ts.net:8444":{"Handlers":{"/":{"Proxy":format!("http://{addr}")}}}}
+        "TCP":{(&proxy_port):{"HTTPS":true}},
+        "Web":{(&host):{"Handlers":{"/":{"Proxy":format!("http://{addr}")}}}}
     });
     let tailscale = home.0.join("tailscale");
     std::fs::write(&tailscale, format!("#!/bin/sh\nprintf '%s' '{routes}'\n")).unwrap();
@@ -77,12 +81,38 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
         api(remote).header("x-forwarded-for", "::1"),
         api(remote).header("x-forwarded-for", "invalid"),
         api(remote).header("x-forwarded-for", "100.64.0.2, 100.64.0.3"),
-        api(local).header("x-forwarded-for", "127.0.0.1"),
     ] {
         let response = denied.send().await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(response.text().await.unwrap().contains("aeon` command"));
     }
+    let _desktop = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+    let _desktop_peer = proxy.accept().await.unwrap();
+    let desktop = || api(remote).header("x-forwarded-for", "127.0.0.1");
+    assert_eq!(desktop().send().await.unwrap().status(), StatusCode::OK);
+    let mut held = Command::new("bash")
+        .args(["-c", "exec 3<>/dev/tcp/127.0.0.1/$1; echo ready; read", "bash", &proxy_port])
+        .env("AEON_AGENT", "worker")
+        .env("AEON_HOME", &aeon_home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut ready = BufReader::new(held.stdout.take().unwrap()).lines();
+    assert_eq!(ready.next_line().await.unwrap().as_deref(), Some("ready"));
+    let _agent_peer = proxy.accept().await.unwrap();
+    let denied = desktop().send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(denied.text().await.unwrap().contains("http://127.0.0.1:1/"));
+    assert_eq!(api(local).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        api(remote).header("x-forwarded-for", "100.64.0.2").send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    drop(held.stdin.take());
+    held.wait().await.unwrap();
+    assert_eq!(desktop().send().await.unwrap().status(), StatusCode::OK);
     // Keep the marker on the parent only, as with a browser launched by an agent.
     for origin in [local, remote] {
         let host = origin.split_once("://").unwrap().1;

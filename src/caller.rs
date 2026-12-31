@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use axum::extract::connect_info::Connected;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, header::HOST};
 use axum::serve::IncomingStream;
 use tokio::net::TcpListener;
 
@@ -15,8 +15,11 @@ pub const AGENT_ENV: &str = "AEON_AGENT";
 
 const OPERATOR: &str =
     "only the operator does this, in a browser of their own; agents have the `aeon` command";
-const PROXY: &str = "Open Aeon on the computer at its loopback address, or on another device \
-    through private Tailscale Serve. Agents have the `aeon` command.";
+fn proxy_help(chat_port: u16) -> String {
+    format!(
+        "Open Chat on the Aeon computer at http://127.0.0.1:{chat_port}/ or use private Tailscale Serve from another device. Agents have the `aeon` command."
+    )
+}
 
 /// Both ends of a connection to the API.
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +41,11 @@ pub(crate) use linux::is_agent;
 /// Only Linux tells which process holds a connection without another program's help.
 /// Elsewhere every caller passes for the operator: see [`KNOWS_AGENTS`].
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn is_agent(_home: &std::path::Path, _link: Link) -> anyhow::Result<bool> {
+pub(crate) fn is_agent(
+    _home: &Path,
+    _link: Link,
+    _local: Option<&dyn Fn(SocketAddr) -> bool>,
+) -> anyhow::Result<bool> {
     Ok(false)
 }
 
@@ -48,80 +55,106 @@ pub(crate) const KNOWS_AGENTS: bool = cfg!(target_os = "linux");
 
 /// The refusal of a system that cannot tell who is asking.
 pub(crate) const UNTOLD: &str = "this is off on this system: Aeon cannot yet tell here whether \
-     the operator or one of its agents is asking";
+     the operator or one of its agents is asking. Use Chat directly. Agents have the `aeon` command";
 
-/// Serve replaces X-Forwarded-For with the client's IP.
-pub(crate) fn forwarded_source(headers: &HeaderMap) -> Option<IpAddr> {
-    let mut sources = headers.get_all("x-forwarded-for").iter();
-    sources
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<IpAddr>().ok())
-        .filter(|_| sources.next().is_none())
+/// Where a proxied request came from: the client's IP and the proxy's port it asked for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Source {
+    ip: IpAddr,
+    port: u16,
 }
 
-/// The socket owner on the backend is the proxy, so we cannot distinguish a
-/// local browser from a local agent there. Send local callers to the loopback
-/// address where we can tell. Talk requires the source on its remote route.
+/// Serve replaces X-Forwarded-For with the client's IP and keeps its Host.
+pub(crate) fn forwarded_source(headers: &HeaderMap) -> Option<Source> {
+    let mut sources = headers.get_all("x-forwarded-for").iter();
+    let ip = sources.next()?.to_str().ok()?.parse::<IpAddr>().ok()?.to_canonical();
+    let host = headers.get(HOST)?.to_str().ok()?.parse::<axum::http::uri::Authority>().ok()?;
+    let default_port = if headers.get("x-forwarded-proto").is_some_and(|value| value == "http") {
+        80
+    } else {
+        443
+    };
+    let port = host.port_u16().unwrap_or(default_port);
+    sources.next().is_none().then_some(Source { ip, port })
+}
+
+/// The socket owner on the backend is the proxy. For a client on this computer, look at
+/// who holds the connections to the proxy instead: none may be an agent's. Talk requires
+/// the source on its remote route.
 pub(crate) async fn only_operator(
     home: &Path,
     link: Link,
-    source: Option<IpAddr>,
+    source: Option<Source>,
     require_source: bool,
+    chat_port: u16,
 ) -> Result<()> {
-    ensure!(!require_source || source.is_some(), "{PROXY}");
+    ensure!(
+        !require_source || source.is_some(),
+        "Could not identify the source through Serve. {}",
+        proxy_help(chat_port)
+    );
 
     let home = home.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        if let Some(source) = source {
-            ensure!(!local_address(source)?, "{PROXY}");
-        }
-        ensure!(!is_agent(&home, link).context("could not tell who is asking")?, "{OPERATOR}");
+        let own = if source.is_some() {
+            own_addresses().with_context(|| proxy_help(chat_port))?
+        } else {
+            Vec::new()
+        };
+        let is_own = |ip: IpAddr| ip.is_loopback() || ip.is_unspecified() || own.contains(&ip);
+        let proxy = source.filter(|source| is_own(source.ip)).map(|source| source.port);
+        let clients = |to: SocketAddr| Some(to.port()) == proxy && is_own(to.ip());
+        let asked = is_agent(&home, link, proxy.is_some().then_some(&clients));
+        let refusal = || {
+            if proxy.is_some() {
+                format!("A local agent may be using this Serve port. {}", proxy_help(chat_port))
+            } else {
+                OPERATOR.to_owned()
+            }
+        };
+        ensure!(
+            !asked.with_context(|| format!("Could not tell who is asking. {}", refusal()))?,
+            "{}",
+            refusal()
+        );
         Ok(())
     })
     .await
-    .context("the check stopped")?
+    .with_context(|| format!("The caller check stopped. {}", proxy_help(chat_port)))?
 }
 
-/// Include both address families and all local interfaces, including tailscale0.
-fn local_address(source: IpAddr) -> Result<bool> {
-    let source = source.to_canonical();
-    if source.is_loopback() || source.is_unspecified() {
-        return Ok(true);
-    }
+/// Every address of this computer, in both families, including tailscale0's.
+fn own_addresses() -> Result<Vec<IpAddr>> {
     let mut first = std::ptr::null_mut();
+    let mut found = Vec::new();
     // SAFETY: getifaddrs returns a linked list of initialized interface addresses.
     // The list remains valid until freeifaddrs, and each address is read by family.
     unsafe {
         if libc::getifaddrs(&mut first) != 0 {
-            return Err(std::io::Error::last_os_error()).context(PROXY);
+            return Err(std::io::Error::last_os_error()).context("could not list local addresses");
         }
         let mut entry = first;
-        let mut local = false;
         while let Some(interface) = entry.as_ref() {
             if let Some(addr) = interface.ifa_addr.as_ref() {
-                let ip = match addr.sa_family as libc::c_int {
-                    libc::AF_INET => Some(IpAddr::from(
+                match addr.sa_family as libc::c_int {
+                    libc::AF_INET => found.push(IpAddr::from(
                         (*(interface.ifa_addr.cast::<libc::sockaddr_in>()))
                             .sin_addr
                             .s_addr
                             .to_ne_bytes(),
                     )),
-                    libc::AF_INET6 => Some(IpAddr::from(
+                    libc::AF_INET6 => found.push(IpAddr::from(
                         (*(interface.ifa_addr.cast::<libc::sockaddr_in6>())).sin6_addr.s6_addr,
                     )),
-                    _ => None,
-                };
-                if ip.is_some_and(|ip| ip.to_canonical() == source) {
-                    local = true;
-                    break;
+                    _ => {}
                 }
             }
             entry = interface.ifa_next;
         }
         libc::freeifaddrs(first);
-        Ok(local)
     }
+    found.iter_mut().for_each(|ip| *ip = ip.to_canonical());
+    Ok(found)
 }
 
 #[cfg(target_os = "linux")]
@@ -152,12 +185,28 @@ mod linux {
     /// of a loopback listener is on this machine: one that is not found, or is gone before it
     /// could be looked at, is an error and no operator. One whose files this user may not read,
     /// such as a tunnel or another user's browser, is no agent.
-    pub(crate) fn is_agent(home: &Path, link: Link) -> Result<bool> {
+    ///
+    /// `to_proxy` tells the connections to a proxy that forwards for a client on this machine.
+    /// It does not say which one it forwards: one held by an agent makes the answer yes.
+    pub(crate) fn is_agent(
+        home: &Path,
+        link: Link,
+        to_proxy: Option<&dyn Fn(SocketAddr) -> bool>,
+    ) -> Result<bool> {
         let ours = link.ours.context("the connection closed before it was served")?;
         let inode = socket(link.peer, ours)?;
+        let mut proxy_clients;
+        let inodes = if let Some(to_proxy) = to_proxy {
+            proxy_clients = clients(to_proxy)?;
+            ensure!(!proxy_clients.is_empty(), "no connection to Serve could be found");
+            proxy_clients.push(inode.clone());
+            proxy_clients.as_slice()
+        } else {
+            std::slice::from_ref(&inode)
+        };
         let processes = processes(home)?;
         let mut agents = processes.keys().filter(|pid| descends(&processes, **pid));
-        if agents.any(|pid| holds(*pid, &inode)) {
+        if agents.any(|pid| holds(*pid, inodes)) {
             return Ok(true);
         }
         // An agent that ended during the search was not in it. Its socket is not there either.
@@ -181,6 +230,30 @@ mod linux {
             }
         }
         bail!("the caller's connection is in no socket table of this machine")
+    }
+
+    /// The inodes of the open connections to the proxy.
+    fn clients(to_proxy: &dyn Fn(SocketAddr) -> bool) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        for table in TABLES {
+            let text = match fs::read_to_string(table) {
+                Ok(text) => text,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err).with_context(|| format!("could not read {table}")),
+            };
+            for line in text.lines().skip(1) {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let &[_, _, remote, _, _, _, _, _, _, inode, ..] = fields.as_slice() else {
+                    bail!("unexpected {table}: line `{line}`");
+                };
+                // A half-closed connection can still be carrying a request.
+                let remote = parse_endpoint(remote).with_context(|| format!("line `{line}`"))?;
+                if inode != ORPHANED && to_proxy(remote.into()) {
+                    found.push(inode.to_string());
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The inode of the socket that goes from `peer` to `ours` in one of the kernel's tables.
@@ -261,11 +334,14 @@ mod linux {
         false
     }
 
-    fn holds(pid: u32, inode: &str) -> bool {
+    fn holds(pid: u32, inodes: &[String]) -> bool {
         let Ok(files) = fs::read_dir(format!("/proc/{pid}/fd")) else { return false };
-        let socket = format!("socket:[{inode}]");
         files.flatten().any(|file| {
-            fs::read_link(file.path()).is_ok_and(|to| to.as_os_str() == socket.as_str())
+            fs::read_link(file.path()).is_ok_and(|to| {
+                to.to_str()
+                    .and_then(|to| to.strip_prefix("socket:[")?.strip_suffix(']'))
+                    .is_some_and(|inode| inodes.iter().any(|candidate| candidate == inode))
+            })
         })
     }
 
@@ -311,15 +387,55 @@ mod linux {
             let (served, peer) = listener.accept().unwrap();
             let link = Link { peer, ours: served.local_addr().ok() };
             let home = Path::new("/no/such/home");
-            assert!(!is_agent(home, link).unwrap(), "no agent of that home holds it");
+            assert!(!is_agent(home, link, None).unwrap(), "no agent of that home holds it");
 
-            let unserved = is_agent(home, Link { ours: None, ..link }).unwrap_err();
+            let unserved = is_agent(home, Link { ours: None, ..link }, None).unwrap_err();
             assert!(unserved.to_string().contains("closed before"), "{unserved}");
             drop(client);
-            let closed = is_agent(home, link).unwrap_err();
+            let closed = is_agent(home, link, None).unwrap_err();
             assert!(closed.to_string().contains("the caller closed its connection"), "{closed}");
             drop(served);
-            assert!(is_agent(home, Link { peer: "127.0.0.1:1".parse().unwrap(), ..link }).is_err());
+            assert!(
+                is_agent(home, Link { peer: "127.0.0.1:1".parse().unwrap(), ..link }, None)
+                    .is_err()
+            );
+        }
+
+        #[test]
+        fn a_local_client_of_a_proxy_is_told_by_who_holds_the_connection_to_it() {
+            use std::io::Read;
+
+            let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+            let _forwarded = TcpStream::connect(backend.local_addr().unwrap()).unwrap();
+            let (served, peer) = backend.accept().unwrap();
+            let link = Link { peer, ours: served.local_addr().ok() };
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = proxy.local_addr().unwrap();
+            let home = Path::new("/no/such/home/behind-a-proxy");
+            let asked = || is_agent(home, link, Some(&|to| to == at));
+            assert!(asked().is_err(), "no client holds a connection to the proxy");
+
+            let _browser = TcpStream::connect(at).unwrap();
+            assert!(!asked().unwrap(), "the operator's own browser on this computer");
+
+            let mut agent = std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    "exec 3<>/dev/tcp/127.0.0.1/$0; echo >&3; read",
+                    &at.port().to_string(),
+                ])
+                .env(AGENT_ENV, "worker")
+                .env("AEON_HOME", home)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let _browsers_end = proxy.accept().unwrap();
+            let mut agents_end = proxy.accept().unwrap().0;
+            agents_end.read_exact(&mut [0]).unwrap();
+            assert!(asked().unwrap(), "an agent has one open too");
+            drop(agent.stdin.take());
+            agent.wait().unwrap();
+            assert!(!asked().unwrap(), "the agent's is closed");
         }
     }
 }

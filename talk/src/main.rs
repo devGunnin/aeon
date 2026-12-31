@@ -52,6 +52,7 @@ struct Args {
 struct App {
     home: PathBuf,
     aeon_home: PathBuf,
+    aeon_port: u16,
     origins: Vec<String>,
     pairing: String,
     aeon_local: String,
@@ -123,6 +124,7 @@ async fn main() -> Result<()> {
         .context("Set AEON_HOME or HOME")?;
     let app = Arc::new(App {
         aeon_home: aeon_home.canonicalize().unwrap_or(aeon_home),
+        aeon_port: args.aeon_port,
         aeon: aeon::Aeon::new(args.aeon_port)?,
         aeon_local: format!("http://127.0.0.1:{}", args.aeon_port),
         pairing: access::nonce()?,
@@ -198,10 +200,11 @@ async fn authorize(
         link,
         caller::forwarded_source(headers),
         origin != &app.origins[0],
+        app.aeon_port,
     )
     .await
     {
-        return (StatusCode::FORBIDDEN, error.to_string()).into_response();
+        return (StatusCode::FORBIDDEN, format!("{error:#}")).into_response();
     }
     if request.uri().path().starts_with("/api/")
         && (headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(origin)

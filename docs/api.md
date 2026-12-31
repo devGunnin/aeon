@@ -17,10 +17,14 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   would pass for the operator's word. On Linux Aeon looks up the process at the other end of the
   connection, whichever spelling of the address it used, and refuses a change when it cannot tell
   whose connection it is. Private Tailscale Serve supplies the original source IP in
-  `X-Forwarded-For`. Operator actions with a forwarded source on this computer are refused,
-  since the proxy would hide the original process. Use loopback on the computer and Serve
-  from another device. Other proxies may hide the source, and on macOS Aeon cannot identify
-  agent processes. These checks are guards against mistakes by agents running as the same user.
+  `X-Forwarded-For`. For a source on this computer, Aeon looks up the connections to the
+  advertised Serve port as well. If an identifiable agent holds one, operator actions
+  from this computer through that port are refused, since the proxy does not identify which
+  connection it is forwarding. If the check cannot establish the caller, it also refuses.
+  A separate operator browser on this computer can use the local Chat URL given in the
+  refusal until the agent disconnects. Requests from other devices through Serve continue
+  to work. Other proxies may hide the source, and on macOS Aeon cannot identify agent
+  processes. These checks are guards against mistakes by agents running as the same user.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, card, memory, directive,
   pending profile suggestion, web file or path. Invalid requests return `400`, including
   unreadable bodies or queries. A failed settings transaction returns `500`.
@@ -237,7 +241,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | --- | --- |
 | `GET /api/status` | `{"version", "calm", "items": {"queued": 2, ...}, "max_agents", "last_event_id", "text"}`; `text` is what `/status` prints. |
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
-| `POST /api/talk/open` | Starts or reuses the optional Talk executable beside this daemon. Returns a private `{"url":"…"}` with `Cache-Control: no-store`. The fragment pairs one tab. Never log or share it. Requires Linux caller identification and a matching Chat Origin and Host. Remote pairing requires dedicated private Tailscale Serve routes on the same host for this Aeon and Talk, with a single non-local source IP supplied by Serve. Funnel is refused. Talk also checks the caller at its own listener. |
+| `POST /api/talk/open` | Starts or reuses the optional Talk executable beside this daemon. Returns a private `{"url":"…"}` with `Cache-Control: no-store`. The fragment pairs one tab. Never log or share it. Requires Linux caller identification and a matching Chat Origin and Host. Remote pairing requires dedicated private Tailscale Serve routes on the same host for this Aeon and Talk, with a single source IP supplied by Serve. The operator check also covers connections from the Aeon computer to the Serve port. Funnel is refused. Talk also checks the caller at its own listener. |
 | `POST /api/talk/handoff` `{"words":["..."],"agreed":"..."}` | Returns `{"message": ...}` on local acceptance. Queues a redacted event for the orchestrator, separating transcript turns from Talk’s brief. No part can count as an operator chat quote. |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |

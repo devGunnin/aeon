@@ -2,7 +2,6 @@
 //! uses nothing else.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
@@ -242,6 +241,7 @@ async fn check_caller(
             link,
             caller::forwarded_source(request.headers()),
             remote_talk,
+            ctx.talk.app_port,
         )
         .await
     {
@@ -507,8 +507,14 @@ async fn setup_overview(
     headers: HeaderMap,
     Query(query): Query<ChecksQuery>,
 ) -> Response {
-    if let Err(err) =
-        caller::only_operator(&ctx.home, link, caller::forwarded_source(&headers), false).await
+    if let Err(err) = caller::only_operator(
+        &ctx.home,
+        link,
+        caller::forwarded_source(&headers),
+        false,
+        ctx.talk.app_port,
+    )
+    .await
     {
         let body = Json(json!({ "error": format!("{err:#}") }));
         return (StatusCode::FORBIDDEN, body).into_response();
@@ -915,7 +921,7 @@ async fn stream(
     mut socket: WebSocket,
     ctx: Arc<Ctx>,
     link: Link,
-    source: Option<IpAddr>,
+    source: Option<caller::Source>,
     after: Option<i64>,
 ) -> anyhow::Result<()> {
     let (mut live, snapshot) = {
@@ -960,7 +966,7 @@ async fn receive(
     socket: &mut WebSocket,
     ctx: &Ctx,
     link: Link,
-    source: Option<IpAddr>,
+    source: Option<caller::Source>,
     text: &str,
 ) -> anyhow::Result<()> {
     let parsed: Result<Value, _> = serde_json::from_str(text);
@@ -969,10 +975,12 @@ async fn receive(
         _ => None,
     };
     let outcome = match said {
-        Some(said) => match caller::only_operator(&ctx.home, link, source, false).await {
-            Ok(()) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
-            Err(err) => Err(err),
-        },
+        Some(said) => {
+            match caller::only_operator(&ctx.home, link, source, false, ctx.talk.app_port).await {
+                Ok(()) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
+                Err(err) => Err(err),
+            }
+        }
         None => Err(anyhow::anyhow!("expected {{\"type\":\"chat\",\"text\":...}}")),
     };
     if let Err(err) = outcome {
