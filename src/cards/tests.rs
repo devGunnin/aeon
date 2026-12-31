@@ -47,7 +47,7 @@ fn a_card_that_asks_little_is_still_saved() {
         { "label": " Left. ", "detail": "d".repeat(300), "pros": ["short"] }, { "label": "Right" } ] });
     let (body, notes) = asks(Kind::Direction, &text.to_string()).unwrap();
     assert_eq!(body.title.unwrap().len(), 90);
-    let right = Offer { label: "Right".into(), detail: String::new() };
+    let right = Offer { label: "Right".into(), detail: String::new(), merge: false };
     assert_eq!((body.options[0].label.as_str(), &body.options[1]), ("Left", &right));
     assert!(body.options[0].detail.chars().count() <= 200);
     assert_eq!(notes[0], "title: 90 characters, the list shows 72");
@@ -273,6 +273,99 @@ fn merge_authority_is_the_merge_answer_for_that_commit_and_nothing_else() {
 }
 
 #[test]
+fn only_an_explicit_merge_option_on_a_merge_card_can_grant_permission() {
+    let desk = Desk::new();
+    let item = desk.queue(&[]);
+    let shipped = desk.succeed(item, "abc1234def");
+    let label = "Merge, add to the release";
+    let draft = r#"{"options":[{"label":"Merge","also":"add to the release","merge_now":true},
+        {"label":"Merge if green","effect":"merge"},
+        {"label":"Don't merge","also":"wait","merge_now":true},
+        {"label":"Ship it","detail":"Merge, add to the release"}]}"#;
+    let ordinary = desk.ask("What next?", |_| {}).unwrap();
+    let (ordinary, _) = desk.write(&ordinary, draft).unwrap();
+    assert!(ordinary.options.iter().all(|o| o.effect != Effect::Merge));
+
+    let bare = desk.bare_merge_card(item);
+    let (bare, _) = desk.write(&bare, draft).unwrap();
+    assert!(bare.options.iter().all(|o| o.effect != Effect::Merge));
+    assert!(desk.choose(&bare, label).unwrap_err().to_string().contains("cannot authorize"));
+    let shown = desk.pin(&bare, "main", "+one\n", |_| {});
+    assert!(shown.options[3..].iter().all(|o| o.effect == Effect::Answer));
+    assert!(desk.choose(&shown, "Merge, publish").is_err());
+    let words = Answer::Said { text: label.into(), revision: shown.revision };
+    let done = desk.store.resolve_card(shown.id, &words).unwrap();
+    assert_eq!(done.resolution.unwrap().effect, Effect::Answer);
+
+    // An old label that looks identical has no effect. Changing the action changes the revision.
+    let card = desk.merge_card(item);
+    let plain = r#"{"options":[{"label":"Merge, add to the release"}]}"#;
+    let (old, notes) = desk.write(&card, plain).unwrap();
+    assert!(notes.iter().any(|note| note.contains("also")));
+    assert_eq!(old.options[2].detail, "nothing is merged");
+    let (new, _) = desk
+        .write(
+            &old,
+            r#"{"options":[{"label":"Merge","also":"add to the release","merge_now":true}]}"#,
+        )
+        .unwrap();
+    assert!(desk.choose(&old, label).unwrap_err().to_string().contains("changed while"));
+    desk.choose(&new, label).unwrap();
+    let changed = Item { commit_sha: Some("fff".into()), ..shipped.clone() };
+    assert!(desk.store.merge_verdict(&changed).unwrap().is_none());
+    desk.choose(&desk.merge_card(item), "Not yet").unwrap();
+    assert!(matches!(desk.store.merge_verdict(&shipped).unwrap(), Some(MergeVerdict::Refused(_))));
+    assert!(desk.store.card(new.id).unwrap().taken_back_by.is_some());
+}
+
+#[test]
+fn combined_choices_need_an_explicit_merge_now_declaration() {
+    let answered = |also: &str, detail: &str, merge_now: Option<bool>| {
+        let desk = Desk::new();
+        let item = desk.queue(&[]);
+        let shipped = desk.succeed(item, "abc1234def");
+        let mut offer = json!({ "label": "Merge", "also": also, "detail": detail });
+        if let Some(now) = merge_now {
+            offer["merge_now"] = json!(now);
+        }
+        let draft = json!({ "options": [offer] }).to_string();
+        let (card, _) = desk.write(&desk.merge_card(item), &draft).unwrap();
+        let shown = card.options[2].clone();
+        assert_eq!(shown.label, format!("Merge, {also}"));
+        desk.choose(&card, &shown.label).unwrap();
+        let verdict = desk.store.merge_verdict(&shipped).unwrap();
+        let granted = matches!(verdict, Some(MergeVerdict::Granted { .. }));
+        let consequence =
+            if granted { "authorizes this commit, no other" } else { "nothing is merged" };
+        assert!(shown.detail.starts_with(consequence), "{shown:?}");
+        let told = desk.events().pop().unwrap();
+        if !detail.is_empty() {
+            assert!(told.contains(detail), "{told}");
+        }
+        (granted, told)
+    };
+    for also in [
+        "later",
+        "not yet",
+        "If CI is green",
+        "tonight",
+        "hold off until reviewed",
+        "add to the release",
+    ] {
+        for declaration in [None, Some(false)] {
+            let (granted, told) = answered(also, "", declaration);
+            assert!(!granted && told.contains("no authority to merge"), "{also}: {told}");
+        }
+    }
+    let (granted, told) = answered("add to the release", "Merge only after review", None);
+    assert!(!granted && told.contains("no authority to merge"), "{told}");
+    for also in ["then tag it once CI is green", "don't release yet", "not in the release notes"] {
+        let (granted, told) = answered(also, "", Some(true));
+        assert!(granted && told.contains("ask for fresh approval when ready"), "{also}: {told}");
+    }
+}
+
+#[test]
 fn the_last_answer_about_a_commit_is_the_one_that_counts() {
     let desk = Desk::new();
     let item = desk.queue(&[]);
@@ -475,7 +568,7 @@ fn a_merge_is_authorized_only_by_an_answer_to_the_change_on_the_card() {
     desk.choose(&longer, "Merge").unwrap();
     let shown = Shown { into: "production".into(), from: "base".into() };
     let verdict = desk.store.merge_verdict(&shipped).unwrap();
-    assert_eq!(verdict, Some(MergeVerdict::Granted { card: 1, shown }));
+    assert_eq!(verdict, Some(MergeVerdict::Granted { card: 1, label: "Merge".into(), shown }));
 }
 
 #[test]

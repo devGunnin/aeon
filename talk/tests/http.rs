@@ -44,10 +44,12 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             "kind":"profile","grants":"Merge without asking: yes"
         }}))))
         .route("/api/engines",get(async ||Json(json!({"engines":[{
-            "id":"claude-code", "state":"ready", "models":["claude-sonnet-test"], "efforts":["low"]
+            "id":"claude-code", "state":"ready", "models":["claude-haiku-test","claude-sonnet-5-6","claude-sonnet-5-5"], "efforts":["low","medium"]
         }]}))))
         .route("/api/cards/3",get(async ||Json(json!({"card":{
-            "kind":"merge", "id":3,"repo":"garden","commit_sha":"abc","item_id":2,"lands":{"into":"main"}
+            "kind":"merge", "id":3,"repo":"garden","item_id":2,"lands":{"into":"main"},
+            "commit_sha":"a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65",
+            "question":"Merge the irrigation fix?"
         }}))))
         .route("/api/profile/document",get(async ||Json(json!({"text":"Blue"}))));
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -63,16 +65,19 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .unwrap();
     std::os::unix::fs::symlink("/bin/false", home.0.join("claude")).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
-        .env_clear()
-        .env("HOME", &home.0)
-        .env("PATH", &home.0)
-        .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
-        .arg(&home.0)
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let launch = || {
+        Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("PATH", &home.0)
+            .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
+            .arg(&home.0)
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut child = launch();
     let line =
         BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
     let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
@@ -103,14 +108,35 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             .await
             .unwrap()
     };
-    let mut config = send("settings", json!({})).await["config"].clone();
-    assert_eq!(config["model"], "claude-sonnet-test");
+    let settings = send("settings", json!({})).await;
+    assert_eq!(settings["quick"], json!(["claude-haiku-test", "low"]));
+    let mut config = settings["config"].clone();
+    assert_eq!(config["model"], "claude-sonnet-5-6");
+    assert_eq!(config["effort"], "low");
+    config["effort"] = "medium".into();
     config["prompt"] = "Speak softly.".into();
+    send("configure", config.clone()).await;
+    assert_eq!(send("settings", json!({})).await["config"], config);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(home.0.join("settings.json")).unwrap())
+            .unwrap(),
+        config
+    );
+    config["model"] = "claude-haiku-test".into();
+    config["effort"] = "low".into();
     send("configure", config.clone()).await;
     assert_eq!(send("settings", json!({})).await["config"], config);
     let dialogue = send("dialogues", json!("new")).await["id"].clone();
     let tool =
         async |action: Value| send("tool", json!({"action":action,"dialogue":dialogue})).await;
+    // A browser replay identifies the same ordinary PCM, never a new turn.
+    let upload =
+        |pcm: Vec<u8>| private(&format!("hear?dialogue={dialogue}&segment=1")).body(pcm).send();
+    let (a, b) = tokio::join!(upload(vec![0; 3200]), upload(vec![0; 3200]));
+    for response in [a, b] {
+        assert_eq!(response.unwrap().json::<Value>().await.unwrap(), json!({"text":""}));
+    }
+    assert_eq!(upload(vec![1; 3200]).await.unwrap().status(), StatusCode::BAD_REQUEST);
     // Seed a recognizer transcript without starting either speech worker.
     let words = "Hey, could you ask the orchestrator when the seeds arrive?";
     let db = rusqlite::Connection::open(home.0.join("memory.sqlite3")).unwrap();
@@ -125,7 +151,9 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(missing["ok"], false);
     assert!(missing["observation"]["error"].is_string());
     assert!(messages.try_recv().is_err());
-    let pending = tool(json!({"tool":"send","turns":[turn],"agreed":"Seed delivery date?"}));
+    let request = json!({"dialogue":dialogue,"request_id":"send-1",
+        "action":{"tool":"send","turns":[turn],"agreed":"Seed delivery date?"}});
+    let pending = send("tool", request.clone());
     tokio::pin!(pending);
     tokio::select! {
         message = messages.recv() => assert_eq!(message.unwrap(),
@@ -137,10 +165,24 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(history["turns"].as_array().unwrap().len(), 2);
     assert_eq!(history["turns"][1]["role"], "activity");
     assert_eq!(history["turns"][1]["text"], "send · Seed delivery date? · Attempt started");
+    // Replay while the first request is still awaiting Aeon's receipt.
+    let replay = send("tool", request.clone());
+    tokio::pin!(replay);
+    tokio::select! {
+        _ = messages.recv() => panic!("replay dispatched a second message"),
+        _ = &mut replay => panic!("replay returned before Aeon answered"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+    }
     release.notify_one();
     let sent = pending.await;
     assert_eq!(sent["say"], "Queued for the orchestrator as message 27.");
-    let ask = tool(json!({"tool":"ask","id":8,"question":"Do the pots fit?"})).await;
+    assert_eq!(replay.await, sent);
+    // A connection dropped after delivery can replay even after the first call finished.
+    assert_eq!(send("tool", request).await, sent);
+    let mut question = json!({"dialogue":dialogue,"request_id":"ask-1",
+        "action":{"tool":"ask","id":8,"question":"Do the pots fit?"}});
+    let ask = send("tool", question.clone()).await;
+    assert_eq!(send("tool", question.clone()).await, ask);
     assert_eq!(messages.try_recv().unwrap(), json!({"text":"Question via Talk: Do the pots fit?"}));
     assert_eq!(ask["say"], "Asked the agent on card 8.");
     for reply in [sent, ask] {
@@ -158,11 +200,25 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     );
     assert_eq!(history["turns"][3]["text"], "ask · Do the pots fit? · Attempt started");
     assert_eq!(history["turns"][4]["text"], "ask · Do the pots fit? · Asked the agent on card 8.");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 5);
+    // A new request ID is a new deliberate question, even with identical wording.
+    question["request_id"] = "ask-2".into();
+    assert_eq!(
+        send("tool", question).await,
+        json!({"say":"Asked the agent on card 8.","receipt":"Asked the agent on card 8.","ok":true})
+    );
+    assert_eq!(messages.try_recv().unwrap(), json!({"text":"Question via Talk: Do the pots fit?"}));
+    assert!(messages.try_recv().is_err());
     // A failed write ends the turn too. Never put it back into the model's tool loop.
-    let failed = tool(json!({"tool":"ask","id":9,"question":"When?"})).await;
+    let failure = json!({"dialogue":dialogue,"request_id":"ask-3",
+        "action":{"tool":"ask","id":9,"question":"When?"}});
+    let failed = send("tool", failure.clone()).await;
+    assert_eq!(send("tool", failure).await, failed);
     assert_eq!(failed["ok"], false);
     assert!(failed["say"].as_str().unwrap().contains("Card has closed"));
     assert!(failed.get("observation").is_none());
+    let history = send("dialogues", json!({"open":dialogue})).await;
+    assert_eq!(history["turns"].as_array().unwrap().len(), 9);
 
     let grant = tool(json!({"tool":"answer","id":4,"label":"Approve"})).await;
     assert_eq!(grant["link"], "inbox/4");
@@ -170,6 +226,14 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let merge = tool(json!({"tool":"answer","id":3,"label":"Merge"})).await;
     assert_eq!(merge["link"], "inbox/3");
     assert!(merge.get("review").is_none());
+    assert_eq!(
+        merge["say"],
+        "Card 3 is a merge for garden, item 2, into main. Open Inbox and tap your choice."
+    );
+    let card = tool(json!({"tool":"card","id":3})).await;
+    let data: Value = serde_json::from_str(card["observation"]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data["card"]["commit_sha"], "a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65");
+    assert!(messages.try_recv().is_err());
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());
@@ -177,5 +241,26 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
     assert!(blocked.text().await.unwrap().contains("paid extra usage"));
     assert!(!home.0.join("talk").exists());
+    child.kill().await.unwrap();
+
+    // A fresh process must honor the saved model and effort as well.
+    let mut child = launch();
+    let line =
+        BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
+    let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
+    let reopened: Value = client
+        .post(format!("{origin}/api/settings"))
+        .header("Origin", origin)
+        .header("x-talk", secret)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reopened["config"], config);
     child.kill().await.unwrap();
 }

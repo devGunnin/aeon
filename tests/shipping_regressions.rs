@@ -384,6 +384,10 @@ Merge without asking: yes
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
     let (ok, said) = world.aeon(&["merge", "1"]);
     assert!(!ok && said.contains(&pushed) && said.contains("queue a review of"), "{said}");
+    assert!(
+        said.contains("If standing merge authority applies") && said.contains("--reviewed-by"),
+        "{said}"
+    );
     let review = review_report(&world, &pushed[..7]);
     let pending = world.queue("Pending review", "Review the PR", |_| {});
     let failed = world.queue("Failed review", "Review the PR", |_| {});

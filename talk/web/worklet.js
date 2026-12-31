@@ -4,6 +4,7 @@ const RATE = 16_000;
 const BLOCK = 640;
 
 class Down extends AudioWorkletProcessor {
+  sequence = 0;
   block = new Int16Array(BLOCK);
   filled = 0;
   energy = 0;
@@ -14,7 +15,10 @@ class Down extends AudioWorkletProcessor {
 
   process([input]) {
     const channel = input[0];
-    if (!channel) return true;
+    if (!channel) {
+      this.sequence++;
+      return true;
+    }
     for (const sample of channel) {
       this.sum += sample;
       this.count += 1;
@@ -32,7 +36,7 @@ class Down extends AudioWorkletProcessor {
     this.block[this.filled++] = Math.max(-1, Math.min(1, sample)) * 32767;
     if (this.filled < BLOCK) return;
     const level = Math.sqrt(this.energy / BLOCK);
-    this.port.postMessage({ samples: this.block, level }, [this.block.buffer]);
+    this.port.postMessage({ samples: this.block, level, sequence: this.sequence++ }, [this.block.buffer]);
     this.block = new Int16Array(BLOCK);
     this.filled = this.energy = 0;
   }

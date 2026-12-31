@@ -7,8 +7,10 @@ mod memory;
 mod settings;
 mod speech;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -24,6 +26,10 @@ use clap::Parser;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::{Catalog, Settings};
+use tokio::sync::watch;
+
+type Segments = HashMap<(i64, String), (Instant, u64, ToolReceipt)>;
+type ToolReceipt = watch::Receiver<Option<Result<Value, String>>>;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -52,6 +58,8 @@ struct App {
     settings: Mutex<Settings>,
     catalog: Mutex<Option<Catalog>>,
     pending: Mutex<Option<dialogue::Pending>>,
+    segments: Mutex<Segments>,
+    tool_receipts: Mutex<HashMap<(i64, String), (Instant, ToolReceipt)>>,
     voice: speech::Speech,
     hearing: speech::Speech,
     agent: agent::Agent,
@@ -113,6 +121,8 @@ async fn main() -> Result<()> {
         settings: Mutex::new(Settings::load(&home)?),
         catalog: Mutex::default(),
         pending: Mutex::default(),
+        segments: Mutex::default(),
+        tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
         voice: speech::Speech::new(&home, speech::Mode::Speak),
         hearing: speech::Speech::new(&home, speech::Mode::Hear),
@@ -187,8 +197,9 @@ async fn settings(State(app): Shared, headers: axum::http::HeaderMap) -> Reply {
     let mut settings = app.settings.lock().unwrap();
     let quick = catalog.suggest(false);
     if settings.model.is_empty() {
-        settings.model = quick.0.into();
-        settings.effort = quick.1.into();
+        let (model, effort) = catalog.default_choice();
+        settings.model = model.into();
+        settings.effort = effort.into();
     }
     let aeon = if headers[header::ORIGIN] == app.origins[0] {
         Some(&app.aeon_local)
@@ -243,10 +254,43 @@ async fn prepare(State(app): Shared) -> Reply {
 struct Hear {
     dialogue: i64,
     ticket: Option<String>,
+    segment: Option<String>,
 }
 async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Reply {
-    let text = app.hearing.transcribe(&audio).await?;
-    Ok(Json(app.heard(query.dialogue, text, query.ticket).await?))
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(segment) = query.segment else {
+        let text = app.hearing.transcribe(&audio).await?;
+        return Ok(Json(app.heard(query.dialogue, text, query.ticket).await?));
+    };
+    // The browser may replay a body even after recognition started. Save
+    // once, independently of the HTTP connection, without caching any PCM.
+    let mut hash = DefaultHasher::new();
+    audio.hash(&mut hash);
+    let fingerprint = hash.finish();
+    let receipt = {
+        let mut cache = app.segments.lock().unwrap();
+        cache.retain(|_, (start, _, result)| {
+            result.borrow().is_none() || start.elapsed().as_secs() < 300
+        });
+        let (_, original, receipt) = cache.entry((query.dialogue, segment)).or_insert_with(|| {
+            let (sender, receiver) = watch::channel(None);
+            let job = app.clone();
+            tokio::spawn(async move {
+                let result = async {
+                    let text = job.hearing.transcribe(&audio).await?;
+                    job.heard(query.dialogue, text, None).await
+                }
+                .await;
+                sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
+            });
+            (Instant::now(), fingerprint, receiver)
+        });
+        if fingerprint != *original {
+            return Err(anyhow::anyhow!("Audio changed. Please repeat the last part.").into());
+        }
+        receipt.clone()
+    };
+    received(receipt).await
 }
 
 async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Reply {
@@ -257,9 +301,47 @@ async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Repl
 struct Call {
     dialogue: i64,
     action: aeon::Tool,
+    request_id: Option<String>,
 }
 async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
-    Ok(Json(app.tool(call.dialogue, call.action).await?))
+    let Call { dialogue, action, request_id } = call;
+    let Some(id) =
+        request_id.filter(|_| matches!(action, aeon::Tool::Send { .. } | aeon::Tool::Ask { .. }))
+    else {
+        return Ok(Json(app.tool(dialogue, action).await?));
+    };
+    // Chromium can replay a POST on a reused connection after delivery but before
+    // response headers. Keep the same outcome for the browser's 10-second deadline.
+    let receipt = {
+        let mut receipts = app.tool_receipts.lock().unwrap();
+        receipts.retain(|_, (started, _)| started.elapsed() < Duration::from_secs(60));
+        receipts
+            .entry((dialogue, id))
+            .or_insert_with(|| {
+                let (sender, receiver) = watch::channel(None);
+                let app = app.clone();
+                // The first HTTP connection may disappear while the action is running.
+                tokio::spawn(async move {
+                    let result = app.tool(dialogue, action).await.map_err(|err| format!("{err:#}"));
+                    sender.send_replace(Some(result));
+                });
+                (Instant::now(), receiver)
+            })
+            .1
+            .clone()
+    };
+    received(receipt).await
+}
+
+async fn received(mut receipt: ToolReceipt) -> Reply {
+    let result = receipt
+        .wait_for(Option::is_some)
+        .await
+        .context("Talk action interrupted")?
+        .as_ref()
+        .unwrap()
+        .clone();
+    Ok(Json(result.map_err(anyhow::Error::msg)?))
 }
 
 #[derive(Deserialize)]

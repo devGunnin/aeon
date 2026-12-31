@@ -26,7 +26,7 @@ Open the private link printed by Talk. Its fragment pairs this browser tab for t
 
 To build from source with Rust 1.89 or later, run `cargo run --locked --release` from the `talk/` directory. Put any flags after `--`.
 
-Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. The speaker control mutes replies, the mic pauses or interrupts, and the red button ends the conversation. Try headphones if background sound or echo causes interruptions.
+Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. While speaking, pause briefly or tap the mic to finish your phrase. Starting again interrupts a reply while earlier phrases finish transcribing in order. Talk waits longer after a hesitation. If it misses audio, repeat the missing part. The speaker control mutes replies. The mic pauses while idle and interrupts during playback. The red button ends the conversation and can cut off unfinished speech. Try headphones if background sound or echo causes interruptions.
 
 ## What to say
 
@@ -41,7 +41,7 @@ Recognition can be wrong. Confirmations depend on the words the recognizer heard
 
 The clock opens saved conversations. Search by keyword, read a transcript, continue it from either device or delete it. Mentioning a keyword automatically supplies up to three ranked excerpts from other conversations, one per dialogue and up to 320 characters each. The activity list shows which conversations matched. Recent turns and a rolling note keep track of a longer discussion. Only original Captain turns in the active dialogue can be used as handoff excerpts. Resume an earlier conversation to send its original words.
 
-The sliders open reply preferences, model and effort. The defaults and quick/deep recommendations come from the Claude Code catalogue returned by Aeon’s `/api/engines`. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. These suggestions estimate relative speed by family. Model access can vary by account. The choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
+The sliders open reply preferences, model and effort. On first run, Talk defaults to the newest Sonnet in the Claude Code catalogue returned by Aeon’s `/api/engines`, at low effort. If Sonnet is unavailable, Talk uses the Quick chat recommendation. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. Model access can vary by account. Saved choices take precedence over the first-run default, and the choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
 
 ## Phone on a private tailnet
 

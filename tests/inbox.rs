@@ -525,6 +525,83 @@ fn onto_a_pull_request(name: &str) -> World {
     world
 }
 
+async fn approve_with_instruction(world: &World, addr: SocketAddr) {
+    let label = "Merge, add to v0.1.13";
+    let note = writes(
+        world,
+        r#"{"title":"Ship it?", "suggest":"Merge, add to v0.1.13",
+            "options":[{"label":"Merge","also":"add to v0.1.13","merge_now":true,
+                        "detail":"Include the fix in the release notes"}]}"#,
+    );
+    let args = ["ask", "--merge", "--item", "1", "--note", &note];
+    let (ok, said) = as_agent(world, "orchestrator", &args, "");
+    assert!(ok, "{said}");
+    let shown = settled_card(addr, 1).await;
+    let option = &shown["card"]["options"][2];
+    assert_eq!(option["effect"], "merge");
+    assert!(option["detail"].as_str().unwrap().starts_with("authorizes this commit"));
+    let done = choose(addr, 1, label).await;
+    assert_eq!(done["resolution"]["effect"], "merge");
+}
+
+#[tokio::test]
+async fn one_tap_authorizes_the_shown_merge_and_delivers_the_extra_instruction() {
+    let world = World::new("inbox-merge-also", Delivery::Pr);
+    let daemon = world.start().await;
+    world.queue("Ship it", &pr_brief("one.txt"), |_| {});
+    let head = world.wait_item(1, ItemState::Succeeded).await.commit_sha.unwrap();
+    let turns = quiet_orchestrator(&world).await;
+    approve_with_instruction(&world, daemon.addr).await;
+    assert_eq!(quiet_orchestrator(&world).await, turns + 1);
+    let told = world.orchestrator_prompts().pop().unwrap();
+    let label = "Merge, add to v0.1.13";
+    assert!(
+        told.contains(label) && told.contains("Include the fix in the release notes"),
+        "{told}"
+    );
+    assert!(told.contains(&format!("authorizing merging {}", &head[..7])), "{told}");
+    let (ok, said) = as_agent(&world, "orchestrator", &["merge", "1"], "");
+    assert!(ok, "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {head}")));
+    let events = world.store().events(0, 100).unwrap();
+    let merged = events.iter().find(|event| event.kind == "merge").unwrap();
+    assert_eq!(merged.data["asked"], format!("inbox card c1, answered {label}"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_head_keeps_the_work_and_needs_a_fresh_tap() {
+    let world = onto_a_pull_request("inbox-merge-also-moved");
+    let daemon = world.start().await;
+    let old = world.wait_item(1, ItemState::Succeeded).await.commit_sha.unwrap();
+    approve_with_instruction(&world, daemon.addr).await;
+    git(&world.repo, &["fetch", "origin", "feature"]);
+    git(&world.repo, &["checkout", "-q", "--detach", "origin/feature"]);
+    git(&world.repo, &["commit", "--allow-empty", "-qm", "review fix"]);
+    git(&world.repo, &["push", "origin", "HEAD:feature"]);
+    let new = git(&world.repo, &["rev-parse", "HEAD"]);
+    let merge = |id: &str| as_agent(&world, "orchestrator", &["merge", id], "");
+    let (ok, said) = merge("1");
+    assert!(!ok && said.contains(&old) && said.contains(&new), "{said}");
+    assert!(said.contains("--onto") && said.contains("fresh tap"), "{said}");
+    assert_eq!(world.store().item(1).unwrap().commit_sha, Some(old));
+
+    let model = ["--engine", "claude-code", "--model", "opus", "--effort", "high"];
+    let review = ["queue", "--repo", "demo", "--title", "Review", "--onto", "#12"];
+    let (ok, said) = world.aeon(&[&review[..], &model].concat());
+    assert!(ok, "{said}");
+    let recorded = world.wait_item(2, ItemState::Succeeded).await;
+    assert_eq!(recorded.commit_sha.as_deref(), Some(new.as_str()));
+    assert!(!merge("2").0);
+    assert!(!world.gh_log().contains("pr merge "));
+    ask_to_merge(&world, "2");
+    choose(daemon.addr, 2, "Merge").await;
+    let (ok, said) = merge("2");
+    assert!(ok, "{said}");
+    assert!(world.gh_log().contains(&format!("--match-head-commit {new}")));
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_merge_is_not_offered_before_the_card_shows_what_it_brings() {
     let world = World::new("inbox-unread", Delivery::Local);

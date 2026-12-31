@@ -2405,6 +2405,29 @@
       }
     },
 
+    talk_handoffs_share_the_outgoing_layout_but_keep_their_source() {
+      const header = "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n";
+      const words = ["Keep <b>both</b>.", "Even on mobile."];
+      const summary = "Check **both** layouts.";
+      const text = header + JSON.stringify({ "Captain transcript": words, "Agreed points (Talk)": summary });
+      const event = { id: 6500, role: "event", at: now, text };
+      unmount = mountChat(view);
+      addMessages([event], { fresh: true });
+      const check = () => {
+        const turn = view.querySelector('.turn.you[data-id="6500"]');
+        assert(turn.dataset.role === "event" && turn.querySelector("time").textContent.includes("via Talk"), "Talk stays attributed");
+        assert(turn.querySelector(".said > p").textContent === words.join("\n\n"), "transcript turns stay literal and separate");
+        assert(turn.querySelector(".talk-summary p").textContent === summary, "only the agent's points appear under Talk summary");
+      };
+      check();
+      unmount();
+      unmount = mountChat(view);
+      check();
+      addMessages([{ ...event, id: 6501, text: header + "{" }, { ...event, id: 6502, role: "operator" }], { fresh: true });
+      assert(view.querySelector('.turn.event[data-id="6501"]'), "an unreadable brief stays visible as a notice");
+      assert(view.querySelector('.turn.you[data-id="6502"] .said').textContent === text, "typed text is never reinterpreted");
+    },
+
     async chat_returns_to_the_newest_message_or_the_place_left() {
       const said = (id) => ({ id, role: "orchestrator", text: `Progress report ${id}`, at: now });
       const savedMessages = [...state.messages];
