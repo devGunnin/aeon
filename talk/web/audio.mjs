@@ -94,13 +94,13 @@ export function unfinished(text) {
 // One lane per conversation. Speech can interrupt a reply but cannot cancel
 // the first dialogue creation, reorder saves or hide an earlier failure.
 export class Intake {
-  constructor(api, dialogue, missed = []) {
+  constructor(api, dialogue, cancellations = new Map()) {
     this.api = api;
     this.dialogue = dialogue;
     this.tail = Promise.resolve();
     this.depth = 0;
     this.parts = [];
-    this.missed = missed;
+    this.cancellations = cancellations;
   }
 
   // Saves already queued still belong in the library. Keep them out of
@@ -112,9 +112,15 @@ export class Intake {
     this.gap = false;
   }
 
+  get missed() {
+    return this.cancellations.get(this.dialogue) ?? [];
+  }
+
   forget(part) {
-    this.missed.push(part.id);
-    if (this.missed.length > 60) this.missed.shift();
+    const missed = this.missed;
+    missed.push(part.id);
+    if (missed.length > 60) missed.shift();
+    this.cancellations.set(this.dialogue, missed);
   }
 
   enqueue(pcm, possibleNoise = false, lease) {

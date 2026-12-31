@@ -697,7 +697,7 @@ function activity(title, symbol = "read") {
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let intake, lease, review, proposal, repeat;
 // Shared by every conversation, so continuing a saved one keeps its cancelled turns out.
-const missed = [];
+const cancellations = new Map();
 let canInterrupt = false;
 let wasOpen = false;
 let playback, interrupted;
@@ -836,7 +836,7 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(upload, dialogue, missed);
+    intake ??= new Intake(upload, dialogue, cancellations);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
       if (confirmation) return stopConfirmation(call, "Audio skipped.");
 
@@ -934,7 +934,7 @@ async function ask(text, field) {
   }
   const signal = interrupt();
   repeat = proposal = null;
-  intake ??= new Intake(upload, dialogue, missed);
+  intake ??= new Intake(upload, dialogue, cancellations);
   // A typed request must never become part of a cut-off spoken command.
   if (intake.parts.length || intake.gap) intake.discard();
   question("");
@@ -972,22 +972,19 @@ async function turn(lane, signal, reason, before) {
       if (prior?.remaining) return await reply(prior, signal);
       return listening(prior?.say || "I’m listening.");
     }
-    const parts = lane.parts.slice();
-    const text = parts.map(part => part.text).join(" ");
-    const heard = parts.at(-1);
+    const pending = lane.parts.map(part => part.text).join(" ");
     const typed = reason === "typed";
-    if (typed) lane.parts = [];
-    const incomplete = !typed && unfinished(text);
+    const incomplete = !typed && unfinished(pending);
     // Start recognition at 600 ms. Count that work towards the continuation
     // grace period, especially on a slow uplink.
     const wait = (incomplete ? 1600 : 500) - (performance.now() - ended);
     if (reason !== "finish" && !typed && wait > 0) {
-      display("listening", "Listening", text, "Go on, or pause for a reply");
+      display("listening", "Listening", pending, "Go on, or pause for a reply");
       $("caption").scrollTop = $("caption").scrollHeight;
       await new Promise(resolve => setTimeout(resolve, wait));
       signal.throwIfAborted();
     }
-    const add = beginSources(signal, text);
+    const add = beginSources(signal, pending);
     if (incomplete) return await reply({ say: "What comes next?" }, signal);
     display("thinking", "Thinking", "", call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
     $("caption").scrollTop = $("caption").scrollHeight;
@@ -996,6 +993,12 @@ async function turn(lane, signal, reason, before) {
     // asking the model whether the preceding request still needs to be sent.
     await sending?.catch(() => {});
     signal.throwIfAborted();
+    // A refused send can restore earlier speech while we wait for its receipt.
+    const parts = lane.parts.slice();
+    const text = parts.map(part => part.text).join(" ");
+    const heard = parts.at(-1);
+    if (typed) lane.parts = [];
+    if (text !== pending) question(text);
     const observations = [];
     const focus = lane.focus;
     lane.focus = null;
@@ -1441,6 +1444,7 @@ async function openConversation(id) {
     if (!confirm("Delete this conversation from your Aeon computer?")) return;
     try {
       await api("dialogues", { forget: id });
+      cancellations.delete(id);
       if (dialogue === id || resumeId === id) {
         localStorage.removeItem("conversation");
         end();

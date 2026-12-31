@@ -248,6 +248,21 @@ test("discard separates a repeat from saved, failed and still queued fragments",
   assert.equal(lane.gap, false);
 });
 
+test("cancelled speech stays excluded when continuing a different saved conversation", async () => {
+  const cancellations = new Map();
+  const first = new Intake(async () => ({ id: 1, text: "cancelled" }), 1, cancellations);
+  await first.enqueue(1);
+  first.discard();
+  const second = new Intake(async (_, id) => ({ id, text: "cancelled" }), 2, cancellations);
+  for (let id = 2; id <= 62; id++) {
+    await second.enqueue(id);
+    second.discard();
+  }
+  const resumed = new Intake(first.api, 1, cancellations);
+  assert.deepEqual(resumed.missed, [1]);
+  assert.equal(second.missed.length, 60);
+});
+
 test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
   for (const stage of ["waiting", "capturing", "echo"]) {
     let ticket = "armed", sequence = 0, now = 0, drained;
