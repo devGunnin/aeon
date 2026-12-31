@@ -13,12 +13,16 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     ticket = null;
     onEnd(pcm, reason);
   }
-  const hear = ({ samples, level }, playing) => {
-    // Even an abrupt, sustained rise (a fan starting) must eventually
-    // count as background. Follow the quietest part of the last two seconds.
+  // Even an abrupt, sustained rise (a fan starting) must eventually
+  // count as background. Follow the quietest part of the last two seconds.
+  const background = level => {
     levels.push(level);
     if (levels.length > 50) levels.shift();
     if (levels.length === 50) floor = Math.min(...levels);
+    return floor;
+  };
+  const hear = ({ samples, level }, playing) => {
+    background(level);
     if (!active && !loud) {
       const next = confirmation();
       if (next !== ticket) frames = [];
@@ -42,6 +46,7 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     else if (ticket && frames.length >= 300) flush("timeout");
     else if (frames.length >= 2250) flush("chunk"); // never treat a size limit as an endpoint
   };
+  hear.background = background;
   hear.discard = () => {
     frames = [];
     quiet = loud = 0;
@@ -226,9 +231,10 @@ export class AudioCall {
       const abort = () => { this.guard = null; reject(signal.reason); };
       signal.addEventListener("abort", abort, { once: true });
       this.guard = level => {
-        quiet = level < .013 ? quiet + 1 : 0;
         // Prompt even over sustained noise, but don't feed a long tail of
-        // a cancelled answer into the ordinary speech detector.
+        // a cancelled answer into the ordinary speech detector. Steady noise
+        // must become background, or the microphone would never reopen.
+        quiet = level < Math.max(.013, this.hear.background(level) * 1.35) ? quiet + 1 : 0;
         if (++frames === 75) resolve();
         if (quiet < 12) return;
         this.guard = null;
