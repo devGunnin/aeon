@@ -81,6 +81,8 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
         api(remote).header("x-forwarded-for", "::1"),
         api(remote).header("x-forwarded-for", "invalid"),
         api(remote).header("x-forwarded-for", "100.64.0.2, 100.64.0.3"),
+        // Serve keeps the Host its client wrote, so a worker can name the loopback one.
+        api(local).header("x-forwarded-for", "127.0.0.1"),
     ] {
         let response = denied.send().await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);

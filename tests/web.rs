@@ -224,14 +224,20 @@ async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
     let proxy_port = host_listener.local_addr().unwrap().port().to_string();
     let proxy_host = format!("{PROXY_HOST}:{proxy_port}");
     let proxy_origin = format!("https://{proxy_host}");
-    let (mut daemon, addr) = serve_binary(&binary, &world, &[], &proxy_origin).await;
+    let other_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_host = format!("{PROXY_HOST}:{}", other_listener.local_addr().unwrap().port());
+    let other_origin = format!("https://{other_host}");
+    let allowed = format!("{proxy_origin},{other_origin}");
+    let (mut daemon, addr) = serve_binary(&binary, &world, &[], &allowed).await;
     let pc = format!("Host: {addr}\r\nOrigin: http://{addr}\r\n");
     let phone = format!("Host: {proxy_host}\r\nOrigin: {proxy_origin}\r\n");
+    let other = format!("Host: {other_host}\r\nOrigin: {other_origin}\r\n");
     let path = "/api/talk/open";
     let open = async |headers: &str| exchange(addr, "POST", path, headers, None).await;
     let phone_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let phone_proxy = serve_proxy(phone_listener, addr, "100.64.0.2").await;
     let host_proxy = serve_proxy(host_listener, addr, "::ffff:127.0.0.1").await;
+    let other_proxy = serve_proxy(other_listener, addr, "127.0.0.1").await;
     let open_phone = async || exchange(phone_proxy, "POST", path, &phone, None).await;
     let open_host = async || exchange(host_proxy, "POST", path, &phone, None).await;
     assert!(open(&pc).await.2.contains("--talk"));
@@ -281,11 +287,13 @@ exec sleep 60
         assert_eq!(open(&headers).await.0, 403);
     }
     assert_ne!(get(addr, path).await.0, 200);
-    let worker = |headers: &str| {
+    let worker_request = |path: &str, headers: &str, body: &str| {
         format!(
-            "exec 3<>/dev/tcp/127.0.0.1/$1\nprintf '%s' 'POST /api/talk/open HTTP/1.1\r\n{headers}Connection: close\r\nContent-Length: 0\r\n\r\n' >&3\ncat <&3"
+            "exec 3<>/dev/tcp/127.0.0.1/$1\nprintf '%s' 'POST {path} HTTP/1.1\r\n{headers}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}' >&3\ncat <&3",
+            body.len()
         )
     };
+    let worker = |headers: &str| worker_request(path, headers, "");
     let direct = as_agent(&world.home, addr.port(), &worker(&pc)).await;
     assert!(direct.starts_with("HTTP/1.1 403") && direct.contains("aeon` command"), "{direct}");
     let spoofed = format!("{phone}X-Forwarded-For: 100.64.0.2\r\n");
@@ -296,6 +304,23 @@ exec sleep 60
         proxied.starts_with("HTTP/1.1 403") && proxied.contains(&format!("http://{addr}/")),
         "{proxied}"
     );
+    // Serve passes on the client's Host. Neither the loopback Host nor another
+    // allowed authority can redirect the search away from the worker's socket.
+    // Keep an innocent client on the other port so a Host-based search would pass.
+    let _innocent = tokio::net::TcpStream::connect(other_proxy).await.unwrap();
+    for headers in [&pc, &other] {
+        for (path, body) in
+            [("/api/chat", r#"{"text":"/status"}"#), ("/api/cards/1/resolve", "{}"), (path, "")]
+        {
+            let denied =
+                as_agent(&world.home, host_proxy.port(), &worker_request(path, headers, body))
+                    .await;
+            assert!(
+                denied.starts_with("HTTP/1.1 403") && denied.contains(&format!("http://{addr}/")),
+                "{denied}"
+            );
+        }
+    }
     // A worker holding an idle connection to the advertised Serve port blocks
     // this PC's proxied actions until it closes. A phone on another device still works.
     let mut held = Command::new("bash")
@@ -330,6 +355,10 @@ exec sleep 60
     );
     socket.close(None).await.unwrap();
     assert_eq!(open_host().await.0, 403);
+    assert_eq!(
+        exchange(other_proxy, "POST", "/api/chat", &other, Some(json!({"text":"/status"}))).await.0,
+        403
+    );
     assert!(!marker.exists());
     assert_eq!(exchange(host_proxy, "GET", "/api/cards", &phone, None).await.0, 200);
     for (via, headers) in [(addr, &pc), (phone_proxy, &phone)] {
@@ -339,6 +368,10 @@ exec sleep 60
     }
     drop(held.stdin.take());
     held.wait().await.unwrap();
+    assert_eq!(
+        exchange(other_proxy, "POST", "/api/chat", &other, Some(json!({"text":"/status"}))).await.0,
+        200
+    );
     // Once the agent disconnects, the Captain can send chat or answer a card
     // on the same tailnet address. Invalid card bodies reach the handler.
     let chat =

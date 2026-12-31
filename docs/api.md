@@ -17,10 +17,11 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   would pass for the operator's word. On Linux Aeon looks up the process at the other end of the
   connection, whichever spelling of the address it used, and refuses a change when it cannot tell
   whose connection it is. Private Tailscale Serve supplies the original source IP in
-  `X-Forwarded-For`. For a source on this computer, Aeon looks up the connections to the
-  advertised Serve port as well. If an identifiable agent holds one, operator actions
-  from this computer through that port are refused, since the proxy does not identify which
-  connection it is forwarding. If the check cannot establish the caller, it also refuses.
+  `X-Forwarded-For`. For a source on this computer, Aeon looks up the connections to every
+  allowed Serve port as well. If an identifiable agent holds one, operator actions
+  from this computer through Serve are refused, since the proxy does not identify which
+  connection it is forwarding. A request from this computer through Serve that names a
+  loopback `Host` is refused too. If the check cannot establish the caller, it also refuses.
   A separate operator browser on this computer can use the local Chat URL given in the
   refusal until the agent disconnects. Requests from other devices through Serve continue
   to work. Other proxies may hide the source, and on macOS Aeon cannot identify agent

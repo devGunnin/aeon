@@ -195,12 +195,18 @@ async fn authorize(
     if !caller::KNOWS_AGENTS {
         return (StatusCode::FORBIDDEN, caller::UNTOLD).into_response();
     }
+    // Every origin but the first is a Serve route.
+    let serve_ports = app.origins[1..]
+        .iter()
+        .filter_map(|origin| reqwest::Url::parse(origin).ok()?.port_or_known_default())
+        .collect();
     if let Err(error) = caller::only_operator(
         &app.aeon_home,
         link,
         caller::forwarded_source(headers),
         origin != &app.origins[0],
         app.aeon_port,
+        serve_ports,
     )
     .await
     {

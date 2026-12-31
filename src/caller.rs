@@ -57,11 +57,12 @@ pub(crate) const KNOWS_AGENTS: bool = cfg!(target_os = "linux");
 pub(crate) const UNTOLD: &str = "this is off on this system: Aeon cannot yet tell here whether \
      the operator or one of its agents is asking. Use Chat directly. Agents have the `aeon` command";
 
-/// Where a proxied request came from: the client's IP and the proxy's port it asked for.
+/// Where a proxied request came from, as Serve reports it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Source {
     ip: IpAddr,
-    port: u16,
+    /// Its Host names this computer's loopback, which Serve has no route for.
+    loopback_host: bool,
 }
 
 /// Serve replaces X-Forwarded-For with the client's IP and keeps its Host.
@@ -69,24 +70,21 @@ pub(crate) fn forwarded_source(headers: &HeaderMap) -> Option<Source> {
     let mut sources = headers.get_all("x-forwarded-for").iter();
     let ip = sources.next()?.to_str().ok()?.parse::<IpAddr>().ok()?.to_canonical();
     let host = headers.get(HOST)?.to_str().ok()?.parse::<axum::http::uri::Authority>().ok()?;
-    let default_port = if headers.get("x-forwarded-proto").is_some_and(|value| value == "http") {
-        80
-    } else {
-        443
-    };
-    let port = host.port_u16().unwrap_or(default_port);
-    sources.next().is_none().then_some(Source { ip, port })
+    let loopback_host = matches!(host.host(), "127.0.0.1" | "localhost" | "[::1]");
+    sources.next().is_none().then_some(Source { ip, loopback_host })
 }
 
 /// The socket owner on the backend is the proxy. For a client on this computer, look at
-/// who holds the connections to the proxy instead: none may be an agent's. Talk requires
-/// the source on its remote route.
+/// who holds the connections to `serve_ports` instead: none may be an agent's. The client
+/// writes the Host, so it cannot say which port it used. Talk requires the source on its
+/// remote route.
 pub(crate) async fn only_operator(
     home: &Path,
     link: Link,
     source: Option<Source>,
     require_source: bool,
     chat_port: u16,
+    serve_ports: Vec<u16>,
 ) -> Result<()> {
     ensure!(
         !require_source || source.is_some(),
@@ -102,12 +100,17 @@ pub(crate) async fn only_operator(
             Vec::new()
         };
         let is_own = |ip: IpAddr| ip.is_loopback() || ip.is_unspecified() || own.contains(&ip);
-        let proxy = source.filter(|source| is_own(source.ip)).map(|source| source.port);
-        let clients = |to: SocketAddr| Some(to.port()) == proxy && is_own(to.ip());
-        let asked = is_agent(&home, link, proxy.is_some().then_some(&clients));
+        let proxied = source.filter(|source| is_own(source.ip));
+        ensure!(
+            proxied.is_none_or(|source| !source.loopback_host),
+            "This request came through Serve for a local address. {}",
+            proxy_help(chat_port)
+        );
+        let clients = |to: SocketAddr| serve_ports.contains(&to.port()) && is_own(to.ip());
+        let asked = is_agent(&home, link, proxied.is_some().then_some(&clients));
         let refusal = || {
-            if proxy.is_some() {
-                format!("A local agent may be using this Serve port. {}", proxy_help(chat_port))
+            if proxied.is_some() {
+                format!("A local agent may be using Serve here. {}", proxy_help(chat_port))
             } else {
                 OPERATOR.to_owned()
             }

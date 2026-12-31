@@ -236,19 +236,24 @@ async fn check_caller(
     let remote_talk =
         talk && request.headers()[header::HOST].to_str().is_ok_and(|host| !is_loopback_host(host));
     if !request.method().is_safe()
-        && let Err(err) = caller::only_operator(
-            &ctx.home,
-            link,
-            caller::forwarded_source(request.headers()),
-            remote_talk,
-            ctx.talk.app_port,
-        )
-        .await
+        && let Err(err) =
+            only_operator(&ctx, link, caller::forwarded_source(request.headers()), remote_talk)
+                .await
     {
         let body = Json(json!({ "error": format!("{err:#}") }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
     next.run(request).await
+}
+
+async fn only_operator(
+    ctx: &Ctx,
+    link: Link,
+    source: Option<caller::Source>,
+    require_source: bool,
+) -> anyhow::Result<()> {
+    let ports = ctx.allow_origins.iter().map(|origin| origin.port()).collect();
+    caller::only_operator(&ctx.home, link, source, require_source, ctx.talk.app_port, ports).await
 }
 
 /// Gives every refusal the documented shape: a body or query the server could not read
@@ -507,15 +512,7 @@ async fn setup_overview(
     headers: HeaderMap,
     Query(query): Query<ChecksQuery>,
 ) -> Response {
-    if let Err(err) = caller::only_operator(
-        &ctx.home,
-        link,
-        caller::forwarded_source(&headers),
-        false,
-        ctx.talk.app_port,
-    )
-    .await
-    {
+    if let Err(err) = only_operator(&ctx, link, caller::forwarded_source(&headers), false).await {
         let body = Json(json!({ "error": format!("{err:#}") }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
@@ -975,12 +972,10 @@ async fn receive(
         _ => None,
     };
     let outcome = match said {
-        Some(said) => {
-            match caller::only_operator(&ctx.home, link, source, false, ctx.talk.app_port).await {
-                Ok(()) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
-                Err(err) => Err(err),
-            }
-        }
+        Some(said) => match only_operator(ctx, link, source, false).await {
+            Ok(()) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
+            Err(err) => Err(err),
+        },
         None => Err(anyhow::anyhow!("expected {{\"type\":\"chat\",\"text\":...}}")),
     };
     if let Err(err) = outcome {
