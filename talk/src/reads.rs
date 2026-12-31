@@ -30,6 +30,7 @@ pub fn list(name: &str, mut data: Value, offset: usize) -> Result<(String, Value
     for row in rows.iter_mut().skip(offset) {
         let fields = row.as_object_mut().context("Expected an item or card")?;
         let tap = fields.get("grants").is_some_and(|v| !v.is_null());
+        let risks: Vec<_> = fields.get("facets").into_iter().flat_map(risks).collect();
         fields.retain(|key, value| {
             !value.is_null()
                 && !value.as_array().is_some_and(Vec::is_empty)
@@ -38,6 +39,9 @@ pub fn list(name: &str, mut data: Value, offset: usize) -> Result<(String, Value
         });
         if tap {
             row["requires_tap"] = true.into();
+        }
+        if !risks.is_empty() {
+            row["risks"] = risks.into();
         }
         for key in ["title", "question", "error", "activity", "waiting", "problem"] {
             shorten(row, key, 240);
@@ -155,8 +159,71 @@ pub fn observation(mut data: Value) -> String {
     clip(&text, BUDGET)
 }
 
-// A readout is speech only. It cannot arm a ticket or select an answer.
+// The same levels the approval reads out.
+fn risks(facets: &Value) -> impl Iterator<Item = String> {
+    let high = |f: &&Value| f["level"].as_u64().is_some_and(|n| n >= 2);
+    facets.as_array().into_iter().flatten().filter(high).map(|f| {
+        let (label, value) = (f["label"].as_str(), f["value"].as_str());
+        format!("{}, {}", label.unwrap_or("unknown"), value.unwrap_or("unchecked"))
+    })
+}
+
+// Markdown marks and tables are for the screen. Stop at a whole sentence.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches(['>', '#', '-', '*', ' ']);
+        if line.is_empty() || line.starts_with('|') {
+            continue;
+        }
+        let line = line.replace("**", "").replace('`', "");
+        if !out.is_empty() && out.len() + line.len() > 500 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out += line.trim_end();
+        if !out.ends_with(['.', '?', '!', ':']) {
+            out.push('.');
+        }
+    }
+    clip(&out, 500)
+}
+
+// What the card says and how far a merge reaches, ahead of the choices.
+fn summary(card: &Value, canvas: &Value) -> String {
+    let mut say = String::new();
+    if card["kind"] == "merge" {
+        if let Some(size) = card["change"].as_str() {
+            say += &format!(" {size}.");
+        }
+        for risk in risks(&card["facets"]) {
+            say += &format!(" Risk, {risk}.");
+        }
+    }
+    let blocks = canvas.as_array().into_iter().flatten();
+    if let Some(text) = blocks.filter(|b| b["kind"] == "text").find_map(|b| b["text"].as_str()) {
+        say += &format!(" {}", plain(text));
+    }
+    say
+}
+
+// A profile or Vision card is its proposed change, so leave that to the model.
+pub fn aloud(data: &Value, whole: bool) -> Option<String> {
+    let card = &data["card"];
+    if matches!(card["kind"].as_str(), Some("profile" | "vision")) {
+        return None;
+    }
+    readout(card, if whole { summary(card, &data["visuals"]) } else { String::new() })
+}
+
 pub fn options(card: &Value) -> Option<String> {
+    readout(card, String::new())
+}
+
+// A readout is speech only. It cannot arm a ticket or select an answer.
+fn readout(card: &Value, summary: String) -> Option<String> {
     if card["state"] != "open" {
         return None;
     }
@@ -187,6 +254,7 @@ pub fn options(card: &Value) -> Option<String> {
             say += &format!(" Target {target}.");
         }
     }
+    say += &summary;
     for key in ["work", "problem", "stale", "withheld"] {
         if let Some(reason) = card[key].as_str() {
             say += &format!(" {}.", reason.trim_end_matches('.'));
@@ -226,6 +294,7 @@ mod tests {
         let cards: Vec<_> = (1..=88).map(|id| json!({
             "id":id, "kind":"merge","revision":4,"title":"Export samples","blocks":[322,323],
             "withheld":"Branch moved", "options":[{"label":"Not yet","detail":"Nothing merges","effect":"answer"}],
+            "facets":[{"label":"Data","level":2,"value":"busy table"},{"label":"API","level":1,"value":"1 route"}],
             "canvas":["a".repeat(300)]
         })).collect();
         let mut offset = 0;
@@ -240,6 +309,7 @@ mod tests {
                 for key in ["id", "blocks", "revision", "options", "withheld"] {
                     assert_eq!(row[key], card[key]);
                 }
+                assert_eq!(row["risks"], json!(["Data, busy table"]));
                 assert!(row.get("canvas").is_none());
                 offset += 1;
             }
@@ -249,6 +319,22 @@ mod tests {
                 assert!(page.get("next_offset").is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_whole_card_gives_its_risks_and_recommendation_before_the_choices() {
+        let mut data = json!({"card":{"id":1,"kind":"merge","state":"open","question":"Merge the export?",
+            "change":"6 files, 81 lines","facets":[{"label":"Access","level":3,"value":"emails leave"},
+                {"label":"API","level":1,"value":"1 route"}],
+            "options":[{"label":"Merge","detail":"this commit","effect":"merge"}]}, "visuals":[{"kind":"facets"},{"kind":"text","text":"Saves a `CSV`.\n\n> **Drop the index first.**\n| a | b |"}]});
+        let say = aloud(&data, true).unwrap();
+        assert!(say.contains(
+            "6 files, 81 lines. Risk, Access, emails leave. Saves a CSV. Drop the index first. Option 1"
+        ), "{say}");
+        assert!(!aloud(&data, false).unwrap().contains("Risk"));
+        // Without the change itself, "Approve" would be a choice about nothing.
+        data["card"]["kind"] = "profile".into();
+        assert!(aloud(&data, true).is_none());
     }
 
     #[test]

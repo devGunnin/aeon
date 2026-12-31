@@ -17,6 +17,8 @@ use std::{
 // Keep the original lease cap and leave room for upload, recognition and echo.
 pub const MAX_AUDIO: usize = 30 * 32000;
 const AGAIN: &str = "I couldn’t verify that. Nothing recorded. Shall I read it again?";
+const NOISY: &str =
+    "It’s too noisy to confirm by voice. Nothing recorded. Use Inbox, or shall I read it again?";
 
 #[derive(Default)]
 pub struct Gate {
@@ -230,6 +232,9 @@ fn clean(pcm: &[u8]) -> Result<(), &'static str> {
             (energy / 640.).sqrt()
         })
         .collect();
+    if levels[levels.len() - 40..].iter().any(|&v| v >= 0.013) {
+        return Err(NOISY);
+    }
     if levels[..4].iter().any(|&v| v >= 0.013) {
         return Err(
             "I heard sound too early. Wait a beat after I finish. Nothing recorded. Shall I read it again?",
@@ -249,10 +254,7 @@ fn clean(pcm: &[u8]) -> Result<(), &'static str> {
             quiet += 1;
         }
     }
-    if clipped >= 80
-        || levels.iter().filter(|&&v| v > 0.022).count() < 3
-        || levels[levels.len() - 40..].iter().any(|&v| v >= 0.013)
-    {
+    if clipped >= 80 || levels.iter().filter(|&&v| v > 0.022).count() < 3 {
         return Err(AGAIN);
     }
     Ok(())
@@ -417,6 +419,14 @@ mod tests {
         assert!(clean(&late).is_err());
         assert!(clean(&audio[1280 * 4..]).unwrap_err().contains("too early"));
         assert!(clean(&audio[..1280 * 56]).is_err());
+        // Steady noise also fills the lead. Waiting a beat would not help.
+        let noisy: Vec<_> = audio
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&b| (i16::from_le_bytes(b) + 500).to_le_bytes())
+            .collect();
+        assert_eq!(clean(&noisy), Err(NOISY));
         assert!(clean(&audio[1..]).is_err());
         let mut split = audio.clone();
         split.extend_from_slice(&audio);

@@ -13,7 +13,7 @@ Return exactly one JSON object, no fences. Choose {"say":"spoken reply","note":"
 Answer in one or two short sentences, about 25 words, unless asked for detail or a readout. If speech seems incomplete, ask for the missing words. Never say the Captain trailed off. A current turn may join several segments. Use all relevant original IDs in current_captain.parts, in order, for a handoff. Never silently repair names or quotes. For an uncertain project name, use profile to check available repositories and ask which one if unclear.
 For action use exactly one of these objects. The app performs reads and returns observations. Avoid reading the same thing twice. Never speak raw JSON.
 {"tool":"status"} {"tool":"items"} {"tool":"item","id":1} {"tool":"inbox"} {"tool":"card","id":1}
-Items lists open work only. Lists with next_offset continue with "offset":that number. Use total for counts. Prioritize cards blocking work. Include option details, suggestion and effects, preserving their order. On a merge card, explain that answering without a grant closes it and revokes unused permission, while skipping leaves it open. For a change question use card with "evidence":true for the pinned merge diff. Distinguish a partial diff, card claims and actual checks. Never infer a review verdict from facets.
+Items lists open work only. Lists with next_offset continue with "offset":that number. Use total for counts. Prioritize cards blocking work. Include risks, option details, suggestion and effects, preserving their order. On a merge card, explain that answering without a grant closes it and revokes unused permission, while skipping leaves it open. For a change question use card with "evidence":true for the pinned merge diff. Distinguish a partial diff, card claims and actual checks. Never infer a review verdict from facets.
 {"tool":"profile","repo":null} also lists repos. Use a repo name to read its profile.
 {"tool":"preferences"} for Inbox preferences. {"tool":"vision","repo":"name"}
 {"tool":"chat"} latest messages newest first, or add "after":number for later ones. Only role orchestrator is a reply. Compare IDs against the latest outgoing request. An event from Talk is outgoing.
@@ -181,7 +181,7 @@ impl App {
                 if name == "card" {
                     result["revision"] = data["card"]["revision"].clone();
                     if value["aloud"] == true
-                        && let Some(say) = crate::reads::options(&data["card"])
+                        && let Some(say) = crate::reads::aloud(&data, value["summary"] == true)
                     {
                         self.memory.append(dialogue, "talk", &say)?;
                         result["card"] = crate::inbox::view(&data["card"]);

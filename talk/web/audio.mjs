@@ -2,14 +2,14 @@
 // *everything* since playback, even a quiet "do not" seconds before onset.
 export function detector(onStart, onEnd, confirmation = () => null, ready = () => {}) {
   let frames = [], loud = 0, quiet = 0, active = false, ticket;
-  let floor = .003, quietLead = true, peak = 0;
+  let floor = .003, quietLead = true, peak = 0, hum = 0;
   const levels = [];
   function flush(reason) {
     const pcm = new Int16Array(frames.length * 640);
     frames.forEach((frame, index) => pcm.set(frame, index * 640));
     frames = [];
     active = reason === "chunk";
-    quiet = loud = 0;
+    quiet = loud = hum = 0;
     ticket = null;
     const low = peak < .035; // only a hint for an empty, isolated transcription
     peak = 0;
@@ -54,14 +54,19 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     // During confirmation only real quiet counts toward the server’s tail.
     const silent = level <= Math.max(.008, floor * 1.35) && (!ticket || level < .013);
     quiet = silent ? quiet + 1 : 0;
-    if (quiet >= (ticket ? 40 : 15)) flush("quiet");
+    // A noisy endpoint is never a quiet tail. The worklet measures before
+    // PCM conversion, which can round borderline noise below the server limit.
+    hum = ticket && level < Math.min(.03, peak * .4) ? hum + 1 : 0;
+    const noisy = hum >= 50 && levels.slice(-40).filter(v => v >= .013).length >= 15;
+    if (noisy) flush("noisy");
+    else if (quiet >= (ticket ? 40 : 15)) flush("quiet");
     else if (ticket && frames.length >= 750) flush("timeout");
     else if (frames.length >= 2250) flush("chunk"); // never treat a size limit as an endpoint
   };
   hear.background = background;
   hear.discard = () => {
     frames = [];
-    quiet = loud = peak = 0;
+    quiet = loud = peak = hum = 0;
     active = false;
     ticket = null;
   };
@@ -181,6 +186,7 @@ export function likelyReads(text, focus) {
     const form = said.replace(numbered[0], "CARD");
     if (/^(?:please )?(?:(?:read|list)(?: out| me)? (?:the )?(?:(?:options|choices) (?:on|for) )?(?:inbox )?CARD|what are (?:the |my )?(?:options|choices) (?:on|for) CARD)[.!?]?$/i.test(form)) {
       card.aloud = true;
+      if (!/\b(options|choices)\b/i.test(form)) card.summary = true;
     }
     return [card];
   }

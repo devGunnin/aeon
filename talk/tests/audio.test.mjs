@@ -107,7 +107,7 @@ test("continuations queue behind dialogue creation and delayed middle recognitio
   assert.deepEqual(lane.parts.map(p => p.id), saved);
   assert.ok(unfinished("Maybe in spring, though, um."));
   assert.ok(!unfinished("Send that."));
-  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true }]);
+  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true, summary: true }]);
 });
 
 test("an empty or failed segment leaves a gap even if the next save succeeds", async () => {
@@ -321,6 +321,26 @@ test("confirmation waits for the quiet lead, permits late onset, never clips a t
     assert.deepEqual(cues, lead >= 4 ? [4] : []);
     assert.deepEqual(recordings, [[lead + voice + tail, reason]]);
   }
+});
+
+test("varying and borderline noise cancel confirmation without a quiet endpoint", () => {
+  const run = (...tail) => {
+    const ends = [];
+    let n = 0;
+    const hear = detector(() => {}, (pcm, why) => ends.push([n, why]), () => ends.length ? null : "armed");
+    for (const level of [...Array(20).fill(0), ...Array(50).fill(.1), ...tail]) {
+      n++;
+      hear({ samples: new Int16Array(640), level }, false);
+    }
+    return ends[0];
+  };
+  const noise = Array.from({ length: 700 }, (_, i) => [.009, .014, .02, .016, .011][i % 5]);
+  assert.deepEqual(run(...noise), [120, "noisy"]);
+  assert.deepEqual(run(...Array(50).fill(.013001)), [120, "noisy"]);
+  // Faint words, a click or a pause between words must not cut the clip short.
+  assert.deepEqual(run(...Array.from({ length: 700 }, (_, i) => i % 2 ? .006 : .012)), [750, "timeout"]);
+  assert.deepEqual(run(...Array(20).fill(0), .02, ...Array(40).fill(0)), [131, "quiet"]);
+  assert.deepEqual(run(...noise.slice(0, 45), ...Array(20).fill(.1), ...Array(40).fill(0)), [175, "quiet"]);
 });
 
 test("only unambiguous single-card reads request a spoken list", () => {

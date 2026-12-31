@@ -56,6 +56,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             "kind":"merge","state":"open","id":42,"revision":3,"repo":"garden","item_id":76,
             "question":"Ship the irrigation fix?", "pr_url":"https://example.invalid/garden/pull/128",
             "lands":{"into":"main"},"withheld":"The branch moved.",
+            "canvas":[{"kind":"text","text":"> **Water less on wet days.**"}],
             "options":[{"label":"Not yet","detail":"nothing is merged","effect":"answer"}]
         }}))))
         .route("/api/cards/3",get(async ||Json(json!({"card":{
@@ -247,6 +248,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(data["card"]["commit_sha"], "a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65");
     assert!(messages.try_recv().is_err());
     let read = tool(json!({"tool":"card","id":42,"aloud":true})).await;
+    let whole = tool(json!({"tool":"card","id":42,"aloud":true,"summary":true})).await;
+    assert!(whole["say"].as_str().unwrap().contains("Water less on wet days. The branch moved."));
     assert_eq!(read["revision"], 3);
     assert_eq!(read["card"]["notice"], "The branch moved.");
     assert_eq!(read["card"]["id"], 42);
