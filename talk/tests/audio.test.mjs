@@ -244,99 +244,50 @@ test("discard separates a repeat from saved, failed and still queued fragments",
   const queued = lane.enqueue(3);
   lane.discard();
   await Promise.all([queued, lane.enqueue(4)]);
-  assert.deepEqual(lane.missed, [1, 3]);
   assert.deepEqual(lane.parts, [{ id: 4, text: "read the queue" }]);
   assert.equal(lane.gap, false);
 });
 
-test("cancelled speech stays excluded when continuing a different saved conversation", async () => {
-  const cancellations = new Map();
-  const save = async (_, id) => {
-    if (id.cancel) throw Error("offline");
-    return { id, text: "cancelled" };
-  };
-  const first = new Intake(save, 1, cancellations);
-  await first.enqueue(1);
-  first.discard();
-  const second = new Intake(save, 2, cancellations);
-  for (let id = 2; id <= 62; id++) {
-    await second.enqueue(id);
-    second.discard();
-  }
-  const resumed = new Intake(first.api, 1, cancellations);
-  assert.deepEqual(resumed.missed, [1]);
-  assert.equal(second.missed.length, 60);
-});
-
-test("a failed or stopped request stays out of the next question while cancellation is pending", async () => {
-  const stops = [];
-  const lane = new Intake(async (_, body) => {
-    if (body.cancel) { stops.push(body.cancel); throw Error("offline"); }
-    return {id:body, text:"question " + body};
-  }, 1);
-  await lane.enqueue(1);
-  await lane.enqueue(2);
-  lane.discard();
-  lane.discard({segment:"a"});
-  lane.discard({segment:"b", part:{id:3}});
-  await lane.enqueue(4);
-  assert.deepEqual(stops[1], {dialogue:1, turns:[], segments:["a"]});
-  assert.deepEqual(lane.stoppedSegments, ["a"]);
-  assert.deepEqual(lane.missed, [1, 2, 3]);
-  assert.deepEqual(lane.parts, [{id:4, text:"question 4"}]);
-});
-
-test("a late refusal cancels both parts of a stopped request and leaves newer speech alone", async () => {
-  const saved = Promise.withResolvers(), stop = Promise.withResolvers();
-  const lane = new Intake(async (_, body) => body.cancel ? stop.promise : {id:body, text:"fresh"}, 1);
-  await lane.enqueue(3);
-  lane.cancel([{id:2}], [], {segment:"typed", saved:saved.promise});
-  assert.deepEqual(lane.stoppedSegments, ["typed"]);
-  assert.deepEqual(lane.missed, [2]);
-  saved.resolve({id:1});
-  await new Promise(setImmediate);
-  assert.deepEqual(lane.missed, [2, 1]);
-  stop.resolve();
-  await new Promise(setImmediate);
-  assert.deepEqual(lane.stoppedSegments, []);
-  assert.deepEqual(lane.missed, []);
-  assert.deepEqual(lane.parts, [{id:3, text:"fresh"}]);
-});
-
-test("acknowledged stops leave only undelivered turns to retry", async () => {
-  const lane = new Intake(async (_, id) => {
-    if (id.cancel?.turns.includes(2)) throw Error("offline");
-    return { id, text: "words" };
-  }, 1);
-  for (const id of [1, 2, 3]) {
-    await lane.enqueue(id);
-    lane.discard();
-  }
-  await new Promise(setImmediate);
-  assert.deepEqual(lane.missed, [2]);
-});
-
-test("a stop is stored with speech still being transcribed, a normal turn stores nothing", async () => {
+test("a stop only forgets the open request, whether or not Talk hears of it", async () => {
   const stops = [], hold = Promise.withResolvers();
-  let segment;
   const lane = new Intake(async (path, body) => {
     if (body.cancel) { stops.push(body.cancel); throw Error("offline"); }
-    segment = path.split("segment=")[1];
-    if (body === 2) await hold.promise;
-    return { id: body, text: "words" };
+    if (body === 2 || body.text) await hold.promise;
+    return { id: body.text ? 3 : body, text: body.text ?? "words" };
   }, 1);
   await lane.enqueue(1);
-  const late = lane.enqueue(2);
+  const late = [lane.enqueue(2), lane.enqueue("typed words", "typed")];
   await new Promise(setImmediate);
-  assert.equal(stops.length, 0);
   lane.discard();
-  assert.deepEqual(stops, [{ dialogue: 1, turns: [1], segments: [segment] }]);
+  // Saves still on their way have no turn to name. They simply never join a request.
+  assert.deepEqual(stops, [{ dialogue: 1, turns: [1] }]);
   hold.resolve();
-  await late;
-  assert.deepEqual(stops[1], { dialogue: 1, turns: [2], segments: [] });
+  await Promise.all(late);
   lane.discard();
-  assert.equal(stops.length, 2);
-  assert.deepEqual(lane.missed, [1, 2]);
+  assert.equal(stops.length, 1);
+  await lane.enqueue(4);
+  assert.deepEqual(lane.parts, [{ id: 4, text: "words" }]);
+});
+
+test("typed words wait their turn behind speech and join the same request", async () => {
+  const calls = [];
+  const lane = new Intake(async (path, body) => {
+    calls.push(path.split("&")[0]);
+    return path === "type" ? { id: 2, text: body.text } : { id: body, text: "spoken" };
+  }, 5);
+  const typed = lane.enqueue("Read the queue", "typed");
+  assert.equal(lane.depth, 1);
+  await Promise.all([typed, lane.enqueue(3)]);
+  assert.deepEqual(calls, ["type", "hear?dialogue=5"]);
+  assert.deepEqual(lane.parts, [{ id: 2, text: "Read the queue", typed: true }, { id: 3, text: "spoken" }]);
+  // A noise after typed words is no gap in them. After spoken words it may hide one.
+  const noisy = new Intake(async (path, body) => ({ id: 1, text: body.text ?? "" }), 5);
+  await noisy.enqueue("Read the queue", "typed");
+  await noisy.enqueue(2, "quiet");
+  assert.ok(!noisy.gap);
+  noisy.parts.push({ id: 3, text: "and then" });
+  await noisy.enqueue(4, "quiet");
+  assert.ok(noisy.gap);
 });
 
 test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {

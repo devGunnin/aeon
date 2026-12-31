@@ -90,83 +90,53 @@ export function unfinished(text) {
   return /(?:^|[\s,])(um+|uh+|er+)[.,…]*$/i.test(text.trim());
 }
 
-// One lane per conversation. Speech can interrupt a reply but cannot cancel
+// One lane per conversation. Its parts are the open request: the words the next
+// question will carry. Talk shows the model nothing else that is still unanswered,
+// so a stop only has to forget them. Speech can interrupt a reply but cannot cancel
 // the first dialogue creation, reorder saves or hide an earlier failure.
 export class Intake {
-  constructor(api, dialogue, cancellations = new Map()) {
+  constructor(api, dialogue) {
     this.api = api;
     this.dialogue = dialogue;
     this.tail = Promise.resolve();
     this.depth = 0;
     this.parts = [];
-    this.uploading = null;
-    this.cancellations = cancellations;
   }
 
-  // Saves already queued still belong in the library. Keep them out of
-  // both the next request and interrupted-send recovery in recent history.
-  discard(typed) {
-    this.cancel(this.parts, this.uploading ? [this.uploading] : [], typed);
+  // Saves already queued still belong in the library. They find a new array
+  // when they land, so they join neither this request nor the next.
+  discard() {
+    // Nothing waits for this. It only withdraws a reply saved just before the stop.
+    const turns = this.parts.map(part => part.id);
+    if (turns.length) this.api("dialogues", { cancel: { dialogue: this.dialogue, turns } }).catch(() => {});
     this.parts = [];
     this.focus = null;
     this.gap = false;
   }
 
-  get missed() {
-    return this.cancellations.get(this.dialogue)?.turns ?? [];
-  }
-
-  get stoppedSegments() {
-    return this.cancellations.get(this.dialogue)?.segments ?? [];
-  }
-
-  // Talk stores this for later pages and conversations. Nothing waits for it,
-  // because the next request repeats any unacknowledged stops.
-  cancel(parts, segments = [], typed) {
-    if (typed?.part && !parts.includes(typed.part)) parts = [...parts, typed.part];
-    if (typed && !typed.part) {
-      segments.push(typed.segment);
-      typed.saved?.then(part => this.cancel([part]), () => {});
-    }
-    if (!this.dialogue || !(parts.length || segments.length)) return;
-    const turns = parts.map(part => part.id);
-    this.cancellations.set(this.dialogue, {
-      turns: [...this.missed, ...turns].slice(-60),
-      segments: [...this.stoppedSegments, ...segments].slice(-60),
-    });
-    this.api("dialogues", { cancel: { dialogue: this.dialogue, turns, segments } }).then(() => {
-      const pending = this.missed.filter(id => !turns.includes(id));
-      const unsaved = this.stoppedSegments.filter(id => !segments.includes(id));
-      if (pending.length || unsaved.length) this.cancellations.set(this.dialogue, {turns:pending, segments:unsaved});
-      else this.cancellations.delete(this.dialogue);
-    }).catch(() => {});
-  }
-
-  enqueue(pcm, reason, lease) {
+  // Speech as PCM, or typed words as a string.
+  enqueue(input, reason, lease) {
     // Always transcribe, even a soft "stop". Only an empty, isolated
-    // automatic endpoint can be noise. Never bridge a gap between words.
-    const isolated = reason === "quiet" && !this.depth && !this.parts.length;
+    // automatic endpoint can be noise. Never bridge a gap between spoken words.
+    const isolated = reason === "quiet" && !this.depth && this.parts.every(part => part.typed);
     if (this.depth >= 8) {
       this.gap = true;
       return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
     }
     const parts = this.parts;
     this.depth++;
-    const id = crypto.randomUUID();
+    const segment = crypto.randomUUID();
+    const typed = typeof input === "string";
     const job = this.tail.then(async () => {
       this.dialogue ??= (await this.api("dialogues", "new")).id;
-      // A tap during creation or while queued couldn't name this upload yet.
-      this.uploading = id;
-      if (parts !== this.parts) this.cancel([], [id]);
-      const url = "hear?dialogue=" + this.dialogue + "&segment=" + id;
-      const heard = await this.api(url, pcm, AbortSignal.timeout(60000), lease);
-      if (parts !== this.parts) {
-        if (heard.text) this.cancel([heard]);
-      } else if (heard.text) parts.push(heard);
+      const heard = typed ? await this.api("type", { dialogue: this.dialogue, text: input, segment }) :
+        await this.api("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
+      if (parts !== this.parts) return heard;
+      if (heard.text) parts.push(typed ? { ...heard, typed } : heard);
       else if (!isolated || this.depth > 1) this.gap = true;
       return heard;
-    }).finally(() => { this.depth--; this.uploading = null; });
-    this.tail = job.catch(() => { if (parts === this.parts) this.gap = true; });
+    }).finally(() => this.depth--);
+    this.tail = job.catch(() => { if (!typed && parts === this.parts) this.gap = true; });
     return job;
   }
 }

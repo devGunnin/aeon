@@ -463,22 +463,22 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let typed = send("type", json!({"dialogue":dialogue,"text":"approve"})).await;
     assert_eq!(typed["text"], "approve");
     assert!(typed.get("ticket").is_none());
-    // Interrupt may beat the save or land while its reply is in flight.
-    for early in [true, false] {
-        let segment = format!("typed-{early}");
-        let stop = json!({"cancel":{"dialogue":dialogue,"turns":[],"segments":[segment]}});
-        if early {
-            send("dialogues", stop.clone()).await;
-        }
-        let body = json!({"dialogue":dialogue,"segment":segment,"text":"Cancelled question"});
-        let saved = send("type", body.clone()).await;
-        if !early {
-            send("dialogues", stop).await;
-        }
-        assert_eq!(send("type", body).await, saved);
-        let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;
-        assert_eq!(refused["ok"], false);
-        assert!(refused["receipt"].as_str().unwrap().contains("Captain excerpt unavailable"));
+    // A stop names the turns it knows. A replayed save keeps the same, stopped turn.
+    let body = json!({"dialogue":dialogue,"segment":"typed","text":"Cancelled question"});
+    let saved = send("type", body.clone()).await;
+    send("dialogues", json!({"cancel":{"dialogue":dialogue,"turns":[saved["id"]]}})).await;
+    assert_eq!(send("type", body).await, saved);
+    let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;
+    assert_eq!(refused["ok"], false);
+    assert!(refused["receipt"].as_str().unwrap().contains("Captain excerpt unavailable"));
+    // Words stay out of later questions until the call that answers them names them.
+    let other = send("dialogues", json!("new")).await["id"].clone();
+    let zircon = send("type", json!({"dialogue":other,"text":"Read the zircon card"})).await;
+    let read = json!({"tool":"card","id":42,"aloud":true});
+    for (parts, matches) in [(json!([]), "0 matches"), (json!([zircon["id"]]), "1 matches")] {
+        send("tool", json!({"dialogue":other,"action":read,"parts":parts})).await;
+        let recalled = tool(json!({"tool":"recall","query":"zircon"})).await;
+        assert!(recalled["receipt"].as_str().unwrap().starts_with(matches), "{recalled}");
     }
     assert!(messages.try_recv().is_err());
     let cards = send("inbox", json!({})).await;

@@ -48,10 +48,6 @@ pub struct Think {
     turn: i64,
     #[serde(default)]
     parts: Vec<i64>,
-    #[serde(default)]
-    missed: Vec<i64>,
-    #[serde(default)]
-    segments: Vec<String>,
     observations: Vec<Value>,
     #[serde(default)]
     last: bool,
@@ -82,7 +78,7 @@ impl App {
     }
 
     pub async fn think(&self, request: Think, voice: bool) -> Result<Value> {
-        let Think { dialogue, turn, mut parts, missed, segments, observations, last } = request;
+        let Think { dialogue, turn, mut parts, observations, last } = request;
         let settings = self.settings.lock().unwrap().clone();
         self.validate(&settings)?;
         if parts.is_empty() {
@@ -92,13 +88,7 @@ impl App {
             parts.last() == Some(&turn) && parts.windows(2).all(|w| w[0] < w[1]),
             "Check speech order"
         );
-        // Usually stored already. This catches a cancellation that was lost on the way.
-        self.cancel(dialogue, missed, segments)?;
-        let current = parts
-            .iter()
-            .map(|id| self.memory.words(dialogue, *id))
-            .collect::<Result<Vec<_>>>()?
-            .join(" ");
+        let current = self.memory.question(dialogue, &parts)?;
         let mut history = self.memory.recent(dialogue, 60)?;
         let note = self.memory.summary(dialogue)?;
         // Favor recent dialogue; tool results last only for this turn.
@@ -142,7 +132,7 @@ impl App {
             Decision::Speech { say, note } => {
                 ensure!(!say.trim().is_empty(), "No reply. Try asking again.");
                 let note = note.filter(|n| !n.trim().is_empty()).map(|n| clip(&n, 3000));
-                self.memory.reply(dialogue, turn, note.as_deref(), &say)?;
+                self.memory.reply(dialogue, &parts, note.as_deref(), &say)?;
                 json!({"say":say})
             }
             // A preparation note can describe an action that never finishes.
@@ -158,7 +148,15 @@ impl App {
         Ok(result)
     }
 
-    pub async fn tool(self: &Arc<Self>, dialogue: i64, tool: Tool, lease: &str) -> Result<Value> {
+    /// `parts` are the Captain's words this call may answer. A spoken result or a
+    /// dispatch settles them. A plain read leaves them waiting for the model's reply.
+    pub async fn tool(
+        self: &Arc<Self>,
+        dialogue: i64,
+        tool: Tool,
+        lease: &str,
+        parts: &[i64],
+    ) -> Result<Value> {
         let value = serde_json::to_value(&tool)?;
         let name = value["tool"].as_str().expect("every tool has a name");
         // Only preparation errors are safe for the model to correct. No write
@@ -207,6 +205,7 @@ impl App {
                 let message = value["agreed"].as_str().or(value["question"].as_str());
                 let about = format!("{name} · {} · ", clip(message.unwrap_or(""), 200));
                 self.memory.append(dialogue, "activity", &format!("{about}Attempt started"))?;
+                self.memory.answered(dialogue, parts)?;
                 self.apply(dialogue, change, about).await?
             }
             Outcome::Review(_) if lease.is_empty() => {
@@ -219,6 +218,9 @@ impl App {
                 self.gate.lock().unwrap().prepare(dialogue, lease, review)?
             }
         };
+        if result.get("say").is_some() {
+            self.memory.answered(dialogue, parts)?;
+        }
         Ok(result)
     }
 
@@ -246,16 +248,11 @@ impl App {
         .await?
     }
 
-    pub fn heard(&self, dialogue: i64, text: String, stopped: bool) -> Result<Value> {
+    pub fn heard(&self, dialogue: i64, text: String) -> Result<Value> {
         if text.trim().is_empty() {
             return Ok(json!({"text":""}));
         }
-        let id = if stopped {
-            self.memory.stopped_speech(dialogue, &text)?
-        } else {
-            self.memory.append(dialogue, "captain", &text)?
-        };
-        Ok(json!({"id":id,"text":text}))
+        Ok(json!({"id":self.memory.hear(dialogue, &text)?,"text":text}))
     }
 }
 

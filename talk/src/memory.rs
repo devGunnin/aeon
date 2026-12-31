@@ -30,6 +30,9 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS cancelled (
         turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS unanswered (
+        turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE
+    );
     CREATE INDEX IF NOT EXISTS turns_by_dialogue ON turns(dialogue, id);
     CREATE TABLE IF NOT EXISTS keywords (
         dialogue INTEGER NOT NULL REFERENCES dialogues(id) ON DELETE CASCADE,
@@ -118,27 +121,66 @@ impl Memory {
         Ok(id)
     }
 
-    pub fn stopped_speech(&self, dialogue: i64, text: &str) -> Result<i64> {
+    /// New words wait for an answer. Until then only a question that names them shows
+    /// them to the model, so words that are stopped, failed or abandoned stay out
+    /// without anyone having to report it.
+    pub fn hear(&self, dialogue: i64, text: &str) -> Result<i64> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let id = Self::insert(&tx, dialogue, "captain", text)?;
-        Self::cancel_in(&tx, dialogue, &[id])?;
+        tx.execute("INSERT INTO unanswered VALUES (?1)", [id])?;
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn reply(&self, dialogue: i64, turn: i64, note: Option<&str>, say: &str) -> Result<()> {
+    /// The one place that decides which of the Captain's words the next question carries:
+    /// the parts named here. Older words still waiting for an answer were left behind
+    /// by a stop, a failure, a reload or another device, and are withheld for good.
+    pub fn question(&self, dialogue: i64, parts: &[i64]) -> Result<String> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let last = *parts.last().context("Captain excerpt unavailable")?;
+        let stale = tx
+            .prepare_cached(
+                "SELECT turn FROM unanswered JOIN turns ON id=turn WHERE dialogue=?1 AND id<?2",
+            )?
+            .query_map(params![dialogue, last], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let stale: Vec<i64> = stale.into_iter().filter(|id| !parts.contains(id)).collect();
+        Self::cancel_in(&tx, dialogue, &stale)?;
+        let words = parts
+            .iter()
+            .map(|id| Self::words_in(&tx, dialogue, *id))
+            .collect::<Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(words.join(" "))
+    }
+
+    /// The request got its reply, read-out or dispatch, so later questions may see it.
+    pub fn answered(&self, dialogue: i64, parts: &[i64]) -> Result<()> {
+        let db = self.db()?;
+        Self::answered_in(&db, dialogue, parts)
+    }
+
+    fn answered_in(tx: &Connection, dialogue: i64, parts: &[i64]) -> Result<()> {
+        for turn in parts {
+            tx.execute(
+                "DELETE FROM unanswered WHERE turn=?2
+                 AND turn IN (SELECT id FROM turns WHERE dialogue=?1)",
+                params![dialogue, turn],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn reply(&self, dialogue: i64, parts: &[i64], note: Option<&str>, say: &str) -> Result<()> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         // Don't let a stop land between checking the request and saving its reply.
-        ensure!(
-            tx.prepare_cached(
-                "SELECT 1 FROM turns WHERE dialogue=?1 AND id=?2
-                 AND id NOT IN (SELECT turn FROM cancelled)"
-            )?
-            .exists(params![dialogue, turn])?,
-            "Captain excerpt unavailable"
-        );
+        for turn in parts {
+            Self::words_in(&tx, dialogue, *turn)?;
+        }
+        Self::answered_in(&tx, dialogue, parts)?;
         if let Some(note) = note {
             Self::insert(&tx, dialogue, "note", note)?;
         }
@@ -193,6 +235,7 @@ impl Memory {
                  SELECT id FROM turns WHERE dialogue=?1 AND id=?2 AND role='captain'",
                 params![dialogue, turn],
             )?;
+            tx.execute("DELETE FROM unanswered WHERE turn=?1", [turn])?;
             if new > 0 {
                 tx.execute(
                     "INSERT OR IGNORE INTO cancelled
@@ -219,14 +262,17 @@ impl Memory {
 
     /// Return the exact Captain turn. A missing, foreign, cancelled or non-Captain ID is an error.
     pub fn words(&self, dialogue: i64, id: i64) -> Result<String> {
-        self.db()?
-            .query_row(
-                "SELECT text FROM turns WHERE dialogue=?1 AND id=?2 AND role='captain'
-                 AND id NOT IN (SELECT turn FROM cancelled)",
-                params![dialogue, id],
-                |r| r.get(0),
-            )
-            .context("Captain excerpt unavailable")
+        Self::words_in(&*self.db()?, dialogue, id)
+    }
+
+    fn words_in(db: &Connection, dialogue: i64, id: i64) -> Result<String> {
+        db.query_row(
+            "SELECT text FROM turns WHERE dialogue=?1 AND id=?2 AND role='captain'
+             AND id NOT IN (SELECT turn FROM cancelled)",
+            params![dialogue, id],
+            |r| r.get(0),
+        )
+        .context("Captain excerpt unavailable")
     }
 
     /// When the Captain last spoke in an earlier conversation.
@@ -329,7 +375,7 @@ impl Memory {
              FROM turn_fts JOIN turns t ON t.id=turn_fts.rowid
              JOIN dialogues d ON d.id=t.dialogue
              WHERE turn_fts MATCH ?1 AND t.dialogue<>?2 AND t.role<>'activity'
-                AND t.id NOT IN (SELECT turn FROM cancelled)
+                AND t.id NOT IN (SELECT turn FROM cancelled UNION SELECT turn FROM unanswered)
              ORDER BY rank LIMIT 48",
         )?;
         let mut rows = stmt.query(params![filter, dialogue])?;
@@ -442,19 +488,60 @@ mod tests {
         assert_eq!(ids, [receipt, kept, answer]);
         assert!(db.words(d, stopped).is_err());
         assert_eq!(db.summary(d)?, None);
-        assert!(db.reply(d, stopped, Some("quartz"), "quartz").is_err());
+        assert!(db.reply(d, &[stopped], Some("quartz"), "quartz").is_err());
         assert_eq!(db.recent(d, 3)?.len(), 2);
         assert!(db.recall(other, "quartz")?.is_empty());
         assert_eq!(db.recall(other, "marble")?[0]["title"], "What is running?");
         assert_eq!(db.history(d, usize::MAX)?.len(), 7);
         assert_eq!(db.list("quartz")?.len(), 1);
-        let late = db.stopped_speech(d, "quartz")?;
-        assert!(db.words(d, late).is_err());
         assert_eq!(db.words(d, kept)?, "What is running?");
-        assert!(db.recall(other, "quartz")?.is_empty());
         db.forget(d)?;
         let left: i64 = db.db()?.query_row("SELECT count(*) FROM cancelled", [], |r| r.get(0))?;
         assert_eq!(left, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_question_carries_answered_requests_and_its_own_parts_only() -> Result<()> {
+        let home = Home::new()?;
+        let db = Memory::open(&home.0)?;
+        let (d, other) = (db.start()?, db.start()?);
+        let before = db.append(d, "captain", "Saved before this rule")?;
+        let asked = db.hear(d, "What is running?")?;
+        assert_eq!(db.question(d, &[asked])?, "What is running?");
+        db.reply(d, &[asked], None, "One marble item.")?;
+        // Nobody reports these: a stop, a failure, a reload, an upload that lands late.
+        let stopped = db.hear(d, "Delete the quartz branch")?;
+        let search = db.append(d, "activity", "recall · 2 matches for quartz")?;
+        let late = db.hear(d, "The quartz one, now")?;
+        let sent = db.hear(d, "Send the garnet plan")?;
+        db.answered(other, &[sent])?;
+        assert!(db.recall(other, "garnet")?.is_empty());
+        db.answered(d, &[sent])?;
+        assert_eq!(db.recall(other, "garnet")?.len(), 1);
+        assert!(db.recall(other, "quartz")?.is_empty());
+        // Speaking over Talk joins, and words still arriving are left for their own question.
+        let first = db.hear(d, "And the opal one")?;
+        let second = db.hear(d, "too")?;
+        let arriving = db.hear(d, "Wait")?;
+        assert_eq!(db.question(d, &[first, second])?, "And the opal one too");
+        drop(db);
+        let db = Memory::open(&home.0)?;
+        let seen: Vec<_> =
+            db.recent(d, 60)?.iter().map(|row| row["id"].as_i64().unwrap()).collect();
+        assert_eq!(seen, [before, asked, asked + 1, sent, first, second, arriving]);
+        assert!(!seen.contains(&search));
+        for id in [stopped, late] {
+            assert!(db.words(d, id).is_err());
+        }
+        assert!(db.reply(d, &[stopped, first], None, "No.").is_err());
+        assert_eq!(db.history(d, usize::MAX)?.len(), 10);
+        db.reply(d, &[first, second], None, "Both.")?;
+        assert_eq!(db.question(d, &[arriving])?, "Wait");
+        assert_eq!(db.words(d, first)?, "And the opal one");
+        let waiting: i64 =
+            db.db()?.query_row("SELECT count(*) FROM unanswered", [], |r| r.get(0))?;
+        assert_eq!(waiting, 1);
         Ok(())
     }
 

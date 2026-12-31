@@ -35,18 +35,7 @@ use serde_json::{Value, json};
 use settings::{Catalog, Settings};
 use tokio::sync::watch;
 
-type Segments = HashMap<(i64, String), Segment>;
-struct Segment {
-    start: Instant,
-    stopped: bool,
-    upload: Option<(u64, ToolReceipt)>,
-}
-
-impl Segment {
-    fn new() -> Self {
-        Self { start: Instant::now(), stopped: false, upload: None }
-    }
-}
+type Segments = HashMap<(i64, String), (Instant, u64, ToolReceipt)>;
 type ToolReceipt = watch::Receiver<Option<Result<Value, String>>>;
 
 #[derive(Parser)]
@@ -310,34 +299,7 @@ enum Library {
     List(String),
     Open(i64),
     Forget(i64),
-    Cancel { dialogue: i64, turns: Vec<i64>, segments: Vec<String> },
-}
-
-impl App {
-    fn cancel(
-        &self,
-        dialogue: i64,
-        mut turns: Vec<i64>,
-        segments: Vec<String>,
-    ) -> anyhow::Result<()> {
-        if segments.is_empty() {
-            return self.memory.cancel(dialogue, &turns);
-        }
-        // A small stop request can overtake its upload. Mark the segment
-        // even then. A completed upload already has a turn we can cancel now.
-        let mut cache = self.segments.lock().unwrap();
-        for segment in segments {
-            let entry = cache.entry((dialogue, segment)).or_insert_with(Segment::new);
-            entry.stopped = true;
-            if let Some((_, receipt)) = &entry.upload
-                && let Some(Ok(heard)) = &*receipt.borrow()
-                && let Some(turn) = heard["id"].as_i64()
-            {
-                turns.push(turn);
-            }
-        }
-        self.memory.cancel(dialogue, &turns)
-    }
+    Cancel { dialogue: i64, turns: Vec<i64> },
 }
 
 async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
@@ -350,8 +312,8 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
             app.memory.forget(id)?;
             json!({})
         }
-        Library::Cancel { dialogue, turns, segments } => {
-            app.cancel(dialogue, turns, segments)?;
+        Library::Cancel { dialogue, turns } => {
+            app.memory.cancel(dialogue, &turns)?;
             json!({})
         }
     }))
@@ -399,35 +361,28 @@ impl Input {
     }
 }
 
-// A stop can arrive before the browser learns the turn ID for either kind of input.
 // Replayed saves share one result, without caching the audio.
 async fn save(app: Arc<App>, dialogue: i64, segment: Option<String>, input: Input) -> Reply {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let Some(segment) = segment else {
-        return Ok(Json(app.heard(dialogue, input.words(&app).await?, false)?));
+        return Ok(Json(app.heard(dialogue, input.words(&app).await?)?));
     };
     let mut hash = DefaultHasher::new();
     input.hash(&mut hash);
     let fingerprint = hash.finish();
     let receipt = {
         let mut cache = app.segments.lock().unwrap();
-        cache.retain(|_, entry| {
-            entry.start.elapsed().as_secs() < 300
-                || entry.upload.as_ref().is_some_and(|(_, result)| result.borrow().is_none())
+        cache.retain(|_, (start, _, result)| {
+            start.elapsed().as_secs() < 300 || result.borrow().is_none()
         });
-        let key = (dialogue, segment);
-        let entry = cache.entry(key.clone()).or_insert_with(Segment::new);
-        let (original, receipt) = entry.upload.get_or_insert_with(|| {
+        let (_, original, receipt) = cache.entry((dialogue, segment)).or_insert_with(|| {
             let (sender, receiver) = watch::channel(None);
             let job = app.clone();
             tokio::spawn(async move {
-                let text = input.words(&job).await;
-                // Publish the saved ID under the same lock as the stop marker.
-                let cache = job.segments.lock().unwrap();
-                let result = text.and_then(|text| job.heard(dialogue, text, cache[&key].stopped));
+                let result = input.words(&job).await.and_then(|text| job.heard(dialogue, text));
                 sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
             });
-            (fingerprint, receiver)
+            (Instant::now(), fingerprint, receiver)
         });
         if fingerprint != *original {
             return Err(anyhow::anyhow!("Audio changed. Please repeat the last part.").into());
@@ -489,21 +444,20 @@ struct Call {
     #[serde(default)]
     lease: String,
     request_id: Option<String>,
+    #[serde(default)]
+    parts: Vec<i64>,
 }
 async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
-    let Call { dialogue, action, request_id, lease } = call;
+    let Call { dialogue, action, request_id, lease, parts } = call;
     let Some(id) =
         request_id.filter(|_| matches!(action, aeon::Tool::Send { .. } | aeon::Tool::Ask { .. }))
     else {
-        return Ok(Json(app.tool(dialogue, action, &lease).await?));
+        return Ok(Json(app.tool(dialogue, action, &lease, &parts).await?));
     };
     let job = app.clone();
-    once(
-        &app,
-        dialogue,
-        format!("tool-{id}"),
-        async move { job.tool(dialogue, action, &lease).await },
-    )
+    once(&app, dialogue, format!("tool-{id}"), async move {
+        job.tool(dialogue, action, &lease, &parts).await
+    })
     .await
 }
 
