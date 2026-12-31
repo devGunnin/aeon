@@ -1,4 +1,4 @@
-import { AudioCall, likelyReads } from "./audio.mjs";
+import { AudioCall, likelyReads, Intake, unfinished } from "./audio.mjs";
 
 const $ = id => document.getElementById(id);
 const node = (tag, text) => {
@@ -85,6 +85,7 @@ function activity(title, symbol = "read") {
 }
 
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
+let intake;
 let canInterrupt = false;
 let muted = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -92,6 +93,7 @@ function display(mode, state, words, hint) {
   $("stage").dataset.mode = mode;
   $("state").textContent = state;
   if (words !== undefined) {
+    $("fallback").replaceChildren();
     $("caption").textContent = words;
     $("caption").classList.toggle("long", words.length > 105);
     $("caption").scrollTop = 0;
@@ -118,25 +120,33 @@ function listening(words) {
 }
 
 function pause(message = "Tap the mic to continue.") {
+  const partial = call?.hear.recording();
+  if (partial && intake) intake.parts = [];
+  if (partial) message += " Last phrase cut short. Please repeat it.";
+  if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
   interrupt();
   session?.abort();
   call = session = null;
   $("art").style.scale = "";
-  display("idle", "Paused", message, "Saved on this computer");
+  display("idle", "Paused", message, "Tap the mic to resume");
   control("mic", "Resume talking");
 }
 
 function end() {
+  const partial = call?.hear.recording();
+  const saving = intake?.depth;
   pause();
-  display("idle", "Ready", dialogue ? "Conversation saved." : "Tap the mic to start talking.", "Tap the mic for a new conversation");
+  display("idle", "Ready", partial ? "Last phrase cut short. Earlier turns are in history." :
+    saving ? "Finishing transcription. Check saved conversations." : dialogue ? "Conversation saved." : "Tap the mic to start talking.", "Tap the mic for a new conversation");
   control("mic", "Start talking");
-  dialogue = null;
+  dialogue = intake = null;
 }
 
 async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
+    intake ??= new Intake(api, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => {
       if (!motion.matches) $("art").style.scale = 1 + Math.min(.10, level * .9);
     }, pause, () => ticket);
@@ -180,49 +190,58 @@ function speechStart(atOnset) {
   spokenAfter = confirmation;
   // Have the voice, hearing and model ready by the time this sentence ends.
   api("prepare", {}, session.signal).catch(() => {});
-  display("listening", "Listening", "…", "Pause when you’re done");
-  control("mic", "Pause microphone");
+  display("listening", confirmation ? "Confirming" : "Listening", "…",
+    confirmation ? "Tap the mic to cancel" : "Pause or tap the mic to finish");
+  control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
-async function speechEnd(pcm) {
+async function speechEnd(pcm, reason) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
-  display("thinking", "Transcribing", undefined, "On this computer");
-  control("mic", "Interrupt");
+  const lane = intake;
+  const ended = performance.now();
   let complete, sendDeadline;
   try {
-    if (!dialogue) {
-      const result = await api("dialogues", "new", signal);
-      signal.throwIfAborted();
-      dialogue = result.id;
+    if (reason !== "chunk") {
+      display("thinking", "Transcribing", undefined, "On this computer");
+      control("mic", "Interrupt");
     }
-    let url = "hear?dialogue=" + dialogue;
     if (confirmation) {
-      url += "&ticket=" + encodeURIComponent(confirmation);
       complete = activity(pendingTitle, "answer");
-    }
-    const heard = await api(url, pcm, signal);
-    signal.throwIfAborted();
-    // Muting while recognition was in flight also invalidates an empty reply's ticket.
-    const retryTicket = !muted && spokenAfter === confirmation ? confirmation : null;
-    spokenAfter = null;
-    if (heard.receipt) {
-      complete?.(heard.receipt, heard.ok);
+      const heard = reason === "timeout" ? {} :
+        await api("hear?dialogue=" + dialogue + "&ticket=" + encodeURIComponent(confirmation), pcm, signal);
+      signal.throwIfAborted();
+      spokenAfter = null;
+      const cancelled = /^(cancel|no|stop|never mind|nevermind)[.!]?$/i.test(heard.text?.trim());
+      const say = heard.receipt || (cancelled ? "Cancelled." : "I couldn’t verify that. Shall I read it again?");
+      complete(say, !!heard.ok);
       complete = null;
-      return await reply({ say: heard.receipt }, signal);
+      return await reply({ say }, signal);
     }
-    if (!heard.text) {
-      // A cough is no answer. The change that was read out still waits for one.
-      complete?.(retryTicket ? "Still waiting for your answer." : "Confirmation cleared. Ask again.", !!retryTicket);
-      ticket = retryTicket;
-      return listening("I didn’t catch that.");
+    await lane.enqueue(pcm);
+    signal.throwIfAborted();
+    dialogue = lane.dialogue;
+    if (reason === "chunk") return;
+    if (lane.gap) {
+      lane.gap = false;
+      return await trouble("I missed part of that. Please repeat it before I go on.", signal);
     }
-    complete?.("Not confirmed. No change made.");
-    complete = null;
-    if (confirmation && /^(cancel|no|stop|never mind|nevermind)[.!]?$/i.test(heard.text.trim())) {
-      return await reply({ say: "Cancelled." }, signal);
+    const parts = lane.parts.slice();
+    const text = parts.map(part => part.text).join(" ");
+    const heard = parts.at(-1);
+    const incomplete = unfinished(text);
+    // Start recognition at 600 ms. Count that work towards the continuation
+    // grace period, especially on a slow uplink.
+    const wait = (incomplete ? 1600 : 500) - (performance.now() - ended);
+    if (reason !== "finish" && wait > 0) {
+      display("listening", "Listening", text, "Go on, or pause for a reply");
+      $("caption").scrollTop = $("caption").scrollHeight;
+      await new Promise(resolve => setTimeout(resolve, wait));
+      signal.throwIfAborted();
     }
-    display("thinking", "Thinking", heard.text, "Speak to interrupt");
+    if (incomplete) return await reply({ say: "What comes next?" }, signal);
+    display("thinking", "Thinking", text, "Speak to interrupt");
+    $("caption").scrollTop = $("caption").scrollHeight;
     control("mic", "Interrupt");
     // An interrupted send still runs. Let its receipt reach history before
     // asking the model whether the preceding request still needs to be sent.
@@ -240,7 +259,7 @@ async function speechEnd(pcm) {
       if (immediate) sendDeadline = AbortSignal.timeout(10000);
       const request_id = immediate ? crypto.randomUUID() : undefined;
       const request = api("tool", { dialogue, action, request_id }, sendDeadline ?? signal);
-      if (immediate) sending = request;
+      if (immediate) { lane.parts = []; sending = request; }
       let tool;
       try {
         tool = await request;
@@ -255,14 +274,14 @@ async function speechEnd(pcm) {
       if (tool.observation) observations.push(tool.observation);
       return tool;
     };
-    for (const action of likelyReads(heard.text)) await run(action);
+    for (const action of likelyReads(text)) await run(action);
     for (let turn = 0; turn < 8; turn++) {
-      const result = await api("think", { dialogue, turn: heard.id, observations }, signal);
+      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), observations }, signal);
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
-      if (result.say) return await reply(result, signal);
+      if (result.say) { lane.parts = []; return await reply(result, signal); }
       const tool = await run(result.action);
-      if (tool.say) return await reply(tool, signal);
+      if (tool.say) { lane.parts = []; return await reply(tool, signal); }
     }
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
@@ -270,7 +289,11 @@ async function speechEnd(pcm) {
     const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying."
       : signal.aborted ? "Interrupted. Check activity before retrying." : err.message;
     complete?.(message, false);
-    if (!signal.aborted) await trouble(message, signal);
+    if (!signal.aborted) {
+      const missed = lane.gap;
+      lane.gap = false;
+      await trouble(missed ? "I missed part of that. Please repeat it." : message, signal);
+    }
   }
 }
 
@@ -289,7 +312,7 @@ async function reply(result, signal) {
     open.href = config.aeon + "/#/" + link;
     open.target = "_blank";
     open.rel = "noopener";
-    $("caption").append(open);
+    $("fallback").append(open);
   }
   if (muted) {
     if (result.review) $("hint").textContent = "Unmute and ask again to hear the readback.";
@@ -317,6 +340,7 @@ async function reply(result, signal) {
 
 $("mic").onclick = () => {
   if (!session) start();
+  else if (call.hear.finish()) return;
   else if (canInterrupt) { interrupt(); listening("I’m listening."); }
   else pause();
 };
@@ -325,7 +349,7 @@ $("sound").onclick = () => {
   muted = !muted;
   control("sound", muted ? "Unmute replies" : "Mute replies");
   $("sound").querySelector("use").setAttribute("href", muted ? "#i-mute" : "#i-sound");
-  if (muted) spokenAfter = null;
+  if (muted && spokenAfter) return pause("Confirmation interrupted. Check activity before trying again.");
   if (muted && (ticket || $("stage").dataset.mode === "speaking" || $("state").textContent === "Preparing voice")) {
     interrupt();
     listening();
@@ -407,6 +431,7 @@ async function openConversation(id) {
   if (current !== page) return;
   const resume = node("button", "Continue this conversation");
   resume.onclick = () => {
+    intake = null;
     dialogue = id;
     $("saved").close();
     $("log").replaceChildren();

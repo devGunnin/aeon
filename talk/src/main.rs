@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use settings::{Catalog, Settings};
 use tokio::sync::watch;
 
+type Segments = HashMap<(i64, String), (Instant, u64, ToolReceipt)>;
 type ToolReceipt = watch::Receiver<Option<Result<Value, String>>>;
 
 #[derive(Parser)]
@@ -57,6 +58,7 @@ struct App {
     settings: Mutex<Settings>,
     catalog: Mutex<Option<Catalog>>,
     pending: Mutex<Option<dialogue::Pending>>,
+    segments: Mutex<Segments>,
     tool_receipts: Mutex<HashMap<(i64, String), (Instant, ToolReceipt)>>,
     voice: speech::Speech,
     hearing: speech::Speech,
@@ -119,6 +121,7 @@ async fn main() -> Result<()> {
         settings: Mutex::new(Settings::load(&home)?),
         catalog: Mutex::default(),
         pending: Mutex::default(),
+        segments: Mutex::default(),
         tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
         voice: speech::Speech::new(&home, speech::Mode::Speak),
@@ -251,10 +254,43 @@ async fn prepare(State(app): Shared) -> Reply {
 struct Hear {
     dialogue: i64,
     ticket: Option<String>,
+    segment: Option<String>,
 }
 async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Reply {
-    let text = app.hearing.transcribe(&audio).await?;
-    Ok(Json(app.heard(query.dialogue, text, query.ticket).await?))
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(segment) = query.segment else {
+        let text = app.hearing.transcribe(&audio).await?;
+        return Ok(Json(app.heard(query.dialogue, text, query.ticket).await?));
+    };
+    // The browser may replay a body even after recognition started. Save
+    // once, independently of the HTTP connection, without caching any PCM.
+    let mut hash = DefaultHasher::new();
+    audio.hash(&mut hash);
+    let fingerprint = hash.finish();
+    let receipt = {
+        let mut cache = app.segments.lock().unwrap();
+        cache.retain(|_, (start, _, result)| {
+            result.borrow().is_none() || start.elapsed().as_secs() < 300
+        });
+        let (_, original, receipt) = cache.entry((query.dialogue, segment)).or_insert_with(|| {
+            let (sender, receiver) = watch::channel(None);
+            let job = app.clone();
+            tokio::spawn(async move {
+                let result = async {
+                    let text = job.hearing.transcribe(&audio).await?;
+                    job.heard(query.dialogue, text, None).await
+                }
+                .await;
+                sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
+            });
+            (Instant::now(), fingerprint, receiver)
+        });
+        if fingerprint != *original {
+            return Err(anyhow::anyhow!("Audio changed. Please repeat the last part.").into());
+        }
+        receipt.clone()
+    };
+    received(receipt).await
 }
 
 async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Reply {
@@ -276,7 +312,7 @@ async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
     };
     // Chromium can replay a POST on a reused connection after delivery but before
     // response headers. Keep the same outcome for the browser's 10-second deadline.
-    let mut receipt = {
+    let receipt = {
         let mut receipts = app.tool_receipts.lock().unwrap();
         receipts.retain(|_, (started, _)| started.elapsed() < Duration::from_secs(60));
         receipts
@@ -294,6 +330,10 @@ async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
             .1
             .clone()
     };
+    received(receipt).await
+}
+
+async fn received(mut receipt: ToolReceipt) -> Reply {
     let result = receipt
         .wait_for(Option::is_some)
         .await

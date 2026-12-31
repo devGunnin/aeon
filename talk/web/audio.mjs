@@ -1,43 +1,89 @@
-// 40 ms frames from the audio thread. Keep a short lead-in for soft consonants,
-// require sustained energy for barge-in, and follow the room's noise floor.
+// 40 ms frames. Ordinary speech can use a rolling lead-in. An answer must keep
+// *everything* since playback, even a quiet "do not" seconds before onset.
 export function detector(onStart, onEnd, confirmation = () => null) {
-  let frames = [];
-  let active = false;
-  let loud = 0;
-  let quiet = 0;
+  let frames = [], loud = 0, quiet = 0, active = false, ticket;
   let floor = .003;
-  let ticket, frameTicket;
+  const levels = [];
+  function flush(reason) {
+    const pcm = new Int16Array(frames.length * 640);
+    frames.forEach((frame, index) => pcm.set(frame, index * 640));
+    frames = [];
+    active = reason === "chunk";
+    quiet = loud = 0;
+    ticket = null;
+    onEnd(pcm, reason);
+  }
   const hear = ({ samples, level }, playing) => {
+    // Even an abrupt, sustained rise (a fan starting) must eventually
+    // count as background. Follow the quietest part of the last two seconds.
+    levels.push(level);
+    if (levels.length > 50) levels.shift();
+    if (levels.length === 50) floor = Math.min(...levels);
     if (!active && !loud) {
-      const current = confirmation();
-      // A confirmation recording must not include lead-in from the readback itself.
-      if (current !== frameTicket) frames = [];
-      frameTicket = current;
+      const next = confirmation();
+      if (next !== ticket) frames = [];
+      ticket = next;
     }
     frames.push(samples);
     if (!active) {
-      if (frames.length > 10) frames.shift();
-      if (level > Math.max(playing ? .028 : .013, floor * 3)) {
-        if (!loud) ticket = frameTicket;
-        loud++;
-      } else {
-        loud = 0;
-        floor += (Math.min(.02, level) - floor) * .06;
+      if (!ticket && frames.length > 20) frames.shift();
+      if (level > (playing ? Math.max(.028, floor * 3) : Math.max(.013, floor * 1.8))) loud++;
+      else loud = 0;
+      if (ticket && frames.length >= 200) {
+        onStart(ticket);
+        return flush("timeout");
       }
       if (loud < (playing ? 4 : 3)) return;
       active = true;
       onStart(ticket);
     }
-    quiet = level > Math.max(.008, floor * 2) ? 0 : quiet + 1;
-    if (quiet < 15 && frames.length < 2999) return;
-    const pcm = new Int16Array(frames.length * 640);
-    frames.forEach((frame, index) => pcm.set(frame, index * 640));
-    frames = [];
-    active = false;
-    quiet = loud = 0;
-    onEnd(pcm);
+    quiet = level > Math.max(.008, floor * 1.35) ? 0 : quiet + 1;
+    if (quiet >= (ticket ? 40 : 15)) flush("quiet");
+    else if (ticket && frames.length >= 300) flush("timeout");
+    else if (frames.length >= 2250) flush("chunk"); // never treat a size limit as an endpoint
   };
+  hear.finish = () => {
+    if (!active || ticket) return false;
+    flush("finish");
+    return true;
+  };
+  hear.recording = () => active;
   return hear;
+}
+
+export function unfinished(text) {
+  return /(?:^|[\s,])(um+|uh+|er+|and|but|or|though|because|which|the|a|an|to|of|with|if|then|we|i)[.,…]*$/i.test(text.trim());
+}
+
+// One lane per conversation. Speech can interrupt a reply but cannot cancel
+// the first dialogue creation, reorder saves or hide an earlier failure.
+export class Intake {
+  constructor(api, dialogue) {
+    this.api = api;
+    this.dialogue = dialogue;
+    this.tail = Promise.resolve();
+    this.depth = 0;
+    this.parts = [];
+  }
+
+  enqueue(pcm) {
+    if (this.depth >= 8) {
+      this.gap = true;
+      return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
+    }
+    this.depth++;
+    const id = crypto.randomUUID();
+    const job = this.tail.then(async () => {
+      this.dialogue ??= (await this.api("dialogues", "new")).id;
+      const url = "hear?dialogue=" + this.dialogue + "&segment=" + id;
+      const heard = await this.api(url, pcm, AbortSignal.timeout(60000));
+      if (heard.text) this.parts.push(heard);
+      else this.gap = true;
+      return heard;
+    }).finally(() => this.depth--);
+    this.tail = job.catch(() => { this.gap = true; });
+    return job;
+  }
 }
 
 // Keep the full wording in order, including punctuation, across synthesis calls.
@@ -72,6 +118,8 @@ export function likelyReads(text) {
   // and a negative instruction must not cause the data to be fetched.
   if (!/^(what|which|how many|show|read|list|tell me)\b/i.test(text.trim()) ||
       /\b(not|never|don't|dont|without|except)\b/i.test(text)) return [];
+  const card = /^read (?:inbox )?card #?(\d+)[.!?]?$/i.exec(text.trim());
+  if (card && Number.isSafeInteger(+card[1])) return [{ tool: "card", id: +card[1] }];
   return [
     [/\b(inbox|cards|waiting (for|on) me|need(s)? me)\b/i, "inbox"],
     [/\b(status|running|going on|progress|busy|working on)\b/i, "status"],
@@ -107,6 +155,7 @@ export class AudioCall {
       return;
     }
     this.stream = stream;
+    stream.getAudioTracks()[0].onmute = () => this.lost("Microphone muted. Please repeat the last part after reconnecting.");
     stream.getAudioTracks()[0].onended = () => this.lost("Microphone disconnected. Tap the mic to reconnect.");
     await this.context.audioWorklet.addModule("/worklet.js");
     signal.throwIfAborted();
@@ -114,8 +163,20 @@ export class AudioCall {
       numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit",
     });
     processor.onprocessorerror = () => this.lost("Audio stopped. Tap the mic to reconnect.");
+    let sequence, last;
+    const watchdog = setInterval(() => {
+      if (!this.ready) return;
+      last ??= performance.now();
+      if (performance.now() - last > 1500) this.lost("Audio stopped. Reconnect and repeat the last part.");
+    }, 500);
+    signal.addEventListener("abort", () => clearInterval(watchdog), { once: true });
     processor.port.onmessage = ({ data }) => {
       if (!this.ready || signal.aborted) return;
+      if ((sequence !== undefined && data.sequence !== sequence + 1) || performance.now() - last > 500) {
+        return this.lost("Audio skipped. Reconnect and repeat the last part.");
+      }
+      sequence = data.sequence;
+      last = performance.now();
       this.level(data.level);
       this.hear(data, !!this.source);
     };
