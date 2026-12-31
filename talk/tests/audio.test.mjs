@@ -290,6 +290,53 @@ test("typed words wait their turn behind speech and join the same request", asyn
   assert.ok(noisy.gap);
 });
 
+test("only an open typed save retries, with its original segment and session", async () => {
+  for (const stopped of [false, true]) {
+    const calls = [];
+    const lane = new Intake(async (path, body, signal, owner) => {
+      calls.push([body.segment, owner]);
+      if (calls.length === 1) {
+        if (stopped) lane.discard();
+        throw new DOMException("offline", "NetworkError");
+      }
+      return { id: 1, text: body.text };
+    }, 1);
+    const save = lane.enqueue("Hello", "typed", "session");
+    if (stopped) await assert.rejects(save);
+    else await save;
+    assert.equal(calls.length, stopped ? 1 : 2);
+    assert.deepEqual(calls.at(-1), [calls[0][0], "session"]);
+    assert.equal(lane.parts.length, stopped ? 0 : 1);
+  }
+});
+
+test("noise while typing, a replacement, and speech after a failed save", async () => {
+  const save = Promise.withResolvers();
+  const lane = new Intake(async (path, body) => {
+    if (path === "type") {
+      if (body.text === "first") await save.promise;
+      if (body.text === "lost") throw Error("offline");
+      return { id: 1, text: body.text };
+    }
+    return { id: 2, text: body };
+  }, 1);
+  const first = lane.enqueue("first", "typed");
+  const noise = lane.enqueue(0, "quiet");
+  save.resolve();
+  await Promise.all([first, noise]);
+  assert.ok(!lane.gap);
+  assert.equal(lane.parts[0].text, "first");
+
+  lane.discard();
+  const failed = lane.enqueue("lost", "typed");
+  await Promise.all([assert.rejects(failed), lane.enqueue(1, "quiet")]);
+  assert.ok(lane.gap);
+  lane.discard();
+  await lane.enqueue("fresh", "typed");
+  assert.equal(lane.parts[0].text, "fresh");
+  assert.ok(!lane.gap);
+});
+
 test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
   for (const stage of ["waiting", "capturing", "echo"]) {
     let ticket = "armed", sequence = 0, now = 0, drained;

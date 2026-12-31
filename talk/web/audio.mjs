@@ -100,7 +100,23 @@ export class Intake {
     this.dialogue = dialogue;
     this.tail = Promise.resolve();
     this.depth = 0;
+    this.speech = 0;
     this.parts = [];
+  }
+
+  // Retry only saves, conversation creation and stops. Reuse the segment.
+  // A typed retry must not wait behind a timer or cancel a newer read-back.
+  async upload(name, ...args) {
+    const parts = this.parts;
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.api(name, ...args); }
+      catch (err) {
+        if (err.name !== "NetworkError" || attempt === 4) throw err;
+        if (name === "type") {
+          if (attempt || parts !== this.parts) throw err;
+        } else await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+    }
   }
 
   // Saves already queued still belong in the library. They find a new array
@@ -108,7 +124,10 @@ export class Intake {
   discard() {
     // Nothing waits for this. It only withdraws a reply saved just before the stop.
     const turns = this.parts.map(part => part.id);
-    if (turns.length) this.api("dialogues", { cancel: { dialogue: this.dialogue, turns } }).catch(() => {});
+    if (turns.length) this.upload("dialogues", { cancel: { dialogue: this.dialogue, turns } }).catch(() => {});
+    // A replacement need not wait for an old typed save. Keep dialogue
+    // creation and audio uploads in order.
+    if (this.dialogue && !this.speech) this.tail = Promise.resolve();
     this.parts = [];
     this.focus = null;
     this.gap = false;
@@ -118,7 +137,7 @@ export class Intake {
   enqueue(input, reason, lease) {
     // Always transcribe, even a soft "stop". Only an empty, isolated
     // automatic endpoint can be noise. Never bridge a gap between spoken words.
-    const isolated = reason === "quiet" && !this.depth && this.parts.every(part => part.typed);
+    const isolated = reason === "quiet" && !this.speech && this.parts.every(part => part.typed);
     if (this.depth >= 8) {
       this.gap = true;
       return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
@@ -127,16 +146,21 @@ export class Intake {
     this.depth++;
     const segment = crypto.randomUUID();
     const typed = typeof input === "string";
+    if (!typed) this.speech++;
     const job = this.tail.then(async () => {
-      this.dialogue ??= (await this.api("dialogues", "new")).id;
-      const heard = typed ? await this.api("type", { dialogue: this.dialogue, text: input, segment }) :
-        await this.api("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
+      this.dialogue ??= (await this.upload("dialogues", "new")).id;
+      const heard = typed ? await this.upload("type", { dialogue: this.dialogue, text: input, segment }, undefined, lease ?? null) :
+        await this.upload("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
       if (parts !== this.parts) return heard;
       if (heard.text) parts.push(typed ? { ...heard, typed } : heard);
-      else if (!isolated || this.depth > 1) this.gap = true;
+      else if (!isolated || this.speech > 1) this.gap = true;
       return heard;
-    }).finally(() => this.depth--);
-    this.tail = job.catch(() => { if (!typed && parts === this.parts) this.gap = true; });
+    }).finally(() => {
+      this.depth--;
+      if (!typed) this.speech--;
+    });
+    // A spoken continuation cannot stand alone if its typed beginning was lost.
+    this.tail = job.catch(() => { if (parts === this.parts) this.gap = true; });
     return job;
   }
 }

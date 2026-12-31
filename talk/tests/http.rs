@@ -465,7 +465,11 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert!(typed.get("ticket").is_none());
     // A stop names the turns it knows. A replayed save keeps the same, stopped turn.
     let body = json!({"dialogue":dialogue,"segment":"typed","text":"Cancelled question"});
-    let saved = send("type", body.clone()).await;
+    let (saved, retry) = tokio::join!(send("type", body.clone()), send("type", body.clone()));
+    assert_eq!(saved, retry);
+    // A lost stop leaves an unanswered save. A different request cannot quote it.
+    let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;
+    assert_eq!(refused["ok"], false);
     send("dialogues", json!({"cancel":{"dialogue":dialogue,"turns":[saved["id"]]}})).await;
     assert_eq!(send("type", body).await, saved);
     let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;

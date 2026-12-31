@@ -33,6 +33,17 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS unanswered (
         turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS responses (
+        turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+        question INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS responses_by_question ON responses(question);
+    -- A reply, search or note follows its question even when other devices
+    -- wrote turns in between. Old rows already carry their own cancellation.
+    CREATE TEMP VIEW dialogue_context AS
+        SELECT t.*, coalesce(r.question,t.id) NOT IN (SELECT turn FROM cancelled)
+                AND coalesce(r.question,t.id) NOT IN (SELECT turn FROM unanswered) AS visible
+        FROM turns t LEFT JOIN responses r ON r.turn=t.id;
     CREATE INDEX IF NOT EXISTS turns_by_dialogue ON turns(dialogue, id);
     CREATE TABLE IF NOT EXISTS keywords (
         dialogue INTEGER NOT NULL REFERENCES dialogues(id) ON DELETE CASCADE,
@@ -133,59 +144,64 @@ impl Memory {
         Ok(id)
     }
 
-    /// The one place that decides which of the Captain's words the next question carries:
-    /// the parts named here. Older words still waiting for an answer were left behind
-    /// by a stop, a failure, a reload or another device, and are withheld for good.
+    /// Pending words belong only to the question naming them. Another device can
+    /// be answering a different question in the same dialogue, in either order.
     pub fn question(&self, dialogue: i64, parts: &[i64]) -> Result<String> {
-        let mut db = self.db()?;
-        let tx = db.transaction()?;
-        let last = *parts.last().context("Captain excerpt unavailable")?;
-        let stale = tx
-            .prepare_cached(
-                "SELECT turn FROM unanswered JOIN turns ON id=turn WHERE dialogue=?1 AND id<?2",
-            )?
-            .query_map(params![dialogue, last], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()?;
-        let stale: Vec<i64> = stale.into_iter().filter(|id| !parts.contains(id)).collect();
-        Self::cancel_in(&tx, dialogue, &stale)?;
+        let db = self.db()?;
         let words = parts
             .iter()
-            .map(|id| Self::words_in(&tx, dialogue, *id))
+            .map(|id| Self::words_in(&db, dialogue, *id, true))
             .collect::<Result<Vec<_>>>()?;
-        tx.commit()?;
         Ok(words.join(" "))
     }
 
-    /// The request got its reply, read-out or dispatch, so later questions may see it.
-    pub fn answered(&self, dialogue: i64, parts: &[i64]) -> Result<()> {
-        let db = self.db()?;
-        Self::answered_in(&db, dialogue, parts)
+    /// A reply and the words it answers become visible together. Remember which
+    /// rows to withdraw if a stop crossed the reply on its way to the page.
+    pub fn reply(&self, dialogue: i64, parts: &[i64], note: Option<&str>, say: &str) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        Self::settle(&tx, dialogue, parts)?;
+        if let Some(note) = note {
+            Self::response(&tx, dialogue, parts, "note", note)?;
+        }
+        Self::response(&tx, dialogue, parts, "talk", say)?;
+        tx.commit()?;
+        Ok(())
     }
 
-    fn answered_in(tx: &Connection, dialogue: i64, parts: &[i64]) -> Result<()> {
+    pub fn activity(&self, dialogue: i64, parts: &[i64], text: &str, dispatch: bool) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        if dispatch {
+            // An attempt is final even if its receipt is lost. Never withdraw it.
+            Self::settle(&tx, dialogue, parts)?;
+            Self::insert(&tx, dialogue, "activity", text)?;
+        } else {
+            Self::response(&tx, dialogue, parts, "activity", text)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn settle(tx: &Connection, dialogue: i64, parts: &[i64]) -> Result<()> {
         for turn in parts {
-            tx.execute(
-                "DELETE FROM unanswered WHERE turn=?2
-                 AND turn IN (SELECT id FROM turns WHERE dialogue=?1)",
-                params![dialogue, turn],
-            )?;
+            Self::words_in(tx, dialogue, *turn, true)?;
+            tx.execute("DELETE FROM unanswered WHERE turn=?1", [turn])?;
         }
         Ok(())
     }
 
-    pub fn reply(&self, dialogue: i64, parts: &[i64], note: Option<&str>, say: &str) -> Result<()> {
-        let mut db = self.db()?;
-        let tx = db.transaction()?;
-        // Don't let a stop land between checking the request and saving its reply.
-        for turn in parts {
-            Self::words_in(&tx, dialogue, *turn)?;
+    fn response(
+        tx: &Connection,
+        dialogue: i64,
+        parts: &[i64],
+        role: &str,
+        text: &str,
+    ) -> Result<()> {
+        let id = Self::insert(tx, dialogue, role, text)?;
+        if let Some(question) = parts.last() {
+            tx.execute("INSERT INTO responses VALUES (?1,?2)", params![id, question])?;
         }
-        Self::answered_in(&tx, dialogue, parts)?;
-        if let Some(note) = note {
-            Self::insert(&tx, dialogue, "note", note)?;
-        }
-        Self::insert(&tx, dialogue, "talk", say)?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -222,12 +238,6 @@ impl Memory {
         }
         let mut db = self.db()?;
         let tx = db.transaction()?;
-        Self::cancel_in(&tx, dialogue, turns)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn cancel_in(tx: &Connection, dialogue: i64, turns: &[i64]) -> Result<()> {
         let mut added = 0;
         for turn in turns {
             let new = tx.execute(
@@ -235,21 +245,13 @@ impl Memory {
                  SELECT id FROM turns WHERE dialogue=?1 AND id=?2 AND role='captain'",
                 params![dialogue, turn],
             )?;
-            tx.execute("DELETE FROM unanswered WHERE turn=?1", [turn])?;
             if new > 0 {
-                tx.execute(
-                    "INSERT OR IGNORE INTO cancelled
-                     SELECT id FROM turns WHERE dialogue=?1 AND id>?2
-                        AND (role IN ('talk','note') OR text LIKE 'recall · %')
-                        AND id < coalesce((SELECT min(id) FROM turns
-                            WHERE dialogue=?1 AND id>?2 AND role='captain'), 9e18)",
-                    params![dialogue, turn],
-                )?;
+                tx.execute("DELETE FROM unanswered WHERE turn=?1", [turn])?;
             }
             added += new;
         }
         if added > 0 {
-            // The title is the first request, and recall shows it to the model.
+            // Prefer an unstopped title in the library too.
             tx.execute(
                 "UPDATE dialogues SET title=(SELECT substr(trim(text),1,80) FROM turns
                     WHERE dialogue=?1 AND role='captain' AND id NOT IN (SELECT turn FROM cancelled)
@@ -257,21 +259,22 @@ impl Memory {
                 [dialogue],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Return the exact Captain turn. A missing, foreign, cancelled or non-Captain ID is an error.
-    pub fn words(&self, dialogue: i64, id: i64) -> Result<String> {
-        Self::words_in(&*self.db()?, dialogue, id)
+    /// Tools can quote answered turns and this question's own pending words.
+    pub fn words(&self, dialogue: i64, id: i64, parts: &[i64]) -> Result<String> {
+        Self::words_in(&*self.db()?, dialogue, id, parts.contains(&id))
     }
 
-    fn words_in(db: &Connection, dialogue: i64, id: i64) -> Result<String> {
-        db.query_row(
+    fn words_in(db: &Connection, dialogue: i64, id: i64, current: bool) -> Result<String> {
+        db.prepare_cached(
             "SELECT text FROM turns WHERE dialogue=?1 AND id=?2 AND role='captain'
-             AND id NOT IN (SELECT turn FROM cancelled)",
-            params![dialogue, id],
-            |r| r.get(0),
-        )
+             AND id NOT IN (SELECT turn FROM cancelled)
+             AND (?3 OR id NOT IN (SELECT turn FROM unanswered))",
+        )?
+        .query_row(params![dialogue, id, current], |r| r.get(0))
         .context("Captain excerpt unavailable")
     }
 
@@ -289,8 +292,8 @@ impl Memory {
         Ok(self
             .db()?
             .query_row(
-                "SELECT text FROM turns WHERE dialogue=?1 AND role='note'
-                 AND id NOT IN (SELECT turn FROM cancelled) ORDER BY id DESC LIMIT 1",
+                "SELECT text FROM dialogue_context WHERE dialogue=?1 AND role='note'
+                 AND visible ORDER BY id DESC LIMIT 1",
                 [dialogue],
                 |r| r.get(0),
             )
@@ -312,9 +315,8 @@ impl Memory {
         // Limit the same window as the library before skipping notes and stops.
         // Otherwise each skipped note adds an older turn to the prompt.
         let mut stmt = db.prepare_cached(
-            "SELECT id,role,text,at, CASE WHEN ?3 THEN
-                role='note' OR id IN (SELECT turn FROM cancelled) ELSE 0 END
-             FROM turns WHERE dialogue=?1 ORDER BY id DESC LIMIT ?2",
+            "SELECT id,role,text,at, CASE WHEN ?3 THEN role='note' OR NOT visible ELSE 0 END
+             FROM dialogue_context WHERE dialogue=?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let mut rows =
             stmt.query(params![dialogue, i64::try_from(limit).unwrap_or(i64::MAX), recent])?;
@@ -371,11 +373,9 @@ impl Memory {
         let db = self.db()?;
         let mut stmt = db.prepare(
             "SELECT t.dialogue,t.id,t.role,substr(snippet(turn_fts,0,'','','…',24),1,320),
-                    t.at,coalesce(d.title,'Untitled dialogue')
-             FROM turn_fts JOIN turns t ON t.id=turn_fts.rowid
-             JOIN dialogues d ON d.id=t.dialogue
-             WHERE turn_fts MATCH ?1 AND t.dialogue<>?2 AND t.role<>'activity'
-                AND t.id NOT IN (SELECT turn FROM cancelled UNION SELECT turn FROM unanswered)
+                    t.at
+             FROM turn_fts JOIN dialogue_context t ON t.id=turn_fts.rowid
+             WHERE turn_fts MATCH ?1 AND t.dialogue<>?2 AND t.role<>'activity' AND t.visible
              ORDER BY rank LIMIT 48",
         )?;
         let mut rows = stmt.query(params![filter, dialogue])?;
@@ -384,9 +384,17 @@ impl Memory {
         while let Some(row) = rows.next()? {
             let source: i64 = row.get(0)?;
             if seen.insert(source) {
+                // The library title can itself be an unanswered request.
+                let title: Option<String> = db
+                    .prepare_cached(
+                        "SELECT substr(trim(text),1,80) FROM dialogue_context
+                     WHERE dialogue=?1 AND role='captain' AND visible ORDER BY id LIMIT 1",
+                    )?
+                    .query_row([source], |r| r.get(0))
+                    .optional()?;
                 result.push(json!({"dialogue":source, "id":row.get::<_, i64>(1)?,
                     "role":row.get::<_, String>(2)?, "text":row.get::<_, String>(3)?,
-                    "at":row.get::<_, i64>(4)?, "title":row.get::<_, String>(5)?}));
+                    "at":row.get::<_, i64>(4)?, "title":title.as_deref().unwrap_or("Untitled dialogue")}));
                 if result.len() == 3 {
                     break;
                 }
@@ -445,11 +453,11 @@ mod tests {
         assert!(db.append(-1, "captain", "discard me").is_err());
         drop(db);
         let db = Memory::open(&home.0)?;
-        assert_eq!(db.words(d, excerpt)?, original);
+        assert_eq!(db.words(d, excerpt, &[])?, original);
         for id in [reply, action, note] {
-            assert!(db.words(d, id).is_err());
+            assert!(db.words(d, id, &[]).is_err());
         }
-        assert!(db.words(other, excerpt).is_err());
+        assert!(db.words(other, excerpt, &[]).is_err());
         assert!(db.history(d, 0)?.is_empty());
         assert_eq!(db.summary(d)?.as_deref(), Some("Checked."));
         assert!(db.recall(other, "notebook")?.is_empty());
@@ -471,11 +479,10 @@ mod tests {
         let (d, other) = (db.start()?, db.start()?);
         let stopped = db.append(d, "captain", "Delete the quartz branch")?;
         let receipt = db.append(d, "activity", "send · quartz · Queued")?;
-        db.append(d, "activity", "recall · 2 matches for quartz")?;
-        db.append(d, "note", "Wants quartz deleted")?;
-        db.append(d, "talk", "Shall I delete quartz?")?;
+        db.activity(d, &[stopped], "recall · 2 matches for quartz", false)?;
+        db.reply(d, &[stopped], Some("Wants quartz deleted"), "Shall I delete quartz?")?;
         db.cancel(other, &[stopped])?;
-        assert_eq!(db.words(d, stopped)?, "Delete the quartz branch");
+        assert_eq!(db.words(d, stopped, &[])?, "Delete the quartz branch");
         db.cancel(d, &[stopped, receipt])?;
         let kept = db.append(d, "captain", "What is running?")?;
         let answer = db.append(d, "talk", "One marble item.")?;
@@ -486,7 +493,7 @@ mod tests {
         let recent = db.recent(d, 60)?;
         let ids: Vec<_> = recent.iter().map(|row| row["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, [receipt, kept, answer]);
-        assert!(db.words(d, stopped).is_err());
+        assert!(db.words(d, stopped, &[]).is_err());
         assert_eq!(db.summary(d)?, None);
         assert!(db.reply(d, &[stopped], Some("quartz"), "quartz").is_err());
         assert_eq!(db.recent(d, 3)?.len(), 2);
@@ -494,7 +501,7 @@ mod tests {
         assert_eq!(db.recall(other, "marble")?[0]["title"], "What is running?");
         assert_eq!(db.history(d, usize::MAX)?.len(), 7);
         assert_eq!(db.list("quartz")?.len(), 1);
-        assert_eq!(db.words(d, kept)?, "What is running?");
+        assert_eq!(db.words(d, kept, &[])?, "What is running?");
         db.forget(d)?;
         let left: i64 = db.db()?.query_row("SELECT count(*) FROM cancelled", [], |r| r.get(0))?;
         assert_eq!(left, 0);
@@ -512,12 +519,12 @@ mod tests {
         db.reply(d, &[asked], None, "One marble item.")?;
         // Nobody reports these: a stop, a failure, a reload, an upload that lands late.
         let stopped = db.hear(d, "Delete the quartz branch")?;
-        let search = db.append(d, "activity", "recall · 2 matches for quartz")?;
+        db.activity(d, &[stopped], "recall · 2 matches for quartz", false)?;
         let late = db.hear(d, "The quartz one, now")?;
         let sent = db.hear(d, "Send the garnet plan")?;
-        db.answered(other, &[sent])?;
+        db.cancel(other, &[sent])?;
         assert!(db.recall(other, "garnet")?.is_empty());
-        db.answered(d, &[sent])?;
+        db.activity(d, &[sent], "send · Attempt started", true)?;
         assert_eq!(db.recall(other, "garnet")?.len(), 1);
         assert!(db.recall(other, "quartz")?.is_empty());
         // Speaking over Talk joins, and words still arriving are left for their own question.
@@ -529,19 +536,41 @@ mod tests {
         let db = Memory::open(&home.0)?;
         let seen: Vec<_> =
             db.recent(d, 60)?.iter().map(|row| row["id"].as_i64().unwrap()).collect();
-        assert_eq!(seen, [before, asked, asked + 1, sent, first, second, arriving]);
-        assert!(!seen.contains(&search));
+        assert_eq!(seen, [before, asked, asked + 1, sent, sent + 1]);
         for id in [stopped, late] {
-            assert!(db.words(d, id).is_err());
+            assert!(db.words(d, id, &[]).is_err());
         }
-        assert!(db.reply(d, &[stopped, first], None, "No.").is_err());
-        assert_eq!(db.history(d, usize::MAX)?.len(), 10);
+        assert_eq!(db.history(d, usize::MAX)?.len(), 11);
         db.reply(d, &[first, second], None, "Both.")?;
         assert_eq!(db.question(d, &[arriving])?, "Wait");
-        assert_eq!(db.words(d, first)?, "And the opal one");
-        let waiting: i64 =
-            db.db()?.query_row("SELECT count(*) FROM unanswered", [], |r| r.get(0))?;
-        assert_eq!(waiting, 1);
+        assert_eq!(db.words(d, first, &[])?, "And the opal one");
+        db.cancel(d, &[arriving])?;
+        assert_eq!(db.recent(d, 1)?[0]["text"], "Both.");
+        assert_eq!(db.recall(other, "opal")?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_questions_do_not_withdraw_or_publish_each_other() -> Result<()> {
+        let home = Home::new()?;
+        let db = Memory::open(&home.0)?;
+        let (d, other) = (db.start()?, db.start()?);
+        let voice = db.hear(d, "First cobalt")?;
+        let typed = db.hear(d, "Second amber")?;
+        assert_eq!(db.question(d, &[voice])?, "First cobalt");
+        assert!(db.recent(d, 60)?.is_empty());
+        assert_eq!(db.question(d, &[typed])?, "Second amber");
+        db.reply(d, &[typed], None, "Saffron")?;
+        assert_eq!(db.recall(other, "amber")?[0]["title"], "Second amber");
+        assert!(db.words(d, voice, &[typed]).is_err());
+        db.reply(d, &[voice], Some("Azure"), "Blue")?;
+        assert_eq!(db.recent(d, 60)?.len(), 4);
+        assert_eq!(db.recall(other, "cobalt")?.len(), 1);
+        // The stop crossed the typed answer. The voice reply arrived last.
+        db.cancel(d, &[typed])?;
+        assert!(db.recall(other, "amber saffron")?.is_empty());
+        assert_eq!(db.summary(d)?.as_deref(), Some("Azure"));
+        assert_eq!(db.recent(d, 60)?[1]["text"], "Blue");
         Ok(())
     }
 

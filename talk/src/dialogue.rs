@@ -121,7 +121,7 @@ impl App {
             Ok(decision) => decision,
             // The Captain cannot fix the model's format, but the model usually can.
             Err(_) => {
-                self.memory.words(dialogue, turn)?;
+                self.memory.question(dialogue, &parts)?;
                 input["correction"] = "Your last reply did not fit. Return exactly one of the listed objects, with only its listed fields.".into();
                 interpret(&ask(&input).await?).context(
                     "I couldn't work that out. Try rephrasing or choose a different model.",
@@ -138,7 +138,7 @@ impl App {
             // A preparation note can describe an action that never finishes.
             // Accept the shape but leave the working summary to spoken replies.
             Decision::Action { action, .. } => {
-                self.memory.words(dialogue, turn)?;
+                self.memory.question(dialogue, &parts)?;
                 json!({"action":action})
             }
         };
@@ -161,7 +161,7 @@ impl App {
         let name = value["tool"].as_str().expect("every tool has a name");
         // Only preparation errors are safe for the model to correct. No write
         // has been dispatched yet, even if it chose a nonexistent turn ID.
-        let outcome = match self.aeon.prepare(tool, &self.memory, dialogue).await {
+        let outcome = match self.aeon.prepare(tool, &self.memory, dialogue, parts).await {
             Ok(outcome) => outcome,
             Err(error) => {
                 let message = format!("{error:#}");
@@ -171,14 +171,13 @@ impl App {
         };
         let result = match outcome {
             Outcome::Read(receipt, data) => {
-                self.memory.append(dialogue, "activity", &format!("{} · {receipt}", name))?;
+                self.memory.activity(dialogue, parts, &format!("{name} · {receipt}"), false)?;
                 let mut result = json!({"receipt":receipt});
                 if name == "card" {
                     result["revision"] = data["card"]["revision"].clone();
                     if value["aloud"] == true
                         && let Some(say) = crate::reads::aloud(&data, value["summary"] == true)
                     {
-                        self.memory.append(dialogue, "talk", &say)?;
                         result["card"] = crate::inbox::view(&data["card"]);
                         result["say"] = say.into();
                     }
@@ -192,11 +191,9 @@ impl App {
                 result
             }
             Outcome::Tap(say, link) => {
-                self.memory.append(dialogue, "talk", &say)?;
                 json!({"say":say,"receipt":"Waiting for your tap in Aeon","link":link})
             }
             Outcome::Unavailable(say, link) => {
-                self.memory.append(dialogue, "talk", &say)?;
                 json!({"say":say,"receipt":"No decision recorded","link":link})
             }
             Outcome::Immediate(change) => {
@@ -204,22 +201,19 @@ impl App {
                 // message in both, as the Captain may make another request between them.
                 let message = value["agreed"].as_str().or(value["question"].as_str());
                 let about = format!("{name} · {} · ", clip(message.unwrap_or(""), 200));
-                self.memory.append(dialogue, "activity", &format!("{about}Attempt started"))?;
-                self.memory.answered(dialogue, parts)?;
-                self.apply(dialogue, change, about).await?
+                self.memory.activity(dialogue, parts, &format!("{about}Attempt started"), true)?;
+                return self.apply(dialogue, change, about).await;
             }
             Outcome::Review(_) if lease.is_empty() => {
                 let say = "Nothing changed. Turn on voice and ask again to hear the read-back.";
-                self.memory.append(dialogue, "talk", say)?;
                 json!({"say":say,"receipt":"Voice confirmation required"})
             }
             Outcome::Review(review) => {
-                self.memory.append(dialogue, "talk", &review.text)?;
                 self.gate.lock().unwrap().prepare(dialogue, lease, review)?
             }
         };
-        if result.get("say").is_some() {
-            self.memory.answered(dialogue, parts)?;
+        if let Some(say) = result["say"].as_str() {
+            self.memory.reply(dialogue, parts, None, say)?;
         }
         Ok(result)
     }

@@ -521,7 +521,8 @@ mod tests {
             ),
         ] {
             let action: Tool = serde_json::from_value(tool).unwrap();
-            let Outcome::Review(review) = aeon.prepare(action, &memory, 1).await.unwrap() else {
+            let Outcome::Review(review) = aeon.prepare(action, &memory, 1, &[]).await.unwrap()
+            else {
                 panic!()
             };
             let reply = gate.prepare(1, &lease, review).unwrap();
@@ -542,7 +543,7 @@ mod tests {
         }
         for (key, value) in [("merge_method", "merge"), ("calm", "yes"), ("max_agents", "17")] {
             let action = Tool::Setting { key: key.into(), value: value.into() };
-            assert!(!matches!(aeon.prepare(action, &memory, 1).await, Ok(Outcome::Review(_))));
+            assert!(!matches!(aeon.prepare(action, &memory, 1, &[]).await, Ok(Outcome::Review(_))));
         }
         drop(memory);
         std::fs::remove_dir_all(dir).unwrap();

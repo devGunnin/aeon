@@ -49,18 +49,6 @@ async function api(name, body = {}, signal, owner = lease) {
   return name === "speak" || name === "preview" ? response : response.json();
 }
 
-// Retry only opening the conversation, saving and cancelling speech. Reuse the same
-// segment URL and audio so a lost response cannot duplicate a saved turn.
-async function upload(...args) {
-  for (let attempt = 0; ; attempt++) {
-    try { return await api(...args); }
-    catch (err) {
-      if (err.name !== "NetworkError" || attempt === 4) throw err;
-      await new Promise(resolve => setTimeout(resolve, 2000));
-    }
-  }
-}
-
 const actions = {
   inbox: ["Read Inbox","inbox"], card: ["Read card","inbox"], ask: ["Ask Inbox agent","ask"],
   answer: ["Answer card","answer"], chat: ["Read orchestrator chat","ask"], send: ["Message orchestrator","send"],
@@ -842,7 +830,7 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(upload, dialogue);
+    intake ??= new Intake(api, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
       if (confirmation) return stopConfirmation(call, "Audio skipped.");
 
@@ -937,7 +925,7 @@ async function ask(text, field) {
   text = text.trim();
   if (!text || choosing || holding != null) return;
   if (session && !call?.ready) return caption("Still connecting. Try again in a moment.");
-  if (call?.hear.recording() || intake?.depth) return caption("Finish speaking, then type or tap.");
+  if (call?.hear.recording() || intake?.speech) return caption("Finish speaking, then type or tap.");
   if (sending) return caption("Waiting for the previous receipt. Try again in a moment.");
   if (field) {
     field.value = "";
@@ -945,7 +933,7 @@ async function ask(text, field) {
   }
   const signal = interrupt();
   repeat = proposal = null;
-  intake ??= new Intake(upload, dialogue);
+  intake ??= new Intake(api, dialogue);
   // A typed request must never become part of a cut-off spoken command.
   if (intake.gap) intake.discard();
   question("");
@@ -955,7 +943,7 @@ async function ask(text, field) {
     if (!config) await loadSettings();
     signal.throwIfAborted();
     // The save outlives an empty interruption, and a tap leaves it out of the request.
-    await lane.enqueue(text, "typed");
+    await lane.enqueue(text, "typed", lease);
   });
   glance();
 }
@@ -1118,9 +1106,9 @@ async function turn(lane, signal, reason, before) {
       // A failed chunk is still mid-utterance. Ask once at its endpoint
       // so the remaining audio cannot be taken as a fresh request.
       if (reason === "chunk" && lane.gap) return;
-      const gap = lane.gap;
+      const gap = lane.gap && reason !== "typed";
       // A failed generation isn't a continuation or an interrupted send.
-      if (gap || lane.parts.length) lane.discard();
+      if (lane.gap || lane.parts.length) lane.discard();
       if (gap || message !== err.message) activity("Talk")(err.message, false);
       await trouble(gap ? MISSED : message, signal);
     }

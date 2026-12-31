@@ -263,10 +263,16 @@ impl Aeon {
         }))
     }
 
-    pub async fn prepare(&self, tool: Tool, memory: &Memory, dialogue: i64) -> Result<Outcome> {
+    pub async fn prepare(
+        &self,
+        tool: Tool,
+        memory: &Memory,
+        dialogue: i64,
+        parts: &[i64],
+    ) -> Result<Outcome> {
         use Outcome::{Immediate, Read, Tap};
         use Tool::*;
-        let words = |id| memory.words(dialogue, id);
+        let words = |id| memory.words(dialogue, id, parts);
         Ok(match tool {
             Status => {
                 let mut status = self.get("status").await?;
