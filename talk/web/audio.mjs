@@ -48,6 +48,7 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     return true;
   };
   hear.recording = () => active;
+  hear.confirming = () => !!(ticket || confirmation());
   return hear;
 }
 
@@ -172,7 +173,11 @@ export class AudioCall {
     signal.addEventListener("abort", () => clearInterval(watchdog), { once: true });
     processor.port.onmessage = ({ data }) => {
       if (!this.ready || signal.aborted) return;
-      if ((sequence !== undefined && data.sequence !== sequence + 1) || performance.now() - last > 500) {
+      // Main-thread delivery can stall behind other work while the audio
+      // thread keeps producing contiguous frames. Apply the shorter deadline
+      // only to decisions. Never tolerate an actual skipped sequence number.
+      const timeout = this.hear.confirming() ? 500 : 1500;
+      if ((sequence !== undefined && data.sequence !== sequence + 1) || performance.now() - last > timeout) {
         return this.lost("Audio skipped. Reconnect and repeat the last part.");
       }
       sequence = data.sequence;

@@ -145,6 +145,7 @@ test("a quiet refusal and late correction stay in the same confirmation", () => 
   feed(80, .004, 0);
   feed(14, .010, 11);
   feed(25, .08, 22);
+  assert.ok(hear.confirming());
   assert.ok(!hear.finish());
   feed(25, .004, 0);
   feed(15, .08, 33);
