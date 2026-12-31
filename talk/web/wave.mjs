@@ -9,7 +9,6 @@ export function waveform(canvas) {
     w,
     h,
     last = 0,
-    nextDraw = 0,
     time = 0;
 
   function resize() {
@@ -32,9 +31,8 @@ export function waveform(canvas) {
   function sample(mic, call) {
     if (mode === "idle" || reduced.matches || document.hidden) return;
     const now = performance.now();
-    if (now < nextDraw) return;
-    // Keep the fractional remainder of a 50 ms interval across 40 ms frames.
-    nextDraw = Math.max(nextDraw + 50, now + 10);
+    // Draw on every 40 ms frame. Skipping some shows as a stutter. Drop only late, bunched ones.
+    if (now - last < 20) return;
     let level = 0;
     if (mode === "listening") level = mic;
     if (mode === "speaking" && call.source) {
@@ -68,7 +66,8 @@ export function waveform(canvas) {
       rec = mode === "listening",
       thinking = mode === "thinking",
       silent = mode === "idle";
-    const amp = (silent ? 0.51 : 0.66 + power * 0.52) * Math.min(w * 0.24, h * 0.35);
+    // The loudest wave still fits inside the canvas.
+    const amp = (silent ? 0.51 : rec ? 0.66 + power * 0.42 : 0.4 + power * 0.4) * Math.min(w * 0.24, h * 0.35);
     const c = ctx;
     c.clearRect(0, 0, w, h);
     c.save();

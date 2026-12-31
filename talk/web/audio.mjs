@@ -287,6 +287,16 @@ export class AudioCall {
     });
   }
 
+  // The finger on the button is the answer. Only speech should stop a hold,
+  // not the sound of that finger landing or steady noise in the room.
+  whileHeld(stop) {
+    let loud = 0;
+    this.guard = level => {
+      loud = level > Math.max(.013, this.hear.background(level) * 1.8) ? loud + 1 : 0;
+      if (loud === 3) stop();
+    };
+  }
+
   // Count actual microphone frames, never a timer on a suspended page.
   quiet(signal) {
     return new Promise((resolve, reject) => {

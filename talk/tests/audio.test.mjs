@@ -371,3 +371,20 @@ test("steady noise after a broken confirmation still lets the Captain answer", a
   feed(15, .02);
   assert.deepEqual(recordings, ["quiet"]);
 });
+
+test("a hold ignores its own tap and steady noise but stops for speech", () => {
+  for (const [levels, expected] of [
+    [[0, .2, .05, 0, 0], 0],
+    [Array(60).fill(.02), 0],
+    [[0, 0, .1, .1, .1, .1], 1],
+    [[...Array(50).fill(.02), .1, .1, .1], 1],
+  ]) {
+    let stops = 0;
+    const call = new AudioCall(() => {}, () => {}, () => {}, assert.fail, () => null);
+    // The detector has already followed the room for a while.
+    for (let i = 0; i < 50; i++) call.hear.background(levels[0]);
+    call.whileHeld(() => stops++);
+    levels.forEach((level, sequence) => call.receive({ sequence, samples: new Int16Array(640), level }, sequence * 40));
+    assert.equal(stops, expected);
+  }
+});

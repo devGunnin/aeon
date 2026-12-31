@@ -56,6 +56,10 @@ function tab(inbox) {
 }
 tab(false);
 
+// The second half of a double tap must not press what the first one opened.
+let shown = 0;
+cards.addEventListener("click", event => { if (performance.now() - shown < 350) event.stopPropagation(); }, true);
+
 function label(text) {
   const el = node("small", text);
   el.className = "eyebrow";
@@ -80,6 +84,7 @@ function openInAeon(id) {
 }
 
 function showCard(card, focus = true) {
+  if (selected !== card.id) shown = performance.now();
   selected = card.id;
   const back = node("button", "‹ Inbox");
   back.onclick = () => inbox(true);
@@ -170,7 +175,11 @@ document.addEventListener("keydown", e => {
 });
 
 async function select(card, label) {
-  if (review || choosing || (session && !call.ready) || call?.hear.recording() || intake?.depth) return;
+  if (review || choosing) return;
+  if ((session && !call.ready) || call?.hear.recording() || intake?.depth) {
+    caption(call?.ready ? "Finish speaking or tap the mic, then choose." : "Still connecting. Try again in a moment.");
+    return;
+  }
   if (sending) {
     caption("Waiting for the previous receipt. Try again in a moment.");
     return;
@@ -276,7 +285,6 @@ function beginHold(event) {
   const armed = ticket;
   ticket = null;
   call.hear.discard();
-  hold.classList.add("pressed");
   decide(null, "hold", armed, work.signal);
 }
 
@@ -286,7 +294,8 @@ function releaseHold(event) {
 hold.onpointerdown = hold.onkeydown = beginHold;
 hold.onlostpointercapture = hold.onpointercancel = hold.onpointerup = releaseHold;
 window.addEventListener("keyup", releaseHold);
-hold.oncontextmenu = event => event.preventDefault();
+// The button hides under the finger. Without this, lifting it taps the card below.
+hold.ontouchstart = hold.oncontextmenu = event => event.preventDefault();
 hold.onpointermove = event => {
   if (event.pointerId !== holding) return;
   const bounds = hold.getBoundingClientRect();
@@ -626,16 +635,17 @@ async function decide(pcm, reason, armed, signal) {
   const again = "Nothing recorded. Shall I read it again?";
   let dispatch, received;
   try {
-    audio.guard = level => {
-      if (level < .013) return;
-      stopConfirmation(audio, "Stopped.");
-    };
+    const stop = () => stopConfirmation(audio, "Stopped.");
+    if (reason === "hold") audio.whileHeld(stop);
+    else audio.guard = level => { if (level >= .013) stop(); };
     const key = await armed;
     signal.throwIfAborted();
     if (!key) throw Error(again);
     let result;
     if (reason === "hold") {
       result = await api("hold", key, signal);
+      // Fill the button over the actual wait, so a full bar means it is done.
+      hold.classList.add("pressed");
       await new Promise(resolve => setTimeout(resolve, 1250));
       if (holding == null || document.hidden || performance.now() - audio.last > 500) throw Error(again);
     } else {

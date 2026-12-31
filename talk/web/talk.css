@@ -64,7 +64,7 @@ button.tile {position: relative; padding-right: 34px}
 #scope summary {cursor: pointer; color: var(--muted); padding: 11px 0}
 #scope p {color: var(--ink); font-size: 15px}
 #hold {background: var(--ink); color: var(--paper); font-weight: 600; min-height: 50px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none}
-#hold.pressed {animation: approve 1.2s linear forwards; background-image: linear-gradient(#ed541799,#ed541799); background-repeat: no-repeat}
+#hold.pressed {animation: approve 1.25s linear forwards; background-image: linear-gradient(#ed541799,#ed541799); background-repeat: no-repeat}
 @keyframes approve {from {background-size: 0 100%} to {background-size: 100% 100%}}
 #fallback a {display: block; color: var(--accent); margin-top: .4em}
 #controls {gap: 18px; margin-top: clamp(14px,4vh,42px)}
