@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::Path, time::Duration};
 
-pub const DEFAULT: &str = "Call me Captain. Lead with one or two short sentences. Sound warm and direct. Challenge weak ideas. Ask one question at a time. Keep drafts private until I ask you to send. Distinguish sent from done.";
+pub const DEFAULT: &str = "Call me Captain, but only now and then. Answer in one or two short sentences, about 25 words, unless I ask for detail or a readout. Sound warm and direct. Challenge weak ideas. Ask one question at a time. Keep drafts private until I ask you to send. Distinguish sent from done.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {

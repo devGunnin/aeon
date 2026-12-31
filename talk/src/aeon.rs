@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use crate::memory::Memory;
+use crate::{memory::Memory, reads};
 
 pub struct Aeon {
     base: Url,
@@ -17,17 +17,17 @@ pub struct Aeon {
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Tool {
     Status,
-    Items,
+    Items { offset: Option<usize> },
     Item { id: u64 },
-    Inbox,
-    Card { id: u64 },
+    Inbox { offset: Option<usize> },
+    Card { id: u64, evidence: Option<bool>, aloud: Option<bool>, summary: Option<bool> },
     Profile { repo: Option<String> },
     Preferences,
     Vision { repo: String },
     Chat { after: Option<u64> },
     Recall { query: String },
     Ask { id: u64, question: String },
-    Answer { id: u64, label: Option<String>, turn: Option<i64> },
+    Answer { id: u64, revision: Option<u64>, label: Option<String>, turn: Option<i64> },
     EditProfile { repo: Option<String>, old: String, new: String },
     EditVision { repo: String, old: String, new: String, rationale: String, tradeoffs: String },
     Send { turns: Vec<i64>, agreed: String },
@@ -38,6 +38,7 @@ pub enum Outcome {
     Immediate(Change),
     Review(Review),
     Tap(String, String),
+    Unavailable(String, String),
 }
 
 pub struct Review {
@@ -50,6 +51,8 @@ pub enum Change {
     Handoff(Value),
     Ask(u64, String),
     Answer(u64, Value),
+    Document(u64, Value),
+    MergeCard(Box<crate::merge::Decision>),
     Profile(Option<String>, Value),
     Vision(String, Value),
 }
@@ -104,7 +107,7 @@ impl Aeon {
         self.request(Method::GET, self.url(path), None).await
     }
 
-    async fn post(&self, path: &str, body: Value) -> Result<Value> {
+    pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.request(Method::POST, self.url(path), Some(body)).await
     }
 
@@ -114,43 +117,46 @@ impl Aeon {
         let words = |id| memory.words(dialogue, id);
         Ok(match tool {
             Status => {
-                let status = self.get("status").await?;
+                let mut status = self.get("status").await?;
+                if let Some(text) = status["text"].as_str() {
+                    // Only the leading #number is an item. Titles may contain PRs.
+                    status["text"] = text
+                        .replace("\n#", "\nitem ")
+                        .replace(
+                            "waiting for the operator: card c",
+                            "waiting for the operator: card ",
+                        )
+                        .into();
+                }
                 Read(short(&status["text"]), status)
             }
-            Items | Inbox => {
-                let inbox = matches!(tool, Inbox);
-                let list = if inbox { "cards" } else { "items" };
-                let mut data = self.get(list).await?;
-                let rows = data[list].as_array_mut().context("Expected a list from Aeon")?;
-                let count = rows.len();
-                for row in rows {
-                    if let Some(row) = row.as_object_mut() {
-                        row.retain(|k, _| {
-                            matches!(
-                                k.as_str(),
-                                "id" | "kind"
-                                    | "repo"
-                                    | "title"
-                                    | "question"
-                                    | "state"
-                                    | "item_id"
-                                    | "revision"
-                                    | "work"
-                            )
-                        });
-                    }
-                }
-                Read(format!("{count} open {list}"), data)
+            Items { offset } | Inbox { offset } => {
+                let list = if matches!(tool, Inbox { .. }) { "cards" } else { "items" };
+                let (receipt, data) =
+                    reads::list(list, self.get(list).await?, offset.unwrap_or_default())?;
+                Read(receipt, data)
             }
             Item { id } => {
-                let item = self.get(&format!("items/{id}")).await?;
-                Read(short(&item["item"]["title"]), item)
+                let data = self.get(&format!("items/{id}")).await?;
+                Read(short(&data["item"]["title"]), data)
             }
-            Card { id } => {
+            Card { id, evidence, .. } => {
                 let mut data = self.get(&format!("cards/{id}")).await?;
                 if matches!(data["card"]["kind"].as_str(), Some("profile" | "vision")) {
                     data["change"] =
                         self.get(&format!("cards/{id}/evidence")).await?["diff"].take();
+                } else if evidence == Some(true) && data["card"]["kind"] == "merge" {
+                    let pinned = self.get(&format!("cards/{id}/evidence")).await.ok();
+                    data["evidence"] = reads::evidence(&data["card"], pinned);
+                }
+                // Keep the decision and latest discussion ahead of large canvas
+                // data when the observation has to be clipped for the model.
+                if let Some(card) = data["card"].as_object_mut() {
+                    let canvas = card.remove("canvas").unwrap_or_default();
+                    data["visuals"] = canvas;
+                }
+                if let Some(messages) = data["messages"].as_array_mut() {
+                    messages.reverse();
                 }
                 Read(short(&data["card"]["question"]), data)
             }
@@ -160,11 +166,16 @@ impl Aeon {
                     |id| format!("chat?after={id}&limit=30"),
                 );
                 let mut data = self.get(&path).await?;
-                let messages = data["messages"].as_array_mut().context("Expected chat messages")?;
-                if after.is_none() {
-                    messages.reverse(); // keep the newest replies when context is clipped
+                if after.is_none()
+                    && data["messages"].as_array().is_some_and(|rows| {
+                        rows.len() == 30 && !rows.iter().any(|m| m["role"] == "orchestrator")
+                    })
+                    && let Ok(more) = self.get("chat?limit=100").await
+                {
+                    data = more;
                 }
-                Read(format!("{} messages", messages.len()), data)
+                let (receipt, data) = reads::chat(data, after.is_none())?;
+                Read(receipt, data)
             }
             Preferences => Read("Inbox preferences".into(), self.get("profile/cards").await?),
             Profile { repo } => {
@@ -185,10 +196,40 @@ impl Aeon {
                 Read(format!("{} matches for {query}", matches.len()), json!(matches))
             }
             Ask { id, question } => Immediate(Change::Ask(id, question)),
-            Answer { id, label, turn } => {
+            Answer { id, revision, label, turn } => {
                 let data = self.get(&format!("cards/{id}")).await?;
                 let card = &data["card"];
+                if revision.is_some_and(|rev| card["revision"] != rev) {
+                    let current = match reads::options(card) {
+                        Some(options) => format!("{options} Please choose again."),
+                        None => format!("Check card {id} in Inbox."),
+                    };
+                    return Ok(Outcome::Unavailable(
+                        format!("The card changed. Nothing recorded. {current}"),
+                        format!("inbox/{id}"),
+                    ));
+                }
                 let change = match card["kind"].as_str() {
+                    Some("merge") if card.get("state").is_some() => {
+                        let reason = card["withheld"]
+                            .as_str()
+                            .or_else(|| card["stale"].as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        let result = crate::merge::Decision::prepare(
+                            self,
+                            data,
+                            id,
+                            label,
+                            turn.map(words).transpose()?,
+                        )
+                        .await;
+                        return Ok(result.unwrap_or_else(|_| Outcome::Unavailable(
+                            format!("I couldn’t verify that choice on card {id}. {reason} Nothing recorded. Ask me to read card {id} for the current choices."),
+                            format!("inbox/{id}"),
+                        )));
+                    }
+                    // Older or incomplete card API. Never prepare a voice decision.
                     Some("merge") => {
                         return Ok(Tap(
                             format!(
@@ -256,6 +297,7 @@ impl Aeon {
         match change {
             Change::Handoff(body) => {
                 let sent = self.post("talk/handoff", body).await?;
+                ensure!(sent["message"]["id"].is_u64(), "Aeon did not confirm the message");
                 Ok(format!("Queued for the orchestrator as message {}.", sent["message"]["id"]))
             }
             Change::Ask(id, text) => {
@@ -266,7 +308,8 @@ impl Aeon {
                 .await?;
                 Ok(format!("Asked the agent on card {id}."))
             }
-            Change::Answer(id, answer) => {
+            Change::MergeCard(decision) => decision.apply(self).await,
+            Change::Answer(id, answer) | Change::Document(id, answer) => {
                 self.post(&format!("cards/{id}/resolve"), answer).await?;
                 Ok(format!("Answered card {id}."))
             }
@@ -301,10 +344,12 @@ fn short(value: &Value) -> String {
 }
 
 fn review(text: String, change: Change) -> Outcome {
-    Outcome::Review(Review { text: format!("{text} Say approve to confirm."), change })
+    let text = text.trim_end();
+    let stop = if text.ends_with(['.', '?', '!']) { "" } else { "." };
+    Outcome::Review(Review { text: format!("{text}{stop} Say approve to confirm."), change })
 }
 
-fn answer(
+pub(crate) fn answer(
     card: &Value,
     id: u64,
     label: Option<String>,
@@ -328,7 +373,10 @@ fn answer(
                 })
                 .context("Choose one of the current options")?;
             (
-                format!("{label}. {}", option["detail"].as_str().unwrap_or("")),
+                match option["detail"].as_str().filter(|d| !d.trim().is_empty()) {
+                    Some(detail) => format!("{label}, {detail}"),
+                    None => label.clone(),
+                },
                 json!({"choice":{"label":label,"revision":revision}}),
             )
         }
@@ -355,16 +403,18 @@ fn answer(
             ensure!(!lines.is_empty(), "Reopen this proposal in Inbox");
             (format!("{label} this {kind} proposal. {}", lines.join("\n")), body)
         }
-        _ => bail!(
-            "Choose an option or an original answer for an ordinary card. Merges need a tap in Inbox."
-        ),
+        _ => bail!("Choose an option or an original answer for an ordinary card."),
     };
     Ok(review(
         format!(
-            "Close card {id}. {} Answer. {description}",
+            "Close card {id}. {} Your answer is {description}",
             card["question"].as_str().unwrap_or("")
         ),
-        Change::Answer(id, body),
+        if matches!(kind, "question" | "direction") {
+            Change::Answer(id, body)
+        } else {
+            Change::Document(id, body)
+        },
     ))
 }
 
@@ -455,7 +505,7 @@ mod tests {
         assert!(
             review.text.contains("Remove. Red\nAdd. Blue\nFurther down.\nRemove. Old\nThat line ends without a newline.\nAdd. New")
         );
-        let Change::Answer(3, body) = review.change else { panic!() };
+        let Change::Document(3, body) = review.change else { panic!() };
         assert_eq!(
             body,
             json!({"vision":{"label":"Approve","repo":"garden","revision":1,"base":4}})

@@ -1,8 +1,8 @@
 :root {
-  --paper: light-dark(#fffdf9,#181918); --rail: light-dark(#f8f7f4,#20211f);
-  --ink: light-dark(#222320,#f3f3ef); --line: light-dark(#e6e4de,#393a38);
-  --muted: light-dark(#676963,#b3b4ae); --accent: light-dark(#c43a05,#ff8d52);
-  --card: light-dark(#fff,#2a2a28); --ok: light-dark(#348661,#73cba1);
+  --paper: light-dark(#fffdf9,#101113); --rail: light-dark(#f8f7f4,#1a1b1e);
+  --ink: light-dark(#222320,#f3f3ef); --line: light-dark(#e6e4de,#303236);
+  --muted: light-dark(#676963,#a4a6ae); --accent: light-dark(#c43a05,#ff8d52);
+  --card: light-dark(#fff,#232428); --ok: light-dark(#348661,#73cba1);
   --gutter: clamp(20px,4vw,72px);
   color-scheme: light dark; color: var(--ink); background: var(--paper);
   font: 14px/1.5 Inter, system-ui, sans-serif; letter-spacing: -.02em;
@@ -11,7 +11,7 @@
 body,h1,h2,p {margin: 0}
 body {height: 100dvh; display: flex; flex-direction: column}
 button,input,select,textarea {font: inherit; letter-spacing: inherit; color: inherit}
-button {cursor: pointer; border: 0; background: transparent; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 12px; min-height: 42px; min-width: 42px}
+button {cursor: pointer; border: 0; background: transparent; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 12px; min-height: 44px; min-width: 44px; transition: background-color .14s, transform .14s}
 button:hover {background-color: var(--line)}
 button:active {transform: scale(.96)}
 :focus-visible {outline: 3px solid var(--accent); outline-offset: 3px}
@@ -25,51 +25,61 @@ header span {color: var(--muted); opacity: .45; font-size: 24px; margin: 0 6px}
 h1 {font-size: 21px; font-weight: 500; margin-right: auto}
 h1,h2 {letter-spacing: -.045em}
 h2 {font-size: 22px; font-weight: 600}
-main {display: grid; grid-template-columns: 1fr clamp(340px,31vw,510px); grid-template-rows: 100%; flex: 1; min-height: 0; position: relative}
-#stage {overflow: clip; display: flex; flex-direction: column; text-align: center; align-items: center; justify-content: center; padding: 1vh 3vw 3vh; isolation: isolate}
-#art {width: min(88%,49dvh,500px); aspect-ratio: 1; min-height: 0; position: relative; display: grid; place-items: center; transition: scale .12s}
-#art::before {content: ""; position: absolute; inset: -18%; background: radial-gradient(closest-side,light-dark(#ffe2bf99,#e951122c),transparent); z-index: -1}
-#art svg {width: 100%; height: 100%; position: absolute; overflow: visible; transition: scale .4s; animation: breathe 5s ease-in-out infinite}
-.turn,.flow {transform-origin: center; transform-box: view-box}
-.turn {animation: spin 52s linear infinite}
-.flow {animation: flow 7s ease-in-out infinite alternate}
-.turn g .flow {animation-delay: -2.6s; animation-direction: alternate-reverse}
-[data-mode=idle] #art svg {opacity: .74; scale: .78}
-[data-mode=listening] .turn {animation-duration: 30s}
-[data-mode=thinking] .turn {animation-duration: 8s}
-[data-mode=thinking] #art svg {scale: .82}
-[data-mode=speaking] #art svg {animation: speak 1.65s ease-in-out infinite}
-[data-mode=speaking] .flow {animation-duration: 3s}
-@keyframes breathe {50% {transform: scale(.94)}}
+main {display: grid; grid-template-columns: 1fr clamp(364px,32vw,490px); grid-template-rows: 100%; flex: 1; min-height: 0; position: relative}
+#stage {display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: clip; isolation: isolate; text-align: center; --tone: var(--accent)}
+[data-mode=listening]#stage {--tone: light-dark(#00746e,#60e1ce)}
+#art {width: 100%; height: min(36dvh,430px); min-height: 0; position: relative}
+#art::before {content: ""; position: absolute; inset: -15% 0; background: radial-gradient(closest-side,color-mix(in srgb,var(--tone) 10%,transparent),transparent); z-index: -1}
+canvas {position: absolute; inset: 0; width: 100%; height: 100%}
+#indicator {font-size: 16px; color: var(--tone); font-weight: 590; gap: 9px; margin: 0 0 16px}
+#indicator svg {width: 18px}
+#caption {font-size: clamp(24px,min(2.45vw,4.25vh),41px); font-weight: 500; line-height: 1.24; letter-spacing: -.035em; width: min(90%,22em); flex: none; height: min(15dvh,5em); overflow: auto; overflow-wrap: anywhere; text-wrap: balance; white-space: pre-wrap}
+#caption.long {font-size: clamp(18px,2.4vh,24px); width: min(90%,32em); text-wrap: pretty}
 @keyframes spin {to {transform: rotate(360deg)}}
-@keyframes flow {to {transform: rotate(25deg) scale(.91,1.04)}}
-@keyframes speak {15% {transform: scale(1.04,1)} 30% {transform: scale(.99,.93)} 48% {transform: scale(1.02,1.05)} 72% {transform: scale(.98,1)}}
-#indicator {font-size: 15px; color: var(--accent); font-weight: 560; gap: 10px; margin: 1vh 0 15px}
-.meter {display: flex; gap: 3px; height: 20px; align-items: center}
-.meter i {border-radius: 4px; height: 5px; width: 3px; background: #f55a18; animation: bar .8s alternate infinite ease-in-out}
-.meter i:nth-child(2) {animation-delay: -.43s; height: 13px}
-.meter i:nth-child(3) {animation-delay: -.64s; height: 19px}
-.meter i:nth-child(4) {animation-delay: -.24s; height: 11px}
-.meter i:nth-child(5) {animation-delay: -.52s}
-@keyframes bar {to {transform: scaleY(.35)}}
-[data-mode=idle] .meter i,[data-mode=thinking] .meter i {height: 4px; width: 4px}
-#caption {font-size: clamp(24px,min(2.3vw,4vh),40px); font-weight: 480; line-height: 1.24; letter-spacing: -.045em; width: min(100%,23em); flex: none; height: 3.85em; overflow-y: auto; overflow-wrap: anywhere; text-wrap: balance; white-space: pre-wrap}
-#caption.long {font-size: clamp(17px,2.3vh,24px); height: 6em; text-align: left; text-wrap: wrap; width: min(100%,34em)}
+@keyframes rise {from {opacity: .3; transform: translateY(10px)}}
+[hidden] {display: none !important}
+header button, nav button {color: var(--muted)}
+nav {display: flex; align-items: center; gap: 26px; padding: 0 24px; border-bottom: 1px solid var(--line)}
+nav button {font-size: 16px; font-weight: 550; gap: 8px; height: 72px; border-radius: 0}
+nav .icon {width: 18px}
+nav [aria-pressed=true] {color: var(--ink); box-shadow: inset 0 -2px var(--accent)}
+#collapse, #count:empty {display: none}
+#count {border-radius: 8px; font-size: 12px; padding: 2px 7px; background: color-mix(in srgb,var(--accent) 12%, transparent); color: var(--accent)}
+#cards, #decision, #timeline {padding: 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; animation: rise .18s ease-out}
+#cards, #decision {display: flex; flex-direction: column; gap: 12px}
+#cards > *, #decision > * {flex: none}
+#cards h2, #decision h2 {line-height: 1.17; font-size: 24px}
+aside p, aside a {color: var(--muted); white-space: pre-wrap}
+aside a {display: inline-flex; align-items: center; justify-content: center; min-height: 44px; color: var(--accent)}
+aside .eyebrow {color: var(--accent); font-size: 11px; font-weight: 680; text-transform: uppercase; letter-spacing: .1em}
+.tile {display: block; text-align: left; width: 100%; padding: 13px 15px; border-radius: 15px; background: var(--card); border: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap}
+.tile b {display: block; font-size: 16px; font-weight: 580; line-height: 1.35}
+.tile .eyebrow {margin: 0 0 6px}
+button.tile::after {content: "›"; position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 22px}
+button.tile {position: relative; padding-right: 34px}
+.tile[data-letter] {padding-left: 56px}
+.tile[data-letter]::before {content: attr(data-letter); position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--muted); background: var(--rail); border-radius: 8px; padding: 5px 10px; font-size: 13px}
+#scope {display: grid; gap: 10px}
+#scope strong {color: var(--accent); font-weight: 600}
+#scope summary {cursor: pointer; color: var(--muted); padding: 11px 0}
+#scope p {color: var(--ink); font-size: 15px}
+#hold {background: var(--ink); color: var(--paper); font-weight: 600; min-height: 50px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none}
+#hold.pressed {animation: approve 1.25s linear forwards; background-image: linear-gradient(#ed541799,#ed541799); background-repeat: no-repeat}
+@keyframes approve {from {background-size: 0 100%} to {background-size: 100% 100%}}
 #fallback a {display: block; color: var(--accent); margin-top: .4em}
 #controls {gap: 18px; margin-top: clamp(14px,4vh,42px)}
 #controls button {border-radius: 50%; background: var(--card); border: 1px solid var(--line); height: 52px; width: 52px; box-shadow: 0 2px 4px #38280707}
 #controls #mic,.primary {background: var(--ink); color: var(--paper); border: 0}
-#controls #mic {height: 72px; width: 72px}
+#controls #mic {height: 72px; width: 72px; box-shadow: 0 0 0 6px color-mix(in srgb,var(--ink) 7%,transparent)}
 #mic .icon {height: 27px; width: 27px}
-#controls #end {background: light-dark(#fbece8,#432825); color: light-dark(#b23124,#ffa58b); border-color: transparent}
+#controls #end {background: light-dark(#fbece8,#2c2021); color: light-dark(#b23124,#ffa58b); border-color: transparent}
 #controls button:hover {box-shadow: 0 0 0 4px #8d79641a}
 #hint {font-size: 13px; margin-top: 16px; color: var(--muted); min-height: 20px}
 aside {background: var(--rail); border-left: 1px solid var(--line); display: flex; flex-direction: column}
-#timeline {overflow: auto; padding: clamp(27px,5.8vh,74px) clamp(24px,3vw,54px) 20px}
 #meta {margin-top: 4px; color: var(--muted); gap: 7px}
 #meta::before {content: ""; width: 7px; height: 7px; border-radius: 6px; background: var(--ok)}
 #log {margin-top: clamp(25px,4.2vh,54px)}
-#expand,#log:not(:empty) + #empty {display: none}
+#log:not(:empty) + #empty {display: none}
 .event {display: flex; align-items: flex-start; gap: 16px; padding-bottom: clamp(18px,3.3vh,44px); position: relative; overflow-wrap: anywhere}
 .event:not(:last-child)::before {content: ""; height: 100%; position: absolute; left: 18px; top: 8px; border-left: 1px solid var(--line)}
 .badge {display: grid; place-items: center; position: relative; background: var(--card); border-radius: 50%; border: 1px solid var(--line); width: 37px; height: 37px; flex: none}
@@ -97,37 +107,61 @@ label:first-child {flex: 2}
 #results button {display: block; width: 100%; text-align: left; padding: 10px; overflow-wrap: anywhere}
 #results p {white-space: pre-wrap}
 #results b {display: block}
-@media (width <= 760px) {
-  header {height: 60px; gap: 5px}
+@media (width <= 810px) and (height > 480px), (width <= 540px) {
+  header {height: 62px; gap: 6px}
   header span,h1,#brand {font-size: 19px}
   #brand {gap: 8px}
   #brand svg {width: 26px}
-  main {grid-template-columns: 100%; grid-template-rows: 1fr auto}
-  #stage {padding: 1vh 6vw 2vh; min-height: 0}
-  #art {width: min(92%,41dvh)}
-  #caption {font-size: clamp(21px,6vw,26px)}
+  main {display: flex; flex-direction: column}
+  #stage {flex: 1; min-height: 0}
+  #art {height: 31dvh}
+  #caption {font-size: clamp(21px,6.5vw,28px)}
   #controls {margin-top: 2vh}
-  #controls button {width: 48px; height: 48px}
-  #controls #mic {width: 64px; height: 64px}
-  #hint {margin-top: 12px; font-size: 12px}
-  aside {border: 0; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom)}
-  #expand {display: flex; text-align: left; justify-content: space-between; padding: 14px 20px; height: clamp(70px,11dvh,100px); gap: 10px}
-  #expand .event {padding: 0; gap: 11px; align-items: center}
-  #expand small,#expand b {display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
-  #expand small {font-size: 13px}
-  #expand time, #timeline {display: none}
-  aside:has([aria-expanded=true]) {position: absolute; inset: 0}
-  #expand[aria-expanded=true] + #timeline {display: block; padding: 14px 20px}
-  #expand[aria-expanded=true] > svg {transform: rotate(180deg)}
+  #controls button {width: 50px; height: 50px}
+  #controls #mic {width: 67px; height: 67px}
+  #hint {margin: 15px 8px 12px; font-size: 13px}
+  aside {border: 0; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); max-height: 57%; min-height: 0}
+  nav {justify-content: space-between; padding: 0 16px; gap: 12px; border: 0}
+  nav button {font-size: 14px; height: 54px}
+  aside:not(.open) > :not(nav) {display: none !important}
+  aside:not(.open) [aria-pressed] {box-shadow: none}
+  #inbox {color: var(--ink)}
+  aside.open {border-radius: 24px 24px 0 0; box-shadow: 0 -14px 44px #0001; animation: rise .2s ease-out}
+  aside.open #collapse {display: flex; margin-left: auto}
+  .open nav {justify-content: start; gap: 20px}
+  .open nav button {height: 46px}
+  #cards, #decision, #timeline {padding: 12px 20px 16px}
+  #cards {gap: 9px}
+  #cards .row {margin-block: -8px}
+  #cards .tile {padding-block: 11px}
+  #cards h2, #decision h2 {font-size: 21px}
+  main:has(.open) #art {height: auto; flex: 1; max-height: 29dvh}
+  main:has(.open) #hint {display: none}
+  main:has(.open) #indicator {font-size: 13px; margin-bottom: 5px}
+  main:has(.open) #caption {font-size: 17px; height: 3.85em}
+  main:has(.open) #controls {margin: 5px 0 11px}
+  main:has(.open) #controls button {height: 44px; width: 44px}
+  main:has(.open) #controls #mic {height: 49px; width: 49px}
+  main:has(.open) #mic svg {width: 21px}
 }
-@media (height < 570px) {
+@media (height <= 480px) and (width > 540px) {
+  main {grid-template-columns: 1fr 46%}
+  nav button {font-size: 14px; height: 46px}
+  nav {gap: 14px; padding-inline: 12px}
+}
+@media (height < 660px) {
   header {height: 46px}
-  #art {max-width: 25dvh}
   #hint {display: none}
-  #controls,#indicator {margin: 6px 0}
-  #caption,#caption.long {font-size: 17px; height: 3.5em}
+  #controls,#indicator {margin: 4px 0}
+  #caption,#caption.long,main:has(.open) #caption {font-size: 16px; height: 2.55em}
   #controls #mic {width: 50px; height: 50px}
 }
 @media (prefers-reduced-motion: reduce) {
   * {animation: none !important; transition: none !important}
 }
+aside:has(#decision:not([hidden])) > :not(#decision) {display: none}
+#hold, #cancel {position: sticky; bottom: 0}
+#decision {scroll-padding-bottom: 60px}
+#decision:has(#hold:not([hidden])) {scroll-padding-bottom: 120px}
+#hold {bottom: 44px; z-index: 1}
+#cancel {background: var(--rail)}

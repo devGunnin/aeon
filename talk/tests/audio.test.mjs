@@ -33,6 +33,10 @@ test("only a question that names a list reads it ahead", () => {
   for (const text of ["Approve.", "Send it to the orchestrator.",
     "Tell the orchestrator that my inbox is overloaded.", "Don't read my inbox.",
     "What did they say?", "Tell me without reading the inbox."]) assert.deepEqual(tools(text), []);
+  assert.deepEqual(likelyReads("What are the options on card two?"), [{ tool: "card", id: 2, aloud: true }]);
+  assert.deepEqual(tools("Is anything blocked on me?"), ["inbox", "status"]);
+  assert.deepEqual(tools("What did the orchestrator say?"), ["chat"]);
+  assert.deepEqual(tools("Okay, merge it."), ["inbox"]);
 });
 
 test("confirmation recordings exclude the lead-in from before the readback ended", () => {
@@ -103,7 +107,7 @@ test("continuations queue behind dialogue creation and delayed middle recognitio
   assert.deepEqual(lane.parts.map(p => p.id), saved);
   assert.ok(unfinished("Maybe in spring, though, um."));
   assert.ok(!unfinished("Send that."));
-  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42 }]);
+  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true, summary: true }]);
 });
 
 test("an empty or failed segment leaves a gap even if the next save succeeds", async () => {
@@ -165,7 +169,7 @@ test("late consecutive audio survives, gaps require repair, confirmations fail c
   let ticket = null, gaps = 0, stopped = 0, now = 0, sequence = 0;
   const heard = [];
   const call = new AudioCall(() => {}, pcm => heard.push(pcm), () => {}, () => stopped++,
-    () => ticket, () => gaps++);
+    () => ticket, decision => { if (decision) ticket = null; gaps++; });
   const feed = (count, level) => {
     for (let i = 0; i < count; i++) {
       call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
@@ -186,5 +190,221 @@ test("late consecutive audio survives, gaps require repair, confirmations fail c
   ticket = "armed";
   now += 600;
   feed(1, 0);
-  assert.equal(stopped, 1);
+  assert.equal(stopped, 0);
+  assert.equal(gaps, 2);
+  assert.equal(ticket, null);
+  assert.equal(call.hear.confirming(), false);
+});
+
+test("a short stop aborts the echo window and cannot become the next command", async () => {
+  const call = new AudioCall();
+  const controller = new AbortController();
+  const waiting = call.quiet(controller.signal);
+  for (let i = 0; i < 41; i++) call.onQuietFrame();
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  const drain = call.drain(new AbortController().signal);
+  for (let i = 0; i < 5; i++) call.guard(.08);
+  for (let i = 0; i < 12; i++) call.guard(0);
+  await drain;
+  assert.equal(call.guard, null);
+});
+
+test("discard separates a repeat from saved, failed and still queued fragments", async () => {
+  const lane = new Intake(async (_, id) => {
+    if (id === 2) throw Error("missed");
+    return { id, text: id === 4 ? "read the queue" : "send this" };
+  }, 1);
+  await lane.enqueue(1);
+  await assert.rejects(lane.enqueue(2));
+  assert.ok(lane.gap);
+  const queued = lane.enqueue(3);
+  lane.discard();
+  await Promise.all([queued, lane.enqueue(4)]);
+  assert.deepEqual(lane.missed, [1, 3]);
+  assert.deepEqual(lane.parts, [{ id: 4, text: "read the queue" }]);
+  assert.equal(lane.gap, false);
+});
+
+test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
+  for (const stage of ["waiting", "capturing", "echo"]) {
+    let ticket = "armed", sequence = 0, now = 0, drained;
+    const starts = [], recordings = [];
+    const controller = new AbortController();
+    const call = new AudioCall(key => { starts.push(key); ticket = null; },
+      pcm => recordings.push(pcm), () => {}, assert.fail, () => ticket, broken => {
+        assert.ok(broken);
+        ticket = null;
+        controller.abort();
+        drained = call.drain(new AbortController().signal);
+      });
+    function feed(count, level, sample = 0) {
+      for (let i = 0; i < count; i++) {
+        call.receive({ sequence: sequence++, samples: new Int16Array(640).fill(sample), level }, now += 40);
+      }
+    }
+    feed(5, 0);
+    if (stage === "capturing") feed(8, .1, 1);
+    if (stage === "echo") {
+      ticket = null;
+      call.hear.discard();
+      call.guard = assert.fail;
+      call.quiet(controller.signal).catch(() => {});
+    }
+    if (stage === "waiting") now += 700;
+    else sequence++;
+    // Speech dips between syllables, so it never counts as background.
+    for (let i = 0; i < 12; i++) { feed(7, .1, 1); feed(2, .02, 1); }
+    assert.ok(call.guard);
+    feed(12, 0);
+    assert.ok(drained);
+    await drained;
+    assert.equal(call.onQuietFrame ?? null, null);
+    assert.equal(call.hear.recording(), false);
+    assert.equal(recordings.length, 0);
+    feed(6, .1, 2);
+    feed(15, 0);
+    assert.equal(starts.at(-1), null);
+    assert.equal(recordings.length, 1);
+    assert.ok(!recordings[0].includes(1));
+  }
+});
+
+test("changing road noise is transcribed, but isolated low empty clips need no repeat", async () => {
+  let calls = 0, text = "";
+  const lane = new Intake(async () => ({ id: ++calls, text }), 1);
+  const clips = [];
+  const hear = detector(() => {}, (pcm, reason, low) => clips.push([pcm, reason === "quiet" && low]));
+  for (let i = 0; i < 200; i++) {
+    const level = i < 50 ? .002 : i % 30 < 10 ? .026 : .006;
+    hear({ samples: new Int16Array(640).fill(level * 32768), level }, false);
+  }
+  assert.equal(clips.length, 4);
+  for (const clip of clips) await lane.enqueue(...clip);
+  assert.equal(calls, 4);
+  assert.ok(!lane.gap && !lane.parts.length);
+  for (text of ["Stop", "A", "No"]) {
+    await lane.enqueue(...clips[0]);
+    assert.equal(lane.parts.at(-1).text, text);
+    lane.discard();
+  }
+  text = "Send";
+  await lane.enqueue(...clips[0]);
+  text = "";
+  await lane.enqueue(...clips[0]);
+  assert.ok(lane.gap);
+  lane.discard();
+  lane.gap = true;
+  await lane.enqueue(...clips[0]);
+  assert.ok(lane.gap);
+});
+
+test("confirmation waits for the quiet lead, permits late onset, never clips a timeout into approval", () => {
+  const trials = [
+    [500, 0, 0, "timeout"],
+    [499, 100, 40, "quiet"],
+    [499, 211, 40, "quiet"],
+    [499, 212, 39, "timeout"],
+    [2, 8, 40, "quiet"],
+  ];
+  for (const [lead, voice, tail, reason] of trials) {
+    const recordings = [], cues = [];
+    let n = 0;
+    const hear = detector(() => {}, (pcm, why) => recordings.push([pcm.length / 640, why]),
+      () => "armed", () => cues.push(n));
+    for (const [count, level] of [[lead, 0], [voice, .1], [tail, 0]]) {
+      for (let i = 0; i < count; i++) {
+        n++;
+        hear({ samples: new Int16Array(640), level }, false);
+      }
+    }
+    assert.deepEqual(cues, lead >= 4 ? [4] : []);
+    assert.deepEqual(recordings, [[lead + voice + tail, reason]]);
+  }
+});
+
+test("varying and borderline noise cancel confirmation without a quiet endpoint", () => {
+  const run = (...tail) => {
+    const ends = [];
+    let n = 0;
+    const hear = detector(() => {}, (pcm, why) => ends.push([n, why]), () => ends.length ? null : "armed");
+    for (const level of [...Array(20).fill(0), ...Array(50).fill(.1), ...tail]) {
+      n++;
+      hear({ samples: new Int16Array(640), level }, false);
+    }
+    return ends[0];
+  };
+  const noise = Array.from({ length: 700 }, (_, i) => [.009, .014, .02, .016, .011][i % 5]);
+  assert.deepEqual(run(...noise), [120, "noisy"]);
+  assert.deepEqual(run(...Array(50).fill(.013001)), [120, "noisy"]);
+  // Faint words, a click or a pause between words must not cut the clip short.
+  assert.deepEqual(run(...Array.from({ length: 700 }, (_, i) => i % 2 ? .006 : .012)), [750, "timeout"]);
+  assert.deepEqual(run(...Array(20).fill(0), .02, ...Array(40).fill(0)), [131, "quiet"]);
+  assert.deepEqual(run(...noise.slice(0, 45), ...Array(20).fill(.1), ...Array(40).fill(0)), [175, "quiet"]);
+});
+
+test("only unambiguous single-card reads request a spoken list", () => {
+  const card = { tool: "card", id: 42 };
+  for (const text of ["What does card 42 change?", "Explain card number 42."]) {
+    assert.deepEqual(likelyReads(text), [{ ...card, evidence: true }]);
+  }
+  assert.deepEqual(likelyReads("What happened with item 304?"), [{ tool: "item", id: 304 }]);
+  for (const text of ["Don’t read card 42", "Send this: read card 42", "Ask the agent on card 42.",
+    "He said “read card 42”", "Can you tell the orchestrator about my inbox?"]) {
+    assert.deepEqual(likelyReads(text), [], text);
+  }
+  for (const text of ["Merge card 42", "Answer card 42 with the second.", "Read card 42 and card 43."]) {
+    assert.deepEqual(likelyReads(text), [card]);
+  }
+  for (const complete of [true, false]) {
+    assert.deepEqual(likelyReads("Answer with the second option.", { id: 42, complete }),
+      [{ ...card, aloud: !complete }]);
+  }
+  assert.deepEqual(likelyReads("Next.", { id: 42, complete: true }), []);
+});
+
+test("merge synthesis keeps the first phrase fast and groups later fragments byte for byte", () => {
+  const text = "Card 42, atlas, item 317. Card title. Uploads. PR 128 into main. 3 files. 2 commits. Choice. Merge. Say confirm merge, then PR 128, then yellow silver.";
+  const parts = phrases(text);
+  assert.equal(parts[0], "Card 42, atlas, item 317.");
+  assert.ok(parts.length <= 4);
+  assert.equal(parts.join(""), text);
+});
+
+test("steady noise after a broken confirmation still lets the Captain answer", async () => {
+  let sequence = 0, now = 0;
+  const recordings = [];
+  const call = new AudioCall(() => {}, (_, reason) => recordings.push(reason), () => {}, assert.fail, () => null);
+  const feed = (count, level) => {
+    for (let i = 0; i < count; i++) {
+      call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
+    }
+  };
+  feed(50, .002);
+  const drain = call.drain(new AbortController().signal);
+  feed(75, .02);
+  await drain;
+  assert.equal(call.guard, null);
+  feed(50, .02);
+  assert.equal(recordings.length, 0);
+  feed(10, .1);
+  feed(15, .02);
+  assert.deepEqual(recordings, ["quiet"]);
+});
+
+test("a hold ignores its own tap and steady noise but stops for speech", () => {
+  for (const [levels, expected] of [
+    [[0, .2, .05, 0, 0], 0],
+    [Array(60).fill(.02), 0],
+    [[0, 0, .1, .1, .1, .1], 1],
+    [[...Array(50).fill(.02), .1, .1, .1], 1],
+  ]) {
+    let stops = 0;
+    const call = new AudioCall(() => {}, () => {}, () => {}, assert.fail, () => null);
+    // The detector has already followed the room for a while.
+    for (let i = 0; i < 50; i++) call.hear.background(levels[0]);
+    call.whileHeld(() => stops++);
+    levels.forEach((level, sequence) => call.receive({ sequence, samples: new Int16Array(640), level }, sequence * 40));
+    assert.equal(stops, expected);
+  }
 });

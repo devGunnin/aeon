@@ -373,11 +373,13 @@ weighed. Without a line of the diff they are marked as its judgement.
   Once you have answered, a rewrite still under way is refused.
 - On a merge card, tap **Merge** or a choice marked **authorizes this commit, no other**.
   For example, **Merge, add to the release** sends the extra instruction and your approval to
-  the orchestrator together. Other choices say **nothing is merged**. Talk cannot give approval.
+  the orchestrator together. Other choices say **nothing is merged**.
+  [Talk](talk/README.md#what-to-say) can record the same choice after a spoken readback,
+  a fresh confirmation naming the PR or item, and a chance to stop.
   Aeon offers the merge once it has read what the commit brings into the branch shown.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
   counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
-  card, and the authorization does not carry over. Words never authorize a merge. If the item
+  card, and the authorization does not carry over. A free card answer never authorizes a merge. If the item
   builds on unmerged work, the card shows that this lands too.
 - **What waits** for a card is listed on it, and cards that hold up work come first.
 - A card says when its item moved on since it was written, and offers to check again. A card
@@ -932,6 +934,11 @@ aeon serve --tailscale
 
 Open the printed app URL on your phone over the tailnet. If the routes already exist,
 only the last command is needed (add `--port 7430` for local ports 7430 and 17430).
+The tailnet URL also works on the Aeon computer. On Linux, Serve identifies the source
+device, but its connection to Aeon hides the original process. If an Aeon agent holds
+a connection to that same local Serve port, operator actions through it are refused
+until that connection closes, even if the operator has a separate browser tab.
+Use the printed local loopback URL (for example, `http://127.0.0.1:7420/`) in the meantime.
 At each startup `--tailscale` reads `tailscale serve status --json` and uses those
 origins instead of saved origins or `AEON_ALLOW_ORIGIN`. It changes no settings or
 routes. It requires one dedicated HTTPS root proxy per bound address on the same
