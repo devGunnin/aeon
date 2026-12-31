@@ -132,14 +132,23 @@ impl Gate {
         Ok(json!({"ticket":p.ticket}))
     }
 
-    fn begin(&mut self, key: &Key, bytes: usize) -> Result<bool> {
+    fn begin(&mut self, key: &Key, bytes: usize) -> Result<Option<Value>> {
         let p = self.check(key, Step::Capture)?;
         p.step = Step::Checking;
         // The browser includes the arm round trip in the recording. Reject
         // implausibly early uploads and stale recordings even within the lease.
         let elapsed = p.earliest.elapsed().as_secs_f64();
         let length = bytes as f64 / 32000.;
-        Ok(elapsed + 0.35 >= length && elapsed < length + 4.)
+        if elapsed + 0.35 >= length && elapsed < length + 4. {
+            return Ok(None);
+        }
+        self.clear();
+        let say = if elapsed >= length + 4. {
+            "The recording arrived too late. Nothing recorded. Shall I read it again?"
+        } else {
+            AGAIN
+        };
+        Ok(Some(json!({"retry":true,"say":say})))
     }
 
     fn recognized(&mut self, key: &Key, text: &str) -> Result<Value> {
@@ -225,12 +234,10 @@ impl App {
     pub async fn confirm(&self, key: Key, audio: &[u8]) -> Result<Value> {
         // Consume even an empty, defective or timed out recording. A newer
         // session, interruption or new turn while waiting invalidates Checking.
-        let timely = self.gate.lock().unwrap().begin(&key, audio.len())?;
-        let text = if timely && clean(audio) {
-            self.hearing.transcribe(audio).await?
-        } else {
-            String::new()
-        };
+        if let Some(retry) = self.gate.lock().unwrap().begin(&key, audio.len())? {
+            return Ok(retry);
+        }
+        let text = if clean(audio) { self.hearing.transcribe(audio).await? } else { String::new() };
         if !text.is_empty() {
             self.memory.append(key.dialogue, "captain", &text)?;
         }
@@ -304,6 +311,20 @@ mod tests {
             assert!(gate.recognized(&key, "Approve").is_err());
             assert!(gate.take(&key).is_err());
         }
+    }
+
+    #[test]
+    fn delayed_upload_explains_retry_and_consumes_the_attempt() {
+        let mut gate = Gate::default();
+        let (_, mut key) = prepare(&mut gate);
+        key.ticket = gate.arm(&key).unwrap()["ticket"].as_str().unwrap().into();
+        gate.pending.as_mut().unwrap().earliest -= Duration::from_secs(10);
+        let retry = gate.begin(&key, 5 * 32000).unwrap().unwrap();
+        assert_eq!(retry["retry"], true);
+        assert!(retry["say"].as_str().unwrap().contains("too late"));
+        assert!(gate.begin(&key, 10 * 32000).is_err());
+        assert!(gate.recognized(&key, "Approve").is_err());
+        assert!(gate.take(&key).is_err());
     }
 
     #[test]

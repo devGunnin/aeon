@@ -22,6 +22,7 @@ if (location.hash) {
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
+const MISSED = "I missed part of that. Please repeat the whole request.";
 const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it again.";
 async function api(name, body = {}, signal) {
   const audio = body instanceof Int16Array;
@@ -124,7 +125,7 @@ function listening(words) {
 
 function pause(message = "Tap the mic to continue.") {
   const partial = call?.hear.recording();
-  if (partial && intake) intake.parts = [];
+  if (partial && intake) intake.discard();
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
   else if (partial) message += " Last phrase cut short. Please repeat it.";
   if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
@@ -154,9 +155,15 @@ async function start() {
     intake ??= new Intake(api, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => {
       if (!motion.matches) $("art").style.scale = 1 + Math.min(.10, level * .9);
-    }, pause, () => ticket, () => {
+    }, pause, () => ticket, confirmation => {
+      if (confirmation) return stopConfirmation(call, "Audio skipped.");
+
       if (call.hear.recording() || intake.depth) intake.gap = true;
-      else trouble("I missed part of that. Please repeat it before I go on.", interrupt());
+      else {
+        call.hear.discard();
+        intake.discard();
+        trouble(MISSED, interrupt());
+      }
     });
     display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
     control("mic", "Cancel connection");
@@ -224,8 +231,8 @@ async function speechEnd(pcm, reason) {
     dialogue = lane.dialogue;
     if (reason === "chunk") return;
     if (lane.gap) {
-      lane.gap = false;
-      return await trouble("I missed part of that. Please repeat it before I go on.", signal);
+      lane.discard();
+      return await trouble(MISSED, signal);
     }
     const parts = lane.parts.slice();
     const text = parts.map(part => part.text).join(" ");
@@ -289,7 +296,7 @@ async function speechEnd(pcm, reason) {
     }
     for (const action of likelyReads(text)) await run(action);
     for (let turn = 0; turn < 8; turn++) {
-      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), observations }, signal);
+      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), missed: lane.missed, observations }, signal);
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
       if (result.say) { lane.parts = []; return await reply(result, signal); }
@@ -307,9 +314,12 @@ async function speechEnd(pcm, reason) {
         repeat = proposal;
         return await trouble("I couldn’t finish the readback. Shall I try again?", interrupt());
       }
+      // A failed chunk is still mid-utterance. Ask once at its endpoint
+      // so the remaining audio cannot be taken as a fresh request.
+      if (reason === "chunk" && lane.gap) return;
       const missed = lane.gap;
-      lane.gap = false;
-      await trouble(missed ? "I missed part of that. Please repeat it." : message, signal);
+      if (missed) lane.discard();
+      await trouble(missed ? MISSED : message, signal);
     }
   }
 }
@@ -318,6 +328,17 @@ async function speechEnd(pcm, reason) {
 async function trouble(message, signal) {
   try { await reply({ say: message.split(": ")[0] }, signal); } catch { /* It is shown below. */ }
   if (!signal.aborted) listening(message);
+}
+
+// Invalidate the review before draining. Neither a correction nor the
+// tail of a broken confirmation should start a new model turn.
+function stopConfirmation(audio, reason) {
+  if (review && !audio.guard) activity(pendingTitle, "answer")(reason + " Nothing recorded.", false);
+  const next = interrupt();
+  repeat = proposal;
+  audio.drain(next).then(() => {
+    if (!next.aborted) trouble(reason + " Nothing recorded. Shall I read it again?", next);
+  }, () => {});
 }
 
 // Never pass an uncertain approval back through the agent as a new instruction.
@@ -331,10 +352,7 @@ async function decide(pcm, reason, armed, signal) {
   try {
     audio.guard = level => {
       if (level < .013) return;
-      const next = interrupt();
-      // Swallow the rest of "stop" too. It must not start a model turn.
-      repeat = proposal;
-      audio.drain(next).then(() => trouble("Stopped. " + again, next), () => {});
+      stopConfirmation(audio, "Stopped.");
     };
     const key = await armed;
     signal.throwIfAborted();
