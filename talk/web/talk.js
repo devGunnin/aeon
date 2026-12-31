@@ -238,7 +238,8 @@ async function speechEnd(pcm) {
       const immediate = action.tool === "send" || action.tool === "ask";
       // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
       if (immediate) sendDeadline = AbortSignal.timeout(10000);
-      const request = api("tool", { dialogue, action }, sendDeadline ?? signal);
+      const request_id = immediate ? crypto.randomUUID() : undefined;
+      const request = api("tool", { dialogue, action, request_id }, sendDeadline ?? signal);
       if (immediate) sending = request;
       let tool;
       try {

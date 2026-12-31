@@ -125,7 +125,9 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(missing["ok"], false);
     assert!(missing["observation"]["error"].is_string());
     assert!(messages.try_recv().is_err());
-    let pending = tool(json!({"tool":"send","turns":[turn],"agreed":"Seed delivery date?"}));
+    let request = json!({"dialogue":dialogue,"request_id":"send-1",
+        "action":{"tool":"send","turns":[turn],"agreed":"Seed delivery date?"}});
+    let pending = send("tool", request.clone());
     tokio::pin!(pending);
     tokio::select! {
         message = messages.recv() => assert_eq!(message.unwrap(),
@@ -137,10 +139,24 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(history["turns"].as_array().unwrap().len(), 2);
     assert_eq!(history["turns"][1]["role"], "activity");
     assert_eq!(history["turns"][1]["text"], "send · Seed delivery date? · Attempt started");
+    // Replay while the first request is still awaiting Aeon's receipt.
+    let replay = send("tool", request.clone());
+    tokio::pin!(replay);
+    tokio::select! {
+        _ = messages.recv() => panic!("replay dispatched a second message"),
+        _ = &mut replay => panic!("replay returned before Aeon answered"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+    }
     release.notify_one();
     let sent = pending.await;
     assert_eq!(sent["say"], "Queued for the orchestrator as message 27.");
-    let ask = tool(json!({"tool":"ask","id":8,"question":"Do the pots fit?"})).await;
+    assert_eq!(replay.await, sent);
+    // A connection dropped after delivery can replay even after the first call finished.
+    assert_eq!(send("tool", request).await, sent);
+    let mut question = json!({"dialogue":dialogue,"request_id":"ask-1",
+        "action":{"tool":"ask","id":8,"question":"Do the pots fit?"}});
+    let ask = send("tool", question.clone()).await;
+    assert_eq!(send("tool", question.clone()).await, ask);
     assert_eq!(messages.try_recv().unwrap(), json!({"text":"Question via Talk: Do the pots fit?"}));
     assert_eq!(ask["say"], "Asked the agent on card 8.");
     for reply in [sent, ask] {
@@ -158,11 +174,25 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     );
     assert_eq!(history["turns"][3]["text"], "ask · Do the pots fit? · Attempt started");
     assert_eq!(history["turns"][4]["text"], "ask · Do the pots fit? · Asked the agent on card 8.");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 5);
+    // A new request ID is a new deliberate question, even with identical wording.
+    question["request_id"] = "ask-2".into();
+    assert_eq!(
+        send("tool", question).await,
+        json!({"say":"Asked the agent on card 8.","receipt":"Asked the agent on card 8.","ok":true})
+    );
+    assert_eq!(messages.try_recv().unwrap(), json!({"text":"Question via Talk: Do the pots fit?"}));
+    assert!(messages.try_recv().is_err());
     // A failed write ends the turn too. Never put it back into the model's tool loop.
-    let failed = tool(json!({"tool":"ask","id":9,"question":"When?"})).await;
+    let failure = json!({"dialogue":dialogue,"request_id":"ask-3",
+        "action":{"tool":"ask","id":9,"question":"When?"}});
+    let failed = send("tool", failure.clone()).await;
+    assert_eq!(send("tool", failure).await, failed);
     assert_eq!(failed["ok"], false);
     assert!(failed["say"].as_str().unwrap().contains("Card has closed"));
     assert!(failed.get("observation").is_none());
+    let history = send("dialogues", json!({"open":dialogue})).await;
+    assert_eq!(history["turns"].as_array().unwrap().len(), 9);
 
     let grant = tool(json!({"tool":"answer","id":4,"label":"Approve"})).await;
     assert_eq!(grant["link"], "inbox/4");
