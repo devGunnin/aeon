@@ -194,8 +194,9 @@ async fn settings(State(app): Shared, headers: axum::http::HeaderMap) -> Reply {
     let mut settings = app.settings.lock().unwrap();
     let quick = catalog.suggest(false);
     if settings.model.is_empty() {
-        settings.model = quick.0.into();
-        settings.effort = quick.1.into();
+        let (model, effort) = catalog.default_choice();
+        settings.model = model.into();
+        settings.effort = effort.into();
     }
     let aeon = if headers[header::ORIGIN] == app.origins[0] {
         Some(&app.aeon_local)

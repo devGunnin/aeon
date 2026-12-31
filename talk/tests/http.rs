@@ -44,7 +44,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             "kind":"profile","grants":"Merge without asking: yes"
         }}))))
         .route("/api/engines",get(async ||Json(json!({"engines":[{
-            "id":"claude-code", "state":"ready", "models":["claude-sonnet-test"], "efforts":["low"]
+            "id":"claude-code", "state":"ready", "models":["claude-haiku-test","claude-sonnet-5-6","claude-sonnet-5-5"], "efforts":["low","medium"]
         }]}))))
         .route("/api/cards/3",get(async ||Json(json!({"card":{
             "kind":"merge", "id":3,"repo":"garden","commit_sha":"abc","item_id":2,"lands":{"into":"main"}
@@ -63,16 +63,19 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .unwrap();
     std::os::unix::fs::symlink("/bin/false", home.0.join("claude")).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
-        .env_clear()
-        .env("HOME", &home.0)
-        .env("PATH", &home.0)
-        .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
-        .arg(&home.0)
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let launch = || {
+        Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("PATH", &home.0)
+            .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
+            .arg(&home.0)
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut child = launch();
     let line =
         BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
     let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
@@ -103,9 +106,22 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             .await
             .unwrap()
     };
-    let mut config = send("settings", json!({})).await["config"].clone();
-    assert_eq!(config["model"], "claude-sonnet-test");
+    let settings = send("settings", json!({})).await;
+    assert_eq!(settings["quick"], json!(["claude-haiku-test", "low"]));
+    let mut config = settings["config"].clone();
+    assert_eq!(config["model"], "claude-sonnet-5-6");
+    assert_eq!(config["effort"], "low");
+    config["effort"] = "medium".into();
     config["prompt"] = "Speak softly.".into();
+    send("configure", config.clone()).await;
+    assert_eq!(send("settings", json!({})).await["config"], config);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(home.0.join("settings.json")).unwrap())
+            .unwrap(),
+        config
+    );
+    config["model"] = "claude-haiku-test".into();
+    config["effort"] = "low".into();
     send("configure", config.clone()).await;
     assert_eq!(send("settings", json!({})).await["config"], config);
     let dialogue = send("dialogues", json!("new")).await["id"].clone();
@@ -207,5 +223,26 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
     assert!(blocked.text().await.unwrap().contains("paid extra usage"));
     assert!(!home.0.join("talk").exists());
+    child.kill().await.unwrap();
+
+    // A fresh process must honor the saved model and effort as well.
+    let mut child = launch();
+    let line =
+        BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
+    let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
+    let reopened: Value = client
+        .post(format!("{origin}/api/settings"))
+        .header("Origin", origin)
+        .header("x-talk", secret)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reopened["config"], config);
     child.kill().await.unwrap();
 }
