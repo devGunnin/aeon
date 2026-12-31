@@ -125,7 +125,8 @@ function listening(words) {
 function pause(message = "Tap the mic to continue.") {
   const partial = call?.hear.recording();
   if (partial && intake) intake.parts = [];
-  if (partial) message += " Last phrase cut short. Please repeat it.";
+  if (review) message += " Confirmation cancelled. Ask for a new readback.";
+  else if (partial) message += " Last phrase cut short. Please repeat it.";
   if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
   interrupt();
   repeat = proposal = null;
@@ -428,7 +429,7 @@ async function reply(result, signal, echo = false) {
 $("mic").onclick = () => {
   if (!session) start();
   else if (review) {
-    if (call.hear.recording()) return pause("Cancelled. Nothing recorded.");
+    if (call.hear.recording()) return pause("Nothing recorded.");
     interrupt();
     listening("Cancelled. Nothing recorded.");
   }
@@ -441,7 +442,7 @@ $("sound").onclick = () => {
   muted = !muted;
   control("sound", muted ? "Unmute replies" : "Mute replies");
   $("sound").querySelector("use").setAttribute("href", muted ? "#i-mute" : "#i-sound");
-  if (muted && spokenAfter) return pause("Confirmation interrupted. Check activity before trying again.");
+  if (muted && spokenAfter) return pause("Replies muted.");
   if (muted && (review || ticket || $("stage").dataset.mode === "speaking" || $("state").textContent === "Preparing voice")) {
     interrupt();
     listening();

@@ -183,7 +183,7 @@ export class AudioCall {
     // consecutive. A decision additionally requires timely audio.
     const skipped = this.sequence !== undefined && data.sequence !== this.sequence + 1;
     if ((this.guard || this.hear.confirming()) && (skipped || now - this.last > 500)) {
-      return this.lost("Confirmation interrupted. Ask for a new readback.");
+      return this.lost("Audio skipped. Check activity before retrying.");
     }
     if (skipped) this.skipped();
     this.sequence = data.sequence;
