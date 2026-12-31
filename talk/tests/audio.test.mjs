@@ -107,7 +107,7 @@ test("continuations queue behind dialogue creation and delayed middle recognitio
   assert.deepEqual(lane.parts.map(p => p.id), saved);
   assert.ok(unfinished("Maybe in spring, though, um."));
   assert.ok(!unfinished("Send that."));
-  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true }]);
+  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true, summary: true }]);
 });
 
 test("an empty or failed segment leaves a gap even if the next save succeeds", async () => {
@@ -305,20 +305,21 @@ test("confirmation waits for the quiet lead, permits late onset, never clips a t
     [499, 100, 40, "quiet"],
     [499, 211, 40, "quiet"],
     [499, 212, 39, "timeout"],
+    [50, 50, 40, "quiet", .015],
     [2, 8, 40, "quiet"],
   ];
-  for (const [lead, voice, tail, reason] of trials) {
+  for (const [lead, voice, tail, reason, noise = 0] of trials) {
     const recordings = [], cues = [];
     let n = 0;
     const hear = detector(() => {}, (pcm, why) => recordings.push([pcm.length / 640, why]),
       () => "armed", () => cues.push(n));
-    for (const [count, level] of [[lead, 0], [voice, .1], [tail, 0]]) {
+    for (const [count, level] of [[lead, noise], [voice, .1], [tail, noise]]) {
       for (let i = 0; i < count; i++) {
         n++;
         hear({ samples: new Int16Array(640), level }, false);
       }
     }
-    assert.deepEqual(cues, lead >= 4 ? [4] : []);
+    assert.deepEqual(cues, lead >= 4 && !noise ? [4] : []);
     assert.deepEqual(recordings, [[lead + voice + tail, reason]]);
   }
 });

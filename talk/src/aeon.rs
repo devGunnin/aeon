@@ -20,7 +20,7 @@ pub enum Tool {
     Items { offset: Option<usize> },
     Item { id: u64 },
     Inbox { offset: Option<usize> },
-    Card { id: u64, evidence: Option<bool>, aloud: Option<bool> },
+    Card { id: u64, evidence: Option<bool>, aloud: Option<bool>, summary: Option<bool> },
     Profile { repo: Option<String> },
     Preferences,
     Vision { repo: String },

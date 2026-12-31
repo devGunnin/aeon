@@ -88,6 +88,8 @@ function activity(title, symbol = "read") {
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let intake, lease, review, proposal, repeat;
 let canInterrupt = false;
+let cutOff = false;
+let prompting = false;
 let muted = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 function display(mode, state, words, hint) {
@@ -207,6 +209,8 @@ async function stayAwake(signal) {
 function speechStart(atOnset) {
   // A mute or interrupt can invalidate the ticket during the detector's attack.
   const confirmation = !muted && atOnset === ticket ? atOnset : null;
+  // A sound that stops an answer needs a prompt, even if it had no words.
+  cutOff = canInterrupt && !prompting;
   if (confirmation) ticket = null;
   else interrupt();
   spokenAfter = confirmation;
@@ -229,7 +233,7 @@ async function speechEnd(pcm, reason, low) {
       control("mic", "Interrupt");
     }
     if (confirmation) return await decide(pcm, reason, confirmation, signal);
-    await lane.enqueue(pcm, low && reason === "quiet" && !repeat && !sending);
+    await lane.enqueue(pcm, low && reason === "quiet" && !cutOff && !repeat && !sending);
     signal.throwIfAborted();
     dialogue = lane.dialogue;
     if (reason === "chunk") return;
@@ -354,7 +358,9 @@ async function speechEnd(pcm, reason, low) {
 
 // Say what went wrong, as the Captain may only be listening. Details stay on screen.
 async function trouble(message, signal) {
+  prompting = true;
   try { await reply({ say: message.split(": ")[0] }, signal); } catch { /* It is shown below. */ }
+  prompting = false;
   if (!signal.aborted) listening(message);
 }
 

@@ -51,8 +51,8 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     }
     peak = Math.max(peak, level);
     // A long answer can raise the adaptive noise floor above speech.
-    // During confirmation only real quiet counts toward the server’s tail.
-    const silent = level <= Math.max(.008, floor * 1.35) && (!ticket || level < .013);
+    // In a confirmation, steady noise still ends the clip so the server can say why.
+    const silent = level <= Math.max(.008, floor * 1.35) && (!ticket || level < .03);
     quiet = silent ? quiet + 1 : 0;
     if (quiet >= (ticket ? 40 : 15)) flush("quiet");
     else if (ticket && frames.length >= 750) flush("timeout");
@@ -181,6 +181,7 @@ export function likelyReads(text, focus) {
     const form = said.replace(numbered[0], "CARD");
     if (/^(?:please )?(?:(?:read|list)(?: out| me)? (?:the )?(?:(?:options|choices) (?:on|for) )?(?:inbox )?CARD|what are (?:the |my )?(?:options|choices) (?:on|for) CARD)[.!?]?$/i.test(form)) {
       card.aloud = true;
+      if (!/\b(options|choices)\b/i.test(form)) card.summary = true;
     }
     return [card];
   }
