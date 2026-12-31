@@ -458,14 +458,12 @@ impl Store {
         })
     }
 
-    pub(crate) fn turn_requests(&self) -> Result<Vec<String>> {
-        let sql = "SELECT text FROM chat WHERE delivered = 0 AND role = 'operator'
+    /// Current requests, including candidate Talk events. The brief only needs the text and source.
+    pub(crate) fn turn_requests(&self) -> Result<Vec<ChatMessage>> {
+        let sql = "SELECT id, role, text, at, NULL FROM chat WHERE delivered = 0
+                   AND (role = 'operator' OR (role = 'event' AND text LIKE 'From Talk. %'))
                    AND id <= (SELECT last FROM chat_turn) ORDER BY id";
-        self.read(|conn| {
-            let mut query = conn.prepare(sql)?;
-            let rows = query.query_map([], |row| row.get(0))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
+        self.read(|conn| chat_rows(conn, sql, &[]))
     }
 
     /// A crash after a tool call must not trigger automatic replay of the same batch.

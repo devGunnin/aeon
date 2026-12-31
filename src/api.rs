@@ -379,10 +379,8 @@ fn enqueue_handoff(
         !body.words.is_empty() && body.words.iter().all(|s| !s.trim().is_empty()),
         "choose the Captain's words to include"
     );
-    let brief = json!({ "Captain transcript": body.words, "Agreed points (Talk)": body.agreed });
-    store.post_chat("event", &format!(
-        "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n{brief}"
-    ), false)
+    let request = crate::model::TalkRequest { words: body.words, agreed: body.agreed };
+    store.post_chat("event", &request.event_text(), false)
 }
 
 async fn handoff(State(ctx): Shared, Json(body): Json<Handoff>) -> Reply {
