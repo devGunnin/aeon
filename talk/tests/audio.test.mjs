@@ -323,7 +323,7 @@ test("confirmation waits for the quiet lead, permits late onset, never clips a t
   }
 });
 
-test("varying noise ends a confirmation only when the server must refuse it", () => {
+test("varying and borderline noise cancel confirmation without a quiet endpoint", () => {
   const run = (...tail) => {
     const ends = [];
     let n = 0;
@@ -335,7 +335,8 @@ test("varying noise ends a confirmation only when the server must refuse it", ()
     return ends[0];
   };
   const noise = Array.from({ length: 700 }, (_, i) => [.009, .014, .02, .016, .011][i % 5]);
-  assert.deepEqual(run(...noise), [120, "quiet"]);
+  assert.deepEqual(run(...noise), [120, "noisy"]);
+  assert.deepEqual(run(...Array(50).fill(.013001)), [120, "noisy"]);
   // Faint words, a click or a pause between words must not cut the clip short.
   assert.deepEqual(run(...Array.from({ length: 700 }, (_, i) => i % 2 ? .006 : .012)), [750, "timeout"]);
   assert.deepEqual(run(...Array(20).fill(0), .02, ...Array(40).fill(0)), [131, "quiet"]);

@@ -54,11 +54,12 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     // During confirmation only real quiet counts toward the server’s tail.
     const silent = level <= Math.max(.008, floor * 1.35) && (!ticket || level < .013);
     quiet = silent ? quiet + 1 : 0;
-    // Two seconds of noise well under the voice. The server refuses this
-    // tail for certain, so end now and let it say why.
+    // A noisy endpoint is never a quiet tail. The worklet measures before
+    // PCM conversion, which can round borderline noise below the server limit.
     hum = ticket && level < Math.min(.03, peak * .4) ? hum + 1 : 0;
     const noisy = hum >= 50 && levels.slice(-40).filter(v => v >= .013).length >= 15;
-    if (quiet >= (ticket ? 40 : 15) || noisy) flush("quiet");
+    if (noisy) flush("noisy");
+    else if (quiet >= (ticket ? 40 : 15)) flush("quiet");
     else if (ticket && frames.length >= 750) flush("timeout");
     else if (frames.length >= 2250) flush("chunk"); // never treat a size limit as an endpoint
   };

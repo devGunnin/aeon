@@ -380,6 +380,9 @@ function stopConfirmation(audio, reason) {
 // spoken consequence and a final correction window before sending the receipt key.
 async function decide(pcm, reason, armed, signal) {
   const audio = call;
+  if (reason === "noisy") {
+    return stopConfirmation(audio, "It’s too noisy to confirm by voice. You can use Inbox.");
+  }
   if (reason === "timeout") {
     return stopConfirmation(audio, "The confirmation window ended.");
   }
