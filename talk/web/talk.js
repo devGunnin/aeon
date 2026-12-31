@@ -779,7 +779,7 @@ function pause(message) {
   const answer = playback?.say ?? interrupted?.say;
   message ??= answer || "Tap the mic to continue.";
   const partial = call?.hear.recording();
-  if (partial || intake?.depth || intake?.parts.length || asked || interrupted?.asked) discardRequest(intake);
+  if (intake && (partial || intake.depth || intake.parts.length || asked || interrupted?.asked || sending)) discardRequest(intake);
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
   else if (partial) message += " Last phrase cut short. Please repeat it.";
   if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
@@ -970,9 +970,10 @@ async function turn(lane, signal, reason, before) {
     }
     const prior = interrupted;
     interrupted = null;
+    // Speaking over a typed request continues it, so a later stop drops both.
+    asked ??= prior?.asked;
     if (!lane.parts.length) {
       if (prior?.remaining) return await reply(prior, signal);
-      asked ??= prior?.asked;
       if (!asked) return listening(prior?.say || "I’m listening.");
       const part = await asked.saved;
       signal.throwIfAborted();
@@ -1047,8 +1048,10 @@ async function turn(lane, signal, reason, before) {
       // Refused before dispatch, so the request is still pending unless a tap cancelled it.
       if (immediate && tool.observation) {
         if (lane.parts !== open) lane.cancel(parts);
-        else if (!typed) open.unshift(...parts);
-        else if (!signal.aborted) asked = typedRequest;
+        else {
+          if (!typed) open.unshift(...parts);
+          if (!signal.aborted) asked = typedRequest;
+        }
       }
       signal.throwIfAborted();
       if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
@@ -1293,7 +1296,10 @@ async function reply(result, signal, echo = false) {
 }
 
 function discardRequest(lane) {
-  lane.discard(asked ?? interrupted?.asked);
+  const request = asked ?? interrupted?.asked;
+  lane.discard(request);
+  // As with speech, learn the turn ID so the next question repeats a lost stop.
+  if (request && !request.part) request.saved.then(part => lane.cancel([part]), () => {});
   asked = interrupted = null;
 }
 
