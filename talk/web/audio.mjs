@@ -182,7 +182,7 @@ export class AudioCall {
     // A busy page can deliver an entire run of frames late. Keep them if
     // consecutive. A decision additionally requires timely audio.
     const skipped = this.sequence !== undefined && data.sequence !== this.sequence + 1;
-    if (this.hear.confirming() && (skipped || now - this.last > 500)) {
+    if ((this.guard || this.hear.confirming()) && (skipped || now - this.last > 500)) {
       return this.lost("Confirmation interrupted. Ask for a new readback.");
     }
     if (skipped) this.skipped();
