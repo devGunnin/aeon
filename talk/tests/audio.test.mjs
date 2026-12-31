@@ -212,6 +212,7 @@ test("a short stop aborts the echo window and cannot become the next command", a
 
 test("discard separates a repeat from saved, failed and still queued fragments", async () => {
   const lane = new Intake(async (_, id) => {
+    if (id.cancel) throw Error("offline");
     if (id === 2) throw Error("missed");
     return { id, text: id === 4 ? "read the queue" : "send this" };
   }, 1);
@@ -228,10 +229,14 @@ test("discard separates a repeat from saved, failed and still queued fragments",
 
 test("cancelled speech stays excluded when continuing a different saved conversation", async () => {
   const cancellations = new Map();
-  const first = new Intake(async () => ({ id: 1, text: "cancelled" }), 1, cancellations);
+  const save = async (_, id) => {
+    if (id.cancel) throw Error("offline");
+    return { id, text: "cancelled" };
+  };
+  const first = new Intake(save, 1, cancellations);
   await first.enqueue(1);
   first.discard();
-  const second = new Intake(async (_, id) => ({ id, text: "cancelled" }), 2, cancellations);
+  const second = new Intake(save, 2, cancellations);
   for (let id = 2; id <= 62; id++) {
     await second.enqueue(id);
     second.discard();
@@ -239,6 +244,19 @@ test("cancelled speech stays excluded when continuing a different saved conversa
   const resumed = new Intake(first.api, 1, cancellations);
   assert.deepEqual(resumed.missed, [1]);
   assert.equal(second.missed.length, 60);
+});
+
+test("acknowledged stops leave only undelivered turns to retry", async () => {
+  const lane = new Intake(async (_, id) => {
+    if (id.cancel?.turns.includes(2)) throw Error("offline");
+    return { id, text: "words" };
+  }, 1);
+  for (const id of [1, 2, 3]) {
+    await lane.enqueue(id);
+    lane.discard();
+  }
+  await new Promise(setImmediate);
+  assert.deepEqual(lane.missed, [2]);
 });
 
 test("a stop is stored with speech still being transcribed, a normal turn stores nothing", async () => {

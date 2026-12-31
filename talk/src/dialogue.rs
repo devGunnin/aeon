@@ -127,26 +127,26 @@ impl App {
             Ok(decision) => decision,
             // The Captain cannot fix the model's format, but the model usually can.
             Err(_) => {
+                self.memory.words(dialogue, turn)?;
                 input["correction"] = "Your last reply did not fit. Return exactly one of the listed objects, with only its listed fields.".into();
                 interpret(&ask(&input).await?).context(
                     "I couldn't work that out. Try rephrasing or choose a different model.",
                 )?
             }
         };
-        // Stopped while the model was answering: save nothing it made of those words.
-        self.memory.words(dialogue, turn)?;
         let mut result = match decision {
             Decision::Speech { say, note } => {
                 ensure!(!say.trim().is_empty(), "No reply. Try asking again.");
-                if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
-                    self.memory.append(dialogue, "note", &clip(&note, 3000))?;
-                }
-                self.memory.append(dialogue, "talk", &say)?;
+                let note = note.filter(|n| !n.trim().is_empty()).map(|n| clip(&n, 3000));
+                self.memory.reply(dialogue, turn, note.as_deref(), &say)?;
                 json!({"say":say})
             }
             // A preparation note can describe an action that never finishes.
             // Accept the shape but leave the working summary to spoken replies.
-            Decision::Action { action, .. } => json!({"action":action}),
+            Decision::Action { action, .. } => {
+                self.memory.words(dialogue, turn)?;
+                json!({"action":action})
+            }
         };
         if !recall.is_empty() {
             result["recalled"] = json!(recall.iter().map(|r| &r["title"]).collect::<Vec<_>>());
@@ -229,11 +229,15 @@ impl App {
         .await?
     }
 
-    pub fn heard(&self, dialogue: i64, text: String) -> Result<Value> {
+    pub fn heard(&self, dialogue: i64, text: String, stopped: bool) -> Result<Value> {
         if text.trim().is_empty() {
             return Ok(json!({"text":""}));
         }
-        let id = self.memory.append(dialogue, "captain", &text)?;
+        let id = if stopped {
+            self.memory.stopped_speech(dialogue, &text)?
+        } else {
+            self.memory.append(dialogue, "captain", &text)?
+        };
         Ok(json!({"id":id,"text":text}))
     }
 }

@@ -94,14 +94,14 @@ export class Intake {
     this.tail = Promise.resolve();
     this.depth = 0;
     this.parts = [];
-    this.waiting = new Set();
+    this.uploading = null;
     this.cancellations = cancellations;
   }
 
   // Saves already queued still belong in the library. Keep them out of
   // both the next request and interrupted-send recovery in recent history.
   discard() {
-    this.cancel(this.parts, [...this.waiting]);
+    this.cancel(this.parts, this.uploading ? [this.uploading] : []);
     this.parts = [];
     this.focus = null;
     this.gap = false;
@@ -112,12 +112,16 @@ export class Intake {
   }
 
   // Talk stores this for later pages and conversations. Nothing waits for it,
-  // because the next request on this page names the same turns.
+  // because the next request repeats any unacknowledged stops.
   cancel(parts, segments = []) {
     if (!this.dialogue || !(parts.length || segments.length)) return;
     const turns = parts.map(part => part.id);
     this.cancellations.set(this.dialogue, [...this.missed, ...turns].slice(-60));
-    this.api("dialogues", { cancel: { dialogue: this.dialogue, turns, segments } }).catch(() => {});
+    this.api("dialogues", { cancel: { dialogue: this.dialogue, turns, segments } }).then(() => {
+      const pending = this.missed.filter(id => !turns.includes(id));
+      if (pending.length) this.cancellations.set(this.dialogue, pending);
+      else this.cancellations.delete(this.dialogue);
+    }).catch(() => {});
   }
 
   enqueue(pcm, possibleNoise = false) {
@@ -131,9 +135,11 @@ export class Intake {
     const parts = this.parts;
     this.depth++;
     const id = crypto.randomUUID();
-    this.waiting.add(id);
     const job = this.tail.then(async () => {
       this.dialogue ??= (await this.api("dialogues", "new")).id;
+      // A tap during creation or while queued couldn't name this upload yet.
+      this.uploading = id;
+      if (parts !== this.parts) this.cancel([], [id]);
       const url = "hear?dialogue=" + this.dialogue + "&segment=" + id;
       const heard = await this.api(url, pcm, AbortSignal.timeout(60000));
       if (parts !== this.parts) {
@@ -141,7 +147,7 @@ export class Intake {
       } else if (heard.text) parts.push(heard);
       else if (!isolated || this.depth > 1) this.gap = true;
       return heard;
-    }).finally(() => { this.depth--; this.waiting.delete(id); });
+    }).finally(() => { this.depth--; this.uploading = null; });
     this.tail = job.catch(() => { if (parts === this.parts) this.gap = true; });
     return job;
   }

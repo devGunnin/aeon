@@ -113,6 +113,41 @@ impl Memory {
         ensure!(matches!(role, "captain" | "talk" | "activity" | "note"), "unknown turn role");
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        let id = Self::insert(&tx, dialogue, role, text)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn stopped_speech(&self, dialogue: i64, text: &str) -> Result<i64> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let id = Self::insert(&tx, dialogue, "captain", text)?;
+        Self::cancel_in(&tx, dialogue, &[id])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn reply(&self, dialogue: i64, turn: i64, note: Option<&str>, say: &str) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        // Don't let a stop land between checking the request and saving its reply.
+        ensure!(
+            tx.prepare_cached(
+                "SELECT 1 FROM turns WHERE dialogue=?1 AND id=?2
+                 AND id NOT IN (SELECT turn FROM cancelled)"
+            )?
+            .exists(params![dialogue, turn])?,
+            "Captain excerpt unavailable"
+        );
+        if let Some(note) = note {
+            Self::insert(&tx, dialogue, "note", note)?;
+        }
+        Self::insert(&tx, dialogue, "talk", say)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert(tx: &Connection, dialogue: i64, role: &str, text: &str) -> Result<i64> {
         tx.execute(
             "INSERT INTO turns(dialogue,role,text) VALUES (?1,?2,?3)",
             params![dialogue, role, text],
@@ -134,7 +169,6 @@ impl Memory {
                 insert.execute(params![dialogue, term])?;
             }
         }
-        tx.commit()?;
         Ok(id)
     }
 
@@ -146,6 +180,12 @@ impl Memory {
         }
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        Self::cancel_in(&tx, dialogue, turns)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn cancel_in(tx: &Connection, dialogue: i64, turns: &[i64]) -> Result<()> {
         let mut added = 0;
         for turn in turns {
             let new = tx.execute(
@@ -174,7 +214,6 @@ impl Memory {
                 [dialogue],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -205,25 +244,32 @@ impl Memory {
 
     /// Everything saved, for the library.
     pub fn history(&self, dialogue: i64, limit: usize) -> Result<Vec<Value>> {
-        self.turns(dialogue, limit, "")
+        self.turns(dialogue, limit, false)
     }
 
     /// What the model may see. Working notes go to it separately.
     pub fn recent(&self, dialogue: i64, limit: usize) -> Result<Vec<Value>> {
-        self.turns(dialogue, limit, "AND role<>'note' AND id NOT IN (SELECT turn FROM cancelled)")
+        self.turns(dialogue, limit, true)
     }
 
-    fn turns(&self, dialogue: i64, limit: usize, filter: &str) -> Result<Vec<Value>> {
+    fn turns(&self, dialogue: i64, limit: usize, recent: bool) -> Result<Vec<Value>> {
         let db = self.db()?;
-        let mut stmt = db.prepare(&format!(
-            "SELECT id,role,text,at FROM turns WHERE dialogue=?1 {filter} ORDER BY id DESC LIMIT ?2",
-        ))?;
-        let rows =
-            stmt.query_map(params![dialogue, i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
-                Ok(json!({"id":r.get::<_, i64>(0)?, "role":r.get::<_, String>(1)?,
-                      "text":r.get::<_, String>(2)?, "at":r.get::<_, i64>(3)?}))
-            })?;
-        let mut turns = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        // Limit the same window as the library before skipping notes and stops.
+        // Otherwise each skipped note adds an older turn to the prompt.
+        let mut stmt = db.prepare_cached(
+            "SELECT id,role,text,at, CASE WHEN ?3 THEN
+                role='note' OR id IN (SELECT turn FROM cancelled) ELSE 0 END
+             FROM turns WHERE dialogue=?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let mut rows =
+            stmt.query(params![dialogue, i64::try_from(limit).unwrap_or(i64::MAX), recent])?;
+        let mut turns = Vec::new();
+        while let Some(r) = rows.next()? {
+            if !r.get::<_, bool>(4)? {
+                turns.push(json!({"id":r.get::<_, i64>(0)?, "role":r.get::<_, String>(1)?,
+                      "text":r.get::<_, String>(2)?, "at":r.get::<_, i64>(3)?}));
+            }
+        }
         turns.reverse();
         Ok(turns)
     }
@@ -387,10 +433,16 @@ mod tests {
         assert_eq!(ids, [receipt, kept, answer]);
         assert!(db.words(d, stopped).is_err());
         assert_eq!(db.summary(d)?, None);
+        assert!(db.reply(d, stopped, Some("quartz"), "quartz").is_err());
+        assert_eq!(db.recent(d, 3)?.len(), 2);
         assert!(db.recall(other, "quartz")?.is_empty());
         assert_eq!(db.recall(other, "marble")?[0]["title"], "What is running?");
         assert_eq!(db.history(d, usize::MAX)?.len(), 7);
         assert_eq!(db.list("quartz")?.len(), 1);
+        let late = db.stopped_speech(d, "quartz")?;
+        assert!(db.words(d, late).is_err());
+        assert_eq!(db.words(d, kept)?, "What is running?");
+        assert!(db.recall(other, "quartz")?.is_empty());
         db.forget(d)?;
         let left: i64 = db.db()?.query_row("SELECT count(*) FROM cancelled", [], |r| r.get(0))?;
         assert_eq!(left, 0);

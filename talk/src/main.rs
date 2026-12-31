@@ -34,7 +34,18 @@ use serde_json::{Value, json};
 use settings::{Catalog, Settings};
 use tokio::sync::watch;
 
-type Segments = HashMap<(i64, String), (Instant, u64, ToolReceipt)>;
+type Segments = HashMap<(i64, String), Segment>;
+struct Segment {
+    start: Instant,
+    stopped: bool,
+    upload: Option<(u64, ToolReceipt)>,
+}
+
+impl Segment {
+    fn new() -> Self {
+        Self { start: Instant::now(), stopped: false, upload: None }
+    }
+}
 type ToolReceipt = watch::Receiver<Option<Result<Value, String>>>;
 
 #[derive(Parser)]
@@ -292,17 +303,21 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
             json!({})
         }
         Library::Cancel { dialogue, turns, segments } => {
-            app.memory.cancel(dialogue, &turns)?;
-            // The page may be gone before speech it stopped has been transcribed.
+            // A small stop request can overtake its audio upload. Mark the segment
+            // even then. A completed upload already has a turn we can cancel now.
+            let mut turns = turns;
+            let mut cache = app.segments.lock().unwrap();
             for segment in segments {
-                let job = app.segments.lock().unwrap().get(&(dialogue, segment)).cloned();
-                if let Some((_, _, receipt)) = job
-                    && let Ok(Json(heard)) = received(receipt).await
+                let entry = cache.entry((dialogue, segment)).or_insert_with(Segment::new);
+                entry.stopped = true;
+                if let Some((_, receipt)) = &entry.upload
+                    && let Some(Ok(heard)) = &*receipt.borrow()
                     && let Some(turn) = heard["id"].as_i64()
                 {
-                    app.memory.cancel(dialogue, &[turn])?;
+                    turns.push(turn);
                 }
             }
+            app.memory.cancel(dialogue, &turns)?;
             json!({})
         }
     }))
@@ -328,7 +343,7 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
     app.gate.lock().unwrap().clear();
     let Some(segment) = query.segment else {
         let text = app.hearing.transcribe(&audio).await?;
-        return Ok(Json(app.heard(query.dialogue, text)?));
+        return Ok(Json(app.heard(query.dialogue, text, false)?));
     };
     // The browser may replay a body even after recognition started. Save
     // once, independently of the HTTP connection, without caching any PCM.
@@ -337,21 +352,24 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
     let fingerprint = hash.finish();
     let receipt = {
         let mut cache = app.segments.lock().unwrap();
-        cache.retain(|_, (start, _, result)| {
-            result.borrow().is_none() || start.elapsed().as_secs() < 300
+        cache.retain(|_, entry| {
+            entry.start.elapsed().as_secs() < 300
+                || entry.upload.as_ref().is_some_and(|(_, result)| result.borrow().is_none())
         });
-        let (_, original, receipt) = cache.entry((query.dialogue, segment)).or_insert_with(|| {
+        let key = (query.dialogue, segment);
+        let entry = cache.entry(key.clone()).or_insert_with(Segment::new);
+        let (original, receipt) = entry.upload.get_or_insert_with(|| {
             let (sender, receiver) = watch::channel(None);
             let job = app.clone();
             tokio::spawn(async move {
-                let result = async {
-                    let text = job.hearing.transcribe(&audio).await?;
-                    job.heard(query.dialogue, text)
-                }
-                .await;
+                let text = job.hearing.transcribe(&audio).await;
+                // Publish the saved ID under the same lock as the stop marker.
+                let cache = job.segments.lock().unwrap();
+                let result =
+                    text.and_then(|text| job.heard(query.dialogue, text, cache[&key].stopped));
                 sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
             });
-            (Instant::now(), fingerprint, receiver)
+            (fingerprint, receiver)
         });
         if fingerprint != *original {
             return Err(anyhow::anyhow!("Audio changed. Please repeat the last part.").into());
