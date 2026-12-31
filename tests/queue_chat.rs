@@ -5,6 +5,7 @@ use std::fs;
 use aeon::model::{Delivery, ItemState};
 use common::{World, git, wait_for};
 
+const START: &str = "Start now: inspect the workspace with a command first.";
 const QUEUE: &str = "PATH=/missing; PATH=\"$AEON_PATH\" aeon queue \
                      --engine codex --model m --effort high";
 
@@ -38,7 +39,7 @@ async fn the_worker_gets_the_turns_words_and_scope_but_no_other_chat() {
         format!("{}\n\n# Operator's words\n\nCheck both files.", expected_brief(scope, task));
     assert_eq!(item.brief, expected);
     let prompt = fs::read_to_string(format!("{}.prompts.log", item.worktree.unwrap())).unwrap();
-    assert!(prompt.contains(&format!("system=no\n{expected}\n\nDelivery:")), "{prompt}");
+    assert!(prompt.contains(&format!("system=no\n{expected}\n\n{START}\n\nDelivery:")), "{prompt}");
     assert_eq!(prompt.matches("Delivery:").count(), 1);
     let turns = world.orchestrator_prompts();
     assert_eq!(turns.len(), 2);
@@ -123,7 +124,7 @@ async fn each_worker_sees_its_own_assignment_before_the_shared_request() {
         let log = fs::read_to_string(format!("{}.prompts.log", item.worktree.unwrap())).unwrap();
         let expected = expected_brief(scope, task);
         assert_eq!(item.brief, expected);
-        assert!(log.contains(&format!("system=no\n{expected}\n\nDelivery:")), "{log}");
+        assert!(log.contains(&format!("system=no\n{expected}\n\n{START}\n\nDelivery:")), "{log}");
     }
 }
 
