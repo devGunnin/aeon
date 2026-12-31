@@ -11,13 +11,21 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
 - [Agent files](#agent-files) have an origin of their own, and the API refuses it although
   it is a loopback one. A request that changes something and has no `Origin` is also refused
   when its `Sec-Fetch-Site` says that another site made it.
-  Anyone who can reach Aeon through the loopback port or an allowed proxy has
-  operator access, except Aeon's own agents.
+  The loopback port and allowed proxies reach the operator API, subject to the caller
+  check below.
 - Aeon's agents may read, but a change or a chat message from one is refused with `403`: here it
   would pass for the operator's word. On Linux Aeon looks up the process at the other end of the
   connection, whichever spelling of the address it used, and refuses a change when it cannot tell
-  whose connection it is. It cannot tell one that comes through a proxy or hides where it came from,
-  and on macOS it tells none.
+  whose connection it is. Private Tailscale Serve supplies the original source IP in
+  `X-Forwarded-For`. For a source on this computer, Aeon looks up the connections to every
+  allowed Serve port as well. If an identifiable agent holds one, operator actions
+  from this computer through Serve are refused, since the proxy does not identify which
+  connection it is forwarding. A request from this computer through Serve that names a
+  loopback `Host` is refused too. If the check cannot establish the caller, it also refuses.
+  A separate operator browser on this computer can use the local Chat URL given in the
+  refusal until the agent disconnects. Requests from other devices through Serve continue
+  to work. Other proxies may hide the source, and on macOS Aeon cannot identify agent
+  processes. These checks are guards against mistakes by agents running as the same user.
 - Errors are `{"error": "..."}` with status `404` for an unknown item, card, memory, directive,
   pending profile suggestion, web file or path. Invalid requests return `400`, including
   unreadable bodies or queries. A failed settings transaction returns `500`.
@@ -235,7 +243,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | --- | --- |
 | `GET /api/status` | `{"version", "calm", "items": {"queued": 2, ...}, "max_agents", "last_event_id", "text"}`; `text` is what `/status` prints. |
 | `GET /api/chat?after=ID&limit=N` | `{"messages": [...]}` after `ID`, oldest first; without `after`, the latest `N` (default 200, at most 1000). |
-| `POST /api/talk/open` | Starts or reuses the optional Talk executable beside this daemon. Returns a private `{"url":"…"}` with `Cache-Control: no-store`. The fragment pairs one tab. Never log or share it. Requires the operator check and a matching Chat Origin and Host. Remote pairing requires dedicated private Tailscale Serve routes on the same host for this Aeon and Talk. Funnel is refused. |
+| `POST /api/talk/open` | Starts or reuses the optional Talk executable beside this daemon. Returns a private `{"url":"…"}` with `Cache-Control: no-store`. The fragment pairs one tab. Never log or share it. Requires Linux caller identification and a matching Chat Origin and Host. Remote pairing requires dedicated private Tailscale Serve routes on the same host for this Aeon and Talk, with a single source IP supplied by Serve. The operator check also covers connections from the Aeon computer to the Serve port. Funnel is refused. Talk also checks the caller at its own listener. |
 | `POST /api/talk/handoff` `{"words":["..."],"agreed":"..."}` | Returns `{"message": ...}` on local acceptance. Queues a redacted event for the orchestrator, separating transcript turns from Talk’s brief. No part can count as an operator chat quote. |
 | `POST /api/chat` `{"text": "..."}` | The operator speaks. `{"messages": [...]}`: the message as stored and, for a chat command, the harness's answer. The orchestrator's reply arrives later, as an event. |
 | `POST /api/chat/images` | The operator speaks and shows images. A `multipart/form-data` body: `text`, then one to eight `image` files, each followed by its `preview` if it has one. `{"messages": [...]}`. See [chat images](#chat-images). |

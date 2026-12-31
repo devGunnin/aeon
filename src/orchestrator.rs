@@ -38,8 +38,7 @@ use rules_file::RulesFile;
 const ACTIVITY_CHARS: usize = 200;
 const PART_CHARS: usize = 4000;
 const MAX_PARTS: usize = 50;
-/// Set for every agent Aeon starts: the `aeon` command reads it to know who calls.
-pub const AGENT_ENV: &str = "AEON_AGENT";
+pub use crate::caller::AGENT_ENV;
 /// What [`AGENT_ENV`] holds in the run of the setup assistant, which Aeon starts without Tau.
 /// It is an agent to the API and has no `aeon` command: it only answers.
 pub(crate) const SETUP_ROLE: &str = "setup";
