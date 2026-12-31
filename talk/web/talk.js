@@ -701,6 +701,7 @@ const cancellations = new Map();
 let canInterrupt = false;
 let wasOpen = false;
 let playback, interrupted;
+let asked; // Typed words still waiting for an answer.
 let prompting = false;
 let muted = false;
 let resumeId = Number(localStorage.getItem("conversation"));
@@ -750,7 +751,7 @@ function control(id, label) {
   $(id).setAttribute("aria-label", label);
 }
 function interrupt() {
-  playback = interrupted = null;
+  playback = interrupted = asked = null;
   if (review) api("cancel", review).catch(() => {});
   clearReview();
   choosing = false;
@@ -891,7 +892,7 @@ function speechStart(atOnset) {
   const confirmation = !muted && atOnset === ticket ? atOnset : null;
   // Keep the answer and sources until we know this was speech. Never resume
   // a confirmation or a read-back after an interruption.
-  const prior = playback ?? interrupted ?? (!review && !canInterrupt && {say:$("caption").textContent});
+  const prior = playback ?? interrupted ?? (asked && {asked}) ?? (!review && !canInterrupt && {say:$("caption").textContent});
   if (confirmation) { ticket = null; hold.hidden = true; }
   else { interrupt(); interrupted = prior; }
   spokenAfter = confirmation;
@@ -970,7 +971,10 @@ async function turn(lane, signal, reason, before) {
     interrupted = null;
     if (!lane.parts.length) {
       if (prior?.remaining) return await reply(prior, signal);
-      return listening(prior?.say || "I’m listening.");
+      if (!prior?.asked) return listening(prior?.say || "I’m listening.");
+      // Only noise followed a typed question, so answer it after all.
+      lane.parts.push(...prior.asked);
+      reason = "typed";
     }
     const pending = lane.parts.map(part => part.text).join(" ");
     const typed = reason === "typed";
@@ -997,7 +1001,7 @@ async function turn(lane, signal, reason, before) {
     const parts = lane.parts.slice();
     const text = parts.map(part => part.text).join(" ");
     const heard = parts.at(-1);
-    if (typed) lane.parts = [];
+    if (typed) { lane.parts = []; asked = parts; }
     if (text !== pending) question(text);
     const observations = [];
     const focus = lane.focus;
@@ -1019,7 +1023,7 @@ async function turn(lane, signal, reason, before) {
       if (immediate) sendDeadline = AbortSignal.timeout(15000);
       const request_id = immediate ? crypto.randomUUID() : undefined;
       const request = api("tool", { dialogue, action, request_id, lease: muted ? undefined : lease || undefined }, sendDeadline ?? signal);
-      if (immediate) { lane.parts = []; sending = request; }
+      if (immediate) { lane.parts = []; asked = null; sending = request; }
       const open = lane.parts;
       let tool;
       try {
@@ -1219,6 +1223,7 @@ async function decide(pcm, reason, armed, signal) {
 
 async function reply(result, signal, echo = false) {
   const { say, link } = result;
+  asked = null;
   const silent = muted || !call?.ready;
   if (silent && result.review) {
     api("cancel", result.review).catch(() => {});

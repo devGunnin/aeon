@@ -83,6 +83,26 @@ class Downloads(unittest.TestCase):
         self.open.assert_not_called()
         self.assertEqual(self.target.read_bytes(), b"abcdef")
 
+    def test_unpacking_reports_progress_and_reuses_a_finished_archive(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:bz2") as bundle:
+            entry = tarfile.TarInfo(speech.KOKORO + "/model.onnx")
+            entry.size = 3 * 1024 * 1024
+            bundle.addfile(entry, io.BytesIO(bytes(entry.size)))
+        body = data.getvalue()
+        digest = hashlib.sha256(body).hexdigest()
+        # What a worker killed while unpacking leaves behind.
+        root = self.home / "talk" / "models"
+        root.mkdir(parents=True)
+        (root / f".{speech.KOKORO}-{digest[:12]}.tar.bz2").write_bytes(body)
+        with patch.object(speech, "MODEL_BYTES", len(body)), \
+             patch.object(speech, "MODEL_SHA256", digest):
+            model = speech.kokoro_model(self.home, self.report)
+        self.open.assert_not_called()
+        self.assertEqual((model / "model.onnx").stat().st_size, entry.size)
+        self.assertEqual(self.progress, [(0, 0)] * 3)
+        self.assertEqual(list(root.glob(".*.tar.bz2*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

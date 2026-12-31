@@ -32,6 +32,8 @@ def _install_lock(directory):
 def _verified_download(url, target, size, digest, progress):
     # Callers hold the directory lock. Keep short downloads across interruptions.
     partial = target.with_name(target.name + ".part")
+    if target.exists():  # A previous run stopped while unpacking this download.
+        target.replace(partial)
     count = partial.stat().st_size if partial.exists() else 0
     checksum = hashlib.sha256()
     if 0 < count <= size:
@@ -213,7 +215,9 @@ def kokoro_model(home, progress):
                     elif entry.isfile():
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         with bundle.extractfile(entry) as src, dest.open("xb") as out:
-                            shutil.copyfileobj(src, out)
+                            while chunk := src.read(1024 * 1024):
+                                out.write(chunk)
+                                progress(0, 0)  # Unpacking can take over a minute on a small PC.
                     else:
                         raise ValueError("unexpected file type in Kokoro archive")
             (stage / KOKORO).rename(target)
