@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::canvas::Block;
 use super::facets::Drawn;
-use super::kind::Kind;
+use super::kind::{Kind, MERGE};
 use super::rewrite::Rewrite;
 use crate::items::clip;
 use crate::redact::Redactor;
@@ -25,6 +25,9 @@ pub(crate) struct Offer {
     pub label: String,
     #[serde(default)]
     pub detail: String,
+    /// Only a fixed Merge extended with an instruction. Never infer this from saved prose.
+    #[serde(default)]
+    pub merge: bool,
 }
 
 /// What is asked. All of it may be left out: the card's question and its fixed answers stay.
@@ -41,6 +44,10 @@ pub(super) struct Ask {
 #[derive(Debug, Deserialize)]
 struct Offered {
     label: String,
+    also: Option<String>,
+    /// The card agent declares that the whole choice authorizes the merge now.
+    #[serde(default)]
+    merge_now: bool,
     #[serde(default)]
     detail: Option<String>,
     #[serde(flatten)]
@@ -134,11 +141,35 @@ impl Ask {
         }
         let mut options = Vec::new();
         for (at, offer) in self.options.into_iter().enumerate() {
-            match line(&redactor.redact(&offer.label), LABEL_CHARS) {
+            let also = offer.also.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let (label, merge) = match also {
+                Some(also) if kind == Kind::Merge && offer.label == MERGE.label => {
+                    if !offer.merge_now {
+                        notes.push(format!(
+                            "options[{at}] only answers. Set `merge_now` to true only if the \
+                             entire option authorizes merging this commit now"
+                        ));
+                    }
+                    (format!("Merge, {also}"), offer.merge_now)
+                }
+                _ => {
+                    if offer.merge_now
+                        || also.is_some()
+                        || kind == Kind::Merge && offer.label.starts_with("Merge,")
+                    {
+                        notes.push(format!(
+                            "options[{at}] only answers. If it unconditionally authorizes a merge now, \
+                             use `{{\"label\":\"Merge\",\"also\":\"…\",\"merge_now\":true}}`"
+                        ));
+                    }
+                    (offer.label, false)
+                }
+            };
+            match line(&redactor.redact(&label), LABEL_CHARS) {
                 Ok(label) => {
                     let detail = offer.detail.map(|detail| redactor.redact(&detail));
                     let detail = detail.and_then(|detail| one_line(&detail, DETAIL_CHARS));
-                    options.push(Offer { label, detail: detail.unwrap_or_default() });
+                    options.push(Offer { label, detail: detail.unwrap_or_default(), merge });
                 }
                 Err(why) => errors.push(format!("options[{at}].label {why}")),
             }

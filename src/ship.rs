@@ -666,8 +666,8 @@ impl Consent {
 fn consent(store: &Store, item: &Item, asked: Option<&str>, changed: bool) -> Result<Consent> {
     let id = item.id;
     let refused = match store.merge_verdict(item)? {
-        Some(MergeVerdict::Granted { card, shown }) => {
-            let quote = format!("inbox card c{card}, answered Merge");
+        Some(MergeVerdict::Granted { card, label, shown }) => {
+            let quote = format!("inbox card c{card}, answered {label}");
             return Ok(Consent { quote, shown: Some(shown) });
         }
         Some(MergeVerdict::Refused(refusal)) => Some(refusal),
@@ -704,7 +704,9 @@ fn consent(store: &Store, item: &Item, asked: Option<&str>, changed: bool) -> Re
     };
     if changed {
         bail!(
-            "merge refused: no merge card for the reviewed commit of item #{id} was approved, and {no_standing}; obtain the operator's approval and quote it with --asked"
+            "merge refused: no merge card for the reviewed commit of item #{id} was approved, and \
+             {no_standing}. The head changed. Ask for a fresh tap on the item that recorded the \
+             new head (queue a review with `--onto '#N'` if needed), or quote a new approval with --asked"
         );
     }
     match asked {
@@ -778,7 +780,8 @@ async fn merge_pr(
             |sha| sha == shipped || Some(sha) == authored_head && consent.shown.is_none()
         ),
         "pull request {url} has a superseding recorded delivery; item #{} cannot merge {shipped}. \
-         Queue a review onto the PR to record its current head, or merge the item that already recorded it",
+         Use the item that recorded the new head, or queue a review onto the PR to record it \
+         first. Get a fresh tap for that head unless standing merge authority applies",
         item.id
     );
     let pr = pr_status(shell, &dir, item.id, url, shipped).await?;
@@ -822,8 +825,11 @@ async fn pr_status(
     let pr = read_pr_status(shell, dir, url).await?;
     ensure!(
         pr.head_ref_oid == shipped,
-        "pull request {url} is at {}, not the recorded {shipped}; queue a review of {} and pass its item ID with --reviewed-by, or have the worker push and record its \
-         head again with `aeon retry {id} --message TEXT`",
+        "pull request {url} is at {}, not the recorded {shipped} for item #{id}. A card for the \
+         old head cannot approve this one. Check the PR state, queue a review of {} with \
+         `--onto '#N'` if still open, then ask for a fresh tap with `aeon ask --merge --item ID` \
+         on the item that recorded that head. If standing merge authority applies, pass the \
+         review's item ID with --reviewed-by instead",
         pr.head_ref_oid,
         pr.head_ref_oid
     );
@@ -880,7 +886,8 @@ async fn merge_local(
         let contains = ["merge-base", "--is-ancestor", shipped, &tip];
         ensure!(
             failed_follow_up && shell.ask("git", dir, &contains).await?.is_some(),
-            "{branch} moved since item #{} shipped",
+            "{branch} moved since item #{} shipped {shipped}. Review and record {tip}, then ask \
+             for a fresh tap with `aeon ask --merge --item ID` on that delivery",
             item.id
         );
     }

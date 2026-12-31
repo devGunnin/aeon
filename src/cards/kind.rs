@@ -43,10 +43,9 @@ const fn fixed(label: &'static str, detail: &'static str, effect: Effect) -> Fix
 
 const GOES_ELSEWHERE: &[Fixed] =
     &[fixed("You decide", "leave it to the orchestrator", Effect::Defer)];
-const MERGES: &[Fixed] = &[
-    fixed("Merge", "authorizes this commit, no other", Effect::Merge),
-    fixed("Not yet", "nothing is merged", Effect::Answer),
-];
+pub(super) const MERGE: Fixed = fixed("Merge", "authorizes this commit, no other", Effect::Merge);
+pub(super) const NOT_YET: Fixed = fixed("Not yet", "nothing is merged", Effect::Answer);
+const MERGES: &[Fixed] = &[MERGE, NOT_YET];
 const APPLIES: &[Fixed] = &[
     fixed("Approve", "agents follow it from now on", Effect::Approve),
     fixed("Reject", "the profile stays as it is", Effect::Reject),
@@ -84,7 +83,7 @@ impl Kind {
         }
     }
 
-    /// How many answers the card agent can add. They only ever answer: see [`Effect::Answer`].
+    /// How many answers the card agent can add, including variants of Merge.
     pub(super) fn own_options(self) -> usize {
         match self {
             Kind::Direction | Kind::Question => 6,
