@@ -129,6 +129,14 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let dialogue = send("dialogues", json!("new")).await["id"].clone();
     let tool =
         async |action: Value| send("tool", json!({"action":action,"dialogue":dialogue})).await;
+    // A browser replay identifies the same ordinary PCM, never a new turn.
+    let upload =
+        |pcm: Vec<u8>| private(&format!("hear?dialogue={dialogue}&segment=1")).body(pcm).send();
+    let (a, b) = tokio::join!(upload(vec![0; 3200]), upload(vec![0; 3200]));
+    for response in [a, b] {
+        assert_eq!(response.unwrap().json::<Value>().await.unwrap(), json!({"text":""}));
+    }
+    assert_eq!(upload(vec![1; 3200]).await.unwrap().status(), StatusCode::BAD_REQUEST);
     // Seed a recognizer transcript without starting either speech worker.
     let words = "Hey, could you ask the orchestrator when the seeds arrive?";
     let db = rusqlite::Connection::open(home.0.join("memory.sqlite3")).unwrap();

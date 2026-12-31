@@ -24,7 +24,7 @@ cargo run --locked --release
 
 Open the private link printed by Talk. Its fragment pairs this browser tab for the life of that process. Keep the link private. Restarting Talk changes it. The defaults are Talk on `127.0.0.1:7422` and Aeon on `127.0.0.1:7420`. For other ports, append `-- --port 7432 --aeon-port 7430`.
 
-Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. The speaker control mutes replies, the mic pauses or interrupts, and the red button ends the conversation. Try headphones if background sound or echo causes interruptions.
+Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. While speaking, pause briefly or tap the mic to finish your phrase. Starting again interrupts a reply while earlier phrases finish transcribing in order. Talk waits longer after a hesitation. If it misses audio, repeat the missing part. The speaker control mutes replies. The mic pauses while idle and interrupts during playback. The red button ends the conversation and can cut off unfinished speech. Try headphones if background sound or echo causes interruptions.
 
 ## What to say
 
