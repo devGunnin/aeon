@@ -29,7 +29,7 @@ async function api(name, body = {}, signal, owner = lease) {
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
     if (signal?.aborted) throw err;
-    throw Error(UNREACHABLE);
+    throw new DOMException(UNREACHABLE, "NetworkError");
   });
   if (!response.ok) {
     const text = await response.text();
@@ -43,6 +43,18 @@ async function api(name, body = {}, signal, owner = lease) {
     throw Error(message || UNREACHABLE);
   }
   return name === "speak" || name === "preview" ? response : response.json();
+}
+
+// Retry only opening the conversation and saving speech. Reuse the same
+// segment URL and audio so a lost response cannot duplicate a saved turn.
+async function upload(...args) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await api(...args); }
+    catch (err) {
+      if (err.name !== "NetworkError" || attempt === 4) throw err;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
 }
 
 const actions = {
@@ -666,6 +678,8 @@ function activity(title, symbol = "read") {
 
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let intake, lease, review, proposal, repeat;
+// Shared by every conversation, so continuing a saved one keeps its cancelled turns out.
+const missed = [];
 let canInterrupt = false;
 let wasOpen = false;
 let playback, interrupted;
@@ -803,7 +817,7 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(api, dialogue);
+    intake ??= new Intake(upload, dialogue, missed);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
       if (confirmation) return stopConfirmation(call, "Audio skipped.");
 
@@ -901,7 +915,7 @@ async function ask(text, field) {
   }
   const signal = interrupt();
   repeat = proposal = null;
-  intake ??= new Intake(api, dialogue);
+  intake ??= new Intake(upload, dialogue, missed);
   // A typed request must never become part of a cut-off spoken command.
   if (intake.parts.length || intake.gap) intake.discard();
   question("");
@@ -984,6 +998,7 @@ async function turn(lane, signal, reason, before) {
       const request_id = immediate ? crypto.randomUUID() : undefined;
       const request = api("tool", { dialogue, action, request_id, lease: muted ? undefined : lease || undefined }, sendDeadline ?? signal);
       if (immediate) { lane.parts = []; sending = request; }
+      const open = lane.parts;
       let tool;
       try {
         tool = await request;
@@ -998,6 +1013,11 @@ async function turn(lane, signal, reason, before) {
       const view = tool.view ?? (tool.say ? receiptView(action, tool) : null);
       complete(tool.receipt, tool.ok, view);
       if (tool.message) sessionStorage.setItem("sent", tool.message);
+      // Refused before dispatch, so the request is still pending unless a tap cancelled it.
+      if (!typed && immediate && tool.observation) {
+        if (lane.parts === open) open.unshift(...parts);
+        else parts.forEach(part => lane.forget(part));
+      }
       signal.throwIfAborted();
       if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
       // Show what was read before the answer is ready to be spoken.
@@ -1069,10 +1089,10 @@ async function turn(lane, signal, reason, before) {
       // A failed chunk is still mid-utterance. Ask once at its endpoint
       // so the remaining audio cannot be taken as a fresh request.
       if (reason === "chunk" && lane.gap) return;
-      const missed = lane.gap;
-      if (missed) lane.discard();
-      if (missed || message !== explain(err)) activity("Talk")(err.message, false);
-      await trouble(missed ? MISSED : sendDeadline ? message : explain(err), signal);
+      const gap = lane.gap;
+      if (gap) lane.discard();
+      if (gap || message !== explain(err)) activity("Talk")(err.message, false);
+      await trouble(gap ? MISSED : sendDeadline ? message : explain(err), signal);
     }
   }
 }
@@ -1246,7 +1266,12 @@ $("mic").onclick = () => {
     listening("Cancelled. Nothing recorded.");
   }
   else if (call.hear.finish()) return;
-  else if (canInterrupt) { interrupt(); listening("I’m listening."); }
+  else if (canInterrupt) {
+    // A tap cancels pending speech. Speaking over Talk still continues it.
+    if (intake.parts.length || intake.depth || sending) intake.discard();
+    interrupt();
+    listening("I’m listening.");
+  }
   else pause();
 };
 $("end").onclick = () => { end(); news = null; draw(); suggest(); };
@@ -1273,7 +1298,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && ses
 // It only ever shows a chip. Talk does not start speaking by itself.
 async function follow() {
   const cursor = sessionStorage.getItem("after");
-  let after = cursor == null ? undefined : Number(cursor), offline = false;
+  let after = cursor == null ? undefined : Number(cursor), offline;
   for (;;) {
     if (!document.hidden) try {
       const data = await api("updates", { after });
@@ -1296,10 +1321,11 @@ async function follow() {
       }
       dirty ||= data.changed;
       if (dirty) glance();
-      offline = false;
+      offline?.("Reconnected.");
+      offline = null;
     } catch (err) {
-      if (!offline) activity("Waiting for Aeon")(err.message, false);
-      offline = true;
+      offline ??= activity("Talk connection");
+      offline(err.name === "NetworkError" ? "Connection lost. Retrying…" : err.message, false);
     }
     await new Promise(resolve => setTimeout(resolve, offline || !session ? 5000 : 2500));
   }
