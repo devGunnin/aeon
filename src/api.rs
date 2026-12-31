@@ -585,7 +585,13 @@ async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     Ok(Json(serde_json::to_value(diff::item_diff(&ctx, id).await?)?))
 }
 
-async fn card_list(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
+#[derive(Deserialize)]
+struct CardsQuery {
+    #[serde(default)]
+    all: bool,
+}
+
+async fn card_list(State(ctx): Shared, Query(query): Query<CardsQuery>) -> Reply {
     Ok(Json(json!({ "cards": ctx.store.cards(query.all)? })))
 }
 

@@ -338,6 +338,8 @@ async fn a_card_agent_that_fails_is_seen_and_leaves_the_card_answerable() {
     assert_eq!((status, all), (200, json!({ "cards": [] })));
     let (_, all) = http(addr, "GET", "/api/cards?all=true", None).await;
     assert_eq!(all["cards"][0]["state"], "resolved");
+    let with_unknown = http(addr, "GET", "/api/cards?all=true&recent=bad", None).await;
+    assert_eq!(with_unknown, (200, all));
     daemon.stop().await.unwrap();
 }
 
