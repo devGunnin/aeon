@@ -932,6 +932,11 @@ aeon serve --tailscale
 
 Open the printed app URL on your phone over the tailnet. If the routes already exist,
 only the last command is needed (add `--port 7430` for local ports 7430 and 17430).
+The tailnet URL also works on the Aeon computer. On Linux, Serve identifies the source
+device, but its connection to Aeon hides the original process. If an Aeon agent holds
+a connection to that same local Serve port, operator actions through it are refused
+until that connection closes, even if the operator has a separate browser tab.
+Use the printed local loopback URL (for example, `http://127.0.0.1:7420/`) in the meantime.
 At each startup `--tailscale` reads `tailscale serve status --json` and uses those
 origins instead of saved origins or `AEON_ALLOW_ORIGIN`. It changes no settings or
 routes. It requires one dedicated HTTPS root proxy per bound address on the same

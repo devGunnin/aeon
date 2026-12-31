@@ -62,7 +62,7 @@ impl AllowedOrigin {
             && self.port() == other.port()
     }
 
-    fn port(&self) -> u16 {
+    pub(crate) fn port(&self) -> u16 {
         let default = if self.scheme == "https" { 443 } else { 80 };
         port_of(&self.authority).unwrap_or(default)
     }
