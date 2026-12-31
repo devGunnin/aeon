@@ -27,7 +27,13 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let questions = sent.clone();
     let release = Arc::new(tokio::sync::Notify::new());
     let delayed = release.clone();
+    let ordinary = json!({"id":44,"title":"Reminder","kind":"direction","state":"open",
+        "revision":7,"question":"When?","options":[{"effect":"answer","label":"Morning","detail":"9 am"}],
+        "canvas":["private"]});
+    let listed = ordinary.clone();
     let aeon=Router::new()
+        .route("/api/cards",get(async move || Json(json!({"cards":[listed]}))))
+        .route("/api/cards/44",get(async move || Json(json!({"card":ordinary}))))
         .route("/api/talk/handoff", post(async move |Json(body): Json<Value>| {
             sent.send(body).unwrap();
             delayed.notified().await;
@@ -242,6 +248,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert!(messages.try_recv().is_err());
     let read = tool(json!({"tool":"card","id":42,"aloud":true})).await;
     assert_eq!(read["revision"], 3);
+    assert_eq!(read["card"]["notice"], "The branch moved.");
+    assert_eq!(read["card"]["id"], 42);
     let spoken = read["say"].as_str().unwrap();
     for detail in [
         "Card 42",
@@ -267,6 +275,32 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());
+    let cards = send("inbox", json!({})).await;
+    assert_eq!(cards["cards"][0]["options"][0]["detail"], "9 am");
+    assert!(cards["cards"][0].get("canvas").is_none());
+    let lease = send("session", json!({})).await["lease"].clone();
+    let select = |id, revision, label: &str| {
+        json!({
+            "dialogue":dialogue,"lease":lease,"id":id,"revision":revision,"label":label
+        })
+    };
+    for invalid in [select(42, 3, "Not yet"), select(44, 6, "Morning"), select(44, 7, "Evening")] {
+        assert_eq!(
+            private("select").json(&invalid).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let tap = send("select", select(44, 7, "Morning")).await;
+    let voice = send(
+        "tool",
+        json!({"dialogue":dialogue,"lease":lease,
+        "action":{"tool":"answer","id":44,"revision":7,"label":"Morning"}}),
+    )
+    .await;
+    assert_eq!(tap["say"], voice["say"]);
+    assert_eq!(tap["ordinary"], true);
+    assert!(tap["review"].is_string() && tap.get("ticket").is_none());
+    assert_eq!(decline["ordinary"], false);
     let blocked = private("prepare").json(&json!({})).send().await.unwrap();
     assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
     assert!(blocked.text().await.unwrap().contains("paid extra usage"));

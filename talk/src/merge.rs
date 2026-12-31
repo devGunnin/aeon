@@ -60,6 +60,14 @@ impl Grant {
 }
 
 impl Decision {
+    pub fn summary(&self) -> Value {
+        let card = &self.snapshot["card"];
+        let Some(grant) = &self.grant else { return Value::Null };
+        json!({"id":self.id, "repo":card["repo"], "title":card["title"], "item":card["item_id"],
+            "into":card["lands"]["into"], "commits":card["lands"]["commits"], "change":card["change"],
+            "target":grant.target(), "challenge":grant.challenge, "choice":self.body["choice"]["label"]})
+    }
+
     pub async fn prepare(
         aeon: &Aeon,
         data: Value,

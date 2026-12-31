@@ -320,6 +320,7 @@ export class AudioCall {
       const stop = () => source.stop();
       signal.addEventListener("abort", stop, { once: true });
       const done = new Promise(resolve => { source.onended = resolve; });
+      this.started = this.context.currentTime;
       source.start();
       playing(parts[part]);
       if (part + 1 < parts.length) next = load(parts[part + 1]);

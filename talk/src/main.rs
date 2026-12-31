@@ -4,6 +4,7 @@ mod aeon;
 mod agent;
 mod approval;
 mod dialogue;
+mod inbox;
 mod memory;
 mod merge;
 mod reads;
@@ -151,6 +152,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/talk.css", asset!("talk.css", "text/css"))
         .route("/talk.js", asset!("talk.js", "text/javascript"))
         .route("/audio.mjs", asset!("audio.mjs", "text/javascript"))
+        .route("/wave.mjs", asset!("wave.mjs", "text/javascript"))
         .route("/worklet.js", asset!("worklet.js", "text/javascript"))
         .route("/api/settings", post(settings))
         .route("/api/configure", post(configure))
@@ -159,6 +161,9 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/hear", post(hear).layer(DefaultBodyLimit::max(120 * 32000)))
         .route("/api/session", post(session))
         .route("/api/cancel", post(cancel))
+        .route("/api/inbox", post(inbox::list))
+        .route("/api/select", post(inbox::select))
+        .route("/api/hold", post(hold))
         .route("/api/arm", post(arm))
         .route("/api/confirm", post(confirm).layer(DefaultBodyLimit::max(approval::MAX_AUDIO)))
         .route("/api/commit", post(commit))
@@ -338,6 +343,9 @@ async fn cancel(State(app): Shared, Json(review): Json<String>) -> Reply {
     app.gate.lock().unwrap().cancel(&review);
     Ok(Json(json!({})))
 }
+async fn hold(State(app): Shared, Json(key): Json<approval::Key>) -> Reply {
+    Ok(Json(app.gate.lock().unwrap().hold(&key)?))
+}
 async fn arm(State(app): Shared, Json(key): Json<approval::Key>) -> Reply {
     Ok(Json(app.gate.lock().unwrap().arm(&key)?))
 }
@@ -446,5 +454,6 @@ async fn updates(State(app): Shared, Json(cursor): Json<Cursor>) -> Reply {
         })
         .collect::<Vec<_>>();
     let last = events.last().and_then(|e| e["id"].as_u64()).unwrap_or(after);
-    Ok(Json(json!({"after":last,"updates":updates})))
+    let changed = events.iter().any(|e| e["kind"] == "card");
+    Ok(Json(json!({"after":last,"updates":updates,"cardsChanged":changed})))
 }

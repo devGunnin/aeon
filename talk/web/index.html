@@ -20,6 +20,9 @@
   <symbol id="i-answer" viewBox="0 0 24 24"><path d="M13 4H3v16h16v-8M8 10l4 4 9-10"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-16v20m5-14v8m4-6v4"/></symbol>
 </svg>
 <header>
   <a id="brand" target="_blank" rel="noopener">
@@ -31,27 +34,29 @@
 </header>
 <main>
   <section id="stage" data-mode="idle">
-    <div id="art" aria-hidden="true">
-      <svg viewBox="0 0 400 400" fill="none">
-        <defs>
-          <linearGradient id="thread" x1="0%" y1="0%" x2="95%" y2="90%"><stop stop-color="#ffc460"/><stop offset=".32" stop-color="#ff8d27"/><stop offset=".68" stop-color="#f1440a"/><stop offset="1" stop-color="#b72703"/></linearGradient>
-          <g id="wave" stroke="url(#thread)" stroke-width="1.23" opacity=".93"></g>
-        </defs>
-        <g class="turn"><use class="flow" href="#wave"/><g transform="rotate(167 200 200)"><use class="flow" href="#wave"/></g></g>
-      </svg>
-    </div>
-    <div id="indicator"><div class="meter"><i></i><i></i><i></i><i></i><i></i></div><span id="state">Ready</span></div>
-    <div id="caption" aria-live="polite">Tap the mic to start talking.</div>
+    <div id="art" aria-hidden="true"><canvas id="wave"></canvas></div>
+    <div id="indicator"><svg class="icon"><use href="#i-mic"/></svg><span id="state">Ready</span></div>
+    <div id="caption" aria-live="polite">What’s on your mind?</div>
     <div id="fallback"></div>
     <div id="controls">
       <button id="sound" aria-label="Mute replies" title="Mute replies"><svg class="icon"><use href="#i-sound"/></svg></button>
       <button id="mic" aria-label="Start talking" title="Start talking"><svg class="icon"><use href="#i-mic"/></svg></button>
       <button id="end" aria-label="End conversation" title="End conversation"><svg class="icon"><use href="#i-end"/></svg></button>
     </div>
-    <div id="hint">Hands-free · Saved on this computer</div>
+    <div id="hint">Tap the mic to talk · Saved on this computer</div>
   </section>
   <aside>
-    <button id="expand" aria-expanded="false" aria-label="Show activity"><span id="latest"></span><svg class="icon"><use href="#i-up"/></svg></button>
+    <nav>
+      <button id="inbox" aria-controls="cards"><svg class="icon"><use href="#i-inbox"/></svg>Inbox <span id="count"></span></button>
+      <button id="expand" aria-controls="timeline"><svg class="icon"><use href="#i-history"/></svg>Activity</button>
+      <button id="collapse" aria-label="Close panel"><svg class="icon"><use href="#i-x"/></svg></button>
+    </nav>
+    <div id="cards" hidden></div>
+    <div id="decision" hidden>
+      <div id="scope"></div>
+      <button id="hold" hidden>Hold to approve</button>
+      <button id="cancel">Cancel · Keep open</button>
+    </div>
     <div id="timeline">
       <h2>Activity</h2>
       <p id="meta">This conversation</p>

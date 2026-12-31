@@ -51,6 +51,7 @@ pub enum Change {
     Handoff(Value),
     Ask(u64, String),
     Answer(u64, Value),
+    Document(u64, Value),
     MergeCard(Box<crate::merge::Decision>),
     Profile(Option<String>, Value),
     Vision(String, Value),
@@ -308,7 +309,7 @@ impl Aeon {
                 Ok(format!("Asked the agent on card {id}."))
             }
             Change::MergeCard(decision) => decision.apply(self).await,
-            Change::Answer(id, answer) => {
+            Change::Answer(id, answer) | Change::Document(id, answer) => {
                 self.post(&format!("cards/{id}/resolve"), answer).await?;
                 Ok(format!("Answered card {id}."))
             }
@@ -348,7 +349,7 @@ fn review(text: String, change: Change) -> Outcome {
     Outcome::Review(Review { text: format!("{text}{stop} Say approve to confirm."), change })
 }
 
-fn answer(
+pub(crate) fn answer(
     card: &Value,
     id: u64,
     label: Option<String>,
@@ -409,7 +410,11 @@ fn answer(
             "Close card {id}. {} Your answer is {description}",
             card["question"].as_str().unwrap_or("")
         ),
-        Change::Answer(id, body),
+        if matches!(kind, "question" | "direction") {
+            Change::Answer(id, body)
+        } else {
+            Change::Document(id, body)
+        },
     ))
 }
 
@@ -500,7 +505,7 @@ mod tests {
         assert!(
             review.text.contains("Remove. Red\nAdd. Blue\nFurther down.\nRemove. Old\nThat line ends without a newline.\nAdd. New")
         );
-        let Change::Answer(3, body) = review.change else { panic!() };
+        let Change::Document(3, body) = review.change else { panic!() };
         assert_eq!(
             body,
             json!({"vision":{"label":"Approve","repo":"garden","revision":1,"base":4}})

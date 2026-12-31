@@ -74,7 +74,12 @@ impl Gate {
         let id = access::nonce()?;
         let now = Instant::now();
         let ttl = if matches!(review.change, Change::MergeCard(_)) { 120 } else { 600 };
-        let reply = json!({"say":review.text,"receipt":"Ready for readback","review":id});
+        let merge = match &review.change {
+            Change::MergeCard(decision) => decision.summary(),
+            _ => Value::Null,
+        };
+        let reply = json!({"say":review.text,"receipt":"Ready for readback","review":id,
+            "merge":merge, "ordinary":matches!(review.change,Change::Answer(..))});
         self.pending = Some(Pending {
             dialogue,
             change: review.change,
@@ -132,6 +137,17 @@ impl Gate {
         p.earliest = Instant::now();
         p.expires = p.expires.min(Instant::now() + Duration::from_secs(50));
         p.ticket = access::nonce()?;
+        Ok(json!({"ticket":p.ticket}))
+    }
+
+    // The paired UI reports a continuous hold. Rotate the capture key on
+    // pointer-down so a competing voice upload cannot also win this review.
+    pub fn hold(&mut self, key: &Key) -> Result<Value> {
+        let p = self.check(key, Step::Capture)?;
+        ensure!(matches!(p.change, Change::Answer(..)), "This review needs voice confirmation.");
+        p.ticket = access::nonce()?;
+        p.step = Step::Ready;
+        p.earliest = Instant::now() + Duration::from_millis(1200);
         Ok(json!({"ticket":p.ticket}))
     }
 
@@ -286,6 +302,44 @@ mod tests {
         assert!(gate.read(&id, " With green.", Duration::ZERO).is_err());
         let ticket = gate.read(&id, " With blue.", Duration::ZERO).unwrap().unwrap().to_owned();
         (id, Key { dialogue: 1, lease, ticket })
+    }
+
+    #[test]
+    fn hold_needs_an_armed_ordinary_answer_and_competes_with_speech() {
+        let mut gate = Gate::default();
+        let (_, mut key) = prepare(&mut gate);
+        key.ticket = gate.arm(&key).unwrap()["ticket"].as_str().unwrap().into();
+        assert!(gate.hold(&key).is_err()); // profile edit
+        for event in ["commit", "cancel", "replace", "voice"] {
+            let lease = gate.start().unwrap()["lease"].as_str().unwrap().to_owned();
+            let review = Review { text: "Morning.".into(), change: Change::Answer(44, json!({})) };
+            let reply = gate.prepare(1, &lease, review).unwrap();
+            assert_eq!(reply["ordinary"], true);
+            let id = reply["review"].as_str().unwrap();
+            let ticket = gate.read(id, "Morning.", Duration::ZERO).unwrap().unwrap().into();
+            let mut key = Key { dialogue: 1, lease, ticket };
+            assert!(gate.hold(&key).is_err());
+            key.ticket = gate.arm(&key).unwrap()["ticket"].as_str().unwrap().into();
+            if event == "voice" {
+                gate.begin(&key, 0).unwrap();
+                assert!(gate.hold(&key).is_err());
+                continue;
+            }
+            let receipt = gate.hold(&key).unwrap();
+            assert!(gate.hold(&key).is_err());
+            assert!(gate.begin(&key, 0).is_err());
+            key.ticket = receipt["ticket"].as_str().unwrap().into();
+            assert!(gate.take(&key).is_err()); // too early
+            gate.pending.as_mut().unwrap().earliest = Instant::now();
+            match event {
+                "cancel" => gate.cancel(id),
+                "replace" => {
+                    gate.start().unwrap();
+                }
+                _ => assert!(matches!(gate.take(&key), Ok(Change::Answer(44, _)))),
+            }
+            assert!(gate.take(&key).is_err());
+        }
     }
 
     #[test]
@@ -449,6 +503,7 @@ mod tests {
             let ticket = gate.read(&id, &text, Duration::ZERO).unwrap().unwrap().to_owned();
             let mut key = Key { dialogue: 1, lease, ticket };
             key.ticket = gate.arm(&key).unwrap()["ticket"].as_str().unwrap().into();
+            assert!(gate.hold(&key).is_err()); // even with a valid armed merge key
             gate.begin(&key, 0).unwrap();
             let words = match case {
                 "approve" => "Approve".to_owned(),

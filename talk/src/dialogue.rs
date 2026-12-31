@@ -184,6 +184,7 @@ impl App {
                         && let Some(say) = crate::reads::options(&data["card"])
                     {
                         self.memory.append(dialogue, "talk", &say)?;
+                        result["card"] = crate::inbox::view(&data["card"]);
                         result["say"] = say.into();
                     }
                 }
