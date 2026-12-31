@@ -162,7 +162,32 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
         "revision":7,"question":"When?","options":[{"effect":"answer","label":"Morning","detail":"9 am"}],
         "canvas":["private"]});
     let listed = ordinary.clone();
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let usages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let checks = usages.clone();
     let aeon=Router::new()
+        .route("/api/usage",get(async move || {
+            checks.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            Json(json!({"providers":[]}))
+        }))
+        .route("/api/assets",get(async move |axum::extract::OriginalUri(uri):axum::extract::OriginalUri| {
+            assert_eq!(uri.query(),Some("item=2"));
+            Json(json!({"origin":format!("http://127.0.0.1:{port}"), "shelves":[{"item_id":2,"assets":[
+                {"path":"sample.png","kind":"image","src":"2/sample.png?v=1"},
+                {"path":"page.html","kind":"html","src":"2/page.html?v=1"}
+            ]}]}))
+        }))
+        .route("/2/sample.png",get(async || ([("content-type","image/png")],"test image")))
+        .route("/api/status",get(async ||Json(json!({"last_event_id":18,"items":{"running":0,"queued":0}}))))
+        .route("/api/items",get(async |axum::extract::OriginalUri(uri):axum::extract::OriginalUri| {
+            assert_eq!(uri.query(),Some("recent=50"));
+            Json(json!({"items":[]}))
+        }))
+        .route("/api/agents",get(async ||Json(json!({"agents":[]}))))
+        .route("/api/chat",get(async ||Json(json!({"messages":[]}))))
+        .route("/api/directives",get(async ||Json(json!({"directives":[]}))))
+        .route("/api/events",get(async ||Json(json!({"events":[{"id":19,"kind":"chat","data":{"role":"orchestrator","id":29,"text":"Checking."}}]}))))
         .route("/api/cards",get(async move || Json(json!({"cards":[listed]}))))
         .route("/api/cards/44",get(async move || Json(json!({"card":ordinary}))))
         .route("/api/talk/handoff", post(async move |Json(body): Json<Value>| {
@@ -196,8 +221,6 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             "question":"Merge the irrigation fix?"
         }}))))
         .route("/api/profile/document",get(async ||Json(json!({"text":"Blue"}))));
-    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = socket.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(socket, aeon).await.unwrap() });
 
     let dir = std::env::temp_dir().join(format!("talk-api-{}", std::process::id()));
@@ -252,6 +275,22 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             .await
             .unwrap()
     };
+    let glance = send("glance", json!({})).await;
+    assert_eq!(glance["waiting"], 1);
+    assert_eq!(glance["view"]["sections"][1]["rows"][0]["card"], 44);
+    assert_eq!(usages.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let preview = async |path: &str, src: &str| {
+        private("preview").json(&json!({"item":2,"path":path,"src":src})).send().await.unwrap()
+    };
+    let picture = preview("sample.png", "2/sample.png?v=1").await;
+    assert_eq!(picture.headers()["content-type"], "image/png");
+    assert_eq!(picture.text().await.unwrap(), "test image");
+    assert_eq!(preview("sample.png", "2/sample.png?v=0").await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(preview("page.html", "2/page.html?v=1").await.status(), StatusCode::BAD_REQUEST);
+    let cursor = send("updates", json!({})).await;
+    let news = send("updates", cursor).await;
+    assert_eq!(news["after"], 19);
+    assert_eq!(news["updates"][0], json!(["Latest reply", "Checking.", 29]));
     let settings = send("settings", json!({})).await;
     assert_eq!(settings["quick"], json!(["claude-haiku-test", "low"]));
     let mut config = settings["config"].clone();
@@ -320,6 +359,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     release.notify_one();
     let sent = pending.await;
     assert_eq!(sent["say"], "Queued for the orchestrator as message 27.");
+    assert_eq!(sent["message"], 27);
     assert_eq!(replay.await, sent);
     // A connection dropped after delivery can replay even after the first call finished.
     assert_eq!(send("tool", request).await, sent);
@@ -406,9 +446,22 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let decline = tool(json!({"tool":"answer","id":42,"label":"Not yet","revision":3})).await;
     assert!(decline["review"].is_string());
     assert!(decline["say"].as_str().unwrap().contains("Say approve to confirm."));
+    assert_eq!(read["view"]["tool"], "card");
+    assert_eq!(read["view"]["revision"], 3);
+    assert_eq!(read["view"]["link"], "inbox/42");
+    assert_eq!(read["view"]["id"], 42);
+    assert_eq!(read["view"]["sections"][1]["text"], "> **Water less on wet days.**");
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());
+    let draft = tool(json!({"tool":"directive","text":"No Friday releases."})).await;
+    assert!(draft["say"].as_str().unwrap().contains("No Friday releases."));
+    assert_eq!(draft["ordinary"], false);
+    assert!(draft["review"].is_string() && draft.get("ticket").is_none());
+    let typed = send("type", json!({"dialogue":dialogue,"text":"approve"})).await;
+    assert_eq!(typed["text"], "approve");
+    assert!(typed.get("ticket").is_none());
+    assert!(messages.try_recv().is_err());
     let cards = send("inbox", json!({})).await;
     assert_eq!(cards["cards"][0]["options"][0]["detail"], "9 am");
     assert!(cards["cards"][0].get("canvas").is_none());

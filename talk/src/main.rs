@@ -11,6 +11,7 @@ mod memory;
 mod merge;
 mod reads;
 mod settings;
+mod show;
 mod speech;
 
 use std::collections::HashMap;
@@ -166,6 +167,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/talk.css", asset!("talk.css", "text/css"))
         .route("/talk.js", asset!("talk.js", "text/javascript"))
         .route("/audio.mjs", asset!("audio.mjs", "text/javascript"))
+        .route("/sources.mjs", asset!("sources.mjs", "text/javascript"))
         .route("/wave.mjs", asset!("wave.mjs", "text/javascript"))
         .route("/worklet.js", asset!("worklet.js", "text/javascript"))
         .route("/api/settings", post(settings))
@@ -173,6 +175,9 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/dialogues", post(dialogues))
         .route("/api/prepare", post(prepare))
         .route("/api/hear", post(hear).layer(DefaultBodyLimit::max(120 * 32000)))
+        .route("/api/type", post(typed))
+        .route("/api/preview", post(preview))
+        .route("/api/glance", post(glance))
         .route("/api/session", post(session))
         .route("/api/cancel", post(cancel))
         .route("/api/inbox", post(inbox::list))
@@ -234,7 +239,7 @@ async fn authorize(
     }
     let mut response = next.run(request).await;
     let out = response.headers_mut();
-    out.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'".parse().unwrap());
+    out.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'".parse().unwrap());
     out.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     out.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     out.insert(
@@ -344,6 +349,43 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
         receipt.clone()
     };
     received(receipt).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Typed {
+    dialogue: i64,
+    text: String,
+}
+// A typed turn is the Captain's own words, like a heard one. It ends any
+// pending review and can never be a confirmation.
+async fn typed(State(app): Shared, Json(turn): Json<Typed>) -> Reply {
+    app.gate.lock().unwrap().clear();
+    let text = turn.text.trim();
+    if text.chars().count() > 2000 {
+        return Err(anyhow::anyhow!("Keep a typed message under 2,000 characters.").into());
+    }
+    Ok(Json(app.heard(turn.dialogue, text.to_owned())?))
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    item: Option<u64>,
+    path: String,
+    src: Option<String>,
+}
+
+async fn preview(State(app): Shared, Json(image): Json<Preview>) -> Result<Response, Problem> {
+    let (mime, bytes) = app.aeon.preview(image.item, &image.path, image.src.as_deref()).await?;
+    Ok(([(header::CONTENT_TYPE, mime), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], bytes)
+        .into_response())
+}
+
+// What is true in Aeon right now, for the resting screen. No model, no history.
+async fn glance(State(app): Shared) -> Reply {
+    let brief = app.aeon.brief(None).await?;
+    Ok(Json(json!({"view":show::view("brief", &brief), "chips":show::chips(&brief),
+        "waiting":brief["waiting_on_captain"].as_array().map_or(0, Vec::len)})))
 }
 
 async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Reply {
@@ -480,7 +522,7 @@ async fn updates(State(app): Shared, Json(cursor): Json<Cursor>) -> Reply {
             let d = &e["data"];
             match e["kind"].as_str()? {
                 "chat" if d["role"] == "orchestrator" => {
-                    Some(json!(["Orchestrator replied", d["text"]]))
+                    Some(json!(["Latest reply", d["text"], d["id"]]))
                 }
                 "card_message" if d["role"] == "agent" => {
                     Some(json!([format!("Card {} replied", d["card_id"]), d["text"]]))
@@ -494,5 +536,7 @@ async fn updates(State(app): Shared, Json(cursor): Json<Cursor>) -> Reply {
         .collect::<Vec<_>>();
     let last = events.last().and_then(|e| e["id"].as_u64()).unwrap_or(after);
     let changed = events.iter().any(|e| e["kind"] == "card");
-    Ok(Json(json!({"after":last,"updates":updates,"cardsChanged":changed})))
+    Ok(Json(
+        json!({"after":last,"updates":updates,"cardsChanged":changed,"changed":!events.is_empty()}),
+    ))
 }

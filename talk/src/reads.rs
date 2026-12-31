@@ -23,7 +23,7 @@ pub fn list(name: &str, mut data: Value, offset: usize) -> Result<(String, Value
             "change", "withheld", "problem", "stale",
         ]
     } else {
-        &["waiting", "activity", "depends_on", "error", "cost_usd"]
+        &["waiting", "activity", "depends_on", "error", "cost_usd", "merged_at"]
     };
     let mut page = Vec::new();
     let mut remaining = BUDGET - 256;
@@ -121,6 +121,16 @@ pub fn evidence(card: &Value, data: Option<Value>) -> Value {
 
 // Keep the decision ahead of long discussions, canvases and per-file citations.
 pub fn observation(mut data: Value) -> String {
+    // Asset URLs serve only the paired display.
+    if let Some(shelves) = data["shelves"].as_array_mut() {
+        for shelf in shelves {
+            for file in shelf["files"].as_array_mut().into_iter().flatten() {
+                if let Some(fields) = file.as_object_mut() {
+                    fields.remove("preview");
+                }
+            }
+        }
+    }
     let mut text = data.to_string();
     if text.len() <= BUDGET {
         return text;

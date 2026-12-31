@@ -29,7 +29,7 @@ test("ignore isolated clicks and quiet leakage, interrupt on sustained speech", 
 test("only a question that names a list reads it ahead", () => {
   const tools = text => likelyReads(text).map(read => read.tool);
   assert.deepEqual(tools("What is waiting in my inbox?"), ["inbox"]);
-  assert.deepEqual(tools("What's running, and what did the orchestrator say?"), ["status", "chat"]);
+  assert.deepEqual(tools("What's running, and what did the orchestrator say?"), ["agents", "chat"]);
   for (const text of ["Approve.", "Send it to the orchestrator.",
     "Tell the orchestrator that my inbox is overloaded.", "Don't read my inbox.",
     "What did they say?", "Tell me without reading the inbox."]) assert.deepEqual(tools(text), []);
@@ -37,6 +37,28 @@ test("only a question that names a list reads it ahead", () => {
   assert.deepEqual(tools("Is anything blocked on me?"), ["inbox", "status"]);
   assert.deepEqual(tools("What did the orchestrator say?"), ["chat"]);
   assert.deepEqual(tools("Okay, merge it."), ["inbox"]);
+});
+
+test("a question about a page of Aeon reads that page, and catching up reads one overview", () => {
+  const tools = text => likelyReads(text).map(read => read.tool);
+  for (const text of ["Catch me up.", "What did I miss while I was away?", "How much has all this cost?"]) {
+    assert.deepEqual(tools(text), ["brief"], text);
+  }
+  assert.deepEqual(tools("How much usage is left this week?"), ["usage"]);
+  assert.ok(!tools("How much work is left?").includes("usage"));
+  assert.deepEqual(tools("What are the agents working on?"), ["agents"]);
+  assert.deepEqual(tools("What directives are set?"), ["directives"]);
+  assert.deepEqual(tools("What does Aeon remember about releases?"), ["memory"]);
+  assert.deepEqual(tools("Are there any screenshots?"), ["assets"]);
+  assert.deepEqual(tools("How many agents can run at once?"), ["settings"]);
+  assert.deepEqual(tools("Is the queue stuck?"), ["items", "status"]);
+  assert.deepEqual(likelyReads("Which files did item 4 change?"), [{ tool: "item", id: 4, changes: true }]);
+  assert.deepEqual(likelyReads("Show me the latest steps on item 3."), [{ tool: "item", id: 3, log: true }]);
+  assert.deepEqual(likelyReads("Are there screenshots for item 5?"), [{ tool: "item", id: 5 }, { tool: "assets", id: 5 }]);
+  // An instruction is never read ahead, whatever page it names.
+  for (const text of ["Tell the orchestrator to clear the memory.", "Don't change the settings."]) {
+    assert.deepEqual(tools(text), [], text);
+  }
 });
 
 test("confirmation recordings exclude the lead-in from before the readback ended", () => {

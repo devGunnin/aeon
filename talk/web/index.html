@@ -22,6 +22,7 @@
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></symbol>
+  <symbol id="i-now" viewBox="0 0 24 24"><path d="M4 4h7v8H4zm9 0h7v5h-7zm0 8h7v8h-7zm-9 3h7v5H4z"/></symbol>
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-16v20m5-14v8m4-6v4"/></symbol>
 </svg>
 <header>
@@ -34,25 +35,33 @@
 </header>
 <main>
   <section id="stage" data-mode="idle">
+    <div id="question"></div>
     <div id="art" aria-hidden="true"><canvas id="wave"></canvas></div>
     <div id="indicator"><svg class="icon"><use href="#i-mic"/></svg><span id="state">Ready</span></div>
     <div id="caption" aria-live="polite">What’s on your mind?</div>
     <div id="fallback"></div>
+    <div id="sources" aria-label="Sources"></div>
+    <div id="peek"></div>
+    <div id="chips" aria-label="Suggestions"></div>
     <div id="controls">
       <button id="sound" aria-label="Mute replies" title="Mute replies"><svg class="icon"><use href="#i-sound"/></svg></button>
       <button id="mic" aria-label="Start talking" title="Start talking"><svg class="icon"><use href="#i-mic"/></svg></button>
       <button id="end" aria-label="End conversation" title="End conversation"><svg class="icon"><use href="#i-end"/></svg></button>
     </div>
+    <form id="compose"><input id="typed" placeholder="Or type a question" aria-label="Type a question" autocomplete="off" enterkeyhint="send" maxlength="2000"><button aria-label="Send" title="Send"><svg class="icon"><use href="#i-send"/></svg></button></form>
     <div id="hint">Tap the mic to talk · Saved on this computer</div>
   </section>
   <aside>
     <nav>
+      <button id="now" aria-controls="board"><svg class="icon"><use href="#i-now"/></svg>Now</button>
       <button id="inbox" aria-controls="cards"><svg class="icon"><use href="#i-inbox"/></svg>Inbox <span id="count"></span></button>
       <button id="expand" aria-controls="timeline"><svg class="icon"><use href="#i-history"/></svg>Activity</button>
       <button id="collapse" aria-label="Close panel"><svg class="icon"><use href="#i-x"/></svg></button>
     </nav>
+    <div id="board" aria-live="off"></div>
     <div id="cards" hidden></div>
     <div id="decision" hidden>
+      <div id="context"></div>
       <div id="scope"></div>
       <button id="hold" hidden>Hold to approve</button>
       <button id="cancel">Cancel · Keep open</button>

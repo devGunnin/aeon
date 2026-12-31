@@ -13,6 +13,8 @@ pub fn view(c: &Value) -> Value {
     json!({
         "id":c["id"], "revision":c["revision"], "repo":c["repo"], "item":c["item_id"],
         "kind":c["kind"], "title":c["title"], "question":c["question"],
+        "evidence":crate::show::evidence(c,&c["canvas"]),
+        "revised":c["revised"].is_object(),"unpictured":c["unpictured"],"backed":c["backed"],
         "options":c["options"], "suggest":c["suggest"], "standing":!c["grants"].is_null(),
         "change":c["change"], "into":c["lands"]["into"], "pr":c["pr_url"],
         "notice": (["withheld","stale","problem","work"].iter().find_map(|k| c[*k].as_str()))
