@@ -24,7 +24,7 @@ async function api(name, body = {}, signal) {
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
     if (signal?.aborted) throw err;
-    throw Error(UNREACHABLE);
+    throw new DOMException(UNREACHABLE, "NetworkError");
   });
   if (!response.ok) {
     const text = await response.text();
@@ -33,6 +33,18 @@ async function api(name, body = {}, signal) {
     throw Error(message || UNREACHABLE);
   }
   return name === "speak" ? response : response.json();
+}
+
+// Retry only opening the conversation and saving speech. Reuse the same
+// segment URL and audio so a lost response cannot duplicate a saved turn.
+async function upload(...args) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await api(...args); }
+    catch (err) {
+      if (err.name !== "NetworkError" || attempt === 4) throw err;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
 }
 
 const actions = {
@@ -406,7 +418,7 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(api, dialogue);
+    intake ??= new Intake(upload, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
       if (confirmation) return stopConfirmation(call, "Audio skipped.");
 
@@ -761,7 +773,12 @@ $("mic").onclick = () => {
     listening("Cancelled. Nothing recorded.");
   }
   else if (call.hear.finish()) return;
-  else if (canInterrupt) { interrupt(); listening("I’m listening."); }
+  else if (canInterrupt) {
+    // A tap cancels pending speech. Speaking over Talk still continues it.
+    if (intake.parts.length || intake.depth) intake.discard();
+    interrupt();
+    listening("I’m listening.");
+  }
   else pause();
 };
 $("end").onclick = end;
@@ -780,7 +797,7 @@ window.addEventListener("pagehide", () => pause());
 document.addEventListener("visibilitychange", () => { if (document.hidden && session) pause(); });
 
 async function follow(signal) {
-  let after, offline = false;
+  let after, offline;
   while (!signal.aborted) {
     try {
       const data = await api("updates", { after }, signal);
@@ -788,10 +805,13 @@ async function follow(signal) {
       after = data.after;
       if (data.cardsChanged && (!cards.hidden || $("count").textContent) && !review && !choosing) inbox(false, true);
       for (const [title, detail] of data.updates) activity(title, "ask")(detail);
-      offline = false;
+      offline?.("Reconnected.");
+      offline = null;
     } catch (err) {
-      if (!offline && !signal.aborted) activity("Waiting for Aeon")(err.message, false);
-      offline = true;
+      if (!offline && !signal.aborted) {
+        offline = activity("Talk connection");
+        offline(err.name === "NetworkError" ? "Connection lost. Retrying…" : err.message, false);
+      }
     }
     await new Promise(resolve => setTimeout(resolve, offline ? 5000 : 2500));
   }
