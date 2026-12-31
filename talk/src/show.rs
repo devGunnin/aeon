@@ -390,6 +390,7 @@ fn item_row(item: &Value) -> Value {
         _ => format!("How is item {id} going?"),
     };
     let mut out = row(format!("#{id}"), text(&item["title"]));
+    out["item"] = id.into();
     out["detail"] = detail.into();
     out["meta"] = [text(&item["repo"]), state].join(" · ").into();
     out["tone"] = tone(state).into();

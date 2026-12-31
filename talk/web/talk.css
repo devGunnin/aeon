@@ -191,6 +191,8 @@ label:first-child {flex: 2}
 #chips button {max-width: 100%; white-space: normal; line-height: 1.2}
 #compose input {font-size: 16px}
 #hint {text-wrap: balance; height: 20px; flex: none; overflow: auto}
+#connection {background: var(--rail); text-align: center; padding: 8px 14px; border-bottom: 1px solid var(--line)}
+#connection a {color: var(--accent)}
 #resume {color: var(--accent); font-weight: 550; flex: none}
 #caption.more {mask-image: linear-gradient(black calc(100% - .85em), transparent)}
 #indicator:has(+ .more)::after {content: "↓ Scroll"; color: var(--muted); font-size: 12px}

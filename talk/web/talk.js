@@ -33,7 +33,10 @@ async function api(name, body = {}, signal, owner = lease) {
   });
   if (!response.ok) {
     const text = await response.text();
-    if (response.status === 409 && owner && owner === lease) pause(text);
+    if (response.status === 409 && owner && owner === lease) {
+      pause(text);
+      throw new DOMException(text, "AbortError");
+    }
     if (response.status === 403 && text.startsWith("Tap Talk")) {
       if (session || canInterrupt) pause();
       display("idle", "Disconnected", "Open Talk again from Aeon Chat.", "You can continue your saved conversation there.");
@@ -242,12 +245,21 @@ function receiptView(action, result) {
   const link = {send:"chat", ask:"inbox/" + id, answer:"inbox/" + id,
     edit_profile:"profile", edit_vision:"profile", directive:"directives", forget:"memory", setting:"agents"}[action.tool];
   const answered = action.tool === "answer" && result.ok;
+  const choice = action.label || action.agreed || action.question || action.text;
+  const sections = [];
+  if (choice) sections.push({title: answered ? "Your choice" : undefined, text:choice});
+  if (!answered || !choice || result.merge || result.say !== "Answered card " + id + ".") {
+    for (const text of new Set([result.say, result.receipt])) {
+      if (text && text !== choice) sections.push({text});
+    }
+  }
   return {tool:action.tool, result:true, answered, id:result.message ?? id, link:result.link || link,
-    title:result.message ? "Chat · Sent as message " + result.message :
+    revision:answered ? action.revision : undefined,
+    note:answered ? "Recorded at " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : undefined,
+    title:result.message ? "Chat · Message " + result.message :
       answered ? "Card " + id + " · Answer recorded" :
       result.review ? "Read-back" : result.ok === false ? "Check delivery" : "Receipt",
-    sections:[...new Set([action.agreed || action.question || action.label || action.text, result.say, result.receipt])]
-      .filter(Boolean).map(text => ({text}))};
+    sections};
 }
 
 function entry(row, link, leading) {
@@ -361,6 +373,12 @@ function suggest() {
     };
     return chip;
   }));
+}
+
+// Items the overview lists, by number and title.
+function shownItems() {
+  return (home?.sections ?? []).flatMap(section => section.rows ?? [])
+    .filter(row => row.item).map(row => ({ id: row.item, title: row.title }));
 }
 
 async function glance(force) {
@@ -570,7 +588,7 @@ async function select(card, label) {
   } catch (err) {
     if (!signal.aborted) {
       interrupt();
-      listening(err.message);
+      listening(explain(err));
       choosing = false;
       inbox();
     }
@@ -683,6 +701,8 @@ const missed = [];
 let canInterrupt = false;
 let wasOpen = false;
 let playback, interrupted;
+let prompting = false;
+let muted = false;
 let resumeId = Number(localStorage.getItem("conversation"));
 
 function remember(id) {
@@ -692,8 +712,6 @@ function remember(id) {
   resumeId = null;
   $("resume").hidden = true;
 }
-let prompting = false;
-let muted = false;
 
 function scrollHint() {
   const el = $("caption");
@@ -758,7 +776,7 @@ function pause(message) {
   const answer = playback?.say ?? interrupted?.say;
   message ??= answer || "Tap the mic to continue.";
   const partial = call?.hear.recording();
-  if (partial && intake) intake.discard();
+  if (partial || intake?.depth || intake?.parts.length) intake?.discard();
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
   else if (partial) message += " Last phrase cut short. Please repeat it.";
   if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
@@ -791,7 +809,7 @@ async function prepareVoice(signal) {
     try {
       const {done, total} = await api("progress", {}, signal);
       if (timer && !signal.aborted && total) {
-        caption("Downloading voice · " + Math.floor(done / 1e6) + " of " + Math.ceil(total / 1e6) + " MB");
+        caption("Downloading voice\n" + Math.floor(done / 1e6) + " of " + Math.ceil(total / 1e6) + " MB");
       }
     } catch { /* The preparation request reports setup errors. */ }
     if (timer && !signal.aborted) timer = setTimeout(progress, 1000);
@@ -808,6 +826,7 @@ function explain(err) {
   const message = err.message;
   if (/generation timed out/.test(message)) return "That took too long. Try asking again.";
   if (/superseded/.test(message)) return "Another question interrupted this one. Please ask again.";
+  if (/Local speech:/.test(message)) return "Voice setup failed. Check Activity for details and tap the mic to retry.";
   if (/Claude returned/.test(message)) return "Claude couldn’t answer. Please try again.";
   if (/Cannot reach Aeon|https?:\/\//.test(message)) return "I couldn’t reach Aeon. Check the connection and try again.";
   return message.split(": ")[0];
@@ -1039,14 +1058,15 @@ async function turn(lane, signal, reason, before) {
     };
     // A retry only prepares another readback against the current card.
     // Its previous ticket, words and challenge cannot be reused.
-    const previous = repeat;
-    repeat = null;
-    if (previous && /^(?:yes|(?:yes[, ]+)?(?:repeat|read it again|try again))[.!]?$/i.test(text.trim())) {
+    const again = /^(?:yes[, ]+)?(?:repeat|read it again|try again)[.!]?$/i.test(text.trim());
+    const previous = repeat ?? (again && proposal);
+    repeat = proposal = null;
+    if (previous && (again || /^yes[.!]?$/i.test(text.trim()))) {
       lane.parts = [];
       const fresh = await run(previous);
       return await reply(fresh.say ? fresh : { say: "I couldn’t prepare that again. Shall I check the current details?" }, signal);
     }
-    const reads = likelyReads(text, focus);
+    const reads = likelyReads(text, focus, shownItems());
     const fetched = await Promise.all(reads.map(run));
     signal.throwIfAborted();
     if (fetched[0]?.say) {
@@ -1080,7 +1100,7 @@ async function turn(lane, signal, reason, before) {
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
     // The browser can time out even after Aeon has received the message.
-    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying." : err.message;
+    const message = sendDeadline ? "I couldn’t confirm delivery. Check Aeon before retrying." : explain(err);
     if (!signal.aborted) {
       if (review) {
         repeat = proposal;
@@ -1091,8 +1111,8 @@ async function turn(lane, signal, reason, before) {
       if (reason === "chunk" && lane.gap) return;
       const gap = lane.gap;
       if (gap) lane.discard();
-      if (gap || message !== explain(err)) activity("Talk")(err.message, false);
-      await trouble(gap ? MISSED : sendDeadline ? message : explain(err), signal);
+      if (gap || message !== err.message) activity("Talk")(err.message, false);
+      await trouble(gap ? MISSED : message, signal);
     }
   }
 }
@@ -1165,6 +1185,7 @@ async function decide(pcm, reason, armed, signal) {
     }
     audio.guard = spokenAfter = review = null;
     display("thinking", "Recording decision", undefined, "Check activity for the receipt");
+    proposal = null;
     dispatch = sending = api("commit", { dialogue, lease, ticket: receipt }, AbortSignal.timeout(15000));
     received = await dispatch;
     const view = receiptView(decision, received);
@@ -1196,6 +1217,12 @@ async function decide(pcm, reason, armed, signal) {
 async function reply(result, signal, echo = false) {
   const { say, link } = result;
   const silent = muted || !call?.ready;
+  if (silent && result.review) {
+    api("cancel", result.review).catch(() => {});
+    reset(sourcesBar);
+    listening("Nothing changed. Turn on voice and ask again to hear the read-back.");
+    return;
+  }
   if (!sourcesBar.childElementCount && $("question").textContent && !echo) {
     const text = $("question").textContent;
     sourcesBar.append(sourceCard({tool:"recall", title:"This conversation", sections:[{text}, {text:say}]}));
@@ -1209,14 +1236,7 @@ async function reply(result, signal, echo = false) {
     open.rel = "noopener";
     $("fallback").append(open);
   }
-  if (silent) {
-    if (result.review) {
-      api("cancel", result.review).catch(() => {});
-      $("hint").textContent = muted ? "Unmute and ask again to hear the readback." :
-        "Changes are confirmed by voice. Tap the mic and ask again.";
-    }
-    return;
-  }
+  if (silent) return;
   control("mic", "Interrupt");
   review = result.review;
   if (review && !echo) showReview(result);
@@ -1321,9 +1341,19 @@ async function follow() {
       }
       dirty ||= data.changed;
       if (dirty) glance();
-      offline?.("Reconnected.");
-      offline = null;
+      if (offline) {
+        offline("Reconnected.");
+        offline = null;
+        $("connection").hidden = true;
+      }
     } catch (err) {
+      if (err.name === "AbortError") continue;
+      if (err.name === "NetworkError" && $("connection").hidden) {
+        const status = $("connection");
+        status.replaceChildren("Reconnecting… If Aeon restarted, open Talk again from Chat. ");
+        if (config?.aeon) status.append(openInAeon("chat"));
+        status.hidden = false;
+      }
       offline ??= activity("Talk connection");
       offline(err.name === "NetworkError" ? "Connection lost. Retrying…" : err.message, false);
     }
@@ -1385,6 +1415,14 @@ async function openConversation(id) {
   const current = ++page;
   const { turns } = await api("dialogues", { open: id });
   if (current !== page) return;
+  if (!turns.length) {
+    if (id === resumeId) {
+      $("resume").hidden = true;
+      localStorage.removeItem("conversation");
+      resumeId = null;
+    }
+    return library();
+  }
   const resume = node("button", "Continue this conversation");
   resume.onclick = () => {
     intake = null;

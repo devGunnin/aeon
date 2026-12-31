@@ -24,7 +24,7 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
       floor = Math.min(...levels);
       // A constant hum leaves room for a softer voice. Keep that calibration
       // through the utterance. Fluctuating fans need a wider noise margin.
-      if (!active && !loud) steady = levels.filter(v => v <= floor * 1.1).length >= 40;
+      if (!active && !loud) steady = floor >= .008 && levels.filter(v => v <= floor * 1.1).length >= 40;
     }
     return floor;
   };
@@ -58,7 +58,7 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     peak = Math.max(peak, level);
     // A long answer can raise the adaptive noise floor above speech.
     // During confirmation only real quiet counts toward the server’s tail.
-    const silent = level <= Math.max(.008, floor * (ticket || steady ? 1.35 : 2)) && (!ticket || level < .013);
+    const silent = level <= Math.max(.008, floor * (ticket || (steady && frames.length < 50) ? 1.35 : 2)) && (!ticket || level < .013);
     quiet = silent ? quiet + 1 : 0;
     // A noisy endpoint is never a quiet tail. The worklet measures before
     // PCM conversion, which can round borderline noise below the server limit.
@@ -176,7 +176,40 @@ export function phrases(text) {
 // Reads worth having before the model is asked, by what the Captain said. A wrong guess costs
 // milliseconds. A right one saves a whole model turn.
 const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
-export function likelyReads(text, focus) {
+// An item named by its title's words ("the icons item") is found among the titles the page
+// already shows. Only one clear match counts; anything else is left to the model.
+const PLAIN = new Set(("item work worker task agent this that with from into what when have does about " +
+  "last thing first week mode sign page make made some more them then their also over once back side").split(" "));
+function titleWords(text) {
+  return (text.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])
+    .map(word => word.replace(/s$/, "")).filter(word => !PLAIN.has(word));
+}
+
+function namedItem(said, items = []) {
+  if (!items.length || /\b(retry|rerun|restart|stop|cancel|pause|resume|queue|reprioriti[sz]e|cards?|inbox|merge)\b/i.test(said)) return;
+  const explicit = /\b(items?|work(?:er)?|task|job)\b/i.test(said);
+  if (!explicit && /\b(usage|subscription|limits?|agents?|directives?|remember|memory|settings)\b/i.test(said)) return;
+  // Discard words shared by two titles. A question about two different
+  // items, or a single generic word without an item reference, is ambiguous.
+  const asked = new Set(titleWords(said));
+  const owners = new Map();
+  for (const item of items) {
+    for (const word of new Set(titleWords(item.title))) {
+      if (asked.has(word)) owners.set(word, owners.has(word) ? null : item);
+    }
+  }
+  const hits = [...owners.values()].filter(Boolean);
+  if (hits.length >= (explicit ? 1 : 2) && hits.every(item => item === hits[0])) return hits[0];
+}
+
+function itemReads(said, id) {
+  const item = { tool: "item", id };
+  if (/\b(files?|change[ds]?|diff|touch(ed|es)?)\b/i.test(said)) item.changes = true;
+  if (/\b(log|steps?|last thing|latest|doing now|stuck|quiet)\b/i.test(said)) item.log = true;
+  if (/\b(screenshots?|recordings?|videos?|assets?|evidence)\b/i.test(said)) return [item, { tool: "assets", id }];
+  return [item];
+}
+export function likelyReads(text, focus, items) {
   const said = text.trim().replaceAll("’", "'");
   if (/\b(no|not|never|dont|without|except)\b|n't\b|["“”]/i.test(said) ||
       /\b(send|forward|relay|message|remind|pass (it|this|that) on)\b/i.test(said) ||
@@ -185,13 +218,7 @@ export function likelyReads(text, focus) {
   if (numbered) {
     const id = NUMBERS[numbered[2].toLowerCase()] || +numbered[2];
     if (!Number.isSafeInteger(id) || id < 1) return [];
-    if (numbered[1].toLowerCase() === "item") {
-      const item = { tool: "item", id };
-      if (/\b(files?|change[ds]?|diff|touch(ed|es)?)\b/i.test(said)) item.changes = true;
-      if (/\b(log|steps?|last thing|latest|doing now|stuck|quiet)\b/i.test(said)) item.log = true;
-      if (/\b(screenshots?|recordings?|videos?|assets?|evidence)\b/i.test(said)) return [item, { tool: "assets", id }];
-      return [item];
-    }
+    if (numbered[1].toLowerCase() === "item") return itemReads(said, id);
     const card = { tool: "card", id };
     if (/\b(change[ds]?|diff|lands?|risks?|risky|explain|how)\b/i.test(said)) card.evidence = true;
     // Only a whole request to read one card or its options can skip thinking.
@@ -202,12 +229,18 @@ export function likelyReads(text, focus) {
     }
     return [card];
   }
-  if (focus && /^(?:repeat|read (?:it|the options) again|what are (?:my|the) options)[.!?]?$/i.test(said)) {
+  if (focus && /^(?:yes[, ]+)?(?:repeat|read (?:it|the options) again|what are (?:my|the) options)[.!?]?$/i.test(said)) {
     return [{ tool: "card", id: focus.id, aloud: true }];
   }
   if (focus && /^(?:(?:answer|go) with |choose |pick |take )?(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh)(?: option| one| choice)?[.!]?$/i.test(said)) {
     // An interrupted list needs a fresh read, never a guessed position.
     return [{ tool: "card", id: focus.id, aloud: !focus.complete }];
+  }
+  // The title's own words ("audit log export") say nothing about what is being asked.
+  const named = namedItem(said, items);
+  if (named) {
+    const title = named.title.toLowerCase().match(/[a-z0-9]+/g);
+    return itemReads(said.replace(/[a-z0-9]+/gi, word => title.includes(word.toLowerCase()) ? "" : word), named.id);
   }
   // The overview already holds the queue, the cards and the latest reply.
   if (/\b(catch me up|bring me up to (speed|date)|brief me|what did i miss|what have i missed|while i was (away|gone|out|asleep)|since (we|i) last (spoke|talked)|what'?s new|overview|how much (has|have|did) .{0,30}\bcost|\bspent\b|everything)\b/i.test(said)) {

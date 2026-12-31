@@ -439,6 +439,7 @@ test("a varying fan settles after speech and a quiet room admits soft speech", (
     const fan = () => {
       for (let i = 0; i < 200; ++i) hear({samples, level:level * [.8, 1.22, .92, 1.14][i % 4]});
     };
+    for (let i = 0; i < 80; ++i) hear({samples, level:0});
     fan();
     assert.ok(!hear.recording());
     ends.length = 0;
@@ -464,4 +465,32 @@ test("the worklet preserves duration and pitch even at headset rates", async () 
     assert.equal(output.length, 16000);
     assert.equal(output.filter((v, i) => v > 0 && (output[i - 1] ?? 0) <= 0).length, 440);
   }
+});
+
+test("an item named by its title's words is read before the model is asked", () => {
+  const items = [
+    { id: 1, title: "Audit log export" }, { id: 2, title: "Migrate icons to an SVG sprite" },
+    { id: 3, title: "Passkey sign-in" }, { id: 5, title: "Session expiry banner" },
+    { id: 6, title: "Dark mode for settings" }, { id: 9, title: "Settings page cleanup" },
+  ];
+  const reads = text => likelyReads(text, null, items);
+  assert.deepEqual(reads("Why did the icons item fail?"), [{ tool: "item", id: 2 }]);
+  // "log" belongs to the title here, not to the question.
+  assert.deepEqual(reads("What did the audit log export deliver?"), [{ tool: "item", id: 1 }]);
+  assert.deepEqual(reads("What was the last thing the passkey worker did?"), [{ tool: "item", id: 3, log: true }]);
+  assert.deepEqual(reads("Which files did the session banner change?"), [{ tool: "item", id: 5, changes: true }]);
+  assert.deepEqual(reads("What screenshots did the icons item produce?"), [{ tool: "item", id: 2 }, { tool: "assets", id: 2 }]);
+  // A number still wins, and a lone ordinary word is not a name.
+  assert.deepEqual(reads("Which files did item 1 change?"), [{ tool: "item", id: 1, changes: true }]);
+  assert.deepEqual(reads("Turn calm mode on."), [{ tool: "settings" }]);
+  assert.deepEqual(reads("How is the passkey thing going?"), []);
+  // Two items, a word two titles share, a work order and a negation are left to the model.
+  assert.deepEqual(reads("Are the session banner and the passkey item done?"), [{ tool: "status" }]);
+  assert.deepEqual(reads("What is the settings item waiting for?"), [{ tool: "settings" }]);
+  assert.deepEqual(reads("Stop the dark mode item."), []);
+  assert.deepEqual(reads("Don't touch the icons item."), []);
+  assert.deepEqual(likelyReads("How much usage is left?", null, [{id:1, title:"Show usage left"}]), [{tool:"usage"}]);
+  assert.deepEqual(likelyReads("Yes, read it again.", {id:2}), [{tool:"card", id:2, aloud:true}]);
+  // Without the overview nothing changes.
+  assert.deepEqual(likelyReads("Why did the icons item fail?"), [{ tool: "status" }]);
 });

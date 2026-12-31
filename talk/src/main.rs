@@ -478,7 +478,7 @@ async fn once(
     run: impl Future<Output = Result<Value>> + Send + 'static,
 ) -> Reply {
     // Chromium can replay a POST on a reused connection after delivery but before
-    // response headers. Keep the same outcome for the browser's 10-second deadline.
+    // response headers. Keep the same outcome for the browser's 15-second deadline.
     let receipt = {
         let mut receipts = app.tool_receipts.lock().unwrap();
         receipts.retain(|_, (started, _)| started.elapsed() < Duration::from_secs(60));
