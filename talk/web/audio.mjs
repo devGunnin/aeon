@@ -11,9 +11,8 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     active = reason === "chunk";
     quiet = loud = hum = 0;
     ticket = null;
-    const low = peak < .035; // only a hint for an empty, isolated transcription
     peak = 0;
-    onEnd(pcm, reason, low);
+    onEnd(pcm, reason);
   }
   // Even an abrupt, sustained rise (a fan starting) must eventually
   // count as background. Follow the quietest part of the last two seconds.
@@ -106,8 +105,11 @@ export class Intake {
 
   // Saves already queued still belong in the library. Keep them out of
   // both the next request and interrupted-send recovery in recent history.
-  discard() {
-    this.cancel(this.parts, this.uploading ? [this.uploading] : []);
+  discard(typed) {
+    const parts = typed?.part ? [...this.parts, typed.part] : this.parts;
+    const segments = this.uploading ? [this.uploading] : [];
+    if (typed && !typed.part) segments.push(typed.segment);
+    this.cancel(parts, segments);
     this.parts = [];
     this.focus = null;
     this.gap = false;
@@ -130,10 +132,10 @@ export class Intake {
     }).catch(() => {});
   }
 
-  enqueue(pcm, possibleNoise = false, lease) {
+  enqueue(pcm, reason, lease) {
     // Always transcribe, even a soft "stop". Only an empty, isolated
     // automatic endpoint can be noise. Never bridge a gap between words.
-    const isolated = possibleNoise && !this.depth && !this.parts.length;
+    const isolated = reason === "quiet" && !this.depth && !this.parts.length;
     if (this.depth >= 8) {
       this.gap = true;
       return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
@@ -205,6 +207,10 @@ function namedItem(said, items = []) {
   if (!items.length || /\b(retry|rerun|restart|stop|cancel|pause|resume|queue|reprioriti[sz]e|cards?|inbox|merge)\b/i.test(said)) return;
   const explicit = /\b(items?|work(?:er)?|task|job)\b/i.test(said);
   if (!explicit && /\b(usage|subscription|limits?|agents?|directives?|remember|memory|settings)\b/i.test(said)) return;
+  return titleMatch(said, items, explicit ? 1 : 2);
+}
+
+export function titleMatch(said, items, minimum) {
   // Discard words shared by two titles. A question about two different
   // items, or a single generic word without an item reference, is ambiguous.
   const asked = new Set(titleWords(said));
@@ -215,7 +221,7 @@ function namedItem(said, items = []) {
     }
   }
   const hits = [...owners.values()].filter(Boolean);
-  if (hits.length >= (explicit ? 1 : 2) && hits.every(item => item === hits[0])) return hits[0];
+  if (hits.length >= minimum && hits.every(item => item === hits[0])) return hits[0];
 }
 
 function itemReads(said, id) {

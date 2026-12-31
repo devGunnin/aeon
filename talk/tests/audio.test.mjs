@@ -268,6 +268,23 @@ test("cancelled speech stays excluded when continuing a different saved conversa
   assert.equal(second.missed.length, 60);
 });
 
+test("a failed or stopped request stays out of the next question while cancellation is pending", async () => {
+  const stops = [];
+  const lane = new Intake(async (_, body) => {
+    if (body.cancel) { stops.push(body.cancel); throw Error("offline"); }
+    return {id:body, text:"question " + body};
+  }, 1);
+  await lane.enqueue(1);
+  await lane.enqueue(2);
+  lane.discard();
+  lane.discard({segment:"a"});
+  lane.discard({segment:"b", part:{id:3}});
+  await lane.enqueue(4);
+  assert.deepEqual(stops[1], {dialogue:1, turns:[], segments:["a"]});
+  assert.deepEqual(lane.missed, [1, 2, 3]);
+  assert.deepEqual(lane.parts, [{id:4, text:"question 4"}]);
+});
+
 test("acknowledged stops leave only undelivered turns to retry", async () => {
   const lane = new Intake(async (_, id) => {
     if (id.cancel?.turns.includes(2)) throw Error("offline");
@@ -348,19 +365,30 @@ test("broken confirmation drains its tail and accepts a fresh hands-free turn", 
   }
 });
 
-test("changing road noise is transcribed, but isolated low empty clips need no repeat", async () => {
+test("isolated noise needs no repeat even when loud and long, but gaps still do", async () => {
   let calls = 0, text = "";
   const lane = new Intake(async () => ({ id: ++calls, text }), 1);
   const clips = [];
-  const hear = detector(() => {}, (pcm, reason, low) => clips.push([pcm, reason === "quiet" && low]));
+  const hear = detector(() => {}, (pcm, reason) => clips.push([pcm, reason]));
   for (let i = 0; i < 200; i++) {
     const level = i < 50 ? .002 : i % 30 < 10 ? .026 : .006;
     hear({ samples: new Int16Array(640).fill(level * 32768), level }, false);
   }
   assert.equal(clips.length, 4);
+  for (let i = 0; i < 90; i++) {
+    const level = i < 58 ? .12 : 0;
+    hear({ samples: new Int16Array(640).fill(level * 32768), level }, false);
+  }
+  assert.equal(clips.length, 5);
+  assert.ok(clips.at(-1)[0].length > 2 * 16000);
   for (const clip of clips) await lane.enqueue(...clip);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
   assert.ok(!lane.gap && !lane.parts.length);
+  for (const reason of ["finish", "chunk", "repeat"]) {
+    await lane.enqueue(clips.at(-1)[0], reason);
+    assert.ok(lane.gap);
+    lane.discard();
+  }
   for (text of ["Stop", "A", "No"]) {
     await lane.enqueue(...clips[0]);
     assert.equal(lane.parts.at(-1).text, text);

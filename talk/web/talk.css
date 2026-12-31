@@ -170,6 +170,7 @@ label:first-child {flex: 2}
 .graphic i {flex: 1; background: currentColor; border-radius: 3px}
 .graphic i:nth-child(2) {color: var(--live)}
 .graphic.ring {background: conic-gradient(var(--live) var(--used),var(--line) 0); width: 46px; border-radius: 50%}
+.ring[data-tone=warn] {--live: var(--accent)}
 .ring b {font-size: 12px; line-height: 36px; width: 36px; text-align: center; color: var(--ink); background: var(--card); border-radius: 50%}
 .thumbnail {display: block; width: 100%; max-height: 200px; object-fit: contain; border-radius: 10px; background: var(--rail)}
 #cards .cover {object-fit: cover; height: clamp(92px,17dvh,180px)}

@@ -324,7 +324,7 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
             json!({})
         }
         Library::Cancel { dialogue, turns, segments } => {
-            // A small stop request can overtake its audio upload. Mark the segment
+            // A small stop request can overtake its upload. Mark the segment
             // even then. A completed upload already has a turn we can cancel now.
             let mut turns = turns;
             let mut cache = app.segments.lock().unwrap();
@@ -365,19 +365,36 @@ async fn progress(State(app): Shared) -> Reply {
 #[derive(Deserialize)]
 struct Hear {
     dialogue: i64,
-
     segment: Option<String>,
 }
 async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Reply {
+    save(app, query.dialogue, query.segment, Input::Audio(audio)).await
+}
+
+#[derive(Hash)]
+enum Input {
+    Audio(Bytes),
+    Typed(String),
+}
+
+impl Input {
+    async fn words(self, app: &App) -> Result<String> {
+        match self {
+            Self::Audio(pcm) => app.hearing.transcribe(&pcm).await,
+            Self::Typed(text) => Ok(text),
+        }
+    }
+}
+
+// A stop can arrive before the browser learns the turn ID for either kind of input.
+// Replayed saves share one result, without caching the audio.
+async fn save(app: Arc<App>, dialogue: i64, segment: Option<String>, input: Input) -> Reply {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let Some(segment) = query.segment else {
-        let text = app.hearing.transcribe(&audio).await?;
-        return Ok(Json(app.heard(query.dialogue, text, false)?));
+    let Some(segment) = segment else {
+        return Ok(Json(app.heard(dialogue, input.words(&app).await?, false)?));
     };
-    // The browser may replay a body even after recognition started. Save
-    // once, independently of the HTTP connection, without caching any PCM.
     let mut hash = DefaultHasher::new();
-    audio.hash(&mut hash);
+    input.hash(&mut hash);
     let fingerprint = hash.finish();
     let receipt = {
         let mut cache = app.segments.lock().unwrap();
@@ -385,17 +402,16 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
             entry.start.elapsed().as_secs() < 300
                 || entry.upload.as_ref().is_some_and(|(_, result)| result.borrow().is_none())
         });
-        let key = (query.dialogue, segment);
+        let key = (dialogue, segment);
         let entry = cache.entry(key.clone()).or_insert_with(Segment::new);
         let (original, receipt) = entry.upload.get_or_insert_with(|| {
             let (sender, receiver) = watch::channel(None);
             let job = app.clone();
             tokio::spawn(async move {
-                let text = job.hearing.transcribe(&audio).await;
+                let text = input.words(&job).await;
                 // Publish the saved ID under the same lock as the stop marker.
                 let cache = job.segments.lock().unwrap();
-                let result =
-                    text.and_then(|text| job.heard(query.dialogue, text, cache[&key].stopped));
+                let result = text.and_then(|text| job.heard(dialogue, text, cache[&key].stopped));
                 sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
             });
             (fingerprint, receiver)
@@ -412,6 +428,7 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
 #[serde(deny_unknown_fields)]
 struct Typed {
     dialogue: i64,
+    segment: Option<String>,
     text: String,
 }
 // A typed turn is the Captain's own words, like a heard one. It ends any
@@ -421,7 +438,7 @@ async fn typed(State(app): Shared, Json(turn): Json<Typed>) -> Reply {
     if text.chars().count() > 2000 {
         return Err(anyhow::anyhow!("Keep a typed message under 2,000 characters.").into());
     }
-    Ok(Json(app.heard(turn.dialogue, text.to_owned(), false)?))
+    save(app, turn.dialogue, turn.segment, Input::Typed(text.to_owned())).await
 }
 
 #[derive(Deserialize)]

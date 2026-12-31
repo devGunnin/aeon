@@ -463,6 +463,23 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let typed = send("type", json!({"dialogue":dialogue,"text":"approve"})).await;
     assert_eq!(typed["text"], "approve");
     assert!(typed.get("ticket").is_none());
+    // Interrupt may beat the save or land while its reply is in flight.
+    for early in [true, false] {
+        let segment = format!("typed-{early}");
+        let stop = json!({"cancel":{"dialogue":dialogue,"turns":[],"segments":[segment]}});
+        if early {
+            send("dialogues", stop.clone()).await;
+        }
+        let body = json!({"dialogue":dialogue,"segment":segment,"text":"Cancelled question"});
+        let saved = send("type", body.clone()).await;
+        if !early {
+            send("dialogues", stop).await;
+        }
+        assert_eq!(send("type", body).await, saved);
+        let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;
+        assert_eq!(refused["ok"], false);
+        assert!(refused["receipt"].as_str().unwrap().contains("Captain excerpt unavailable"));
+    }
     assert!(messages.try_recv().is_err());
     let cards = send("inbox", json!({})).await;
     assert_eq!(cards["cards"][0]["options"][0]["detail"], "9 am");

@@ -211,6 +211,7 @@ function sourceCard(view) {
   if (file || view.cover) graphic.append(thumbnail(view.cover ?? file.image));
   else if (meter) {
     graphic.classList.add("ring");
+    if (meter.tone) graphic.dataset.tone = meter.tone;
     graphic.style.setProperty("--used", Math.min(100, Math.max(0, meter.used)) + "%");
     graphic.append(node("b", meter.used + "%"));
   } else if (measure || stats?.every(s => Number.isFinite(s.value))) {
@@ -238,7 +239,7 @@ function beginSources(signal, text, who) {
     reset(sourcesBar, ...views.map(sourceCard));
     // On phones the strip is the preview. Never expand a sheet from a read.
     if (cards.hidden && $("timeline").hidden && current !== views[0]) draw(views[0]);
-  });
+  }, text);
 }
 
 function receiptView(action, result) {
@@ -778,7 +779,7 @@ function pause(message) {
   const answer = playback?.say ?? interrupted?.say;
   message ??= answer || "Tap the mic to continue.";
   const partial = call?.hear.recording();
-  if (partial || intake?.depth || intake?.parts.length) intake?.discard();
+  if (partial || intake?.depth || intake?.parts.length || asked || interrupted?.asked) discardRequest(intake);
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
   else if (partial) message += " Last phrase cut short. Please repeat it.";
   if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
@@ -845,7 +846,7 @@ async function start() {
       if (call.hear.recording() || intake.depth) intake.gap = true;
       else {
         call.hear.discard();
-        intake.discard();
+        discardRequest(intake);
         trouble(MISSED, interrupt());
       }
     }, () => {
@@ -904,7 +905,7 @@ function speechStart(atOnset) {
   control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
-function speechEnd(pcm, reason, low) {
+function speechEnd(pcm, reason) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
   return turn(intake, signal, reason, async lane => {
@@ -916,8 +917,7 @@ function speechEnd(pcm, reason, low) {
       await decide(pcm, reason, confirmation, signal);
       return false;
     }
-    const noise = reason === "quiet" && !repeat && (low || pcm.length <= 2 * 16000);
-    await lane.enqueue(pcm, noise, lease);
+    await lane.enqueue(pcm, repeat ? "repeat" : reason, lease);
   });
 }
 
@@ -949,9 +949,9 @@ async function ask(text, field) {
       lane.dialogue = (await api("dialogues", "new", signal)).id;
     }
     signal.throwIfAborted();
-    const typed = await api("type", { dialogue: lane.dialogue, text }, signal);
-    signal.throwIfAborted();
-    lane.parts.push(typed);
+    const segment = crypto.randomUUID();
+    // An empty interruption can resume this save. A tap can stop it even before it returns.
+    asked = { segment, saved: api("type", { dialogue: lane.dialogue, text, segment }) };
   });
   glance();
 }
@@ -965,16 +965,19 @@ async function turn(lane, signal, reason, before) {
     remember(lane.dialogue);
     if (reason === "chunk") return;
     if (lane.gap) {
-      lane.discard();
+      discardRequest(lane);
       return await trouble(MISSED, signal);
     }
     const prior = interrupted;
     interrupted = null;
     if (!lane.parts.length) {
       if (prior?.remaining) return await reply(prior, signal);
-      if (!prior?.asked) return listening(prior?.say || "I’m listening.");
-      // Only noise followed a typed question, so answer it after all.
-      lane.parts.push(...prior.asked);
+      asked ??= prior?.asked;
+      if (!asked) return listening(prior?.say || "I’m listening.");
+      const part = await asked.saved;
+      signal.throwIfAborted();
+      asked.part = part;
+      lane.parts.push(part);
       reason = "typed";
     }
     const pending = lane.parts.map(part => part.text).join(" ");
@@ -1002,7 +1005,7 @@ async function turn(lane, signal, reason, before) {
     const parts = lane.parts.slice();
     const text = parts.map(part => part.text).join(" ");
     const heard = parts.at(-1);
-    if (typed) { lane.parts = []; asked = parts; }
+    if (typed) lane.parts = [];
     if (text !== pending) question(text);
     const observations = [];
     const focus = lane.focus;
@@ -1020,6 +1023,7 @@ async function turn(lane, signal, reason, before) {
         action.revision = revisions.get(action.id);
       }
       const immediate = action.tool === "send" || action.tool === "ask";
+      const typedRequest = asked;
       // Allow 8 seconds for Aeon and up to 4 to look for an unconfirmed send in Chat.
       if (immediate) sendDeadline = AbortSignal.timeout(15000);
       const request_id = immediate ? crypto.randomUUID() : undefined;
@@ -1041,9 +1045,10 @@ async function turn(lane, signal, reason, before) {
       complete(tool.receipt, tool.ok, view);
       if (tool.message) sessionStorage.setItem("sent", tool.message);
       // Refused before dispatch, so the request is still pending unless a tap cancelled it.
-      if (!typed && immediate && tool.observation) {
-        if (lane.parts === open) open.unshift(...parts);
-        else lane.cancel(parts);
+      if (immediate && tool.observation) {
+        if (lane.parts !== open) lane.cancel(parts);
+        else if (!typed) open.unshift(...parts);
+        else if (!signal.aborted) asked = typedRequest;
       }
       signal.throwIfAborted();
       if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
@@ -1104,7 +1109,7 @@ async function turn(lane, signal, reason, before) {
       const tool = await run(result.action);
       if (tool.say) { lane.parts = []; return await reply(tool, signal); }
     }
-    lane.discard();
+    discardRequest(lane);
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
     // The browser can time out even after Aeon has received the message.
@@ -1118,7 +1123,8 @@ async function turn(lane, signal, reason, before) {
       // so the remaining audio cannot be taken as a fresh request.
       if (reason === "chunk" && lane.gap) return;
       const gap = lane.gap;
-      if (gap) lane.discard();
+      // A failed generation isn't a continuation or an interrupted send.
+      if (gap || lane.parts.length || asked) discardRequest(lane);
       if (gap || message !== err.message) activity("Talk")(err.message, false);
       await trouble(gap ? MISSED : message, signal);
     }
@@ -1286,9 +1292,13 @@ async function reply(result, signal, echo = false) {
   control("mic", "Cancel confirmation");
 }
 
+function discardRequest(lane) {
+  lane.discard(asked ?? interrupted?.asked);
+  asked = interrupted = null;
+}
+
 $("mic").onclick = () => {
-  if (asked && canInterrupt) intake.cancel(asked);
-  if (!session && canInterrupt) { interrupt(); listening("Stopped."); }
+  if (!session && canInterrupt) { discardRequest(intake); interrupt(); listening("Stopped."); }
   else if (!session) start();
   else if (review) {
     if (call.hear.recording()) return pause("Nothing recorded.");
@@ -1298,7 +1308,7 @@ $("mic").onclick = () => {
   else if (call.hear.finish()) return;
   else if (canInterrupt) {
     // A tap cancels pending speech. Speaking over Talk still continues it.
-    if (intake.parts.length || intake.depth || sending) intake.discard();
+    if (asked || interrupted?.asked || intake.parts.length || intake.depth || sending) discardRequest(intake);
     interrupt();
     listening("I’m listening.");
   }

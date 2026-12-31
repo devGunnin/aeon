@@ -51,9 +51,31 @@ test("a list names itself and never quotes a row the answer may not be about", (
   assert.equal(excerpt({receipt:"0 open cards", sections:[{rows:[]}]}), "0 open cards");
 });
 
+test("a single card topic points to its Inbox row until a full card read arrives", () => {
+  const rows = [{card:1, lead:"Card 1", title:"Garden lighting"}, {card:2, lead:"Card 2", title:"Garden watering"}];
+  const inbox = {tool:"inbox", title:"Waiting on you", total:2, sections:[{rows}]};
+  let shown;
+  const ask = text => sources(new AbortController().signal, list => { shown = list; }, text);
+  const read = ask("What are my options on the watering card?");
+  read(inbox);
+  assert.equal(shown[0].title, "Card 2");
+  assert.equal(shown[0].link, "inbox/2");
+  assert.equal(excerpt(shown[0]), "Garden watering");
+  const full = {tool:"card", id:2, revision:4};
+  read(full);
+  assert.deepEqual(shown, [full, inbox]);
+  for (const question of ["Read the garden card", "List cards", "Compare the lighting and watering card"]) {
+    ask(question)(inbox);
+    assert.deepEqual(shown, [inbox]);
+  }
+  ask("Read the watering card")({...inbox, total:5});
+  assert.equal(shown[0].title, inbox.title);
+});
+
 test("usage shows the limit reached first, not the one listed first", () => {
-  const view = {sections:[{meters:[{label:"5 hours", used:34}, {label:"Weekly", used:71}, {label:"Codex", used:9}]}]};
+  const view = {sections:[{meters:[{label:"5 hours", used:34}, {label:"Weekly", used:71, tone:"warn"}, {label:"Codex", used:9}]}]};
   assert.equal(tightest(view).label, "Weekly");
+  assert.equal(tightest(view).tone, "warn");
   assert.equal(excerpt(view), "Weekly · 71% used");
   assert.equal(tightest({sections:[{meters:[]}, {text:"Signed out"}]}), undefined);
 });

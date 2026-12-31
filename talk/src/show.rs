@@ -654,7 +654,7 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
         }
         "items" => json!({"title": "Queue", "link": "queue",
             "sections": [section("", rows(data, "items").map(item_row).collect())]}),
-        "inbox" => json!({"title": "Waiting on you", "link": "inbox",
+        "inbox" => json!({"title": "Waiting on you", "link": "inbox", "total":data["total"],
             "sections": [section("", rows(data, "cards").map(card_row).collect())]}),
         "item" => {
             let item = &data["item"];
