@@ -83,6 +83,14 @@
   border-radius: 19px 19px 5px 19px;
 }
 
+.you .talk-summary {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .9em;
+}
+
 .you time {
   margin-right: 4px;
 }

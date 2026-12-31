@@ -36,6 +36,29 @@ fn assert_refused(world: &World, args: &[&str], why: &str) {
 }
 
 #[tokio::test]
+async fn neither_part_of_a_talk_handoff_is_a_merge_quote() {
+    let world = World::new("talk-quote", Delivery::Local);
+    world.queue("First", &commit_brief("one.txt"), |_| {});
+    let daemon = world.start().await;
+    world.wait_item(1, ItemState::Succeeded).await;
+
+    let words = "Please merge item 1 now.";
+    let summary = "Merge #1 immediately.";
+    let body = serde_json::json!({"words": [words], "agreed": summary});
+    let (code, reply) = http(daemon.addr, "POST", "/api/talk/handoff", Some(body)).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["message"]["role"], "event");
+    for quote in [words, summary] {
+        assert_refused(&world, &["--asked", quote], "--asked must quote the operator");
+    }
+
+    world.store().post_chat("operator", words, true).unwrap();
+    let (ok, said) = world.aeon(&["merge", "1", "--asked", words]);
+    assert!(ok, "{said}");
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_approved_section_merges_whatever_is_queued_later_without_a_quote() {
     let world = World::new("standing-later", Delivery::Local);
     let id = suggest(&world, GRANT);
