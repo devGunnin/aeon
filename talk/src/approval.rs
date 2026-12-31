@@ -90,8 +90,12 @@ impl Gate {
             Change::MergeCard(decision) => decision.summary(),
             _ => Value::Null,
         };
+        let answer = match &review.change {
+            Change::Answer { preview, .. } => Some(preview),
+            _ => None,
+        };
         let reply = json!({"say":review.text,"receipt":"Ready for readback","review":id,
-            "merge":merge, "ordinary":matches!(review.change,Change::Answer(..))});
+            "merge":merge, "ordinary":answer.is_some(), "answer":answer});
         self.pending = Some(Pending {
             dialogue,
             change: review.change,
@@ -156,7 +160,7 @@ impl Gate {
     // pointer-down so a competing voice upload cannot also win this review.
     pub fn hold(&mut self, key: &Key) -> Result<Value> {
         let p = self.check(key, Step::Capture)?;
-        ensure!(matches!(p.change, Change::Answer(..)), "This review needs voice confirmation.");
+        ensure!(matches!(p.change, Change::Answer { .. }), "This review needs voice confirmation.");
         p.ticket = access::nonce()?;
         p.step = Step::Ready;
         p.earliest = Instant::now() + Duration::from_millis(1200);
@@ -323,7 +327,10 @@ mod tests {
         assert!(gate.hold(&key).is_err()); // profile edit
         for event in ["commit", "cancel", "replace", "voice"] {
             let lease = gate.start().unwrap()["lease"].as_str().unwrap().to_owned();
-            let review = Review { text: "Morning.".into(), change: Change::Answer(44, json!({})) };
+            let review = Review {
+                text: "Morning.".into(),
+                change: Change::Answer { id: 44, body: json!({}), preview: json!({}) },
+            };
             let reply = gate.prepare(1, &lease, review).unwrap();
             assert_eq!(reply["ordinary"], true);
             let id = reply["review"].as_str().unwrap();
@@ -347,7 +354,7 @@ mod tests {
                 "replace" => {
                     gate.start().unwrap();
                 }
-                _ => assert!(matches!(gate.take(&key), Ok(Change::Answer(44, _)))),
+                _ => assert!(matches!(gate.take(&key), Ok(Change::Answer { id: 44, .. }))),
             }
             assert!(gate.take(&key).is_err());
         }

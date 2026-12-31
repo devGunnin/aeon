@@ -599,7 +599,7 @@ async function select(card, label) {
   }
 }
 
-function showReview({merge, ordinary, say}) {
+function showReview({merge, ordinary, answer, say}) {
   if ($("decision").hidden) wasOpen = panel.classList.contains("open");
   panel.classList.add("open");
   $("decision").hidden = false;
@@ -616,6 +616,10 @@ function showReview({merge, ordinary, say}) {
     const full = node("details");
     full.append(node("summary", "Full read-back"), node("p", say));
     scope.append(challenge, full);
+  } else if (ordinary && answer) {
+    const choice = tile(answer.label, answer.detail);
+    if (answer.index != null) choice.dataset.letter = String.fromCharCode(65 + answer.index);
+    scope.replaceChildren(label("Close card " + answer.id), node("h2", answer.question), choice);
   } else {
     scope.replaceChildren(label(ordinary ? "Read-back" : "Voice only · Read-back"),
       node("p", say));

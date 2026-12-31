@@ -91,12 +91,13 @@ aside .eyebrow {color: var(--accent); font-size: 11px; font-weight: 680; text-tr
 .tile .eyebrow {margin: 0 0 6px}
 button.tile::after {content: "›"; position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 22px}
 button.tile {position: relative; padding-right: 34px}
-.tile[data-letter] {padding-left: 56px}
+.tile[data-letter] {position: relative; padding-left: 56px}
 .tile[data-letter]::before {content: attr(data-letter); position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--muted); background: var(--rail); border-radius: 8px; padding: 5px 10px; font-size: 13px}
 #scope {display: grid; gap: 10px}
 #scope strong {color: var(--accent); font-weight: 600}
 #scope summary {cursor: pointer; color: var(--muted); padding: 11px 0}
 #scope p {color: var(--ink); font-size: 15px}
+#hold:active {transform: none}
 #hold {background: var(--ink); color: var(--paper); font-weight: 600; min-height: 50px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none}
 #hold.pressed {animation: approve 1.25s linear forwards; background-image: linear-gradient(#ed541799,#ed541799); background-repeat: no-repeat}
 @keyframes approve {from {background-size: 0 100%} to {background-size: 100% 100%}}

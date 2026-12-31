@@ -504,6 +504,11 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .await;
     assert_eq!(tap["say"], voice["say"]);
+    assert_eq!(tap["answer"], voice["answer"]);
+    assert_eq!(
+        tap["answer"],
+        json!({"id":44,"question":"When?","index":0,"label":"Morning","detail":"9 am"})
+    );
     // Typed-only requests cannot create or replace the voice review. An old
     // page learns about takeover on the next poll or upload, whichever is first.
     let other = send("type", json!({"dialogue":dialogue,"text":"Add a directive."})).await;

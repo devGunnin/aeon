@@ -68,7 +68,7 @@ pub struct Review {
 pub enum Change {
     Handoff(Value),
     Ask(u64, String),
-    Answer(u64, Value),
+    Answer { id: u64, body: Value, preview: Value },
     Document(u64, Value),
     MergeCard(Box<crate::merge::Decision>),
     Profile(Option<String>, Value),
@@ -552,7 +552,7 @@ impl Aeon {
                 Ok(format!("Asked the agent on card {id}."))
             }
             Change::MergeCard(decision) => decision.apply(self).await,
-            Change::Answer(id, answer) | Change::Document(id, answer) => {
+            Change::Answer { id, body: answer, .. } | Change::Document(id, answer) => {
                 self.post(&format!("cards/{id}/resolve"), answer).await?;
                 Ok(format!("Answered card {id}."))
             }
@@ -666,19 +666,26 @@ pub(crate) fn answer(
     ensure!(card["state"] == "open", "Card {id} has closed. Read it again.");
     let revision = card["revision"].as_u64().context("Read this card again")?;
     let kind = card["kind"].as_str().context("Missing card kind")?;
+    // Use the same revision and words for the spoken read-back and its on-screen choice.
+    let mut preview = json!({"id":id,"question":card["question"]});
     let (description, body) = match (kind, label, turn) {
         ("question" | "direction", None, Some(text)) => {
+            preview["label"] = json!(text);
             (text.clone(), json!({"said":{"revision":revision,"text":text}}))
         }
         ("question" | "direction", Some(label), None) => {
-            let option = card["options"]
+            let (index, option) = card["options"]
                 .as_array()
                 .context("No options")?
                 .iter()
-                .find(|o| {
+                .enumerate()
+                .find(|(_, o)| {
                     o["label"] == label && matches!(o["effect"].as_str(), Some("answer" | "defer"))
                 })
                 .context("Choose one of the current options")?;
+            preview["index"] = json!(index);
+            preview["label"] = json!(label);
+            preview["detail"] = option["detail"].clone();
             (
                 match option["detail"].as_str().filter(|d| !d.trim().is_empty()) {
                     Some(detail) => format!("{label}, {detail}"),
@@ -718,7 +725,7 @@ pub(crate) fn answer(
             card["question"].as_str().unwrap_or("")
         ),
         if matches!(kind, "question" | "direction") {
-            Change::Answer(id, body)
+            Change::Answer { id, body, preview }
         } else {
             Change::Document(id, body)
         },
@@ -786,14 +793,15 @@ mod tests {
         let choose = |card: &Value| answer(card, 42, Some("Now".into()), None, None);
         let Outcome::Review(review) = choose(&card).unwrap() else { panic!() };
         assert!(review.text.contains("Ship the demo"));
-        let Change::Answer(42, choice) = review.change else { panic!() };
+        let Change::Answer { id: 42, body: choice, .. } = review.change else { panic!() };
         assert_eq!(choice, json!({"choice":{"revision":9,"label":"Now"}}));
         let Outcome::Review(review) =
             answer(&card, 42, None, Some("Next week".into()), None).unwrap()
         else {
             panic!()
         };
-        let Change::Answer(42, free) = review.change else { panic!() };
+        let Change::Answer { id: 42, body: free, preview } = review.change else { panic!() };
+        assert_eq!(preview["label"], "Next week");
         assert_eq!(free, json!({"said":{"revision":9,"text":"Next week"}}));
         card["options"][0]["effect"] = "merge".into();
         assert!(choose(&card).is_err());
