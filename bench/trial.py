@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from journal import audit_launches, audit_settings
 from session_audit import audit_sessions
+from submission import python_cache
 
 LOGINS = {"codex": ".codex/auth.json", "claude-code": ".claude/bench-token"}
 
@@ -63,7 +64,7 @@ def archive(name, path, roots=None):
                     raise ValueError(f"Invalid container path {relative}")
                 if roots is not None:
                     destination = PurePosixPath("/app") / relative
-                    if ".git" in relative.parts or not any(
+                    if ".git" in relative.parts or python_cache(relative) or not any(
                         destination.is_relative_to(p) for p in roots
                     ):
                         continue

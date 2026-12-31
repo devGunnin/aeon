@@ -477,8 +477,8 @@ tau inbox
 
 A turn starts for an operator message, an item outcome (succeeded, failed,
 blocked or cancelled), a shipping problem or a message to `orchestrator`.
-Successful deliveries include up to 1,500 characters of the worker's report,
-with `aeon show ID` for longer reports. The operator's chat keeps the short
+Successful deliveries include the worker's whole saved report, which holds up
+to 8,000 characters. The operator's chat keeps the short
 delivery notice. No scheduled wakeup is needed for completion.
 Helper reports also start turns. Aeon waits 100 ms to group nearby
 messages, then reads them in inbox order. A turn takes up to 128 messages or

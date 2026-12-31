@@ -467,12 +467,8 @@ impl Store {
         if let Some((_, report)) = delivery
             && !report.trim().is_empty()
         {
-            let preview = clip(report, 1500);
             line.push_str("\nWorker report:\n> ");
-            line.push_str(&preview.replace('\n', "\n> "));
-            if preview != report {
-                line.push_str(&format!("\nMore: aeon show {id}"));
-            }
+            line.push_str(&report.replace('\n', "\n> "));
         }
         self.insert_chat(tx, "event", &line, false)?;
         Ok(item)

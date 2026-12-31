@@ -62,11 +62,16 @@ for the regression controls.
 
 ## Submission and delivery
 
-**Start a fresh reference for `working-copy-v4`.** It retains the cherry-pick
-and identical-output rules introduced in v3, but groups identical outputs
-only after establishing supersession for each writer. Older Aeon grades
-remain historical. The config distinguishes the new series and
-the gate rejects a cross-protocol baseline.
+**`working-copy-v5` excludes Python bytecode.** It keeps the v4 selection
+rules but leaves Python bytecode (`__pycache__`, `*.pyc` and `*.pyo`) out of
+worker comparisons and out of every arm's submission. A cache file no longer
+makes a stacked worker look like a competing one. The default pinned gate
+remains usable. An explicit `--baseline PATH` rejects a v4 reference because
+its submission protocol differs. Older Aeon grades remain historical unless
+regraded. Where saved binary diffs are complete, offline regrading is possible.
+Replay affected selections and verifier checks before certifying a migrated
+reference. Otherwise, a fresh reference series is needed for an explicit
+stored-run comparison.
 The common prompt, tool pins, native and Tau working directories, declared
 artifacts, spend policy and verifier are unchanged. Historical direct controls
 can support descriptive comparisons only where task, prompt, tools, model,
@@ -76,7 +81,7 @@ for snapshotting. Recheck comparisons if a participant used that metadata.
 Aeon's changed parent context and snapshot overhead can
 affect behavior and time even when the submitted bytes match.
 
-All arms submit declared regular files once to one verifier. The Aeon trial
+All arms submit declared regular files, except Python bytecode, once to one verifier. The Aeon trial
 alone links the parent's working directory to the disposable `/app`. Workers
 keep ordinary concurrent worktrees. Absolute paths in a worker still access
 `/app`, including reads by existing scripts. A worker can therefore see stale
