@@ -305,23 +305,41 @@ test("confirmation waits for the quiet lead, permits late onset, never clips a t
     [499, 100, 40, "quiet"],
     [499, 211, 40, "quiet"],
     [499, 212, 39, "timeout"],
-    [50, 50, 40, "quiet", .015],
     [2, 8, 40, "quiet"],
   ];
-  for (const [lead, voice, tail, reason, noise = 0] of trials) {
+  for (const [lead, voice, tail, reason] of trials) {
     const recordings = [], cues = [];
     let n = 0;
     const hear = detector(() => {}, (pcm, why) => recordings.push([pcm.length / 640, why]),
       () => "armed", () => cues.push(n));
-    for (const [count, level] of [[lead, noise], [voice, .1], [tail, noise]]) {
+    for (const [count, level] of [[lead, 0], [voice, .1], [tail, 0]]) {
       for (let i = 0; i < count; i++) {
         n++;
         hear({ samples: new Int16Array(640), level }, false);
       }
     }
-    assert.deepEqual(cues, lead >= 4 && !noise ? [4] : []);
+    assert.deepEqual(cues, lead >= 4 ? [4] : []);
     assert.deepEqual(recordings, [[lead + voice + tail, reason]]);
   }
+});
+
+test("varying noise ends a confirmation only when the server must refuse it", () => {
+  const run = (...tail) => {
+    const ends = [];
+    let n = 0;
+    const hear = detector(() => {}, (pcm, why) => ends.push([n, why]), () => ends.length ? null : "armed");
+    for (const level of [...Array(20).fill(0), ...Array(50).fill(.1), ...tail]) {
+      n++;
+      hear({ samples: new Int16Array(640), level }, false);
+    }
+    return ends[0];
+  };
+  const noise = Array.from({ length: 700 }, (_, i) => [.009, .014, .02, .016, .011][i % 5]);
+  assert.deepEqual(run(...noise), [120, "quiet"]);
+  // Faint words, a click or a pause between words must not cut the clip short.
+  assert.deepEqual(run(...Array.from({ length: 700 }, (_, i) => i % 2 ? .006 : .012)), [750, "timeout"]);
+  assert.deepEqual(run(...Array(20).fill(0), .02, ...Array(40).fill(0)), [131, "quiet"]);
+  assert.deepEqual(run(...noise.slice(0, 45), ...Array(20).fill(.1), ...Array(40).fill(0)), [175, "quiet"]);
 });
 
 test("only unambiguous single-card reads request a spoken list", () => {
