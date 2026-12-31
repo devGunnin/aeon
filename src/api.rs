@@ -545,10 +545,15 @@ async fn setup_ask(State(ctx): Shared, Json(question): Json<setup::Question>) ->
 struct ItemsQuery {
     #[serde(default)]
     all: bool,
+    recent: Option<u32>,
 }
 
 async fn items(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
-    Ok(Json(json!({ "items": ctx.store.items(query.all)? })))
+    let items = match query.recent {
+        Some(settled) => ctx.store.recent_items(settled)?,
+        None => ctx.store.items(query.all)?,
+    };
+    Ok(Json(json!({ "items": items })))
 }
 
 async fn item(State(ctx): Shared, Path(id): Path<i64>) -> Reply {

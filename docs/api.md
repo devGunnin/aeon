@@ -248,7 +248,7 @@ Ids only grow, so a client can resume from the last one it saw.
 | `POST /api/cards/{id}/messages` `{"text": "..."}` | The operator asks the card agent something, in at most 4000 characters. `{"message": ...}`; the reply arrives later, as an event. |
 | `POST /api/cards/{id}/recheck` | Has the card agent read everything again and write the card anew. `{"card": ...}` |
 | `POST /api/cards/{id}/resolve` `{"choice": {"label", "revision"}}` or `{"said": {"text", "revision"}}` | The operator's answer, which is final. `{"card": ...}`. Refused when the card is settled, changed since `revision`, or no longer fits its item, and for Merge while the card is `withheld`. `{"words": "..."}` answers without naming a revision, so no change to the card refuses it. Words never merge or approve: on Profile and Vision cards they reject. For Vision choices send `{"vision":{"repo","base","revision","label"}}` with the displayed repository, approved base version, card revision and `Approve` or `Reject`. |
-| `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. |
+| `GET /api/items?all=true` | `{"items": [...]}` in queue order: open items, or with `all` every item. `recent=50` instead returns the open items and the 50 most recently finished ones. |
 | `GET /api/items/{id}` | `{"item": ...}` |
 | `POST /api/items/{id}/cancel` | Cancels a waiting item at once; asks the daemon to stop a running one (`cancel_requested`); refused once delivery has begun. `{"item": ...}` |
 | `POST /api/items/{id}/retry` | Queues a failed, cancelled or blocked item again, continuing in its worktree and session. `{"item": ...}` |
