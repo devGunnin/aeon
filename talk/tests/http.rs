@@ -21,6 +21,105 @@ impl Drop for Home {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home(std::env::temp_dir().join(format!("talk-callers-{}", std::process::id())));
+    let aeon_home = home.0.join("aeon");
+    std::fs::create_dir_all(&aeon_home).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let remote = "https://aeon.example.ts.net:8444";
+    let routes = json!({
+        "TCP":{"8444":{"HTTPS":true}},
+        "Web":{"aeon.example.ts.net:8444":{"Handlers":{"/":{"Proxy":format!("http://{addr}")}}}}
+    });
+    let tailscale = home.0.join("tailscale");
+    std::fs::write(&tailscale, format!("#!/bin/sh\nprintf '%s' '{routes}'\n")).unwrap();
+    std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
+        .env_clear()
+        .env("HOME", &home.0)
+        .env("PATH", &home.0)
+        .env("AEON_TALK_AEON_HOME", &aeon_home)
+        .args(["--port", &addr.port().to_string(), "--aeon-port", "1", "--tailscale", "--home"])
+        .arg(&home.0)
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = lines.next_line().await.unwrap().unwrap();
+    let (local, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
+    assert_eq!(
+        lines.next_line().await.unwrap().unwrap().split_whitespace().last().unwrap(),
+        format!("{remote}/#{secret}")
+    );
+    let client = Client::builder().no_proxy().build().unwrap();
+    let api = |origin: &str| {
+        client
+            .post(format!("{local}/api/dialogues"))
+            .header("Host", origin.split_once("://").unwrap().1)
+            .header("Origin", origin)
+            .header("x-talk", secret)
+            .json(&json!({"list":""}))
+    };
+    assert_eq!(api(local).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        api(remote).header("x-forwarded-for", "100.64.0.2").send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    for denied in [
+        api(remote),
+        api(remote).header("x-forwarded-for", "::1"),
+        api(remote).header("x-forwarded-for", "invalid"),
+        api(remote).header("x-forwarded-for", "100.64.0.2, 100.64.0.3"),
+        api(local).header("x-forwarded-for", "127.0.0.1"),
+    ] {
+        let response = denied.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.text().await.unwrap().contains("aeon` command"));
+    }
+    // Keep the marker on the parent only, as with a browser launched by an agent.
+    for origin in [local, remote] {
+        let host = origin.split_once("://").unwrap().1;
+        for (method, path, body) in [("GET", "/", ""), ("POST", "/api/dialogues", "\"new\"")] {
+            let request = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nX-Talk: {secret}\r\nX-Forwarded-For: 100.64.0.2\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let script = format!(
+                "exec 3<>/dev/tcp/{}/{}\nprintf '%s' '{request}' >&3\ncat <&3",
+                addr.ip(),
+                addr.port()
+            );
+            let output = Command::new("bash")
+                .args([
+                    "-c",
+                    "env -u AEON_AGENT -u AEON_HOME bash -c \"$1\"; true",
+                    "bash",
+                    &script,
+                ])
+                .env("AEON_AGENT", "worker")
+                .env("AEON_HOME", &aeon_home)
+                .output()
+                .await
+                .unwrap();
+            let response = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                response.starts_with("HTTP/1.1 403") && response.contains("aeon` command"),
+                "{response}"
+            );
+        }
+    }
+    let library: Value = api(local).send().await.unwrap().json().await.unwrap();
+    assert_eq!(library, json!({"dialogues":[]}));
+    child.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let (sent, mut messages) = tokio::sync::mpsc::unbounded_channel();

@@ -184,8 +184,34 @@ async fn serve_binary(
     (child, addr)
 }
 
+/// A different process owns the backend connection in Serve. This stand-in
+/// likewise opens a fresh connection and overwrites the client's source header.
+#[cfg(target_os = "linux")]
+async fn serve_proxy(backend: SocketAddr, source: &'static str) -> SocketAddr {
+    use axum::{Router, body::Body, extract::Request};
+    use hyper_util::rt::TokioIo;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let proxy = Router::new().fallback(move |mut request: Request| async move {
+        request.headers_mut().insert("x-forwarded-for", source.parse().unwrap());
+        let stream = tokio::net::TcpStream::connect(backend).await.unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        sender.send_request(request).await.unwrap().map(Body::new)
+    });
+    tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+    addr
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
+    use futures_util::SinkExt;
+
     let world = World::new("web-talk", Delivery::Local);
     let binary = world.bin.join("aeon");
     std::fs::hard_link(aeon_bin(), &binary).unwrap();
@@ -196,6 +222,9 @@ async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
     let phone = format!("Host: {PROXY_HOST}\r\nOrigin: {PROXY_ORIGIN}\r\n");
     let path = "/api/talk/open";
     let open = async |headers: &str| exchange(addr, "POST", path, headers, None).await;
+    let phone_proxy = serve_proxy(addr, "100.64.0.2").await;
+    let host_proxy = serve_proxy(addr, "::ffff:127.0.0.1").await;
+    let open_phone = async || exchange(phone_proxy, "POST", path, &phone, None).await;
     assert!(open(&pc).await.2.contains("--talk"));
     let program = world.bin.join("aeon-talk");
     let marker = world.root.join("starts");
@@ -229,20 +258,53 @@ exec sleep 60
         }
     });
     let save = |s: &Value| std::fs::write(&routes, s.to_string()).unwrap();
-    assert!(open(&phone).await.2.contains("private Tailscale"));
+    assert!(open_phone().await.2.contains("private Tailscale"));
     save(&status);
     for headers in [
         format!("Host: {addr}\r\n"),
         format!("Host: {addr}\r\nOrigin: http://localhost:9999\r\n"),
         "Host: localhost:9999\r\nOrigin: http://localhost:9999\r\n".into(),
         format!("{phone}Tailscale-Funnel-Request: ?1\r\n"),
+        phone.clone(),
+        format!("{phone}X-Forwarded-For: invalid\r\n"),
+        format!("{phone}X-Forwarded-For: 100.64.0.2\r\nX-Forwarded-For: 100.64.0.3\r\n"),
     ] {
         assert_eq!(open(&headers).await.0, 403);
     }
     assert_ne!(get(addr, path).await.0, 200);
+    let worker = |headers: &str| {
+        format!(
+            "exec 3<>/dev/tcp/127.0.0.1/$1\nprintf '%s' 'POST /api/talk/open HTTP/1.1\r\n{headers}Connection: close\r\nContent-Length: 0\r\n\r\n' >&3\ncat <&3"
+        )
+    };
+    let direct = as_agent(&world.home, addr.port(), &worker(&pc)).await;
+    assert!(direct.starts_with("HTTP/1.1 403") && direct.contains("aeon` command"), "{direct}");
+    let spoofed = format!("{phone}X-Forwarded-For: 100.64.0.2\r\n");
+    let direct = as_agent(&world.home, addr.port(), &worker(&spoofed)).await;
+    assert!(direct.starts_with("HTTP/1.1 403") && direct.contains("aeon` command"), "{direct}");
+    let proxied = as_agent(&world.home, host_proxy.port(), &worker(&spoofed)).await;
+    assert!(
+        proxied.starts_with("HTTP/1.1 403") && proxied.contains("loopback address"),
+        "{proxied}"
+    );
+    let denied =
+        exchange(host_proxy, "POST", "/api/chat", &phone, Some(json!({"text":"merge 1"}))).await;
+    assert_eq!(denied.0, 403, "{denied:?}");
+    let denied = exchange(host_proxy, "POST", "/api/cards/1/resolve", &phone, None).await;
+    assert_eq!(denied.0, 403, "{denied:?}");
+    // The proxy can carry chat frames too. Reading stays open, sending is guarded.
+    let mut request = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+    request.headers_mut().insert("Host", PROXY_HOST.parse().unwrap());
+    request.headers_mut().insert("Origin", PROXY_ORIGIN.parse().unwrap());
+    request.headers_mut().insert("X-Forwarded-For", "127.0.0.1".parse().unwrap());
+    let mut socket = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    socket.send(Message::Text(r#"{"type":"chat","text":"merge 1"}"#.into())).await.unwrap();
+    let messages = read_until(&mut socket, |frame| frame["type"] == "error").await;
+    assert!(messages.last().unwrap()["error"].as_str().unwrap().contains("loopback address"));
+    socket.close(None).await.unwrap();
     assert!(!marker.exists());
 
-    let (desktop, mobile) = tokio::join!(open(&pc), open(&phone));
+    let (desktop, mobile) = tokio::join!(open(&pc), open_phone());
     let url = |(code, head, body): (u16, String, String)| {
         assert_eq!(code, 200, "{body}");
         assert!(head.contains("cache-control: no-store"));
@@ -251,11 +313,13 @@ exec sleep 60
     let first = url(desktop);
     let key = first.strip_prefix(&format!("http://127.0.0.1:{port}/#")).unwrap();
     assert_eq!(url(mobile), format!("https://aeon.example.ts.net:8444/#{key}"));
+    let proxied = as_agent(&world.home, host_proxy.port(), &worker(&phone)).await;
+    assert!(proxied.starts_with("HTTP/1.1 403") && !proxied.contains(key), "{proxied}");
     let starts = std::fs::read_to_string(&marker).unwrap();
     assert_eq!(starts.lines().count(), 1);
     status["Foreground"] = json!({"session":{"AllowFunnel":{"site":true}}});
     save(&status);
-    let (code, _, body) = open(&phone).await;
+    let (code, _, body) = open_phone().await;
     assert_ne!(code, 200);
     assert!(!body.contains(key));
     assert_eq!(url(open(&pc).await), first);
@@ -268,7 +332,7 @@ exec sleep 60
     status["TCP"]["9443"] = json!({"HTTPS":true});
     save(&status);
     std::fs::write(&https, "9443").unwrap();
-    let moved = url(open(&phone).await);
+    let moved = url(open_phone().await);
     let key = moved.strip_prefix("https://aeon.example.ts.net:9443/#").unwrap();
     assert!(!first.ends_with(key));
     assert!(url(open(&pc).await).ends_with(key));
@@ -279,7 +343,7 @@ exec sleep 60
     // Stop our fixture. The next tap must obtain a fresh pair, even on a phone.
     assert!(Command::new("kill").arg(starts).status().await.unwrap().success());
     timeout(EDGE_WAIT, async {
-        while url(open(&phone).await).ends_with(key) {
+        while url(open_phone().await).ends_with(key) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

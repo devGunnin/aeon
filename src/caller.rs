@@ -1,11 +1,22 @@
 //! Tells an agent's connection from the operator's browser. All run as one user: this stops an
 //! agent that answers for the operator by accident or on bad advice, not one that hides.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 
+use anyhow::{Context, Result, ensure};
 use axum::extract::connect_info::Connected;
+use axum::http::HeaderMap;
 use axum::serve::IncomingStream;
 use tokio::net::TcpListener;
+
+/// Set for every agent Aeon starts: the `aeon` command reads it to know who calls.
+pub const AGENT_ENV: &str = "AEON_AGENT";
+
+const OPERATOR: &str =
+    "only the operator does this, in a browser of their own; agents have the `aeon` command";
+const PROXY: &str = "Open Aeon on the computer at its loopback address, or on another device \
+    through private Tailscale Serve. Agents have the `aeon` command.";
 
 /// Both ends of a connection to the API.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +50,80 @@ pub(crate) const KNOWS_AGENTS: bool = cfg!(target_os = "linux");
 pub(crate) const UNTOLD: &str = "this is off on this system: Aeon cannot yet tell here whether \
      the operator or one of its agents is asking";
 
+/// Serve replaces X-Forwarded-For with the client's IP.
+pub(crate) fn forwarded_source(headers: &HeaderMap) -> Option<IpAddr> {
+    let mut sources = headers.get_all("x-forwarded-for").iter();
+    sources
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<IpAddr>().ok())
+        .filter(|_| sources.next().is_none())
+}
+
+/// The socket owner on the backend is the proxy, so we cannot distinguish a
+/// local browser from a local agent there. Send local callers to the loopback
+/// address where we can tell. Talk requires the source on its remote route.
+pub(crate) async fn only_operator(
+    home: &Path,
+    link: Link,
+    source: Option<IpAddr>,
+    require_source: bool,
+) -> Result<()> {
+    ensure!(!require_source || source.is_some(), "{PROXY}");
+
+    let home = home.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if let Some(source) = source {
+            ensure!(!local_address(source)?, "{PROXY}");
+        }
+        ensure!(!is_agent(&home, link).context("could not tell who is asking")?, "{OPERATOR}");
+        Ok(())
+    })
+    .await
+    .context("the check stopped")?
+}
+
+/// Include both address families and all local interfaces, including tailscale0.
+fn local_address(source: IpAddr) -> Result<bool> {
+    let source = source.to_canonical();
+    if source.is_loopback() || source.is_unspecified() {
+        return Ok(true);
+    }
+    let mut first = std::ptr::null_mut();
+    // SAFETY: getifaddrs returns a linked list of initialized interface addresses.
+    // The list remains valid until freeifaddrs, and each address is read by family.
+    unsafe {
+        if libc::getifaddrs(&mut first) != 0 {
+            return Err(std::io::Error::last_os_error()).context(PROXY);
+        }
+        let mut entry = first;
+        let mut local = false;
+        while let Some(interface) = entry.as_ref() {
+            if let Some(addr) = interface.ifa_addr.as_ref() {
+                let ip = match addr.sa_family as libc::c_int {
+                    libc::AF_INET => Some(IpAddr::from(
+                        (*(interface.ifa_addr.cast::<libc::sockaddr_in>()))
+                            .sin_addr
+                            .s_addr
+                            .to_ne_bytes(),
+                    )),
+                    libc::AF_INET6 => Some(IpAddr::from(
+                        (*(interface.ifa_addr.cast::<libc::sockaddr_in6>())).sin6_addr.s6_addr,
+                    )),
+                    _ => None,
+                };
+                if ip.is_some_and(|ip| ip.to_canonical() == source) {
+                    local = true;
+                    break;
+                }
+            }
+            entry = interface.ifa_next;
+        }
+        libc::freeifaddrs(first);
+        Ok(local)
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::HashMap;
@@ -49,8 +134,7 @@ mod linux {
 
     use anyhow::{Context, Result, bail, ensure};
 
-    use super::Link;
-    use crate::orchestrator::AGENT_ENV;
+    use super::{AGENT_ENV, Link};
 
     struct Process {
         parent: u32,

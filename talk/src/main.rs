@@ -2,6 +2,8 @@
 mod access;
 mod aeon;
 mod agent;
+#[path = "../../src/caller.rs"]
+mod caller;
 mod dialogue;
 mod memory;
 mod settings;
@@ -16,7 +18,7 @@ use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -49,6 +51,7 @@ struct Args {
 
 struct App {
     home: PathBuf,
+    aeon_home: PathBuf,
     origins: Vec<String>,
     pairing: String,
     aeon_local: String,
@@ -111,7 +114,15 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let aeon_home = std::env::var_os("AEON_TALK_AEON_HOME")
+        .or_else(|| std::env::var_os("AEON_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/aeon"))
+        })
+        .context("Set AEON_HOME or HOME")?;
     let app = Arc::new(App {
+        aeon_home: aeon_home.canonicalize().unwrap_or(aeon_home),
         aeon: aeon::Aeon::new(args.aeon_port)?,
         aeon_local: format!("http://127.0.0.1:{}", args.aeon_port),
         pairing: access::nonce()?,
@@ -131,7 +142,8 @@ async fn main() -> Result<()> {
     for origin in &app.origins {
         eprintln!("Private Talk link (keep it to yourself)  {origin}/#{}", app.pairing);
     }
-    axum::serve(listener, router(app)).await?;
+    axum::serve(listener, router(app).into_make_service_with_connect_info::<caller::Link>())
+        .await?;
     Ok(())
 }
 
@@ -164,7 +176,12 @@ fn router(app: Arc<App>) -> Router {
 
 // Keep the link fragment out of HTTP logs, referrers, and other local pages.
 // Neither browser-supplied paths nor model output can name a proxy destination.
-async fn authorize(State(app): Shared, request: Request, next: Next) -> Response {
+async fn authorize(
+    State(app): Shared,
+    ConnectInfo(link): ConnectInfo<caller::Link>,
+    request: Request,
+    next: Next,
+) -> Response {
     let headers = request.headers();
     // Serve marks what came from the public internet, also when Funnel is turned on after startup.
     if headers.contains_key("tailscale-funnel-request") {
@@ -173,6 +190,19 @@ async fn authorize(State(app): Shared, request: Request, next: Next) -> Response
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let origin = app.origins.iter().find(|o| o.split_once("://").map(|(_, h)| h) == host);
     let Some(origin) = origin else { return StatusCode::FORBIDDEN.into_response() };
+    if !caller::KNOWS_AGENTS {
+        return (StatusCode::FORBIDDEN, caller::UNTOLD).into_response();
+    }
+    if let Err(error) = caller::only_operator(
+        &app.aeon_home,
+        link,
+        caller::forwarded_source(headers),
+        origin != &app.origins[0],
+    )
+    .await
+    {
+        return (StatusCode::FORBIDDEN, error.to_string()).into_response();
+    }
     if request.uri().path().starts_with("/api/")
         && (headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(origin)
             || headers.get("x-talk").and_then(|h| h.to_str().ok()) != Some(&app.pairing))

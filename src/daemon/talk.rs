@@ -82,6 +82,7 @@ impl Launcher {
     ) -> Result<Running, String> {
         let mut command = Command::new(ctx.aeon_dir.join("aeon-talk"));
         command.args(["--port", &port.to_string(), "--aeon-port", &self.app_port.to_string()]);
+        command.env("AEON_TALK_AEON_HOME", &ctx.home);
         if remote.is_some() {
             command.arg("--tailscale");
         }

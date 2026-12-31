@@ -2,6 +2,7 @@
 //! uses nothing else.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
@@ -228,28 +229,26 @@ async fn check_caller(
     request: Request,
     next: Next,
 ) -> Response {
-    if !ctx.knows_agents && request.uri().path().starts_with("/api/setup/") {
+    let talk = request.uri().path() == "/api/talk/open";
+    if !ctx.knows_agents && (talk || request.uri().path().starts_with("/api/setup/")) {
         let body = Json(json!({ "error": caller::UNTOLD }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
+    let remote_talk =
+        talk && request.headers()[header::HOST].to_str().is_ok_and(|host| !is_loopback_host(host));
     if !request.method().is_safe()
-        && let Err(err) = only_operator(&ctx, link).await
+        && let Err(err) = caller::only_operator(
+            &ctx.home,
+            link,
+            caller::forwarded_source(request.headers()),
+            remote_talk,
+        )
+        .await
     {
         let body = Json(json!({ "error": format!("{err:#}") }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
     next.run(request).await
-}
-
-async fn only_operator(ctx: &Ctx, link: Link) -> anyhow::Result<()> {
-    let home = ctx.home.clone();
-    let asked = tokio::task::spawn_blocking(move || caller::is_agent(&home, link));
-    let is_agent = asked.await.context("the check stopped")?;
-    ensure!(
-        !is_agent.context("could not tell who is asking")?,
-        "only the operator does this, in a browser of their own; agents have the `aeon` command"
-    );
-    Ok(())
 }
 
 /// Gives every refusal the documented shape: a body or query the server could not read
@@ -505,9 +504,12 @@ async fn engines(State(ctx): Shared, Query(query): Query<ChecksQuery>) -> Reply 
 async fn setup_overview(
     State(ctx): Shared,
     ConnectInfo(link): ConnectInfo<Link>,
+    headers: HeaderMap,
     Query(query): Query<ChecksQuery>,
 ) -> Response {
-    if let Err(err) = only_operator(&ctx, link).await {
+    if let Err(err) =
+        caller::only_operator(&ctx.home, link, caller::forwarded_source(&headers), false).await
+    {
         let body = Json(json!({ "error": format!("{err:#}") }));
         return (StatusCode::FORBIDDEN, body).into_response();
     }
@@ -859,14 +861,16 @@ struct Since {
 async fn ws(
     State(ctx): Shared,
     ConnectInfo(link): ConnectInfo<Link>,
+    headers: HeaderMap,
     Query(since): Query<Since>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    let source = caller::forwarded_source(&headers);
     upgrade.on_upgrade(move |socket| async move {
         let mut stopped = ctx.stopped.clone();
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => {}
-            result = stream(socket, ctx, link, since.after) => {
+            result = stream(socket, ctx, link, source, since.after) => {
                 if let Err(err) = result {
                     eprintln!("aeon: a WebSocket client was dropped: {err:#}");
                 }
@@ -911,6 +915,7 @@ async fn stream(
     mut socket: WebSocket,
     ctx: Arc<Ctx>,
     link: Link,
+    source: Option<IpAddr>,
     after: Option<i64>,
 ) -> anyhow::Result<()> {
     let (mut live, snapshot) = {
@@ -942,7 +947,7 @@ async fn stream(
                 Err(RecvError::Closed) => return Ok(()),
             },
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => receive(&mut socket, &ctx, link, &text).await?,
+                Some(Ok(Message::Text(text))) => receive(&mut socket, &ctx, link, source, &text).await?,
                 Some(Ok(Message::Close(_))) | None => return Ok(()),
                 Some(Ok(_)) => {}
                 Some(Err(_)) => return Ok(()),
@@ -951,14 +956,20 @@ async fn stream(
     }
 }
 
-async fn receive(socket: &mut WebSocket, ctx: &Ctx, link: Link, text: &str) -> anyhow::Result<()> {
+async fn receive(
+    socket: &mut WebSocket,
+    ctx: &Ctx,
+    link: Link,
+    source: Option<IpAddr>,
+    text: &str,
+) -> anyhow::Result<()> {
     let parsed: Result<Value, _> = serde_json::from_str(text);
     let said = match &parsed {
         Ok(value) if value["type"] == "chat" => value["text"].as_str(),
         _ => None,
     };
     let outcome = match said {
-        Some(said) => match only_operator(ctx, link).await {
+        Some(said) => match caller::only_operator(&ctx.home, link, source, false).await {
             Ok(()) => chat::operator_says_fresh(&ctx.store, said).await.map(|_| ()),
             Err(err) => Err(err),
         },
