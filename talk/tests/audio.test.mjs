@@ -241,6 +241,29 @@ test("cancelled speech stays excluded when continuing a different saved conversa
   assert.equal(second.missed.length, 60);
 });
 
+test("a stop is stored with speech still being transcribed, a normal turn stores nothing", async () => {
+  const stops = [], hold = Promise.withResolvers();
+  let segment;
+  const lane = new Intake(async (path, body) => {
+    if (body.cancel) { stops.push(body.cancel); throw Error("offline"); }
+    segment = path.split("segment=")[1];
+    if (body === 2) await hold.promise;
+    return { id: body, text: "words" };
+  }, 1);
+  await lane.enqueue(1);
+  const late = lane.enqueue(2);
+  await new Promise(setImmediate);
+  assert.equal(stops.length, 0);
+  lane.discard();
+  assert.deepEqual(stops, [{ dialogue: 1, turns: [1], segments: [segment] }]);
+  hold.resolve();
+  await late;
+  assert.deepEqual(stops[1], { dialogue: 1, turns: [2], segments: [] });
+  lane.discard();
+  assert.equal(stops.length, 2);
+  assert.deepEqual(lane.missed, [1, 2]);
+});
+
 test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
   for (const stage of ["waiting", "capturing", "echo"]) {
     let ticket = "armed", sequence = 0, now = 0, drained;

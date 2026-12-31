@@ -19,7 +19,8 @@ const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it ag
 async function api(name, body = {}, signal) {
   const audio = body instanceof Int16Array;
   const response = await fetch("/api/" + name, {
-    method: "POST", signal, body: audio ? body : JSON.stringify(body),
+    // A cancellation must still arrive if the page is reloaded right after the tap.
+    method: "POST", signal, keepalive: !!body.cancel, body: audio ? body : JSON.stringify(body),
     headers: { "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
@@ -35,7 +36,7 @@ async function api(name, body = {}, signal) {
   return name === "speak" ? response : response.json();
 }
 
-// Retry only opening the conversation and saving speech. Reuse the same
+// Retry only opening the conversation, saving and cancelling speech. Reuse the same
 // segment URL and audio so a lost response cannot duplicate a saved turn.
 async function upload(...args) {
   for (let attempt = 0; ; attempt++) {
@@ -565,7 +566,7 @@ async function speechEnd(pcm, reason, low) {
       // Refused before dispatch, so the request is still pending unless a tap cancelled it.
       if (immediate && tool.observation) {
         if (lane.parts === open) open.unshift(...parts);
-        else parts.forEach(part => lane.forget(part));
+        else lane.cancel(parts);
       }
       signal.throwIfAborted();
       if (action.tool === "card" && tool.revision != null && !revisions.has(action.id)) {

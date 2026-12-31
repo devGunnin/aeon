@@ -278,6 +278,7 @@ enum Library {
     List(String),
     Open(i64),
     Forget(i64),
+    Cancel { dialogue: i64, turns: Vec<i64>, segments: Vec<String> },
 }
 
 async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
@@ -288,6 +289,20 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
         Library::Forget(id) => {
             app.gate.lock().unwrap().clear();
             app.memory.forget(id)?;
+            json!({})
+        }
+        Library::Cancel { dialogue, turns, segments } => {
+            app.memory.cancel(dialogue, &turns)?;
+            // The page may be gone before speech it stopped has been transcribed.
+            for segment in segments {
+                let job = app.segments.lock().unwrap().get(&(dialogue, segment)).cloned();
+                if let Some((_, _, receipt)) = job
+                    && let Ok(Json(heard)) = received(receipt).await
+                    && let Some(turn) = heard["id"].as_i64()
+                {
+                    app.memory.cancel(dialogue, &[turn])?;
+                }
+            }
             json!({})
         }
     }))

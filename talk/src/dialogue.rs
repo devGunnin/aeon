@@ -55,16 +55,6 @@ pub struct Think {
     last: bool,
 }
 
-// A saved fragment from a broken utterance isn't an interrupted send.
-// Keep the receipts for any earlier actions, even when speech was lost.
-fn include_in_history(row: &Value, missed: &[i64]) -> bool {
-    match row["role"].as_str() {
-        Some("note") => false,
-        Some("captain") => !row["id"].as_i64().is_some_and(|id| missed.contains(&id)),
-        _ => true,
-    }
-}
-
 /// Text without an object is a reply that forgot its wrapping. It is only ever spoken.
 fn interpret(reply: &str) -> Result<Decision> {
     let reply = reply.trim();
@@ -100,14 +90,15 @@ impl App {
             parts.last() == Some(&turn) && parts.windows(2).all(|w| w[0] < w[1]),
             "Check speech order"
         );
+        // Usually stored already. This catches a cancellation that was lost on the way.
+        self.memory.cancel(dialogue, &missed)?;
         let current = parts
             .iter()
             .map(|id| self.memory.words(dialogue, *id))
             .collect::<Result<Vec<_>>>()?
             .join(" ");
-        let mut history = self.memory.history(dialogue, 60)?;
+        let mut history = self.memory.recent(dialogue, 60)?;
         let note = self.memory.summary(dialogue)?;
-        history.retain(|row| include_in_history(row, &missed));
         // Favor recent dialogue; tool results last only for this turn.
         let mut budget = 24000;
         let mut used = 0;
@@ -142,6 +133,8 @@ impl App {
                 )?
             }
         };
+        // Stopped while the model was answering: save nothing it made of those words.
+        self.memory.words(dialogue, turn)?;
         let mut result = match decision {
             Decision::Speech { say, note } => {
                 ensure!(!say.trim().is_empty(), "No reply. Try asking again.");
@@ -265,18 +258,6 @@ pub(crate) fn clip(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn missed_speech_cannot_look_like_an_interrupted_send() {
-        let history = [
-            json!({"id":1,"role":"activity","text":"Sent."}),
-            json!({"id":2,"role":"captain","text":"Send this"}),
-            json!({"id":3,"role":"captain","text":"What changed?"}),
-        ];
-        let recent: Vec<_> = history.iter().filter(|row| include_in_history(row, &[2])).collect();
-        assert_eq!(recent, [&history[0], &history[2]]);
-        assert!(include_in_history(&history[1], &[]));
-    }
 
     #[test]
     fn a_note_can_accompany_one_action_but_never_a_second_decision() {
