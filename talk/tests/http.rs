@@ -47,7 +47,9 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             "id":"claude-code", "state":"ready", "models":["claude-sonnet-test"], "efforts":["low"]
         }]}))))
         .route("/api/cards/3",get(async ||Json(json!({"card":{
-            "kind":"merge", "id":3,"repo":"garden","commit_sha":"abc","item_id":2,"lands":{"into":"main"}
+            "kind":"merge", "id":3,"repo":"garden","item_id":2,"lands":{"into":"main"},
+            "commit_sha":"a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65",
+            "question":"Merge the irrigation fix?"
         }}))))
         .route("/api/profile/document",get(async ||Json(json!({"text":"Blue"}))));
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -170,6 +172,14 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let merge = tool(json!({"tool":"answer","id":3,"label":"Merge"})).await;
     assert_eq!(merge["link"], "inbox/3");
     assert!(merge.get("review").is_none());
+    assert_eq!(
+        merge["say"],
+        "Card 3 is a merge for garden, item 2, into main. Open Inbox and tap your choice."
+    );
+    let card = tool(json!({"tool":"card","id":3})).await;
+    let data: Value = serde_json::from_str(card["observation"]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data["card"]["commit_sha"], "a8e42c819fd33a7b6c1e02d4a9f7eb528e104c65");
+    assert!(messages.try_recv().is_err());
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());

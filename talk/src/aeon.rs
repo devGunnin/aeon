@@ -192,10 +192,9 @@ impl Aeon {
                     Some("merge") => {
                         return Ok(Tap(
                             format!(
-                                "Card {id} is a merge for {}, item {}, commit {}, into {}. Open Inbox and tap your choice.",
+                                "Card {id} is a merge for {}, item {}, into {}. Open Inbox and tap your choice.",
                                 short(&card["repo"]),
                                 card["item_id"],
-                                short(&card["commit_sha"]),
                                 short(&card["lands"]["into"])
                             ),
                             format!("inbox/{id}"),
