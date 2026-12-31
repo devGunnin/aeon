@@ -188,3 +188,17 @@ test("late consecutive audio survives, gaps require repair, confirmations fail c
   feed(1, 0);
   assert.equal(stopped, 1);
 });
+
+test("a short stop aborts the echo window and cannot become the next command", async () => {
+  const call = new AudioCall();
+  const controller = new AbortController();
+  const waiting = call.quiet(controller.signal);
+  for (let i = 0; i < 41; i++) call.onQuietFrame();
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  const drain = call.drain(new AbortController().signal);
+  for (let i = 0; i < 5; i++) call.guard(.08);
+  for (let i = 0; i < 12; i++) call.guard(0);
+  await drain;
+  assert.equal(call.guard, null);
+});

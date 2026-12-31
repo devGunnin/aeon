@@ -189,7 +189,40 @@ export class AudioCall {
     this.sequence = data.sequence;
     this.last = now;
     this.level(data.level);
-    this.hear(data, !!this.source);
+    if (this.guard) {
+      this.guard(data.level);
+      this.onQuietFrame?.();
+    } else this.hear(data, !!this.source);
+  }
+
+  drain(signal) {
+    let quiet = 0, frames = 0;
+    return new Promise((resolve, reject) => {
+      const abort = () => { this.guard = null; reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      this.guard = level => {
+        quiet = level < .013 ? quiet + 1 : 0;
+        if (++frames < 75 && quiet < 12) return;
+        this.guard = null;
+        signal.removeEventListener("abort", abort);
+        resolve();
+      };
+    });
+  }
+
+  // Count actual microphone frames, never a timer on a suspended page.
+  quiet(signal) {
+    return new Promise((resolve, reject) => {
+      let count = 0;
+      const abort = () => { this.onQuietFrame = null; reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      this.onQuietFrame = () => {
+        if (++count < 42) return;
+        signal.removeEventListener("abort", abort);
+        this.onQuietFrame = null;
+        resolve();
+      };
+    });
   }
 
   async say(text, fetchWave, signal, playing) {

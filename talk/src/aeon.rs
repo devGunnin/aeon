@@ -38,6 +38,7 @@ pub enum Outcome {
     Immediate(Change),
     Review(Review),
     Tap(String, String),
+    Unavailable(String, String),
 }
 
 pub struct Review {
@@ -50,6 +51,7 @@ pub enum Change {
     Handoff(Value),
     Ask(u64, String),
     Answer(u64, Value),
+    MergeCard(Box<crate::merge::Decision>),
     Profile(Option<String>, Value),
     Vision(String, Value),
 }
@@ -104,7 +106,7 @@ impl Aeon {
         self.request(Method::GET, self.url(path), None).await
     }
 
-    async fn post(&self, path: &str, body: Value) -> Result<Value> {
+    pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.request(Method::POST, self.url(path), Some(body)).await
     }
 
@@ -152,6 +154,15 @@ impl Aeon {
                     data["change"] =
                         self.get(&format!("cards/{id}/evidence")).await?["diff"].take();
                 }
+                // Keep the decision and latest discussion ahead of large canvas
+                // data when the observation has to be clipped for the model.
+                if let Some(card) = data["card"].as_object_mut() {
+                    let canvas = card.remove("canvas").unwrap_or_default();
+                    data["visuals"] = canvas;
+                }
+                if let Some(messages) = data["messages"].as_array_mut() {
+                    messages.reverse();
+                }
                 Read(short(&data["card"]["question"]), data)
             }
             Chat { after } => {
@@ -189,6 +200,26 @@ impl Aeon {
                 let data = self.get(&format!("cards/{id}")).await?;
                 let card = &data["card"];
                 let change = match card["kind"].as_str() {
+                    Some("merge") if card.get("state").is_some() => {
+                        let reason = card["withheld"]
+                            .as_str()
+                            .or_else(|| card["stale"].as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        let result = crate::merge::Decision::prepare(
+                            self,
+                            data,
+                            id,
+                            label,
+                            turn.map(words).transpose()?,
+                        )
+                        .await;
+                        return Ok(result.unwrap_or_else(|_| Outcome::Unavailable(
+                            format!("I couldn’t verify that choice on card {id}. {reason} Nothing recorded. Shall I read the current choices?"),
+                            format!("inbox/{id}"),
+                        )));
+                    }
+                    // Older or incomplete card API. Never prepare a voice decision.
                     Some("merge") => {
                         return Ok(Tap(
                             format!(
@@ -266,6 +297,7 @@ impl Aeon {
                 .await?;
                 Ok(format!("Asked the agent on card {id}."))
             }
+            Change::MergeCard(decision) => decision.apply(self).await,
             Change::Answer(id, answer) => {
                 self.post(&format!("cards/{id}/resolve"), answer).await?;
                 Ok(format!("Answered card {id}."))
@@ -355,9 +387,7 @@ fn answer(
             ensure!(!lines.is_empty(), "Reopen this proposal in Inbox");
             (format!("{label} this {kind} proposal. {}", lines.join("\n")), body)
         }
-        _ => bail!(
-            "Choose an option or an original answer for an ordinary card. Merges need a tap in Inbox."
-        ),
+        _ => bail!("Choose an option or an original answer for an ordinary card."),
     };
     Ok(review(
         format!(
