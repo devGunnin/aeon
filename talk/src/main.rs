@@ -6,6 +6,7 @@ mod approval;
 mod dialogue;
 mod memory;
 mod merge;
+mod reads;
 mod settings;
 mod speech;
 
@@ -159,7 +160,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/session", post(session))
         .route("/api/cancel", post(cancel))
         .route("/api/arm", post(arm))
-        .route("/api/confirm", post(confirm).layer(DefaultBodyLimit::max(12 * 32000)))
+        .route("/api/confirm", post(confirm).layer(DefaultBodyLimit::max(approval::MAX_AUDIO)))
         .route("/api/commit", post(commit))
         .route("/api/think", post(think))
         .route("/api/tool", post(tool))

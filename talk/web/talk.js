@@ -164,6 +164,8 @@ async function start() {
         intake.discard();
         trouble(MISSED, interrupt());
       }
+    }, () => {
+      if (ticket) display("listening", "Awaiting approval", undefined, "Speak now · Say cancel to keep it open");
     });
     display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
     control("mic", "Cancel connection");
@@ -174,6 +176,7 @@ async function start() {
     display("thinking", "Starting voice", "Preparing your local voice.", "First use downloads the speech models. You can cancel anytime.");
     await api("prepare", {}, signal);
     signal.throwIfAborted();
+    intake.focus = null;
     if (!dialogue) {
       $("log").replaceChildren();
       showLatest();
@@ -214,19 +217,19 @@ function speechStart(atOnset) {
   control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
-async function speechEnd(pcm, reason) {
+async function speechEnd(pcm, reason, low) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
   const lane = intake;
   const ended = performance.now();
-  let complete, sendDeadline;
+  let sendDeadline;
   try {
     if (reason !== "chunk") {
       display("thinking", "Transcribing", undefined, "On this computer");
       control("mic", "Interrupt");
     }
     if (confirmation) return await decide(pcm, reason, confirmation, signal);
-    await lane.enqueue(pcm);
+    await lane.enqueue(pcm, low && reason === "quiet" && !repeat && !sending);
     signal.throwIfAborted();
     dialogue = lane.dialogue;
     if (reason === "chunk") return;
@@ -234,6 +237,7 @@ async function speechEnd(pcm, reason) {
       lane.discard();
       return await trouble(MISSED, signal);
     }
+    if (!lane.parts.length) return listening("");
     const parts = lane.parts.slice();
     const text = parts.map(part => part.text).join(" ");
     const heard = parts.at(-1);
@@ -256,12 +260,19 @@ async function speechEnd(pcm, reason) {
     await sending?.catch(() => {});
     signal.throwIfAborted();
     const observations = [];
+    const focus = lane.focus;
+    lane.focus = null;
+    const revisions = new Map();
+    if (focus?.complete) revisions.set(focus.id, focus.revision);
     // Only the server knows whether a failed call is safe to correct. A lost
     // response can mean Aeon already has the message, so end the turn on error.
     const run = async action => {
       const [name, symbol] = actions[action.tool];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
-      complete = activity(title, symbol);
+      const complete = activity(title, symbol);
+      if (action.tool === "answer" && revisions.has(action.id)) {
+        action.revision = revisions.get(action.id);
+      }
       const immediate = action.tool === "send" || action.tool === "ask";
       // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
       if (immediate) sendDeadline = AbortSignal.timeout(10000);
@@ -272,12 +283,18 @@ async function speechEnd(pcm, reason) {
       try {
         tool = await request;
         sendDeadline = null;
+      } catch (err) {
+        complete(signal.aborted ? "Interrupted. Check activity before retrying." :
+          sendDeadline?.aborted ? "Check Aeon before retrying." : err.message, false);
+        throw err;
       } finally {
         if (sending === request) sending = null;
       }
       complete(tool.receipt, tool.ok);
-      complete = null;
       signal.throwIfAborted();
+      if (action.tool === "card" && tool.revision != null && !revisions.has(action.id)) {
+        revisions.set(action.id, tool.revision);
+      }
       if (tool.review) {
         pendingTitle = title;
         proposal = action;
@@ -294,21 +311,32 @@ async function speechEnd(pcm, reason) {
       const fresh = await run(previous);
       return await reply(fresh.say ? fresh : { say: "I couldn’t prepare that again. Shall I check the current details?" }, signal);
     }
-    for (const action of likelyReads(text)) await run(action);
+    const reads = likelyReads(text, focus);
+    const fetched = await Promise.all(reads.map(run));
+    signal.throwIfAborted();
+    if (fetched[0]?.say) {
+      lane.parts = [];
+      const reading = { id: reads[0].id, revision: fetched[0].revision };
+      lane.focus = reading;
+      await reply(fetched[0], signal);
+      // Muted readouts are shown in full. Barge-in aborts playback and
+      // leaves complete unset, so an ordinal will replay the current list.
+      reading.complete = !signal.aborted;
+      return;
+    }
     for (let turn = 0; turn < 8; turn++) {
-      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), missed: lane.missed, observations }, signal);
+      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), missed: lane.missed, observations, last: turn === 7 }, signal);
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
       if (result.say) { lane.parts = []; return await reply(result, signal); }
       const tool = await run(result.action);
       if (tool.say) { lane.parts = []; return await reply(tool, signal); }
     }
+    lane.discard();
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
     // The browser can time out even after Aeon has received the message.
-    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying."
-      : signal.aborted ? "Interrupted. Check activity before retrying." : err.message;
-    complete?.(message, false);
+    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying." : err.message;
     if (!signal.aborted) {
       if (review) {
         repeat = proposal;
@@ -346,6 +374,9 @@ function stopConfirmation(audio, reason) {
 // spoken consequence and a final correction window before sending the receipt key.
 async function decide(pcm, reason, armed, signal) {
   const audio = call;
+  if (reason === "timeout") {
+    return stopConfirmation(audio, "The confirmation window ended.");
+  }
   const complete = activity(pendingTitle, "answer");
   const again = "Nothing recorded. Shall I read it again?";
   let dispatch, received;
@@ -356,7 +387,7 @@ async function decide(pcm, reason, armed, signal) {
     };
     const key = await armed;
     signal.throwIfAborted();
-    if (!key || reason === "timeout") throw Error(again);
+    if (!key) throw Error(again);
     const result = await api("confirm?" + new URLSearchParams(key), pcm, signal);
     signal.throwIfAborted();
     let receipt = result.ticket;
@@ -383,7 +414,7 @@ async function decide(pcm, reason, armed, signal) {
       if (!signal.aborted) listening(received.receipt);
       return;
     }
-    const message = dispatch ? "I couldn’t verify delivery. Shall I check Aeon before you retry?" : again;
+    const message = dispatch ? "I couldn’t verify delivery. Check Aeon before retrying." : again;
     complete(message, false);
     if (!signal.aborted) {
       if (!dispatch) repeat = proposal;
@@ -438,7 +469,7 @@ async function reply(result, signal, echo = false) {
       }
       return null;
     });
-  display("listening", "Awaiting approval", undefined, "Speak now · Say cancel to keep it open");
+  display("listening", "Awaiting approval", undefined, "Wait a moment…");
   $("caption").scrollTop = $("caption").scrollHeight;
   activity(pendingTitle, "answer")("Waiting for your confirmation");
   control("mic", "Cancel confirmation");

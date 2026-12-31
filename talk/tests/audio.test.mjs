@@ -33,6 +33,10 @@ test("only a question that names a list reads it ahead", () => {
   for (const text of ["Approve.", "Send it to the orchestrator.",
     "Tell the orchestrator that my inbox is overloaded.", "Don't read my inbox.",
     "What did they say?", "Tell me without reading the inbox."]) assert.deepEqual(tools(text), []);
+  assert.deepEqual(likelyReads("What are the options on card two?"), [{ tool: "card", id: 2, aloud: true }]);
+  assert.deepEqual(tools("Is anything blocked on me?"), ["inbox", "status"]);
+  assert.deepEqual(tools("What did the orchestrator say?"), ["chat"]);
+  assert.deepEqual(tools("Okay, merge it."), ["inbox"]);
 });
 
 test("confirmation recordings exclude the lead-in from before the readback ended", () => {
@@ -103,7 +107,7 @@ test("continuations queue behind dialogue creation and delayed middle recognitio
   assert.deepEqual(lane.parts.map(p => p.id), saved);
   assert.ok(unfinished("Maybe in spring, though, um."));
   assert.ok(!unfinished("Send that."));
-  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42 }]);
+  assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true }]);
 });
 
 test("an empty or failed segment leaves a gap even if the next save succeeds", async () => {
@@ -263,4 +267,85 @@ test("broken confirmation drains its tail and accepts a fresh hands-free turn", 
     assert.equal(recordings.length, 1);
     assert.ok(!recordings[0].includes(1));
   }
+});
+
+test("changing road noise is transcribed, but isolated low empty clips need no repeat", async () => {
+  let calls = 0, text = "";
+  const lane = new Intake(async () => ({ id: ++calls, text }), 1);
+  const clips = [];
+  const hear = detector(() => {}, (pcm, reason, low) => clips.push([pcm, reason === "quiet" && low]));
+  for (let i = 0; i < 200; i++) {
+    const level = i < 50 ? .002 : i % 30 < 10 ? .026 : .006;
+    hear({ samples: new Int16Array(640).fill(level * 32768), level }, false);
+  }
+  assert.equal(clips.length, 4);
+  for (const clip of clips) await lane.enqueue(...clip);
+  assert.equal(calls, 4);
+  assert.ok(!lane.gap && !lane.parts.length);
+  for (text of ["Stop", "A", "No"]) {
+    await lane.enqueue(...clips[0]);
+    assert.equal(lane.parts.at(-1).text, text);
+    lane.discard();
+  }
+  text = "Send";
+  await lane.enqueue(...clips[0]);
+  text = "";
+  await lane.enqueue(...clips[0]);
+  assert.ok(lane.gap);
+  lane.discard();
+  lane.gap = true;
+  await lane.enqueue(...clips[0]);
+  assert.ok(lane.gap);
+});
+
+test("confirmation waits for the quiet lead, permits late onset, never clips a timeout into approval", () => {
+  const trials = [
+    [500, 0, 0, "timeout"],
+    [499, 100, 40, "quiet"],
+    [499, 211, 40, "quiet"],
+    [499, 212, 39, "timeout"],
+    [2, 8, 40, "quiet"],
+  ];
+  for (const [lead, voice, tail, reason] of trials) {
+    const recordings = [], cues = [];
+    let n = 0;
+    const hear = detector(() => {}, (pcm, why) => recordings.push([pcm.length / 640, why]),
+      () => "armed", () => cues.push(n));
+    for (const [count, level] of [[lead, 0], [voice, .1], [tail, 0]]) {
+      for (let i = 0; i < count; i++) {
+        n++;
+        hear({ samples: new Int16Array(640), level }, false);
+      }
+    }
+    assert.deepEqual(cues, lead >= 4 ? [4] : []);
+    assert.deepEqual(recordings, [[lead + voice + tail, reason]]);
+  }
+});
+
+test("only unambiguous single-card reads request a spoken list", () => {
+  const card = { tool: "card", id: 42 };
+  for (const text of ["What does card 42 change?", "Explain card number 42."]) {
+    assert.deepEqual(likelyReads(text), [{ ...card, evidence: true }]);
+  }
+  assert.deepEqual(likelyReads("What happened with item 304?"), [{ tool: "item", id: 304 }]);
+  for (const text of ["Don’t read card 42", "Send this: read card 42", "Ask the agent on card 42.",
+    "He said “read card 42”", "Can you tell the orchestrator about my inbox?"]) {
+    assert.deepEqual(likelyReads(text), [], text);
+  }
+  for (const text of ["Merge card 42", "Answer card 42 with the second.", "Read card 42 and card 43."]) {
+    assert.deepEqual(likelyReads(text), [card]);
+  }
+  for (const complete of [true, false]) {
+    assert.deepEqual(likelyReads("Answer with the second option.", { id: 42, complete }),
+      [{ ...card, aloud: !complete }]);
+  }
+  assert.deepEqual(likelyReads("Next.", { id: 42, complete: true }), []);
+});
+
+test("merge synthesis keeps the first phrase fast and groups later fragments byte for byte", () => {
+  const text = "Card 42, atlas, item 317. Card title. Uploads. PR 128 into main. 3 files. 2 commits. Choice. Merge. Say confirm merge, then PR 128, then yellow silver.";
+  const parts = phrases(text);
+  assert.equal(parts[0], "Card 42, atlas, item 317.");
+  assert.ok(parts.length <= 4);
+  assert.equal(parts.join(""), text);
 });
