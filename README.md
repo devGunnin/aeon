@@ -787,7 +787,10 @@ its place in the chat says so and the orchestrator is told that it is missing.
 
 ### Talk
 
-Talk lets you check the Inbox, discuss a plan and send it to the orchestrator by voice.
+Talk lets you check the Inbox, answer cards, discuss a plan and send it to the orchestrator
+by voice. Approve an ordinary answer by saying **approve** or holding a button. Authorizing a
+merge takes an exact spoken phrase after a read-back. The phrase shows that someone answered
+through your paired Talk tab, not that it was you.
 It runs separately on the Aeon computer. The default install skips Talk entirely.
 
 On **Linux x86_64 (glibc)**, install Aeon and Tau above and start `aeon serve`.
@@ -806,8 +809,10 @@ Keep `aeon-talk` in the same directory as `aeon`, then tap **Talk** in the Chat 
 Aeon starts Talk and opens a paired tab. Don’t also start it by hand. Stop any copy
 you already run once, so the button can use the port. The first time you use the mic,
 Talk downloads about 1 GB for local speech. Text goes to Claude. Talk stops with Aeon.
-See the [Talk guide](talk/README.md) for tested versions, source builds and
-private phone access. A real voice, physical phone, microphone and speakers have not been tested.
+To upgrade, install both again, then restart Aeon.
+See the [Talk guide](talk/README.md) for tested versions, source builds, private phone access
+and [known limits](talk/README.md#known-limits). Release testing used synthetic speech, not a
+physical phone, real microphone or speakers.
 
 ### Voice dictation
 

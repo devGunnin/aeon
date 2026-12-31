@@ -12,7 +12,7 @@ For [phone access](#phone-on-a-private-tailnet), set up the private Serve routes
 
 ## Start manually on the Aeon computer
 
-Use [the separate Talk installer option](../README.md#talk) on Linux x86_64 (glibc), the only tested host platform. Have standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. Tests used CPython 3.14 and Claude Code 2.1.358 with synthetic audio. A real voice, phone, microphone and speakers have not been tried. Start Aeon with Tau available for model discovery.
+Use [the separate Talk installer option](../README.md#talk) on Linux x86_64 (glibc), the only tested host platform. Have standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. Tests used CPython 3.14 and Claude Code 2.1.358 with synthetic audio. See [Known limits](#known-limits) for what has not been tried. Start Aeon with Tau available for model discovery.
 
 Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off in the account throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token, including checks made during warm-up. Turning on paid extra usage during the session may go unnoticed until the cached check expires. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
 
@@ -33,7 +33,7 @@ Tap the mic once, grant audio access, and wait for **Listening**. First use down
 - “What’s waiting in my Inbox?” Then “Read card 42” or “Ask its agent if that also affects desktop.” Questions go straight to the card agent and leave the card open. Activity shows requests, receipts and later replies. On a phone, tap the latest action for the full list.
 - “Answer with the second option.” Talk reads the card, choice and consequence. Say **approve**, or a natural form such as “Yes, I approve that,” after it finishes. A free answer uses a whole original turn. Merges and changes to standing merge permission take you to Aeon for a tap.
 - “Read the global profile, the card preferences and the garden Vision.” Try “Change the garden Vision to say we grow herbs.” After the exact readback, **approve** applies the reviewed change. An interrupted or muted readback gives no approval. Say “cancel” or make a correction. For safety, use the Profile page for edits in or below an existing standing merge section.
-- “Ask the orchestrator when the build finishes.” Or work out a plan together, then say “Send that to the orchestrator.” Talk sends the relevant original turns and agreed points immediately, even with replies muted. Interrupting the receipt won’t cancel the send. The receipt means Aeon queued the message. Ask “What did the orchestrator reply?” to read back chat. If the connection fails during a write, check Aeon before retrying. In a rare case, a browser that loses its connection to Talk before any reply starts may replay the request on its own, so a message or card question could arrive twice.
+- “Ask the orchestrator when the build finishes.” Or work out a plan together, then say “Send that to the orchestrator.” Talk sends the relevant original turns and agreed points immediately, even with replies muted. Interrupting the receipt won’t cancel the send. The receipt means Aeon queued the message. Ask “What did the orchestrator reply?” to read back chat. If the connection fails during a write, check Aeon before retrying.
 
 Recognition can be wrong. Confirmations depend on the words the recognizer heard and do not identify a speaker. Keep the microphone away from untrusted audio. Speech may normalize punctuation, numbers and Markdown. Check the exact caption if spelling or formatting matters.
 
@@ -42,6 +42,12 @@ Recognition can be wrong. Confirmations depend on the words the recognizer heard
 The clock opens saved conversations. Search by keyword, read a transcript, continue it from either device or delete it. Mentioning a keyword automatically supplies up to three ranked excerpts from other conversations, one per dialogue and up to 320 characters each. The activity list shows which conversations matched. Recent turns and a rolling note keep track of a longer discussion. Only original Captain turns in the active dialogue can be used as handoff excerpts. Resume an earlier conversation to send its original words.
 
 The sliders open reply preferences, model and effort. On first run, Talk defaults to the newest Sonnet in the Claude Code catalogue returned by Aeon’s `/api/engines`, at low effort. If Sonnet is unavailable, Talk uses the Quick chat recommendation. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. Model access can vary by account. Saved choices take precedence over the first-run default, and the choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
+
+## Known limits
+
+- **The merge phrase does not prove who spoke.** It shows that someone answered the current read-back through a paired Talk tab. Talk does not recognize voices, and a different voice saying the phrase was accepted in tests. Anyone with the private link can pair a tab while Talk runs.
+- **Noise gets in the way of spoken approvals.** Steady road, fan or crowd noise can end one early or keep it waiting for up to 30 seconds. Changing noise can also hide words. When Talk can’t verify an approval, it says that nothing was recorded. Move somewhere quieter, or answer in Aeon’s Inbox.
+- **Physical devices are untested.** Release testing used synthetic speech, a simulated mic, a phone-sized desktop browser and stand-in Serve routes. It did not use a physical phone, a real microphone or speakers, a moving car or a live tailnet. Try a hold and a spoken approval on an unimportant card before you rely on them.
 
 ## Phone on a private tailnet
 
