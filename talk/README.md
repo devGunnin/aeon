@@ -47,7 +47,7 @@ The sliders open reply preferences, model and effort. On first run, Talk default
 
 - **The merge phrase does not prove who spoke.** It shows that someone answered the current read-back through a paired Talk tab. Talk does not recognize voices, and a different voice saying the phrase was accepted in tests. Anyone with the private link can pair a tab while Talk runs.
 - **Noise gets in the way of spoken approvals.** Steady road, fan or crowd noise can end one early or keep it waiting for up to 30 seconds. Changing noise can also hide words. When Talk can’t verify an approval, it says that nothing was recorded. Move somewhere quieter, or answer in Aeon’s Inbox.
-- **Physical devices are untested.** Release testing used synthetic speech, a simulated mic, a phone-sized desktop browser and stand-in Serve routes. It did not use a physical phone, a real microphone or speakers, a moving car or a live tailnet. Try a hold and a spoken approval on an unimportant card before you rely on them.
+- **Physical devices are untested.** Release testing used synthetic speech, a simulated mic, and a phone-sized desktop browser. It did not use a physical phone, a real microphone or speakers, or a moving car. The caller check for Serve was tested only with stand-in routes, not real Tailscale Serve. Try a hold and a spoken approval on an unimportant card before you rely on them.
 
 ## Phone on a private tailnet
 
