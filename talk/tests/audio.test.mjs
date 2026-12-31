@@ -212,6 +212,7 @@ test("a short stop aborts the echo window and cannot become the next command", a
 
 test("discard separates a repeat from saved, failed and still queued fragments", async () => {
   const lane = new Intake(async (_, id) => {
+    if (id.cancel) throw Error("offline");
     if (id === 2) throw Error("missed");
     return { id, text: id === 4 ? "read the queue" : "send this" };
   }, 1);
@@ -224,6 +225,61 @@ test("discard separates a repeat from saved, failed and still queued fragments",
   assert.deepEqual(lane.missed, [1, 3]);
   assert.deepEqual(lane.parts, [{ id: 4, text: "read the queue" }]);
   assert.equal(lane.gap, false);
+});
+
+test("cancelled speech stays excluded when continuing a different saved conversation", async () => {
+  const cancellations = new Map();
+  const save = async (_, id) => {
+    if (id.cancel) throw Error("offline");
+    return { id, text: "cancelled" };
+  };
+  const first = new Intake(save, 1, cancellations);
+  await first.enqueue(1);
+  first.discard();
+  const second = new Intake(save, 2, cancellations);
+  for (let id = 2; id <= 62; id++) {
+    await second.enqueue(id);
+    second.discard();
+  }
+  const resumed = new Intake(first.api, 1, cancellations);
+  assert.deepEqual(resumed.missed, [1]);
+  assert.equal(second.missed.length, 60);
+});
+
+test("acknowledged stops leave only undelivered turns to retry", async () => {
+  const lane = new Intake(async (_, id) => {
+    if (id.cancel?.turns.includes(2)) throw Error("offline");
+    return { id, text: "words" };
+  }, 1);
+  for (const id of [1, 2, 3]) {
+    await lane.enqueue(id);
+    lane.discard();
+  }
+  await new Promise(setImmediate);
+  assert.deepEqual(lane.missed, [2]);
+});
+
+test("a stop is stored with speech still being transcribed, a normal turn stores nothing", async () => {
+  const stops = [], hold = Promise.withResolvers();
+  let segment;
+  const lane = new Intake(async (path, body) => {
+    if (body.cancel) { stops.push(body.cancel); throw Error("offline"); }
+    segment = path.split("segment=")[1];
+    if (body === 2) await hold.promise;
+    return { id: body, text: "words" };
+  }, 1);
+  await lane.enqueue(1);
+  const late = lane.enqueue(2);
+  await new Promise(setImmediate);
+  assert.equal(stops.length, 0);
+  lane.discard();
+  assert.deepEqual(stops, [{ dialogue: 1, turns: [1], segments: [segment] }]);
+  hold.resolve();
+  await late;
+  assert.deepEqual(stops[1], { dialogue: 1, turns: [2], segments: [] });
+  lane.discard();
+  assert.equal(stops.length, 2);
+  assert.deepEqual(lane.missed, [1, 2]);
 });
 
 test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
