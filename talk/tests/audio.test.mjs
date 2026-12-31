@@ -253,7 +253,8 @@ test("broken confirmation drains its tail and accepts a fresh hands-free turn", 
     }
     if (stage === "waiting") now += 700;
     else sequence++;
-    feed(100, .1, 1);
+    // Speech dips between syllables, so it never counts as background.
+    for (let i = 0; i < 12; i++) { feed(7, .1, 1); feed(2, .02, 1); }
     assert.ok(call.guard);
     feed(12, 0);
     assert.ok(drained);
@@ -348,4 +349,25 @@ test("merge synthesis keeps the first phrase fast and groups later fragments byt
   assert.equal(parts[0], "Card 42, atlas, item 317.");
   assert.ok(parts.length <= 4);
   assert.equal(parts.join(""), text);
+});
+
+test("steady noise after a broken confirmation still lets the Captain answer", async () => {
+  let sequence = 0, now = 0;
+  const recordings = [];
+  const call = new AudioCall(() => {}, (_, reason) => recordings.push(reason), () => {}, assert.fail, () => null);
+  const feed = (count, level) => {
+    for (let i = 0; i < count; i++) {
+      call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
+    }
+  };
+  feed(50, .002);
+  const drain = call.drain(new AbortController().signal);
+  feed(75, .02);
+  await drain;
+  assert.equal(call.guard, null);
+  feed(50, .02);
+  assert.equal(recordings.length, 0);
+  feed(10, .1);
+  feed(15, .02);
+  assert.deepEqual(recordings, ["quiet"]);
 });
