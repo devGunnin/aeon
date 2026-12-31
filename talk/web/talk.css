@@ -3,6 +3,7 @@
   --ink: light-dark(#222320,#f3f3ef); --line: light-dark(#e6e4de,#303236);
   --muted: light-dark(#676963,#a4a6ae); --accent: light-dark(#c43a05,#ff8d52);
   --card: light-dark(#fff,#232428); --ok: light-dark(#348661,#73cba1);
+  --live: light-dark(#00746e,#60e1ce); --bad: light-dark(#b23124,#ffa58b);
   --gutter: clamp(20px,4vw,72px);
   color-scheme: light dark; color: var(--ink); background: var(--paper);
   font: 14px/1.5 Inter, system-ui, sans-serif; letter-spacing: -.02em;
@@ -27,7 +28,7 @@ h1,h2 {letter-spacing: -.045em}
 h2 {font-size: 22px; font-weight: 600}
 main {display: grid; grid-template-columns: 1fr clamp(364px,32vw,490px); grid-template-rows: 100%; flex: 1; min-height: 0; position: relative}
 #stage {display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: clip; isolation: isolate; text-align: center; --tone: var(--accent)}
-[data-mode=listening]#stage {--tone: light-dark(#00746e,#60e1ce)}
+[data-mode=listening]#stage {--tone: var(--live)}
 #art {width: 100%; height: min(36dvh,430px); min-height: 0; position: relative}
 #art::before {content: ""; position: absolute; inset: -15% 0; background: radial-gradient(closest-side,color-mix(in srgb,var(--tone) 10%,transparent),transparent); z-index: -1}
 canvas {position: absolute; inset: 0; width: 100%; height: 100%}
@@ -45,10 +46,41 @@ nav .icon {width: 18px}
 nav [aria-pressed=true] {color: var(--ink); box-shadow: inset 0 -2px var(--accent)}
 #collapse, #count:empty {display: none}
 #count {border-radius: 8px; font-size: 12px; padding: 2px 7px; background: color-mix(in srgb,var(--accent) 12%, transparent); color: var(--accent)}
-#cards, #decision, #timeline {padding: 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; animation: rise .18s ease-out}
-#cards, #decision {display: flex; flex-direction: column; gap: 12px}
-#cards > *, #decision > * {flex: none}
-#cards h2, #decision h2 {line-height: 1.17; font-size: 24px}
+#board, #cards, #decision, #timeline {padding: 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; animation: rise .18s ease-out}
+#board, #cards, #decision {display: flex; flex-direction: column; gap: 12px}
+#board > *, #cards > *, #decision > * {flex: none}
+#board h2, #cards h2, #decision h2 {line-height: 1.17; font-size: 24px}
+#board {gap: 9px}
+#board > small {margin: -4px 0 4px}
+#board .eyebrow {margin-top: 12px}
+#board .row {margin: -10px 0 -4px}
+.stats {display: grid; grid-template-columns: repeat(auto-fit,minmax(74px,1fr)); gap: 8px}
+.stats div {background: var(--card); border: 1px solid var(--line); border-radius: 15px; padding: 11px 13px 10px}
+.stats b {display: block; font-size: 25px; font-weight: 560; line-height: 1.15; letter-spacing: -.045em; font-variant-numeric: tabular-nums}
+.stats .word b {font-size: 17px; line-height: 1.7; letter-spacing: -.03em; text-transform: capitalize}
+.stats small {margin-top: 2px; font-size: 12px; line-height: 1.25}
+.stats [data-tone=warn] b {color: var(--accent)}
+.stats [data-tone=live] b {color: var(--live)}
+.stats [data-tone=bad] b {color: var(--bad)}
+.stats [data-tone=ok] b {color: var(--ok)}
+.entry:has(.lead) {display: grid; grid-template-columns: auto 1fr; column-gap: 12px}
+.entry .lead {grid-row: span 3; align-self: start; margin-top: 1px; padding: 3px 8px; border-radius: 8px; background: var(--rail); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap}
+.entry b {font-size: 15px}
+.entry b ~ * {grid-column: 2}
+.entry small:not(.meta) {display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden}
+.entry .meta {font-size: 12px; margin-top: 5px}
+.entry[data-tone] .meta::before {content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: var(--muted)}
+.entry[data-tone=live] .meta::before {background: var(--live); animation: pulse 1.6s ease-in-out infinite}
+.entry[data-tone=warn] .meta::before {background: var(--accent)}
+.entry[data-tone=bad] .meta::before {background: var(--bad)}
+.entry[data-tone=ok] .meta::before {background: var(--ok)}
+@keyframes pulse {50% {opacity: .3}}
+.meter {display: grid; grid-template-columns: 1fr auto; gap: 7px 10px; padding: 13px 15px; border-radius: 15px; background: var(--card); border: 1px solid var(--line)}
+.meter b {font-weight: 580}
+.meter span {color: var(--muted); font-variant-numeric: tabular-nums}
+.meter i {grid-column: 1/-1; height: 6px; border-radius: 3px; background: linear-gradient(to right,var(--ok) var(--used),var(--line) 0)}
+.meter[data-tone=warn] i {--ok: var(--accent)}
+.meter small {grid-column: 1/-1; margin: 0; font-size: 12px}
 aside p, aside a {color: var(--muted); white-space: pre-wrap}
 aside a {display: inline-flex; align-items: center; justify-content: center; min-height: 44px; color: var(--accent)}
 aside .eyebrow {color: var(--accent); font-size: 11px; font-weight: 680; text-transform: uppercase; letter-spacing: .1em}
@@ -67,14 +99,25 @@ button.tile {position: relative; padding-right: 34px}
 #hold.pressed {animation: approve 1.25s linear forwards; background-image: linear-gradient(#ed541799,#ed541799); background-repeat: no-repeat}
 @keyframes approve {from {background-size: 0 100%} to {background-size: 100% 100%}}
 #fallback a {display: block; color: var(--accent); margin-top: .4em}
-#controls {gap: 18px; margin-top: clamp(14px,4vh,42px)}
+#chips {display: flex; justify-content: safe center; gap: 8px; width: min(94%,46em); height: 40px; margin-top: clamp(8px,1.6vh,18px); overflow-x: auto; scrollbar-width: none}
+#chips button {flex: none; min-height: 40px; padding: 0 15px; border-radius: 20px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-size: 13px; white-space: nowrap}
+#chips button:hover {color: var(--ink)}
+#chips .news {color: var(--accent); border-color: color-mix(in srgb,var(--accent) 45%,transparent)}
+#chips .news::before {content: ""; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; background: var(--accent)}
+#stage:not([data-mode=idle],[data-mode=listening]) #chips, main:has(#decision:not([hidden])) #chips {visibility: hidden}
+#compose {display: flex; align-items: center; width: min(86%,27em); margin-top: 18px; padding-left: 17px; border: 1px solid var(--line); border-radius: 23px; background: var(--card)}
+#compose:focus-within {border-color: var(--tone)}
+#compose input {flex: 1; height: 44px; padding: 0; border: 0; background: none; outline: 0}
+#compose button {border-radius: 50%; color: var(--muted)}
+#compose .icon {width: 18px}
+#controls {gap: 18px; margin-top: clamp(12px,2.6vh,34px)}
 #controls button {border-radius: 50%; background: var(--card); border: 1px solid var(--line); height: 52px; width: 52px; box-shadow: 0 2px 4px #38280707}
 #controls #mic,.primary {background: var(--ink); color: var(--paper); border: 0}
 #controls #mic {height: 72px; width: 72px; box-shadow: 0 0 0 6px color-mix(in srgb,var(--ink) 7%,transparent)}
 #mic .icon {height: 27px; width: 27px}
 #controls #end {background: light-dark(#fbece8,#2c2021); color: light-dark(#b23124,#ffa58b); border-color: transparent}
 #controls button:hover {box-shadow: 0 0 0 4px #8d79641a}
-#hint {font-size: 13px; margin-top: 16px; color: var(--muted); min-height: 20px}
+#hint {font-size: 13px; margin-top: 12px; color: var(--muted); min-height: 20px}
 aside {background: var(--rail); border-left: 1px solid var(--line); display: flex; flex-direction: column}
 #meta {margin-top: 4px; color: var(--muted); gap: 7px}
 #meta::before {content: ""; width: 7px; height: 7px; border-radius: 6px; background: var(--ok)}
@@ -107,42 +150,122 @@ label:first-child {flex: 2}
 #results button {display: block; width: 100%; text-align: left; padding: 10px; overflow-wrap: anywhere}
 #results p {white-space: pre-wrap}
 #results b {display: block}
+#peek, #context:empty {display: none}
+#context {display: grid; gap: 9px}
+#expand.unread::after {content: ""; background: var(--accent); width: 7px; height: 7px; border-radius: 50%}
+.delta {height: 4px; border-radius: 4px; background: linear-gradient(to right,var(--ok) var(--added),var(--bad) 0); margin-top: 7px}
+#question {font-size: 16px; width: min(88%,42em); color: var(--muted); max-height: 3em; overflow: auto; overflow-wrap: anywhere; flex: none; margin-top: 12px}
+#question::before {content: attr(data-who); color: var(--ink); font-weight: 600; margin-right: .65em}
+#question:empty, #sources:empty, #sources:not(:empty) ~ #chips {display: none}
+#sources {display: flex; flex: none; gap: 9px; width: min(92%,640px); justify-content: safe center; overflow-x: auto; padding: 5px; scroll-snap-type: x proximity}
+.source {display: flex; gap: 13px; padding: 11px 15px 11px 11px; flex: 1 0 46%; max-width: 400px; background: var(--card); border: 1px solid var(--line); border-radius: 17px; text-align: left; scroll-snap-align: start}
+.source:hover {border-color: var(--accent)}
+.source > :nth-child(2) {flex: 1}
+.source > :last-child {font-size: 22px; color: var(--muted)}
+.source b, .source small {display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.source small {font-size: 13px; margin-top: 2px}
+.graphic {width: 50px; height: 46px; flex: none; border-radius: 11px; color: var(--accent); background: color-mix(in srgb,currentColor 9%,transparent); display: flex; align-items: center; justify-content: center; gap: 3px}
+.graphic:has(i) {align-items: end; padding: 9px}
+.graphic i {flex: 1; background: currentColor; border-radius: 3px}
+.graphic i:nth-child(2) {color: var(--live)}
+.graphic.ring {background: conic-gradient(var(--live) var(--used),var(--line) 0); width: 46px; border-radius: 50%}
+.ring b {font-size: 12px; line-height: 36px; width: 36px; text-align: center; color: var(--ink); background: var(--card); border-radius: 50%}
+.thumbnail {display: block; width: 100%; max-height: 200px; object-fit: contain; border-radius: 10px; background: var(--rail)}
+#cards .cover {object-fit: cover; height: clamp(92px,17dvh,180px)}
+#cards .instructions .choice {flex: none; width: auto; padding: 6px 11px}
+#cards .instructions .eyebrow {margin: 0}
+#cards .tile b .eyebrow {display: inline; margin: 0 0 0 8px; font-size: 10px}
+.graphic .thumbnail {height: 100%; object-fit: cover}
+.entry .thumbnail, .entry a {grid-column: 1 / -1; margin-top: 8px}
+.entry a {min-height: 32px}
+.comparison {display: grid; gap: 6px}
+.comparison span {display: flex; justify-content: space-between}
+.comparison i {height: 6px; border-radius: 3px; background: linear-gradient(to right,var(--accent) var(--used),var(--line) 0)}
+.comparison i:nth-of-type(2) {--accent:var(--live)}
+.event button {font-size: 13px; color: var(--accent)}
+#caption {height: auto; max-height: min(15dvh,5em); margin-bottom: 14px}
+#stage {padding-bottom: 14px}
+#controls, #compose, #indicator, #chips {flex: none}
+#chips {height: auto; flex-wrap: wrap; overflow: visible}
+#chips button {max-width: 100%; white-space: normal; line-height: 1.2}
+#compose input {font-size: 16px}
+#hint {text-wrap: balance}
+aside {min-height: 0}
+#board .row {flex-wrap: wrap; gap: 4px}
+#board .row button {color: var(--accent)}
+#board > p {color: var(--ink); font-size: 15px}
+#board > a {align-self: start}
 @media (width <= 810px) and (height > 480px), (width <= 540px) {
-  header {height: 62px; gap: 6px}
+  header {height: 58px; gap: 6px}
   header span,h1,#brand {font-size: 19px}
   #brand {gap: 8px}
   #brand svg {width: 26px}
   main {display: flex; flex-direction: column}
-  #stage {flex: 1; min-height: 0}
+  #stage {flex: 1; min-height: 0; padding: 0}
   #art {height: 31dvh}
+  .stats .word b {font-size: 14px; line-height: 1.6}
+  .stats div {padding: 10px}
   #caption {font-size: clamp(21px,6.5vw,28px)}
+  #question {font-size: 14px; margin-top: 8px}
+  #sources {width: 96%}
+  main:not(:has(.open)) #stage[data-mode=idle] #question:empty ~ #peek {display: flex; width: min(90%,400px); flex: none}
+  .overview {flex: 1; max-width: none}
+  .source {flex-basis: 78%; padding: 9px; gap: 10px}
+  .source:only-child {flex-basis: 100%}
+  .source .graphic {height: 40px; width: 40px}
+  .ring b {width: 32px; line-height: 32px}
   #controls {margin-top: 2vh}
   #controls button {width: 50px; height: 50px}
   #controls #mic {width: 67px; height: 67px}
-  #hint {margin: 15px 8px 12px; font-size: 13px}
-  aside {border: 0; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); max-height: 57%; min-height: 0}
+  #hint {margin: 6px 8px; font-size: 13px}
+  #sources:not(:empty) ~ #controls {margin-top: 10px}
+  #stage:has(.source:not(.overview)) #compose {margin-top: 9px}
+  #compose {margin-top: 13px}
+  #chips {width: 100%; padding-inline: 12px}
+  #chips button {font-size: 12px; padding: 0 12px}
+  #chips button:nth-child(n+3) {display: none}
+  aside {border: 0; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom)}
   nav {justify-content: space-between; padding: 0 16px; gap: 12px; border: 0}
-  nav button {font-size: 14px; height: 54px}
+  nav button {font-size: 14px; height: 54px; gap: 6px}
   aside:not(.open) > :not(nav) {display: none !important}
   aside:not(.open) [aria-pressed] {box-shadow: none}
   #inbox {color: var(--ink)}
-  aside.open {border-radius: 24px 24px 0 0; box-shadow: 0 -14px 44px #0001; animation: rise .2s ease-out}
+  aside.open {width: 100%; flex: 1; border-radius: 24px 24px 0 0; box-shadow: 0 -14px 44px #0001; animation: rise .2s ease-out; padding-bottom: 0}
   aside.open #collapse {display: flex; margin-left: auto}
-  .open nav {justify-content: start; gap: 20px}
+  .open nav {gap: 12px; padding-inline: 16px 8px}
   .open nav button {height: 46px}
-  #cards, #decision, #timeline {padding: 12px 20px 16px}
-  #cards {gap: 9px}
-  #cards .row {margin-block: -8px}
+  #board, #cards, #decision, #timeline {padding: 12px 20px 16px}
+  #board h2, #cards h2, #decision h2 {font-size: 21px}
+  #board .row, #cards .row {margin-block: -8px}
+  #cards {gap: 8px}
   #cards .tile {padding-block: 11px}
-  #cards h2, #decision h2 {font-size: 21px}
-  main:has(.open) #art {height: auto; flex: 1; max-height: 29dvh}
-  main:has(.open) #hint {display: none}
+  #cards .cover {height: 9dvh}
+  #cards .row small {font-size: 12px}
+  #cards .tile[data-letter] {padding-block: 9px}
+  #cards .instructions .eyebrow {font-size: 10px}
+  #cards .instructions {margin-block: 0}
+  #cards .tile b .eyebrow {letter-spacing: .03em}
+  main:has(.open) {align-items: center; text-align: center; isolation: isolate}
+  main:has(.open) #stage {display: contents}
+  main:has(.open) aside {text-align: left}
+  main:has(.open) #art {height: 12dvh}
+  main:has(.open) :is(#hint,#chips,#compose) {display: none}
   main:has(.open) #indicator {font-size: 13px; margin-bottom: 5px}
-  main:has(.open) #caption {font-size: 17px; height: 3.85em}
-  main:has(.open) #controls {margin: 5px 0 11px}
+  main:has(.open) #caption {font-size: 17px; max-height: 4.95em; margin-bottom: 9px}
+  main:has(.open) #controls {justify-content: center; order: 1; width: 100%; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); margin: 0}
   main:has(.open) #controls button {height: 44px; width: 44px}
   main:has(.open) #controls #mic {height: 49px; width: 49px}
   main:has(.open) #mic svg {width: 21px}
+  main:has(.open) #sources {margin: -4px 0 6px}
+  main:has(.open) .source {flex-basis: 42%; min-height: 44px; padding: 6px 11px}
+  main:has(.open) .source :is(small,.graphic) {display: none}
+  main:has(#decision:not([hidden])) #sources {display: none}
+  #decision {width: 100%; margin-block: auto 0; padding-bottom: 14px}
+  aside:has(#decision:not([hidden])) {flex: 0 1 auto; min-height: 0}
+  main:has(#decision:not([hidden])) #art {flex: 1; max-height: 31dvh}
+  main:has(#decision:not([hidden])) aside {margin-top: auto}
+  main:has(#decision:not([hidden])) #controls {flex-shrink: 0}
+  main:has(#decision:not([hidden])) #caption {margin-bottom: 18px}
 }
 @media (height <= 480px) and (width > 540px) {
   main {grid-template-columns: 1fr 46%}
@@ -151,10 +274,27 @@ label:first-child {flex: 2}
 }
 @media (height < 660px) {
   header {height: 46px}
-  #hint {display: none}
+  #hint, #chips, #peek {display: none !important}
+  #compose {margin: 7px 0}
+  #question {font-size: 13px; margin-top: 3px; max-height: 1.5em}
+  #sources {padding-block: 2px}
+  .source {padding: 5px 8px}
+  #caption {margin-bottom: 4px}
+  main:has(.open) #art {height: 7dvh}
+  #cards .cover {height: 56px}
+  nav {gap: 6px}
   #controls,#indicator {margin: 4px 0}
   #caption,#caption.long,main:has(.open) #caption {font-size: 16px; height: 2.55em}
   #controls #mic {width: 50px; height: 50px}
+}
+@media (width < 370px), (height <= 480px) and (width < 920px) {
+  nav button:not(#collapse) .icon {display: none}
+  nav, .open nav {gap: 8px}
+}
+@media (height <= 480px) {
+  #art {height: 12dvh}
+  #sources .source :is(.graphic, small) {display: none}
+  #sources .source {min-height: 38px}
 }
 @media (prefers-reduced-motion: reduce) {
   * {animation: none !important; transition: none !important}

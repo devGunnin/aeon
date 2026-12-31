@@ -146,6 +146,15 @@ impl Memory {
             .context("Captain excerpt unavailable")
     }
 
+    /// When the Captain last spoke in an earlier conversation.
+    pub fn last_talked(&self, dialogue: i64) -> Result<Option<i64>> {
+        Ok(self.db()?.query_row(
+            "SELECT max(at) FROM turns WHERE role='captain' AND dialogue<>?1",
+            [dialogue],
+            |r| r.get(0),
+        )?)
+    }
+
     /// A long run of tool calls must not push agreed points out of recent history.
     pub fn summary(&self, dialogue: i64) -> Result<Option<String>> {
         Ok(self

@@ -282,8 +282,7 @@ impl App {
 
     pub async fn commit(self: &Arc<Self>, key: Key) -> Result<Value> {
         let change = self.gate.lock().unwrap().take(&key)?;
-        let (ok, receipt) = self.apply(key.dialogue, change, String::new()).await?;
-        Ok(json!({"ok":ok,"receipt":receipt,"say":receipt}))
+        self.apply(key.dialogue, change, String::new()).await
     }
 }
 
@@ -437,6 +436,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn operator_changes_need_voice_and_send_only_the_reviewed_value() {
+        use crate::{
+            aeon::{Aeon, Outcome, Tool},
+            memory::Memory,
+        };
+        use axum::{
+            Json, Router,
+            routing::{delete, get},
+        };
+
+        let router = Router::new()
+            .route(
+                "/api/settings",
+                get(async || {
+                    Json(json!({"settings":[
+                        {"key":"calm","value":"off"},{"key":"max_agents","value":"3"}
+                    ]}))
+                })
+                .put(async |Json(body): Json<Value>| {
+                    assert!(
+                        body == json!({"set":{"calm":"on"},"base":{"calm":"off"}})
+                            || body == json!({"set":{"max_agents":"5"},"base":{"max_agents":"3"}})
+                    );
+                    Json(json!({}))
+                }),
+            )
+            .route(
+                "/api/memory",
+                get(async || Json(json!({"memories":[{"id":6,"text":"Use Node 22"}]}))),
+            )
+            .route("/api/memory/6", delete(async || Json(json!({"forgotten":6}))))
+            .route(
+                "/api/directives",
+                get(async || Json(json!({"directives":[{"id":7,"text":"Hold billing"}]}))).post(
+                    async |Json(body): Json<Value>| {
+                        assert_eq!(body, json!({"text":"No Friday releases"}));
+                        Json(json!({"directive":{"id":8}}))
+                    },
+                ),
+            )
+            .route("/api/directives/7", delete(async || Json(json!({"cleared":7}))));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let aeon = Aeon::new(socket.local_addr().unwrap().port()).unwrap();
+        tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        let dir = std::env::temp_dir().join(format!("talk-review-{}", std::process::id()));
+        let memory = Memory::open(&dir).unwrap();
+        let mut gate = Gate::default();
+        let lease = gate.start().unwrap()["lease"].as_str().unwrap().to_owned();
+        for (tool, detail, expected) in [
+            (
+                json!({"tool":"directive","text":"No Friday releases"}),
+                "No Friday releases",
+                "Directive 8 is set.",
+            ),
+            (json!({"tool":"directive","clear":7}), "Hold billing", "Cleared directive 7."),
+            (json!({"tool":"forget","id":6}), "Use Node 22", "Forgot memory 6."),
+            (
+                json!({"tool":"setting","key":"calm","value":"on"}),
+                "from off to on",
+                "Setting changed.",
+            ),
+            (
+                json!({"tool":"setting","key":"max_agents","value":"5"}),
+                "from 3 to 5",
+                "Setting changed.",
+            ),
+        ] {
+            let action: Tool = serde_json::from_value(tool).unwrap();
+            let Outcome::Review(review) = aeon.prepare(action, &memory, 1).await.unwrap() else {
+                panic!()
+            };
+            let reply = gate.prepare(1, &lease, review).unwrap();
+            let words = reply["say"].as_str().unwrap();
+            assert!(words.contains(detail));
+            assert_eq!(reply["ordinary"], false);
+            let id = reply["review"].as_str().unwrap();
+            let ticket = gate.read(id, words, Duration::ZERO).unwrap().unwrap().into();
+            let mut key = Key { dialogue: 1, lease: lease.clone(), ticket };
+            key.ticket = gate.arm(&key).unwrap()["ticket"].as_str().unwrap().into();
+            assert!(gate.hold(&key).is_err());
+            assert!(gate.take(&key).is_err());
+            gate.begin(&key, 0).unwrap();
+            key.ticket =
+                gate.recognized(&key, "Approve.").unwrap()["ticket"].as_str().unwrap().into();
+            assert_eq!(aeon.apply(gate.take(&key).unwrap()).await.unwrap().0, expected);
+            assert!(gate.take(&key).is_err());
+        }
+        for (key, value) in [("merge_method", "merge"), ("calm", "yes"), ("max_agents", "17")] {
+            let action = Tool::Setting { key: key.into(), value: value.into() };
+            assert!(!matches!(aeon.prepare(action, &memory, 1).await, Ok(Outcome::Review(_))));
+        }
+        drop(memory);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn one_scoped_choice_after_echo_with_an_unchanged_card() {
         use crate::{
             aeon::{Aeon, Outcome},
@@ -547,7 +642,7 @@ mod tests {
             assert!(gate.take(&key).is_err());
             *current.lock().unwrap() = data.clone();
             if case == "valid" {
-                assert!(result.unwrap().contains("still has to merge"));
+                assert!(result.unwrap().0.contains("still has to merge"));
                 assert_eq!(
                     writes.try_recv().unwrap(),
                     json!({"choice":{"label":label,"revision":4}})

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use crate::{memory::Memory, reads};
+use crate::{memory::Memory, reads, show};
 
 pub struct Aeon {
     base: Url,
@@ -17,8 +17,15 @@ pub struct Aeon {
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Tool {
     Status,
-    Items { offset: Option<usize> },
-    Item { id: u64 },
+    Brief,
+    Agents,
+    Usage,
+    Memory,
+    Directives,
+    Assets { id: Option<u64> },
+    Settings,
+    Items { offset: Option<usize>, all: Option<bool> },
+    Item { id: u64, changes: Option<bool>, log: Option<bool> },
     Inbox { offset: Option<usize> },
     Card { id: u64, evidence: Option<bool>, aloud: Option<bool>, summary: Option<bool> },
     Profile { repo: Option<String> },
@@ -31,6 +38,9 @@ pub enum Tool {
     EditProfile { repo: Option<String>, old: String, new: String },
     EditVision { repo: String, old: String, new: String, rationale: String, tradeoffs: String },
     Send { turns: Vec<i64>, agreed: String },
+    Directive { text: Option<String>, clear: Option<u64> },
+    Forget { id: u64 },
+    Setting { key: String, value: String },
 }
 
 pub enum Outcome {
@@ -55,6 +65,10 @@ pub enum Change {
     MergeCard(Box<crate::merge::Decision>),
     Profile(Option<String>, Value),
     Vision(String, Value),
+    Directive(String),
+    ClearDirective(u64),
+    Forget(u64),
+    Setting(Value),
 }
 
 impl Aeon {
@@ -111,6 +125,87 @@ impl Aeon {
         self.request(Method::POST, self.url(path), Some(body)).await
     }
 
+    /// The words of one numbered note, read at the moment it is about to change.
+    async fn note(&self, path: &str, key: &str, id: u64) -> Result<String> {
+        let list = self.get(path).await?;
+        list[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["id"] == id)
+            .and_then(|n| n["text"].as_str())
+            .map(str::to_owned)
+            .with_context(|| format!("There is no number {id}. Read the list again."))
+    }
+
+    // The paired browser can read only a listed image. Neither the model
+    // nor the browser supplies the host, route or content type.
+    pub async fn preview(
+        &self,
+        item: Option<u64>,
+        path: &str,
+        version: Option<&str>,
+    ) -> Result<(&'static str, axum::body::Bytes)> {
+        let route = item.map_or_else(|| "assets".into(), |id| format!("assets?item={id}"));
+        let data = self.get(&route).await?;
+        let file = data["shelves"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["item_id"] == json!(item))
+            .flat_map(|s| s["assets"].as_array().into_iter().flatten())
+            .find(|f| f["path"] == path && f["kind"] == "image")
+            .context("No image preview")?;
+        let src = file["src"].as_str().context("Image not ready")?;
+        ensure!(version.is_none_or(|v| v == src), "Image changed");
+        let base = Url::parse(data["origin"].as_str().context("No asset origin")?)?;
+        let url = base.join(src)?;
+        ensure!(
+            base.scheme() == "http"
+                && base.host_str() == Some("127.0.0.1")
+                && url.origin() == base.origin(),
+            "No local preview"
+        );
+        let image = self.client.get(url).send().await?.error_for_status()?;
+        let mime = match image.headers().get("content-type").and_then(|v| v.to_str().ok()) {
+            Some("image/png") => "image/png",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/webp") => "image/webp",
+            Some("image/gif") => "image/gif",
+            Some("image/avif") => "image/avif",
+            _ => bail!("Open this file in Aeon"),
+        };
+        ensure!(
+            image.content_length().is_some_and(|n| n <= 8 * 1024 * 1024),
+            "Open the full image in Aeon"
+        );
+        ensure!(
+            image.headers().get("cache-control").is_none_or(|v| v != "no-cache"),
+            "Image changed"
+        );
+        Ok((mime, image.bytes().await?))
+    }
+
+    pub async fn brief(&self, last_talked: Option<i64>) -> Result<Value> {
+        let (status, cards, agents, items, chat, directives) = tokio::join!(
+            self.get("status"),
+            self.get("cards"),
+            self.get("agents"),
+            self.get("items?recent=50"),
+            self.get("chat?limit=30"),
+            self.get("directives"),
+        );
+        Ok(show::brief(show::Parts {
+            status: status?,
+            cards: cards?,
+            agents: agents?,
+            items: items?,
+            chat: chat?,
+            directives: directives?,
+            last_talked,
+        }))
+    }
+
     pub async fn prepare(&self, tool: Tool, memory: &Memory, dialogue: i64) -> Result<Outcome> {
         use Outcome::{Immediate, Read, Tap};
         use Tool::*;
@@ -130,14 +225,59 @@ impl Aeon {
                 }
                 Read(short(&status["text"]), status)
             }
-            Items { offset } | Inbox { offset } => {
+            Brief => {
+                let brief = self.brief(memory.last_talked(dialogue)?).await?;
+                Read("Overview".into(), brief)
+            }
+            Agents => {
+                let data = show::agents(&self.get("agents").await?);
+                Read(format!("{} agents", data["agents"].as_array().map_or(0, Vec::len)), data)
+            }
+            Usage => Read("Subscription limits".into(), show::usage(&self.get("usage").await?)),
+            Memory => {
+                let data = show::notes(&self.get("memory").await?, "memories");
+                Read(
+                    format!("{} memories", data["total"]),
+                    json!({"total":data["total"],"memory":data["memories"]}),
+                )
+            }
+            Directives => {
+                let data = show::notes(&self.get("directives").await?, "directives");
+                Read(format!("{} directives", data["total"]), data)
+            }
+            Assets { id } => {
+                let path = id.map_or_else(|| "assets".to_owned(), |id| format!("assets?item={id}"));
+                let data = show::assets(&self.get(&path).await?, id);
+                Read("Files from the work".into(), data)
+            }
+            Settings => {
+                let (settings, repos) = tokio::try_join!(self.get("settings"), self.get("repos"))?;
+                Read("Settings".into(), show::settings(&settings, &repos))
+            }
+            Items { offset, all: Some(true) } => {
+                let (_, data) = reads::list(
+                    "items",
+                    self.get("items?all=true").await?,
+                    offset.unwrap_or_default(),
+                )?;
+                Read(format!("{} items, finished ones included", data["total"]), data)
+            }
+            Items { offset, .. } | Inbox { offset } => {
                 let list = if matches!(tool, Inbox { .. }) { "cards" } else { "items" };
                 let (receipt, data) =
                     reads::list(list, self.get(list).await?, offset.unwrap_or_default())?;
                 Read(receipt, data)
             }
-            Item { id } => {
-                let data = self.get(&format!("items/{id}")).await?;
+            Item { id, changes, log } => {
+                let mut data = self.get(&format!("items/{id}")).await?;
+                if changes == Some(true) {
+                    data["changes"] =
+                        show::changes(self.get(&format!("items/{id}/diff")).await.ok());
+                }
+                if log == Some(true) {
+                    data["latest_steps"] =
+                        show::steps(self.get(&format!("items/{id}/log?limit=12")).await.ok());
+                }
                 Read(short(&data["item"]["title"]), data)
             }
             Card { id, evidence, .. } => {
@@ -290,15 +430,66 @@ impl Aeon {
                     Change::Vision(repo, body),
                 )
             }
+            Directive { text: Some(text), clear: None } => {
+                let text = text.trim().to_owned();
+                ensure!(
+                    !text.is_empty() && text.chars().count() <= 600,
+                    "Give the directive in a sentence or two."
+                );
+                review(
+                    format!("Set a directive that holds until you clear it. {text}"),
+                    Change::Directive(text),
+                )
+            }
+            Directive { text: None, clear: Some(id) } => {
+                let text = self.note("directives", "directives", id).await?;
+                review(format!("Clear directive {id}. {text}"), Change::ClearDirective(id))
+            }
+            Directive { .. } => bail!("Give the directive's words, or the number of one to clear."),
+            Forget { id } => {
+                let text = self.note("memory", "memories", id).await?;
+                review(format!("Forget memory {id}. {text}"), Change::Forget(id))
+            }
+            Setting { key, value } => {
+                let allowed = match key.as_str() {
+                    "max_agents" => value.parse::<u8>().is_ok_and(|n| (1..=16).contains(&n)),
+                    "calm" => matches!(value.as_str(), "on" | "off"),
+                    _ => {
+                        return Ok(Tap(
+                            "That setting changes on the Agents page in Aeon, or ask the orchestrator.".into(),
+                            "agents".into(),
+                        ));
+                    }
+                };
+                ensure!(
+                    allowed,
+                    "Use a number from 1 to 16 for max_agents, or on or off for calm."
+                );
+                let settings = self.get("settings").await?;
+                let old = settings["settings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|s| s["key"] == key.as_str())
+                    .and_then(|s| s["value"].as_str())
+                    .context("Aeon does not list that setting")?;
+                ensure!(old != value, "It is already {value}.");
+                let name = if key == "calm" { "calm mode" } else { "the number of agents at once" };
+                review(
+                    format!("Change {name} from {old} to {value}."),
+                    Change::Setting(json!({"set":{key.as_str():value},"base":{key.as_str():old}})),
+                )
+            }
         })
     }
 
-    pub async fn apply(&self, change: Change) -> Result<String> {
-        match change {
+    pub async fn apply(&self, change: Change) -> Result<(String, Option<u64>)> {
+        let receipt = match change {
             Change::Handoff(body) => {
                 let sent = self.post("talk/handoff", body).await?;
-                ensure!(sent["message"]["id"].is_u64(), "Aeon did not confirm the message");
-                Ok(format!("Queued for the orchestrator as message {}.", sent["message"]["id"]))
+                let id =
+                    sent["message"]["id"].as_u64().context("Aeon did not confirm the message")?;
+                return Ok((format!("Queued for the orchestrator as message {id}."), Some(id)));
             }
             Change::Ask(id, text) => {
                 self.post(
@@ -335,7 +526,27 @@ impl Aeon {
                     .with_context(|| format!("Check Vision card {id} in Inbox before retrying"))?;
                 Ok(format!("Adopted the {repo} Vision on card {id}."))
             }
-        }
+            Change::Directive(text) => {
+                let made = self.post("directives", json!({"text":text})).await?;
+                let id = made["directive"]["id"]
+                    .as_u64()
+                    .context("Aeon did not confirm the directive")?;
+                Ok(format!("Directive {id} is set."))
+            }
+            Change::ClearDirective(id) => {
+                self.request(Method::DELETE, self.url(&format!("directives/{id}")), None).await?;
+                Ok(format!("Cleared directive {id}."))
+            }
+            Change::Forget(id) => {
+                self.request(Method::DELETE, self.url(&format!("memory/{id}")), None).await?;
+                Ok(format!("Forgot memory {id}."))
+            }
+            Change::Setting(body) => {
+                self.request(Method::PUT, self.url("settings"), Some(body)).await?;
+                Ok("Setting changed.".into())
+            }
+        }?;
+        Ok((receipt, None))
     }
 }
 

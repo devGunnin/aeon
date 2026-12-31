@@ -179,7 +179,13 @@ export function likelyReads(text, focus) {
   if (numbered) {
     const id = NUMBERS[numbered[2].toLowerCase()] || +numbered[2];
     if (!Number.isSafeInteger(id) || id < 1) return [];
-    if (numbered[1].toLowerCase() === "item") return [{ tool: "item", id }];
+    if (numbered[1].toLowerCase() === "item") {
+      const item = { tool: "item", id };
+      if (/\b(files?|change[ds]?|diff|touch(ed|es)?)\b/i.test(said)) item.changes = true;
+      if (/\b(log|steps?|last thing|latest|doing now|stuck|quiet)\b/i.test(said)) item.log = true;
+      if (/\b(screenshots?|recordings?|videos?|assets?|evidence)\b/i.test(said)) return [item, { tool: "assets", id }];
+      return [item];
+    }
     const card = { tool: "card", id };
     if (/\b(change[ds]?|diff|lands?|risks?|risky|explain|how)\b/i.test(said)) card.evidence = true;
     // Only a whole request to read one card or its options can skip thinking.
@@ -197,13 +203,27 @@ export function likelyReads(text, focus) {
     // An interrupted list needs a fresh read, never a guessed position.
     return [{ tool: "card", id: focus.id, aloud: !focus.complete }];
   }
-  const reads = [];
+  // The overview already holds the queue, the cards and the latest reply.
+  if (/\b(catch me up|bring me up to (speed|date)|brief me|what did i miss|what have i missed|while i was (away|gone|out|asleep)|since (we|i) last (spoke|talked)|what'?s new|overview|how much (has|have|did) .{0,30}\bcost|\bspent\b|everything)\b/i.test(said)) {
+    return [{ tool: "brief" }];
+  }
+  const pages = [];
+  for (const [pattern, tool] of [
+    [/\b(usage|subscription|quota|rate limit(ed)?|limits? (left|reset)|how much (claude|codex|agy) .{0,12}left)\b/i, "usage"],
+    [/\b(agents?|workers?)\b.{0,40}\b(doing|working|busy|up to|running|stuck|quiet)\b|\bwho(?:'s| is) working\b|\bwhich model\b|\bwhat(?:'s| is) running\b|\brunning (?:right )?now\b/i, "agents"],
+    [/\bdirectives?\b/i, "directives"],
+    [/\b(memory|memories|remembers?|remembered)\b/i, "memory"],
+    [/\b(screenshots?|recordings?|videos?|assets?|evidence|attachments?)\b/i, "assets"],
+    [/\b(settings?|repos|repositories|calm mode|how many agents|agents? (can|may) run)\b/i, "settings"],
+  ]) if (pattern.test(said)) pages.push({ tool });
+  // The agents list names what is running, so it replaces the bare counts.
+  const reads = pages, working = pages.some(page => page.tool === "agents");
   for (const [pattern, tool] of [
     [/\b(inbox|cards?|waiting (for|on) me|needs? me|(blocked|stuck) on me|decisions?|merge|options?)\b/i, "inbox"],
     [/\b(queue|queued|blocking|holding up|waiting on me)\b/i, "items"],
     [/\b(status|running|going on|progress|busy|working on|happened|fail(ed|ing|ure)?|blocked|stuck|stands|summary|work going|finished|done)\b/i, "status"],
     [/\borchestrator\b.{0,40}\b(say|said|says|answer|answered|reply|replied)\b|\brepl(y|ies) from (the )?orchestrator\b/i, "chat"],
-  ]) if (pattern.test(said)) reads.push({ tool });
+  ]) if (pattern.test(said) && !(tool === "status" && working)) reads.push({ tool });
   return reads.slice(0, 2);
 }
 

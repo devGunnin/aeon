@@ -1,3 +1,4 @@
+import { comparison, excerpt, sources } from "./sources.mjs";
 import { waveform } from "./wave.mjs";
 import { AudioCall, likelyReads, Intake, unfinished } from "./audio.mjs";
 
@@ -11,6 +12,10 @@ const node = (tag, text) => {
 const wave = waveform($("wave"));
 
 if (location.hash) {
+  if (sessionStorage.getItem("talk") !== location.hash.slice(1)) {
+    sessionStorage.removeItem("after");
+    sessionStorage.removeItem("sent");
+  }
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
@@ -32,7 +37,7 @@ async function api(name, body = {}, signal) {
     try { message = JSON.parse(text).error; } catch { /* Plain HTTP error */ }
     throw Error(message || UNREACHABLE);
   }
-  return name === "speak" ? response : response.json();
+  return name === "speak" || name === "preview" ? response : response.json();
 }
 
 const actions = {
@@ -41,20 +46,29 @@ const actions = {
   items: ["Read queue"], item: ["Read item"], status: ["Check status"], recall: ["Recall conversations","history"],
   profile: ["Read profile"], vision: ["Read Vision"], preferences: ["Read card preferences"],
   edit_profile: ["Update profile"], edit_vision: ["Update Vision"],
+  brief: ["Read overview"], agents: ["Read agents"], usage: ["Check usage"], memory: ["Read memory"],
+  directives: ["Read directives"], assets: ["Read files"], settings: ["Read settings"],
+  directive: ["Change directive", "answer"], forget: ["Forget memory", "answer"], setting: ["Change setting", "answer"],
 };
+// What the stage says while a read is under way.
+const doing = name => name.replace(/^Message\b/, "Messaging").replace(/^(Read|Check|Ask|Recall)(ed)?\b/, "$1ing")
+  .replace(/^(Answer|Update|Change|Forget)\b.*/, "Preparing read-back");
 
 const panel = document.querySelector("aside");
 const cards = $("cards");
+const board = $("board");
 const hold = $("hold");
 let generation = 0, selected, holding, choosing;
 
-function tab(inbox) {
-  cards.hidden = !inbox;
-  $("timeline").hidden = inbox;
-  $("inbox").setAttribute("aria-pressed", String(inbox));
-  $("expand").setAttribute("aria-pressed", String(!inbox));
+function tab(name) {
+  board.hidden = name !== "now";
+  cards.hidden = name !== "inbox";
+  $("timeline").hidden = name !== "activity";
+  for (const [id, pane] of [["now", "now"], ["inbox", "inbox"], ["expand", "activity"]]) {
+    $(id).setAttribute("aria-pressed", String(name === pane));
+  }
 }
-tab(false);
+tab("now");
 
 // The second half of a double tap must not press what the first one uncovered.
 let shown = 0;
@@ -75,12 +89,278 @@ function tile(title, detail, click) {
   return el;
 }
 
-function openInAeon(id) {
+function openInAeon(path) {
   const link = node("a", "Open in Aeon ↗");
-  link.href = config.aeon + "/#/inbox/" + id;
+  link.href = config.aeon + "/#/" + path;
   link.target = "_blank";
   link.rel = "noopener";
   return link;
+}
+
+// The Now tab draws what Talk last read, from the same data the model was given.
+// At rest it shows Aeon as it stands, with no model call.
+let home, current, news, hints = [], glanced = 0, dirty = true;
+
+const images = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!isIntersecting || document.hidden) continue;
+    images.unobserve(target);
+    target.loadPreview();
+  }
+});
+
+// Coalesce the strip and panel when both show the same version.
+const pendingImages = new Map();
+async function preview(image) {
+  const key = JSON.stringify(image);
+  if (!pendingImages.has(key)) {
+    const request = api("preview", image).then(r => r.blob()).finally(() => pendingImages.delete(key));
+    pendingImages.set(key, request);
+  }
+  return pendingImages.get(key);
+}
+
+function thumbnail(image) {
+  const img = node("img");
+  img.alt = image.path;
+  img.className = "thumbnail";
+  img.loadPreview = async () => {
+    try {
+      const blob = await preview(image);
+      if (!img.isConnected) return;
+      const url = URL.createObjectURL(blob);
+      img.onload = img.onerror = () => {
+        URL.revokeObjectURL(url);
+        if (!img.naturalWidth) img.remove();
+      };
+      img.src = url;
+    } catch { img.remove(); } // Missing or changed file. Keep the caption and Aeon link.
+  };
+  images.observe(img);
+  return img;
+}
+
+function reset(container, ...children) {
+  for (const img of container.querySelectorAll(".thumbnail")) images.unobserve(img);
+  container.replaceChildren(...children);
+}
+
+const sourcesBar = $("sources");
+function question(text, who = "You") {
+  $("question").dataset.who = who;
+  reset(sourcesBar);
+  $("question").textContent = text;
+  $("question").scrollTop = 0;
+}
+
+function graph(measure) {
+  const group = node("div");
+  group.className = "comparison";
+  for (const {label, value, percent} of comparison(measure)) {
+    const text = node("span", label);
+    text.append(node("b", value));
+    group.append(text);
+    if (percent != null) {
+      const bar = node("i");
+      bar.style.setProperty("--used", percent + "%");
+      group.append(bar);
+    }
+  }
+  group.append(node("small", measure.source ? "From " + measure.source : "Card agent · Unverified"));
+  return group;
+}
+
+function sourceCard(view) {
+  const el = node("button");
+  el.className = "source";
+  el.onclick = () => {
+    if ($("decision").hidden) return show(view);
+    const details = $("context");
+    reset(details, node("b", view.title));
+    sections(details, view.sections);
+    details.scrollIntoView({block:"nearest"});
+  };
+  const graphic = node("span");
+  graphic.className = "graphic";
+  const file = view.sections.flatMap(p => p.rows || []).find(r => r.image);
+  const meter = view.sections.find(p => p.meters?.length)?.meters[0];
+  const stats = view.sections.find(p => p.stats)?.stats;
+  const measure = view.sections.find(p => p.measure)?.measure;
+  if (file || view.cover) graphic.append(thumbnail(view.cover ?? file.image));
+  else if (meter) {
+    graphic.classList.add("ring");
+    graphic.style.setProperty("--used", Math.min(100, Math.max(0, meter.used)) + "%");
+    graphic.append(node("b", meter.used + "%"));
+  } else if (measure || stats?.every(s => Number.isFinite(s.value))) {
+    const values = measure ? comparison(measure).map(m => m.percent) : stats.map(s => s.value);
+    const max = Math.max(1, ...values);
+    for (const v of values) {
+      const bar = node("i");
+      bar.style.height = 100 * v / max + "%";
+      graphic.append(bar);
+    }
+  } else {
+    const icon = $("indicator").firstElementChild.cloneNode(true);
+    icon.firstElementChild.setAttribute("href", "#i-" + (actions[view.tool]?.[1] || "read"));
+    graphic.append(icon);
+  }
+  const body = node("span");
+  body.append(node("b", view.title), node("small", excerpt(view)));
+  el.append(graphic, body, node("span", "›"));
+  return el;
+}
+
+function beginSources(signal, text, who) {
+  question(text, who);
+  return sources(signal, views => {
+    reset(sourcesBar, ...views.map(sourceCard));
+    // On phones the strip is the preview. Never expand a sheet from a read.
+    if (cards.hidden && $("timeline").hidden && current !== views[0]) draw(views[0]);
+  });
+}
+
+function receiptView(action, result) {
+  const id = action.id ?? action.clear;
+  const link = {send:"chat", ask:"inbox/" + id, answer:"inbox/" + id,
+    edit_profile:"profile", edit_vision:"profile", directive:"directives", forget:"memory", setting:"agents"}[action.tool];
+  return {tool:action.tool, result:true, id:result.message ?? id, link:result.link || link,
+    title:result.message ? "Chat · Sent as message " + result.message :
+      result.review ? "Read-back" : result.ok === false ? "Check delivery" : "Receipt",
+    sections:[...new Set([action.agreed || action.question || action.label, result.say, result.receipt])]
+      .filter(Boolean).map(text => ({text}))};
+}
+
+function entry(row, link, cover) {
+  const act = row.card ? () => { inbox(); selected = row.card; } : row.ask ? () => ask(row.ask) : null;
+  const el = tile(row.title, row.detail, act);
+  el.classList.add("entry");
+  if (row.tone) el.dataset.tone = row.tone;
+  if (row.lead) {
+    const lead = node("span", row.lead);
+    lead.className = "lead";
+    el.prepend(lead);
+  }
+  if (row.meta) {
+    const meta = node("small", row.meta);
+    meta.className = "meta";
+    el.append(meta);
+  }
+  if (row.image && row !== cover) el.append(thumbnail(row.image));
+  if (row.added + row.removed > 0) {
+    const lines = node("i");
+    lines.className = "delta";
+    lines.style.setProperty("--added", 100 * row.added / (row.added + row.removed) + "%");
+    el.append(lines);
+  }
+  if (row.link && row.link !== link && config?.aeon && !act) el.append(openInAeon(row.link));
+  return el;
+}
+
+function draw(view = home) {
+  if (!view) return;
+  current = view;
+  const top = node("div");
+  top.className = "row";
+  if (view !== home) {
+    const back = node("button", "‹ Now");
+    back.onclick = () => draw();
+    top.append(back);
+  }
+  if (view.link && config?.aeon) top.append(openInAeon(view.link));
+  if (selected && view !== home && view.tool !== "answer") {
+    const back = node("button", "‹ Card " + selected);
+    back.onclick = () => { tab("inbox"); inbox(false, true); };
+    top.append(back);
+  }
+  reset(board, node("h2", view.title));
+  if (view.revision != null || typeof view.id === "string") {
+    board.append(node("small", [typeof view.id === "string" && view.id,
+      view.revision != null && (view.tool === "vision" ? "Version " : "Revision ") + view.revision].filter(Boolean).join(" · ")));
+  }
+  if (top.childElementCount) board.prepend(top);
+  if (view.note) board.append(node("small", view.note));
+  if (view.cover) board.append(thumbnail(view.cover));
+  sections(board, view.sections, view.link);
+  if (!view.sections.length) board.append(node("small", "Nothing here."));
+  board.scrollTop = 0;
+}
+
+function sections(container, parts, link, cover) {
+  for (const part of parts) {
+    if (part.title) container.append(label(part.title));
+    if (part.measure) container.append(graph(part.measure));
+    if (part.stats) {
+      const stats = node("div");
+      stats.className = "stats";
+      for (const stat of part.stats) {
+        const cell = node("div");
+        if (stat.tone) cell.dataset.tone = stat.tone;
+        if (typeof stat.value !== "number" && !/\d/.test(stat.value)) cell.className = "word";
+        cell.append(node("b", String(stat.value)), node("small", stat.label));
+        stats.append(cell);
+      }
+      container.append(stats);
+    }
+    for (const meter of part.meters || []) {
+      const el = node("div");
+      el.className = "meter";
+      if (meter.tone) el.dataset.tone = meter.tone;
+      const bar = node("i");
+      bar.style.setProperty("--used", Math.min(100, Math.max(0, meter.used)) + "%");
+      el.append(node("b", meter.label), node("span", Math.round(meter.used) + "% used"), bar);
+      if (meter.note) el.append(node("small", meter.note));
+      container.append(el);
+    }
+    for (const row of part.rows || []) container.append(entry(row, link, cover));
+    if (part.rows?.length === 0) container.append(node("small", "Nothing here."));
+    if (part.text) container.append(node("p", part.text));
+  }
+}
+
+function show(view) {
+  tab("now");
+  panel.classList.add("open");
+  draw(view);
+}
+
+function suggest() {
+  $("expand").classList.toggle("unread", !!news);
+  const list = news ? [news, ...hints.slice(0, 2)] : hints;
+  $("chips").replaceChildren(...list.map(hint => {
+    const chip = node("button", hint.label ?? hint);
+    if (hint.label) chip.className = "news";
+    chip.onclick = () => {
+      if (hint === news) { news = null; suggest(); }
+      ask(hint.ask ?? hint);
+    };
+    return chip;
+  }));
+}
+
+async function glance(force) {
+  if (document.hidden || (!force && performance.now() - glanced < 10000)) return;
+  dirty = false;
+  glanced = performance.now();
+  const request = glanced;
+  try {
+    const data = await api("glance");
+    if (request !== glanced) return;
+    const resting = !current || current === home;
+    home = data.view;
+    hints = data.chips;
+    if (resting) {
+      const scroll = board.scrollTop;
+      draw();
+      board.scrollTop = scroll;
+    }
+    if (data.view && !$("peek").contains(document.activeElement)) {
+      const peek = sourceCard(home);
+      peek.classList.add("overview");
+      reset($("peek"), peek);
+    }
+    suggest();
+    $("count").textContent = data.waiting;
+  } catch (err) { dirty = true; if (!current) board.textContent = err.message; }
 }
 
 function showCard(card, focus = true) {
@@ -90,9 +370,8 @@ function showCard(card, focus = true) {
   back.onclick = () => inbox(true);
   const row = node("div");
   row.className = "row";
-  row.append(back, node("small", ["Card " + card.id, card.repo].filter(Boolean).join(" · ")));
-  cards.replaceChildren(row, label(card.kind + (card.item ? " · Item " + card.item : "")),
-    node("h2", card.title || card.question));
+  row.append(back, node("small", ["Card " + card.id, card.repo, card.kind, card.item && "Item " + card.item].filter(Boolean).join(" · ")));
+  reset(cards, row, node("h2", card.title || card.question));
   if (card.title && card.question !== card.title) cards.append(node("p", card.question));
   const merge = card.kind === "merge";
   const ordinary = ["direction", "question"].includes(card.kind) && !card.standing;
@@ -100,13 +379,25 @@ function showCard(card, focus = true) {
     const pr = card.pr?.match(/\/pull\/(\d+)/)?.[1];
     cards.append(node("small", [pr && "PR " + pr, card.into && "→ " + card.into, card.change].filter(Boolean).join(" ")));
   }
+  if (card.revised) cards.append(label("Revised"));
+  if (card.backed === false) cards.append(node("small", "No supporting evidence on this card."));
+  if (card.unpictured) cards.append(node("small", "Interface changes without a before and after."));
   if (card.notice) cards.append(node("p", card.notice));
+  const evidence = card.evidence || [];
+  const cover = evidence.flatMap(p => p.rows || []).find(row => row.image);
+  if (cover) {
+    const image = thumbnail(cover.image);
+    image.classList.add("cover");
+    cards.append(image);
+  }
   const read = node("button", "Read options");
   read.className = "choice";
   read.onclick = () => select(card);
-  cards.append(read);
-  cards.append(label(ordinary ? "Tap for read-back · Uses your mic" :
-    card.standing ? "Choose in Aeon" : "Voice only · Say the card number and choice"));
+  const instructions = node("div");
+  instructions.className = "row instructions";
+  instructions.append(label(ordinary ? "Tap for read-back · Uses your mic" :
+    card.standing ? "Choose in Aeon" : "Voice only · Say the card number and choice"), read);
+  cards.append(instructions);
   for (const [index, option] of card.options.entries()) {
     const choose = ordinary && ["answer","defer"].includes(option.effect);
     const detail = merge && option.effect === "answer"
@@ -114,11 +405,12 @@ function showCard(card, focus = true) {
     const row = tile(option.label, detail, choose ? () => select(card, option.label) : null);
     if (choose) {
       row.dataset.letter = String.fromCharCode(65 + index);
-      if (option.label === card.suggest) row.append(label("Suggested"));
+      if (option.label === card.suggest) row.firstChild.append(label("Suggested"));
     }
     cards.append(row);
   }
-  if (config?.aeon) cards.append(openInAeon(card.id));
+  sections(cards, evidence, undefined, cover);
+  if (config?.aeon) cards.append(openInAeon("inbox/" + card.id));
   cards.scrollTop = 0;
   if (focus) back.focus({preventScroll: true});
 }
@@ -128,9 +420,9 @@ async function inbox(restore = false, refresh = false) {
   const current = selected;
   if (!refresh) {
     if (choosing) $("mic").click();
-    tab(true);
+    tab("inbox");
     panel.classList.add("open");
-    cards.textContent = "Checking Inbox…";
+    reset(cards, "Checking Inbox…");
     selected = null;
   }
   try {
@@ -141,7 +433,7 @@ async function inbox(restore = false, refresh = false) {
     const active = data.cards.find(card => card.id === selected);
     if (active) return showCard(active, false);
     selected = null;
-    cards.replaceChildren(node("h2", data.cards.length ? "Waiting for you" : "Inbox is clear"));
+    reset(cards, node("h2", data.cards.length ? "Waiting for you" : "Inbox is clear"));
     for (const card of data.cards) {
       const button = tile(card.title || card.question, card.notice || card.change, () => showCard(card));
       button.prepend(label([card.kind, "Card " + card.id, card.repo].filter(Boolean).join(" · ")));
@@ -155,22 +447,31 @@ async function inbox(restore = false, refresh = false) {
 }
 
 $("inbox").onclick = () => inbox();
+$("now").onclick = () => {
+  if (choosing) $("mic").click();
+  if (!board.hidden && panel.classList.contains("open")) draw();
+  show(current);
+  glance();
+};
 $("expand").onclick = () => {
   if (choosing) $("mic").click();
-  tab(false);
+  news = null;
+  suggest();
+  tab("activity");
   panel.classList.add("open");
   $("timeline").scrollTop = $("timeline").scrollHeight;
 };
 $("collapse").onclick = () => {
   if (choosing) $("mic").click();
   panel.classList.remove("open");
-  $(cards.hidden ? "expand" : "inbox").focus();
+  $(!board.hidden ? "now" : cards.hidden ? "expand" : "inbox").focus();
 };
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
   if (review) $("cancel").click();
   else if (choosing) $("mic").click();
   else if (!cards.hidden && selected) inbox(true);
+  else if (!board.hidden && current !== home) draw();
   else $("collapse").click();
 });
 
@@ -204,6 +505,7 @@ async function select(card, label) {
       dialogue = intake.dialogue = created.id;
     }
     intake.focus = null;
+    const add = beginSources(signal, card.question, "Card " + card.id);
     if (label === undefined) {
       const action = {tool: "card", id: card.id, aloud: true};
       const result = await api("tool", {dialogue, lease, action}, signal);
@@ -211,6 +513,7 @@ async function select(card, label) {
       activity("Read card " + card.id, "inbox")(result.receipt, result.ok);
       if (!result.say) throw Error(result.receipt);
       if (result.card && result.revision !== card.revision) showCard(result.card, false);
+      add(result.view);
       const reading = {id: card.id, revision: result.revision};
       intake.focus = reading;
       choosing = false;
@@ -221,6 +524,7 @@ async function select(card, label) {
     const result = await api("select", {dialogue, lease, id: card.id, revision: card.revision, label}, signal);
     signal.throwIfAborted();
     proposal = {tool: "answer", id: card.id, revision: card.revision, label};
+    add(receiptView(proposal, result));
     pendingTitle = "Answer card " + card.id;
     activity(pendingTitle, "answer")(result.receipt);
     choosing = false;
@@ -238,6 +542,7 @@ async function select(card, label) {
 }
 
 function showReview({merge, ordinary, say}) {
+  if ($("decision").hidden) wasOpen = panel.classList.contains("open");
   panel.classList.add("open");
   $("decision").hidden = false;
   const scope = $("scope");
@@ -257,6 +562,7 @@ function showReview({merge, ordinary, say}) {
     scope.replaceChildren(label(ordinary ? "Read-back" : "Voice only · Read-back"),
       node("p", say));
   }
+  reset($("context"));
   $("decision").scrollTop = 0;
   $("cancel").focus({preventScroll: true});
 }
@@ -268,8 +574,8 @@ function clearReview() {
   if (!$("decision").hidden) {
     $("decision").hidden = true;
     shown = performance.now();
-    if (cards.hidden) panel.classList.remove("open");
-    else $("inbox").focus({preventScroll: true});
+    if (!wasOpen) panel.classList.remove("open");
+    else if (!cards.hidden) $("inbox").focus({preventScroll: true});
   }
 }
 
@@ -320,15 +626,21 @@ function activity(title, symbol = "read") {
   row.append(badge, body);
   $("log").append(row);
   $("timeline").scrollTop = $("timeline").scrollHeight;
-  return (text, ok = true) => {
+  return (text, ok = true, view) => {
     row.className = ok ? "event done" : "event failed";
     detail.textContent = text;
+    if (view) {
+      const open = node("button", "View source ›");
+      open.onclick = () => show(view);
+      body.append(open);
+    }
   };
 }
 
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let intake, lease, review, proposal, repeat;
 let canInterrupt = false;
+let wasOpen = false;
 let cutOff = false;
 let prompting = false;
 let muted = false;
@@ -374,6 +686,10 @@ function interrupt() {
 }
 
 function listening(words) {
+  if (!call?.ready) {
+    display("idle", "Ready", words, "Tap the mic to talk, or type");
+    return control("mic", dialogue ? "Resume talking" : "Start talking");
+  }
   display("listening", "Listening", words, ticket ? "Waiting for your confirmation" : "Speak anytime · Tap the mic to pause");
   control("mic", "Pause microphone");
 }
@@ -393,6 +709,10 @@ function pause(message = "Tap the mic to continue.") {
 }
 
 function end() {
+  question("");
+  selected = null;
+  tab("now");
+  panel.classList.remove("open");
   const partial = call?.hear.recording();
   const saving = intake?.depth;
   pause();
@@ -429,16 +749,14 @@ async function start() {
     await api("prepare", {}, signal);
     signal.throwIfAborted();
     intake.focus = null;
-    if (!dialogue) {
-      $("log").replaceChildren();
-    }
+
     const active = await api("session", {}, signal);
     signal.throwIfAborted();
     lease = active.lease;
     call.ready = true;
     stayAwake(signal);
     listening("I’m listening, Captain.");
-    follow(signal);
+    glance();
   } catch (err) {
     if (!signal.aborted) pause(err.name === "NotAllowedError" ? "Allow the microphone in your browser, then tap to try again." : err.message);
   }
@@ -461,7 +779,7 @@ function speechStart(atOnset) {
   // A sound that stops an answer needs a prompt, even if it had no words.
   cutOff = canInterrupt && !prompting;
   if (confirmation) { ticket = null; hold.hidden = true; }
-  else interrupt();
+  else { interrupt(); question(""); }
   spokenAfter = confirmation;
   // Have the voice, hearing and model ready by the time this sentence ends.
   api("prepare", {}, session.signal).catch(() => {});
@@ -470,19 +788,59 @@ function speechStart(atOnset) {
   control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
-async function speechEnd(pcm, reason, low) {
+function speechEnd(pcm, reason, low) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
-  const lane = intake;
-  const ended = performance.now();
-  let sendDeadline;
-  try {
+  return turn(intake, signal, reason, async lane => {
     if (reason !== "chunk") {
       display("thinking", "Transcribing", undefined, "On this computer");
       control("mic", "Interrupt");
     }
-    if (confirmation) return await decide(pcm, reason, confirmation, signal);
+    if (confirmation) {
+      await decide(pcm, reason, confirmation, signal);
+      return false;
+    }
     await lane.enqueue(pcm, low && reason === "quiet" && !cutOff && !repeat && !sending);
+  });
+}
+
+// A typed or tapped question takes the same path as a spoken one. It is answered
+// aloud while a call is open and on screen otherwise. It can never approve anything:
+// the server drops any waiting read-back when typed words arrive.
+async function ask(text) {
+  text = text.trim();
+  if (!text || choosing || holding != null) return;
+  if (session && !call?.ready) return caption("Still connecting. Try again in a moment.");
+  if (call?.hear.recording() || intake?.depth) return caption("Finish speaking, then type or tap.");
+  if (sending) return caption("Waiting for the previous receipt. Try again in a moment.");
+  const signal = interrupt();
+  repeat = proposal = null;
+  intake ??= new Intake(api, dialogue);
+  // A typed request must never become part of a cut-off spoken command.
+  if (intake.parts.length || intake.gap) intake.discard();
+  question("");
+  display("thinking", "Thinking", text, call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
+  control("mic", "Interrupt");
+  await turn(intake, signal, "typed", async lane => {
+    if (!config) await loadSettings();
+    signal.throwIfAborted();
+    lease ??= (await api("session", {}, signal)).lease;
+    if (!lane.dialogue) {
+      lane.dialogue = (await api("dialogues", "new", signal)).id;
+    }
+    signal.throwIfAborted();
+    const typed = await api("type", { dialogue: lane.dialogue, text }, signal);
+    signal.throwIfAborted();
+    lane.parts.push(typed);
+  });
+  glance();
+}
+
+async function turn(lane, signal, reason, before) {
+  const ended = performance.now();
+  let sendDeadline;
+  try {
+    if (await before(lane) === false) return;
     signal.throwIfAborted();
     dialogue = lane.dialogue;
     if (reason === "chunk") return;
@@ -494,18 +852,21 @@ async function speechEnd(pcm, reason, low) {
     const parts = lane.parts.slice();
     const text = parts.map(part => part.text).join(" ");
     const heard = parts.at(-1);
-    const incomplete = unfinished(text);
+    const typed = reason === "typed";
+    if (typed) lane.parts = [];
+    const incomplete = !typed && unfinished(text);
     // Start recognition at 600 ms. Count that work towards the continuation
     // grace period, especially on a slow uplink.
     const wait = (incomplete ? 1600 : 500) - (performance.now() - ended);
-    if (reason !== "finish" && wait > 0) {
+    if (reason !== "finish" && !typed && wait > 0) {
       display("listening", "Listening", text, "Go on, or pause for a reply");
       $("caption").scrollTop = $("caption").scrollHeight;
       await new Promise(resolve => setTimeout(resolve, wait));
       signal.throwIfAborted();
     }
+    const add = beginSources(signal, text);
     if (incomplete) return await reply({ say: "What comes next?" }, signal);
-    display("thinking", "Thinking", text, "Speak to interrupt");
+    display("thinking", "Thinking", "", call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
     $("caption").scrollTop = $("caption").scrollHeight;
     control("mic", "Interrupt");
     // An interrupted send still runs. Let its receipt reach history before
@@ -520,9 +881,10 @@ async function speechEnd(pcm, reason, low) {
     // Only the server knows whether a failed call is safe to correct. A lost
     // response can mean Aeon already has the message, so end the turn on error.
     const run = async action => {
-      const [name, symbol] = actions[action.tool];
+      const [name, symbol] = Object.hasOwn(actions, action.tool) ? actions[action.tool] : ["Read Aeon"];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
       const complete = activity(title, symbol);
+      if ($("stage").dataset.mode === "thinking") $("state").textContent = doing(name);
       if (action.tool === "answer" && revisions.has(action.id)) {
         action.revision = revisions.get(action.id);
       }
@@ -543,8 +905,18 @@ async function speechEnd(pcm, reason, low) {
       } finally {
         if (sending === request) sending = null;
       }
-      complete(tool.receipt, tool.ok);
+      const view = tool.view ?? (tool.say ? receiptView(action, tool) : null);
+      complete(tool.receipt, tool.ok, view);
+      if (tool.message) sessionStorage.setItem("sent", tool.message);
       signal.throwIfAborted();
+      if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
+      // Show what was read before the answer is ready to be spoken.
+      add(view);
+      if (tool.card && !tool.say) {
+        ++generation;
+        tab("inbox");
+        showCard(tool.card, false);
+      }
       if (action.tool === "card" && tool.revision != null && !revisions.has(action.id)) {
         revisions.set(action.id, tool.revision);
       }
@@ -571,8 +943,7 @@ async function speechEnd(pcm, reason, low) {
       lane.parts = [];
       if (fetched[0].card) {
         ++generation;
-        tab(true);
-        panel.classList.add("open");
+        tab("inbox");
         showCard(fetched[0].card, false);
       }
       const reading = { id: reads[0].id, revision: fetched[0].revision };
@@ -635,6 +1006,7 @@ function stopConfirmation(audio, reason) {
 // spoken consequence and a final correction window before sending the receipt key.
 async function decide(pcm, reason, armed, signal) {
   const audio = call;
+  const decision = proposal;
   if (reason === "noisy") {
     return stopConfirmation(audio, "It’s too noisy to confirm by voice. You can use Inbox.");
   }
@@ -680,9 +1052,14 @@ async function decide(pcm, reason, armed, signal) {
     display("thinking", "Recording decision", undefined, "Check activity for the receipt");
     dispatch = sending = api("commit", { dialogue, lease, ticket: receipt }, AbortSignal.timeout(15000));
     received = await dispatch;
-    complete(received.receipt, received.ok);
-    if (!signal.aborted) selected = null;
-    if (!cards.hidden || $("count").textContent) inbox(false, true);
+    const view = receiptView(decision, received);
+    complete(received.receipt, received.ok, view);
+    if (!signal.aborted) {
+      reset(sourcesBar, sourceCard(view));
+      show(view);
+    }
+    if (!signal.aborted && received.ok) selected = null;
+    if (!document.hidden) glance(true);
     if (!signal.aborted) await reply(received, signal);
   } catch (err) {
     if (received) {
@@ -703,7 +1080,12 @@ async function decide(pcm, reason, armed, signal) {
 
 async function reply(result, signal, echo = false) {
   const { say, link } = result;
-  if (muted) listening(say);
+  const silent = muted || !call?.ready;
+  if (!sourcesBar.childElementCount && $("question").textContent && !echo) {
+    const text = $("question").textContent;
+    sourcesBar.append(sourceCard({tool:"recall", title:"This conversation", sections:[{text}, {text:say}]}));
+  }
+  if (silent) listening(say);
   else display("thinking", "Preparing voice", say, "Speak to interrupt");
   if (link && config.aeon) {
     const open = node("a", "Open in Aeon ↗");
@@ -712,8 +1094,12 @@ async function reply(result, signal, echo = false) {
     open.rel = "noopener";
     $("fallback").append(open);
   }
-  if (muted) {
-    if (result.review) $("hint").textContent = "Unmute and ask again to hear the readback.";
+  if (silent) {
+    if (result.review) {
+      api("cancel", result.review).catch(() => {});
+      $("hint").textContent = muted ? "Unmute and ask again to hear the readback." :
+        "Changes are confirmed by voice. Tap the mic and ask again.";
+    }
     return;
   }
   control("mic", "Interrupt");
@@ -754,7 +1140,8 @@ async function reply(result, signal, echo = false) {
 }
 
 $("mic").onclick = () => {
-  if (!session) start();
+  if (!session && canInterrupt) { interrupt(); listening("Stopped."); }
+  else if (!session) start();
   else if (review) {
     if (call.hear.recording()) return pause("Nothing recorded.");
     interrupt();
@@ -764,7 +1151,14 @@ $("mic").onclick = () => {
   else if (canInterrupt) { interrupt(); listening("I’m listening."); }
   else pause();
 };
-$("end").onclick = end;
+$("end").onclick = () => { end(); news = null; draw(); suggest(); };
+$("compose").onsubmit = event => {
+  event.preventDefault();
+  const text = $("typed").value;
+  $("typed").value = "";
+  if (matchMedia("(pointer: coarse)").matches) $("typed").blur();
+  ask(text);
+};
 $("sound").onclick = () => {
   muted = !muted;
   control("sound", muted ? "Unmute replies" : "Mute replies");
@@ -779,21 +1173,39 @@ $("sound").onclick = () => {
 window.addEventListener("pagehide", () => pause());
 document.addEventListener("visibilitychange", () => { if (document.hidden && session) pause(); });
 
-async function follow(signal) {
-  let after, offline = false;
-  while (!signal.aborted) {
-    try {
-      const data = await api("updates", { after }, signal);
-      if (signal.aborted) return;
+// Runs while the page is open, so news reaches the screen before the mic is on.
+// It only ever shows a chip. Talk does not start speaking by itself.
+async function follow() {
+  const cursor = sessionStorage.getItem("after");
+  let after = cursor == null ? undefined : Number(cursor), offline = false;
+  for (;;) {
+    if (!document.hidden) try {
+      const data = await api("updates", { after });
+      if (document.hidden) continue;
+      if (data.cardsChanged && after != null && !cards.hidden && !review && !choosing) inbox(false, true);
       after = data.after;
-      if (data.cardsChanged && (!cards.hidden || $("count").textContent) && !review && !choosing) inbox(false, true);
-      for (const [title, detail] of data.updates) activity(title, "ask")(detail);
+      sessionStorage.setItem("after", after);
+      for (const [title, detail, id] of data.updates) {
+        const sent = Number(sessionStorage.getItem("sent"));
+        const context = sent && id > sent ? " · Earlier send " + sent : "";
+        if (context) sessionStorage.removeItem("sent");
+        const heading = id ? title + " · Chat " + id + context : title;
+        activity(heading, "ask")(detail, true, {title:heading, link:id ? "chat" : "inbox", sections:[{text:detail}]});
+      }
+      const latest = data.updates.at(-1)?.[0];
+      if (latest) {
+        const card = latest.match(/^Card (\d+)/)?.[1];
+        news = { label: latest, ask: card ? "What’s new on card " + card + "?" : "What did the orchestrator just say?" };
+        suggest();
+      }
+      dirty ||= data.changed;
+      if (dirty) glance();
       offline = false;
     } catch (err) {
-      if (!offline && !signal.aborted) activity("Waiting for Aeon")(err.message, false);
+      if (!offline) activity("Waiting for Aeon")(err.message, false);
       offline = true;
     }
-    await new Promise(resolve => setTimeout(resolve, offline ? 5000 : 2500));
+    await new Promise(resolve => setTimeout(resolve, offline || !session ? 5000 : 2500));
   }
 }
 
@@ -812,7 +1224,7 @@ async function loadSettings() {
   }
 }
 $("options").onclick = async () => {
-  if (session) pause();
+  if (session || canInterrupt) pause();
   $("settings").showModal();
   $("settings-error").textContent = "Checking available models…";
   try { await loadSettings(); $("settings-error").textContent = ""; }
@@ -854,6 +1266,8 @@ async function openConversation(id) {
   const resume = node("button", "Continue this conversation");
   resume.onclick = () => {
     intake = null;
+    question("");
+    draw();
     dialogue = id;
     $("saved").close();
     $("log").replaceChildren();
@@ -878,11 +1292,11 @@ async function openConversation(id) {
   }), forget);
 }
 $("library").onclick = () => {
-  if (session) pause();
+  if (session || canInterrupt) pause();
   $("saved").showModal();
   search.value = "";
   library();
 };
 $("new").onclick = () => { end(); $("saved").close(); start(); };
 search.oninput = library;
-loadSettings().catch(err => { if (!session) display("idle", "Setup", err.message); });
+loadSettings().then(() => { glance(true); follow(); }, err => { if (!session) display("idle", "Setup", err.message); });
