@@ -53,7 +53,8 @@ export function detector(onStart, onEnd, confirmation = () => null) {
 }
 
 export function unfinished(text) {
-  return /(?:^|[\s,])(um+|uh+|er+|and|but|or|though|because|which|the|a|an|to|of|with|if|then|we|i)[.,…]*$/i.test(text.trim());
+  // Only a clear hesitation should bypass the model. Even "A" can be an option.
+  return /(?:^|[\s,])(um+|uh+|er+)[.,…]*$/i.test(text.trim());
 }
 
 // One lane per conversation. Speech can interrupt a reply but cannot cancel
@@ -130,10 +131,11 @@ export function likelyReads(text) {
 }
 
 export class AudioCall {
-  constructor(onStart, onEnd, level, lost, confirmation) {
+  constructor(onStart, onEnd, level, lost, confirmation, skipped = () => {}) {
     this.hear = detector(onStart, onEnd, confirmation);
     this.level = level;
     this.lost = lost;
+    this.skipped = skipped;
   }
 
   async open(signal) {
@@ -156,7 +158,7 @@ export class AudioCall {
       return;
     }
     this.stream = stream;
-    stream.getAudioTracks()[0].onmute = () => this.lost("Microphone muted. Please repeat the last part after reconnecting.");
+    stream.getAudioTracks()[0].onmute = () => this.lost("Microphone muted. Check activity before retrying.");
     stream.getAudioTracks()[0].onended = () => this.lost("Microphone disconnected. Tap the mic to reconnect.");
     await this.context.audioWorklet.addModule("/worklet.js");
     signal.throwIfAborted();
@@ -164,28 +166,30 @@ export class AudioCall {
       numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit",
     });
     processor.onprocessorerror = () => this.lost("Audio stopped. Tap the mic to reconnect.");
-    let sequence, last;
     const watchdog = setInterval(() => {
       if (!this.ready) return;
-      last ??= performance.now();
-      if (performance.now() - last > 1500) this.lost("Audio stopped. Reconnect and repeat the last part.");
+      this.last ??= performance.now();
+      if (performance.now() - this.last > 5000) this.lost("Audio stopped. Check activity before retrying.");
     }, 500);
     signal.addEventListener("abort", () => clearInterval(watchdog), { once: true });
     processor.port.onmessage = ({ data }) => {
-      if (!this.ready || signal.aborted) return;
-      // Main-thread delivery can stall behind other work while the audio
-      // thread keeps producing contiguous frames. Apply the shorter deadline
-      // only to decisions. Never tolerate an actual skipped sequence number.
-      const timeout = this.hear.confirming() ? 500 : 1500;
-      if ((sequence !== undefined && data.sequence !== sequence + 1) || performance.now() - last > timeout) {
-        return this.lost("Audio skipped. Reconnect and repeat the last part.");
-      }
-      sequence = data.sequence;
-      last = performance.now();
-      this.level(data.level);
-      this.hear(data, !!this.source);
+      if (this.ready && !signal.aborted) this.receive(data, performance.now());
     };
     this.context.createMediaStreamSource(stream).connect(processor);
+  }
+
+  receive(data, now) {
+    // A busy page can deliver an entire run of frames late. Keep them if
+    // consecutive. A decision additionally requires timely audio.
+    const skipped = this.sequence !== undefined && data.sequence !== this.sequence + 1;
+    if (this.hear.confirming() && (skipped || now - this.last > 500)) {
+      return this.lost("Confirmation interrupted. Ask for a new readback.");
+    }
+    if (skipped) this.skipped();
+    this.sequence = data.sequence;
+    this.last = now;
+    this.level(data.level);
+    this.hear(data, !!this.source);
   }
 
   async say(text, fetchWave, signal, playing) {

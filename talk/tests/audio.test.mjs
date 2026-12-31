@@ -153,3 +153,38 @@ test("a quiet refusal and late correction stay in the same confirmation", () => 
   assert.equal(recordings.length, 1);
   assert.ok([11, 22, 33].every(v => recordings[0].includes(v)));
 });
+
+test("complete choices and sentence endings go through to the model", () => {
+  for (const text of ["Go with option A.", "Choose I.", "That's the one to start with.",
+    "That's what I was referring to.", "Which one were you thinking of?", "Go ahead then."]) {
+    assert.equal(unfinished(text), false, text);
+  }
+});
+
+test("late consecutive audio survives, gaps require repair, confirmations fail closed", () => {
+  let ticket = null, gaps = 0, stopped = 0, now = 0, sequence = 0;
+  const heard = [];
+  const call = new AudioCall(() => {}, pcm => heard.push(pcm), () => {}, () => stopped++,
+    () => ticket, () => gaps++);
+  const feed = (count, level) => {
+    for (let i = 0; i < count; i++) {
+      call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
+    }
+  };
+  for (let i = 0; i < 6; i++) {
+    feed(6, .08);
+    now += 1700;
+    feed(15, 0);
+  }
+  assert.equal(heard.length, 6);
+  assert.equal(gaps, 0);
+  assert.equal(stopped, 0);
+  sequence++;
+  feed(1, 0);
+  assert.equal(gaps, 1);
+  assert.equal(stopped, 0);
+  ticket = "armed";
+  now += 600;
+  feed(1, 0);
+  assert.equal(stopped, 1);
+});

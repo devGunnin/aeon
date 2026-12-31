@@ -149,7 +149,10 @@ async function start() {
     intake ??= new Intake(api, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => {
       if (!motion.matches) $("art").style.scale = 1 + Math.min(.10, level * .9);
-    }, pause, () => ticket);
+    }, pause, () => ticket, () => {
+      if (call.hear.recording() || intake.depth) intake.gap = true;
+      else trouble("I missed part of that. Please repeat it before I go on.", interrupt());
+    });
     display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
     control("mic", "Cancel connection");
     await call.open(signal);
