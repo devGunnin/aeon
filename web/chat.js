@@ -52,6 +52,29 @@ function replyHeader(time = null) {
   );
 }
 
+// Mirror enqueue_handoff, including for saved chats. Only the presentation changes.
+const TALK_HEADER = "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n";
+
+function talkTurn(text, dataset, time) {
+  if (!text.startsWith(TALK_HEADER)) return null;
+  let brief;
+  try {
+    brief = JSON.parse(text.slice(TALK_HEADER.length));
+  } catch {
+    return null;
+  }
+  const words = brief?.["Captain transcript"];
+  const summary = brief?.["Agreed points (Talk)"];
+  if (!Array.isArray(words) || !words.length || !words.every(line => typeof line === "string" && line.trim()) ||
+      typeof summary !== "string") return null;
+
+  time.prepend("via Talk · ");
+  return h("article.turn.you", { dataset, "aria-label": "You via Talk" },
+    h("div.said", {}, h("p", {}, words.join("\n\n")),
+      summary.trim() && h("div.talk-summary", {}, h("strong", {}, "Talk summary"), h("p", {}, summary))),
+    time);
+}
+
 function eventTurn(text, assets, dataset, time) {
   assert(dataset.role === "event", "only an event uses the notice layout");
   assert(time.tagName === "TIME", "the notice ends with its time");
@@ -81,7 +104,7 @@ function turn(message, fresh, assets) {
     case "system":
       return h("article.turn.system", { dataset, "aria-label": "Aeon" }, usageReply(text) ?? h("div.said", {}, text));
     case "event":
-      return eventTurn(text, assets, dataset, time);
+      return talkTurn(text, dataset, time) ?? eventTurn(text, assets, dataset, time);
   }
 }
 
@@ -241,9 +264,13 @@ function wireDialogue(log, scroll, jump, assets) {
 
   function append(messages, fresh) {
     if (messages.length === 0) return;
-    const follow = following || messages.some((message) => message.role === "operator");
+    let follow = following;
     log.querySelector(".chat-empty")?.remove();
-    for (const message of messages) log.insertBefore(turn(message, fresh, assets), laterSibling(log, message.id));
+    for (const message of messages) {
+      const article = turn(message, fresh, assets);
+      follow ||= article.classList.contains("you");
+      log.insertBefore(article, laterSibling(log, message.id));
+    }
     if (follow) toBottom();
     else jump.hidden = false;
   }
