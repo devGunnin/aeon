@@ -259,7 +259,7 @@ function receiptView(action, result) {
     note:answered ? "Recorded at " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : undefined,
     title:result.message ? "Chat · Message " + result.message :
       answered ? "Card " + id + " · Answer recorded" :
-      result.review ? "Read-back" : result.ok === false ? "Check delivery" : "Receipt",
+      result.review ? "Read-back" : result.ok === false ? "Check delivery" : result.ok ? "Receipt" : "Not applied",
     sections};
 }
 
