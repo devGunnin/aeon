@@ -10,6 +10,7 @@ use crate::store::{Store, append_event, now};
 use crate::usage::{SessionUsage, Usage};
 
 const RESULT_CHARS: usize = 8000;
+const OPEN: &str = "WHERE state IN ('queued', 'blocked', 'running', 'shipping')";
 pub(crate) const RETRY_NOTE: &str = "its worktree and session are kept for a retry";
 
 /// How a finished run of an item ended.
@@ -189,12 +190,17 @@ impl Store {
 
     /// Open items only, or every item; in queue order.
     pub fn items(&self, include_settled: bool) -> Result<Vec<Item>> {
-        let filter = if include_settled {
-            ""
-        } else {
-            "WHERE state IN ('queued', 'blocked', 'running', 'shipping')"
-        };
+        let filter = if include_settled { "" } else { OPEN };
         self.ordered_items(filter)
+    }
+
+    /// Open items and the `settled` most recently finished ones; in queue order.
+    pub fn recent_items(&self, settled: u32) -> Result<Vec<Item>> {
+        self.ordered_items(&format!(
+            "{OPEN} OR id IN (SELECT id FROM items
+               WHERE state IN ('succeeded', 'failed', 'cancelled')
+               ORDER BY finished_at DESC, id DESC LIMIT {settled})"
+        ))
     }
 
     pub(crate) fn active_items(&self) -> Result<Vec<Item>> {

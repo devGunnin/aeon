@@ -198,3 +198,39 @@ async fn recovery_starts_the_turn_budget_over() {
     assert!(runs[2].contains("# Session start"));
     assert!(runs[3].contains("resumed=yes"), "replacement session still has a turn left");
 }
+
+#[tokio::test]
+async fn recent_bounds_only_the_finished_items_and_keeps_queue_order() {
+    let world = World::new("recent-items", Delivery::Local);
+    let db = rusqlite::Connection::open(world.home.join("aeon.db")).unwrap();
+    // The oldest item is still open, and the one finished last was not queued last.
+    for (state, finished_at) in [
+        ("blocked", Some(1)),
+        ("succeeded", Some(40)),
+        ("failed", Some(20)),
+        ("cancelled", Some(30)),
+        ("blocked", None),
+    ] {
+        let id =
+            world.queue(state, "work", |new| new.priority = i64::from(state == "cancelled")).id;
+        // Waiting on the failed item keeps the blocked ones open while the daemon runs.
+        let sql = "UPDATE items SET state = ?2, finished_at = ?3,
+                     depends_on = IIF(?2 = 'blocked', '[3]', '[]') WHERE id = ?1";
+        db.execute(sql, (id, state, finished_at)).unwrap();
+    }
+    let daemon = world.start().await;
+    for (query, expected) in [
+        ("", vec![1, 5]),
+        ("?all=true", vec![4, 1, 2, 3, 5]),
+        ("?recent=0", vec![1, 5]),
+        ("?recent=1", vec![1, 2, 5]),
+        ("?recent=2", vec![4, 1, 2, 5]),
+        ("?recent=50", vec![4, 1, 2, 3, 5]),
+    ] {
+        let (status, body) = http(daemon.addr, "GET", &format!("/api/items{query}"), None).await;
+        let items = body["items"].as_array().unwrap();
+        let ids: Vec<_> = items.iter().map(|item| item["id"].as_i64().unwrap()).collect();
+        assert_eq!((status, ids), (200, expected), "{query}");
+    }
+    daemon.stop().await.unwrap();
+}

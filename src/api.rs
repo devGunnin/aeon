@@ -545,10 +545,15 @@ async fn setup_ask(State(ctx): Shared, Json(question): Json<setup::Question>) ->
 struct ItemsQuery {
     #[serde(default)]
     all: bool,
+    recent: Option<u32>,
 }
 
 async fn items(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
-    Ok(Json(json!({ "items": ctx.store.items(query.all)? })))
+    let items = match query.recent {
+        Some(settled) => ctx.store.recent_items(settled)?,
+        None => ctx.store.items(query.all)?,
+    };
+    Ok(Json(json!({ "items": items })))
 }
 
 async fn item(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
@@ -580,7 +585,13 @@ async fn item_diff(State(ctx): Shared, Path(id): Path<i64>) -> Reply {
     Ok(Json(serde_json::to_value(diff::item_diff(&ctx, id).await?)?))
 }
 
-async fn card_list(State(ctx): Shared, Query(query): Query<ItemsQuery>) -> Reply {
+#[derive(Deserialize)]
+struct CardsQuery {
+    #[serde(default)]
+    all: bool,
+}
+
+async fn card_list(State(ctx): Shared, Query(query): Query<CardsQuery>) -> Reply {
     Ok(Json(json!({ "cards": ctx.store.cards(query.all)? })))
 }
 
