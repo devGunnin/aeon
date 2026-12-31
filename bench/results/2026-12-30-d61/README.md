@@ -1,6 +1,6 @@
 # Release benchmark for Aeon v0.1.12 · 30 December 2026
 
-**No accuracy regression was shown at this sample size. Haiku partial credit is lower than in most earlier Aeon series.** The repository's [paired test](../../BASELINES.md) flags nothing, and two repetitions cannot establish equivalence.
+**No accuracy regression was shown at this sample size.** The repository's [paired test](../../BASELINES.md) flags nothing, and two repetitions cannot establish equivalence. Haiku partial credit is lower here than in most earlier Aeon series, but a [same-day paired rerun against v0.1.8](#same-day-paired-rerun-against-v018), on tasks where v0.1.12 had lost checks, found no regression. The 22 December Haiku series have four repetitions and only the first two are used below; over all four, v0.1.8 scored 405/576 and v0.1.5 406/576.
 
 | Scored panel | Checks | Full passes | USD | Tokens | Wall |
 |---|---:|---:|---:|---:|---:|
@@ -9,14 +9,14 @@
 
 **Two of Haiku's missing checks are a grading artefact.** On session windows repetition 2, stray Python cache files made one chain of stacked workers look like competing answers, so the unchanged input was graded (4/9). A later offline check rebuilt the final saved branch from its diffs and the official verifier gave it 6/9, which would make Haiku 202/288. The official score stays **200/288**. Every table here uses the original grades.
 
-This run measured Aeon v0.1.12 with Tau v0.1.4 only, using a Tau binary built on the benchmark host, not the one the installer downloads (see [release pins](#release-pins)). Comparison arms are **reused** grades from earlier dates, so provider behavior and host load differ between the sides.
+This run, on 30 December, measured Aeon v0.1.12 with Tau v0.1.4 only, using a Tau binary built on the benchmark host, not the one the installer downloads (see [release pins](#release-pins)). Apart from the 31 December rerun, comparison arms are **reused** grades from earlier dates, so provider behavior and host load differ between the sides.
 
 ## What the headline hides
 
 - **Some earlier zeros inflate the gains.** v0.1.12 is +27 checks over v0.1.9 on Haiku. More than all of it comes from two v0.1.9 slots where two workers left competing files and the collector graded the unchanged input. Without those two, v0.1.12 is **5 checks lower** (111/158 vs 116/158, passes 5 vs 3).
 - On Sol, v0.1.12 is +16 over v0.1.10, but two v0.1.10 slots produced nothing. On the 17 slots both delivered, it is **4 checks and one pass lower**.
 - Wherever an earlier Aeon series has slots with a zero or no delivery, dropping them leaves v0.1.12 2 to 11 checks lower, on both models. Sol has two series without such slots, and v0.1.12 is +6 and +2 against them. No drop reaches p ≤ 0.05.
-- The closest to the threshold are Haiku against v0.1.5 (20–21 December, p = 0.0547) and against v0.1.10 (p = 0.0625). Treat Haiku as **something to watch** in the next release benchmark. These are many nominal comparisons on 12 tasks, so none confirms or rules out a small loss.
+- The closest to the threshold are Haiku against v0.1.5 (20–21 December, p = 0.0547) and against v0.1.10 (p = 0.0625). The same-day rerun below covers only v0.1.8. These are many nominal comparisons on 12 tasks, so none confirms or rules out a small loss.
 
 ## Against the pinned baselines
 
@@ -37,9 +37,9 @@ Both sides use the same graded task and repetition slots. p(loss) is the one-sid
 |---|---|---:|---|---|---|---:|---:|---:|
 | Haiku | v0.1.10 | 19 | 143/203 · 5 | 149/203 · 4 | −6 · +1 | −3.23 | 1/6/5 | 0.0625 |
 | Haiku | v0.1.9 | 19 | 143/203 · 5 | 116/203 · 3 | +27 · +2 | +7.93 | 5/4/3 | 0.8320 |
-| Haiku | v0.1.8 (22 Dec) | 24 | 200/288 · 5 | 212/288 · 5 | −12 · 0 | −3.76 | 2/3/7 | 0.1465 |
+| Haiku | v0.1.8 (22 Dec, reps 1–2 of 4) | 24 | 200/288 · 5 | 212/288 · 5 | −12 · 0 | −3.76 | 2/3/7 | 0.1465 |
 | Haiku | v0.1.5 (20–21 Dec) | 24 | 200/288 · 5 | 212/288 · 5 | −12 · 0 | −5.28 | 2/4/6 | 0.0547 |
-| Haiku | v0.1.5 (22 Dec) | 24 | 200/288 · 5 | 202/288 · 2 | −2 · +3 | +0.41 | 4/4/4 | 0.5586 |
+| Haiku | v0.1.5 (22 Dec, reps 1–2 of 4) | 24 | 200/288 · 5 | 202/288 · 2 | −2 · +3 | +0.41 | 4/4/4 | 0.5586 |
 | Haiku | v0.1.4 (20–21 Dec) | 23 | 198/280 · 5 | 206/280 · 4 | −8 · +1 | +0.52 | 2/5/5 | 0.5391 |
 | Sol | v0.1.10 | 19 | 191/203 · 13 | 175/203 · 13 | +16 · 0 | +9.29 | 3/7/2 | 0.8438 |
 | Sol | v0.1.9 | 19 | 191/203 · 13 | 184/203 · 13 | +7 · 0 | +2.78 | 1/9/2 | 0.6250 |
@@ -48,24 +48,60 @@ Both sides use the same graded task and repetition slots. p(loss) is the one-sid
 | Sol | v0.1.5 (22 Dec) | 24 | 274/288 · 16 | 229/288 · 13 | +45 · +3 | +17.70 | 4/6/2 | 0.9219 |
 | Sol | v0.1.4 (20–21 Dec) | 23 | 266/280 · 15 | 264/280 · 13 | +2 · +2 | −1.58 | 4/7/1 | 0.5000 |
 
+The two 22 December Haiku series ran four repetitions. These tables use only the first two, matched to this run's two. Over all four, v0.1.8 is 405/576 and v0.1.5 is 406/576. Those four-repetition totals cover twice the slots of v0.1.12's 200/288.
+
 The v0.1.4 row omits CAD repetition 1, which the 20–21 December report took from a smoke trial. With it, the difference is −7 checks on Haiku and +2 on Sol, on 24 slots.
 
 ### Without zero and no-delivery slots
 
 A slot is dropped from both sides when either scored zero or the reference delivered nothing. This removes real failures as well as collection failures, so it is a sensitivity check. The table above is the official one. Comparisons with no such slot are omitted.
 
+**The rows are not independent evidence:** every row compares against the same single v0.1.12 panel, so a slightly low panel pulls them all down together. **On Sol the rule removes only reference failures,** because every slot it drops is one where the reference delivered nothing. The two 22 December Haiku rows again use only the first two of four repetitions.
+
 | Model | v0.1.12 against | Slots dropped | Slots | v0.1.12 checks · passes | Reference checks · passes | Δ checks · passes | p(loss) |
 |---|---|---:|---:|---|---|---|---:|
 | Haiku | v0.1.10 | 1 (0 reference no-delivery) | 18 | 143/195 · 5 | 147/195 · 4 | −4 · +1 | 0.1250 |
 | Haiku | v0.1.9 | 3 (0 reference no-delivery) | 16 | 111/150 · 5 | 114/150 · 3 | −3 · +2 | 0.5312 |
-| Haiku | v0.1.8 (22 Dec) | 1 (0 reference no-delivery) | 23 | 200/280 · 5 | 211/280 · 5 | −11 · 0 | 0.1797 |
+| Haiku | v0.1.8 (22 Dec, reps 1–2 of 4) | 1 (0 reference no-delivery) | 23 | 200/280 · 5 | 211/280 · 5 | −11 · 0 | 0.1797 |
 | Haiku | v0.1.5 (20–21 Dec) | 1 (0 reference no-delivery) | 23 | 200/280 · 5 | 210/280 · 5 | −10 · 0 | 0.1016 |
-| Haiku | v0.1.5 (22 Dec) | 1 (0 reference no-delivery) | 23 | 200/280 · 5 | 202/280 · 2 | −2 · +3 | 0.5586 |
+| Haiku | v0.1.5 (22 Dec, reps 1–2 of 4) | 1 (0 reference no-delivery) | 23 | 200/280 · 5 | 202/280 · 2 | −2 · +3 | 0.5586 |
 | Haiku | v0.1.4 (20–21 Dec) | 1 (0 reference no-delivery) | 22 | 198/272 · 5 | 206/272 · 4 | −8 · +1 | 0.5391 |
 | Sol | v0.1.10 | 2 (2 reference no-delivery) | 17 | 171/180 · 12 | 175/180 · 13 | −4 · −1 | 0.3750 |
 | Sol | v0.1.9 | 1 (1 reference no-delivery) | 18 | 181/193 · 12 | 184/193 · 13 | −3 · −1 | 0.2500 |
 | Sol | v0.1.8 (22 Dec) | 2 (2 reference no-delivery) | 22 | 254/268 · 14 | 259/268 · 16 | −5 · −2 | 0.3438 |
 | Sol | v0.1.5 (22 Dec) | 5 (5 reference no-delivery) | 19 | 225/235 · 13 | 229/235 · 13 | −4 · 0 | 0.3750 |
+
+## Same-day paired rerun against v0.1.8
+
+On 31 December, published v0.1.8 with Tau v0.1.3 ran interleaved with published v0.1.12 with Tau v0.1.4: 120 trials, three at a time, with the same Claude Code and Codex binaries. Both Tau binaries were the published release assets. All 266 sessions, helpers included, ran Haiku 5.5 low or `gpt-6.2-sol` medium. Each model got five tasks on which v0.1.12 had lost checks here, with six repetitions per release. These results are separate from the 30 December panel and every other table on this page. Per-trial numbers are in [rerun-trials.csv](rerun-trials.csv).
+
+| Model and slots | Pairs | v0.1.8 checks | v0.1.12 checks | Difference | 95% interval |
+|---|---:|---:|---:|---:|---|
+| Haiku, all | 30 | 138/288 | 159/288 | +21 | −2 to +46 |
+| Haiku, without zero and no-delivery | 22 | 136 | 137 | +1 | −13 to +15 |
+| Sol, all | 30 | 362/396 | 351/396 | −11 | −42 to +20 |
+| Sol, without zero and no-delivery | 29 | 362 | 351 | −11 | −28 to +6 |
+
+| Model and release | Full passes | USD | Tokens | Wall, summed |
+|---|---:|---:|---:|---:|
+| Haiku v0.1.8 | 2/30 | $3.20 | 82.3M | 332 min |
+| Haiku v0.1.12 | 2/30 | $3.02 | 104.0M | 275 min |
+| Sol v0.1.8 | 17/30 | $0.39 | 18.1M | 134 min |
+| Sol v0.1.12 | 14/30 | $0.37 | 17.1M | 129 min |
+
+One v0.1.12 Haiku CAD file crashed the verifier and counts as 0/8 (v0.1.8 also scored 0/8 in that slot). One v0.1.8 Haiku trial was lost to a host-load spike and run again. Other work loaded the host, with similar load at trial start for both releases.
+
+**Limits**
+
+- The tasks were chosen because v0.1.12 had lost checks on them. The other scored tasks were not rerun.
+- Only v0.1.8 was rerun, so this says nothing direct about v0.1.5, v0.1.9 or v0.1.10.
+- Six repetitions cannot exclude a small loss. The Sol intervals also allow a loss of more than ten checks.
+
+**Open points,** none of which has been tied to the release
+
+- Sol on music harmony scored 61 checks against v0.1.8's 70 (p = 0.06 for this one task, picked after the fact among ten task and model pairs). v0.1.12 failed the chord-spelling check in six of six trials and v0.1.8 in two of six. It scored 10 and 12 of 13 there on 30 December.
+- v0.1.12 started a second worker pass less often: 9 of 60 trials against 19 of 60 (p = 0.05). The 22 and 30 December runs do not show this, and v0.1.12 did not score lower overall in the rerun (510 checks against 500).
+- Two of 60 v0.1.12 trials queued no worker, against none for v0.1.8 (p = 0.50). In one the Haiku orchestrator did the task itself. In the other Sol declined a task that v0.1.8's worker also declined.
 
 ## Cost, tokens and wall time
 
@@ -92,7 +128,7 @@ Each cell is v0.1.12 against the reference on shared slots. Positive percentages
 - On Sol, the extra usage against v0.1.10 and v0.1.9 goes with slots where the older release delivered nothing. On slots both delivered, the observed v0.1.12 token use is 1.6–2.7% lower. One Sol helper's usage is incomplete, so that saving is an upper bound: the actual saving could be smaller or disappear.
 - Against v0.1.8, Haiku used less and Sol used ≥21% more tokens. The observed extra comes from two slots v0.1.8 declined.
 - **Exploratory Haiku usage rose sharply** against v0.1.9 (28.30M to 57.65M tokens) and v0.1.8 (39.73M to 57.65M) on shared slots. It stayed below v0.1.10 (≥63.91M). Risk replay alone used 53.09M over its two repetitions.
-- No speed claim is warranted. Removing the slots where other work overlapped turns the Haiku wall difference against v0.1.10 around (10,465s vs 13,205s on 14 pairs). The older series also ran several trials at once.
+- No speed claim is warranted from these reused comparisons. Removing the slots where other work overlapped turns the Haiku wall difference against v0.1.10 around (10,465s vs 13,205s on 14 pairs). The older series also ran several trials at once.
 
 ## Per task
 
@@ -180,6 +216,7 @@ All 60 measured trials were graded, with no agent errors, infrastructure failure
 ## Ledgers
 
 - [trials.csv](trials.csv): this run, including two excluded smoke trials.
+- [rerun-trials.csv](rerun-trials.csv): the 120 trials of the 31 December paired rerun.
 - [reused-trials.csv](reused-trials.csv): the 147 v0.1.9, v0.1.10 and Tau trials.
 - Other reused grades are in the [20–21 December](../2026-12-20-d61/trials.csv) and [22 December](../2026-12-22-d61/trials.csv) ledgers.
 - [launches.csv](launches.csv) and [reused-launches.csv](reused-launches.csv): engine, model, effort and role per launch.
@@ -194,6 +231,13 @@ All 60 measured trials were graded, with no agent errors, infrastructure failure
 | Claude Code | `2.1.346` | `b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06` |
 | Codex CLI | `0.179.0` | `edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316` |
 
-The benchmarked Tau reports `tau 0.1.4`, but its SHA-256 differs from the Linux x86_64 asset the installer downloads at the v0.1.4 tag (`7a6b24e311d3c1bbf7d041d203a50ab5607320b21eab776d025f6c4891ab7f9f`). The run scripts recorded its commit as a fixed value and did not read it from the binary. The Tau binary users install was therefore not measured. The reused v0.1.9, v0.1.10 and Tau grades used the same local binary.
+The benchmarked Tau reports `tau 0.1.4`, but its SHA-256 differs from the Linux x86_64 asset the installer downloads at the v0.1.4 tag (`7a6b24e311d3c1bbf7d041d203a50ab5607320b21eab776d025f6c4891ab7f9f`). The run scripts recorded its commit as a fixed value and did not read it from the binary. The 30 December run therefore did not measure the Tau binary users install. The reused v0.1.9, v0.1.10 and Tau grades used the same local binary.
 
 The reused v0.1.10 is `85a5e7b224dae6a92cf05078512f6b001584ea0b` and v0.1.9 is `451ebab28e294fce4a99631924d0657bfd67919d`.
+
+The 31 December rerun used the published v0.1.12 Aeon and v0.1.4 Tau assets (Tau SHA-256 `7a6b24e3…`, the installer's), and these for the older side:
+
+| Tool | Revision or version | SHA-256 |
+|---|---|---|
+| aeon 0.1.8 (published Linux x86_64 asset) | `58bf1f4908924ee1ed9a953d6b7bcc3c7369080c` | `a8a72b4ab93e30f8ae09a437cb4d8e4e7a50620c9e51575b6500dac86e0d5195` |
+| tau 0.1.3 (published Linux x86_64 asset) | v0.1.3 tag | `eae7c5a9c06261698d6ada553a4b0051918a533056cd208fb3e098985e8bc32b` |
