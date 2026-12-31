@@ -310,8 +310,10 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     send("configure", config.clone()).await;
     assert_eq!(send("settings", json!({})).await["config"], config);
     let dialogue = send("dialogues", json!("new")).await["id"].clone();
-    let tool =
-        async |action: Value| send("tool", json!({"action":action,"dialogue":dialogue})).await;
+    let first = send("session", json!({})).await["lease"].clone();
+    let tool = async |action: Value| {
+        send("tool", json!({"action":action,"dialogue":dialogue,"lease":first})).await
+    };
     // A browser replay identifies the same ordinary PCM, never a new turn.
     let upload =
         |pcm: Vec<u8>| private(&format!("hear?dialogue={dialogue}&segment=1")).body(pcm).send();
@@ -450,7 +452,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(read["view"]["revision"], 3);
     assert_eq!(read["view"]["link"], "inbox/42");
     assert_eq!(read["view"]["id"], 42);
-    assert_eq!(read["view"]["sections"][1]["text"], "> **Water less on wet days.**");
+    assert_eq!(read["view"]["sections"][1]["text"], "Water less on wet days.");
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());
@@ -485,6 +487,27 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .await;
     assert_eq!(tap["say"], voice["say"]);
+    // Typed-only requests cannot create or replace the voice review. An old
+    // page learns about takeover on the next poll or upload, whichever is first.
+    let other = send("type", json!({"dialogue":dialogue,"text":"Add a directive."})).await;
+    assert!(other["id"].is_number());
+    let quiet = send(
+        "tool",
+        json!({"dialogue":dialogue,"action":{"tool":"directive","text":"No releases."}}),
+    )
+    .await;
+    assert!(quiet.get("review").is_none());
+    assert!(quiet["say"].as_str().unwrap().contains("Nothing changed"));
+    for path in ["updates", "hear?dialogue=1", "think", "tool"] {
+        let response = private(path)
+            .header("x-talk-session", first.as_str().unwrap())
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response.text().await.unwrap().contains("Tap the mic"));
+    }
     assert_eq!(tap["ordinary"], true);
     assert!(tap["review"].is_string() && tap.get("ticket").is_none());
     assert_eq!(decline["ordinary"], false);

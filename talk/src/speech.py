@@ -15,6 +15,7 @@ import shutil
 import struct
 import sys
 import sysconfig
+import time
 import urllib.request
 import zipfile
 from array import array
@@ -28,27 +29,56 @@ def _install_lock(directory):
         yield
 
 
-def _verified_download(url, target, size, digest):
-    # Callers hold the directory lock. Interrupted files never become usable.
+def _verified_download(url, target, size, digest, progress):
+    # Callers hold the directory lock. Keep short downloads across interruptions.
     partial = target.with_name(target.name + ".part")
-    count = 0
+    count = partial.stat().st_size if partial.exists() else 0
     checksum = hashlib.sha256()
-    try:
-        with urllib.request.urlopen(url, timeout=60) as response, partial.open("wb") as out:
-            while chunk := response.read(1024 * 1024):
+    if 0 < count <= size:
+        with partial.open("rb") as prefix:
+            while chunk := prefix.read(1024 * 1024):
+                checksum.update(chunk)
+        if count == size and checksum.hexdigest() == digest:
+            partial.replace(target)
+            return
+    if count >= size:
+        partial.unlink()
+        count = 0
+    request = urllib.request.Request(url)
+    if count:
+        request.add_header("Range", f"bytes={count}-")
+    with urllib.request.urlopen(request, timeout=60) as response:
+        if response.status == 200:  # A server may ignore Range and send the whole file.
+            count = 0
+            checksum = hashlib.sha256()
+        else:
+            expected = f"bytes {count}-{size-1}/{size}"
+            if not count or response.status != 206 or response.headers.get("Content-Range") != expected:
+                raise ValueError(f"Unexpected download range for {target.name}")
+        progress(count, size)
+        reported = time.monotonic()
+        with partial.open("ab" if count else "wb") as out:
+            # read1 returns available bytes even on links too slow to fill a large buffer.
+            while chunk := response.read1(1024 * 1024):
                 count += len(chunk)
                 if count > size:
+                    partial.unlink()
                     raise ValueError(f"{target.name} exceeds its published size")
                 checksum.update(chunk)
                 out.write(chunk)
-        if count != size or checksum.hexdigest() != digest:
-            raise ValueError(f"{target.name} failed download verification")
-        partial.replace(target)
-    finally:
-        partial.unlink(missing_ok=True)
+                if time.monotonic() - reported >= 0.5:
+                    progress(count, size)
+                    reported = time.monotonic()
+    if count < size:
+        raise ValueError(f"Incomplete download of {target.name}")
+    if checksum.hexdigest() != digest:
+        partial.unlink()
+        raise ValueError(f"{target.name} failed download verification")
+    partial.replace(target)
+    progress(0, 0)
 
 
-def _sherpa_wheel(package, tag, directory):
+def _sherpa_wheel(package, tag, directory, progress):
     version = "1.13.3"
     name = f"{package.replace('-', '_')}-{version}-{tag}.whl"
     with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/{version}/json", timeout=30) as r:
@@ -56,14 +86,17 @@ def _sherpa_wheel(package, tag, directory):
     wheel = next((w for w in release["urls"] if w["filename"] == name), None)
     if wheel is None:
         raise RuntimeError(f"PyPI has no compatible {name} for this Python")
-    target = directory / name
-    _verified_download(wheel["url"], target, wheel["size"], wheel["digests"]["sha256"])
-    with zipfile.ZipFile(target) as archive:
-        archive.extractall(directory)
-    target.unlink()
+    # The extraction directory is discarded on failure. Keep downloads outside it.
+    target = directory.parent / name
+    _verified_download(wheel["url"], target, wheel["size"], wheel["digests"]["sha256"], progress)
+    try:
+        with zipfile.ZipFile(target) as archive:
+            archive.extractall(directory)
+    finally:
+        target.unlink()
 
 
-def load_runtime(home: Path):
+def load_runtime(home: Path, progress):
     """Load the shared, versioned CPU wheels without pip or a system install."""
     machine = platform.machine()
     abi = f"cp{sys.version_info.major}{sys.version_info.minor}"
@@ -85,8 +118,8 @@ def load_runtime(home: Path):
                 shutil.rmtree(staging)
             staging.mkdir()
             try:
-                _sherpa_wheel("sherpa-onnx-core", f"py3-none-{core_tag}", staging)
-                _sherpa_wheel("sherpa-onnx", f"{abi}-{abi}-{binding_tag}", staging)
+                _sherpa_wheel("sherpa-onnx-core", f"py3-none-{core_tag}", staging, progress)
+                _sherpa_wheel("sherpa-onnx", f"{abi}-{abi}-{binding_tag}", staging, progress)
                 staging.rename(runtime)
             finally:
                 if staging.exists():
@@ -107,14 +140,14 @@ _PARAKEET_FILES = {
 }
 
 
-def _hearing_model(home):
+def _hearing_model(home, progress):
     root = home / "talk" / "models" / f"parakeet-ultra-int8-{_PARAKEET_REV[:12]}"
     with _install_lock(root):
         for name, (size, digest) in _PARAKEET_FILES.items():
             path = root / name
             if not path.is_file() or path.stat().st_size != size:
                 url = f"https://huggingface.co/{_PARAKEET}/resolve/{_PARAKEET_REV}/{name}"
-                _verified_download(url, path, size, digest)
+                _verified_download(url, path, size, digest, progress)
     return root
 
 
@@ -130,9 +163,9 @@ def _hear(recognizer, pcm):
     return stream.result.text.strip()
 
 
-def hearing(home):
-    engine = load_runtime(home)
-    model = _hearing_model(home)
+def hearing(home, progress):
+    engine = load_runtime(home, progress)
+    model = _hearing_model(home, progress)
     recognizer = engine.OfflineRecognizer.from_transducer(
         encoder=str(model / "encoder.int8.onnx"),
         decoder=str(model / "decoder.int8.onnx"),
@@ -152,7 +185,7 @@ MODEL_BYTES = 319625534
 MODEL_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{KOKORO}.tar.bz2"
 
 
-def kokoro_model(home):
+def kokoro_model(home, progress):
     root = home / "talk" / "models"
     root.mkdir(parents=True, exist_ok=True)
     target = root / f"{KOKORO}-{MODEL_SHA256[:12]}"
@@ -165,9 +198,9 @@ def kokoro_model(home):
         if stage.exists():
             shutil.rmtree(stage)
         stage.mkdir(mode=0o700)
+        archive = root / f".{target.name}.tar.bz2"
         try:
-            archive = stage / "download"
-            _verified_download(MODEL_URL, archive, MODEL_BYTES, MODEL_SHA256)
+            _verified_download(MODEL_URL, archive, MODEL_BYTES, MODEL_SHA256, progress)
             # Accept only ordinary files and directories under the expected archive root.
             with tarfile.open(archive, mode="r|bz2") as bundle:
                 for entry in bundle:
@@ -187,13 +220,14 @@ def kokoro_model(home):
         except (OSError, ValueError, EOFError, tarfile.TarError) as error:
             raise RuntimeError(f"Could not install Kokoro from {MODEL_URL} in {root}: {error}") from error
         finally:
+            archive.unlink(missing_ok=True)
             shutil.rmtree(stage)
     return target
 
 
-def kokoro_engine(home):
-    runtime = load_runtime(home)
-    model = kokoro_model(home)
+def kokoro_engine(home, progress):
+    runtime = load_runtime(home, progress)
+    model = kokoro_model(home, progress)
     config = runtime.OfflineTtsConfig(
         model=runtime.OfflineTtsModelConfig(
             kokoro=runtime.OfflineTtsKokoroModelConfig(
@@ -247,11 +281,15 @@ def main():
             if os.nice(0) < 15:
                 os.nice(15 - os.nice(0))
             home = Path(sys.argv[1])
+
+            def progress(done, total):
+                reply(out, b"P", struct.pack(">QQ", done, total))
+
             if sys.argv[2] == "hear":
-                convert = hearing(home)
+                convert = hearing(home, progress)
                 limit = 120 * 32000
             else:
-                engine = kokoro_engine(home)
+                engine = kokoro_engine(home, progress)
                 def convert(data):
                     return kokoro_wav(engine, data.decode("utf-8"))
                 limit = 4096

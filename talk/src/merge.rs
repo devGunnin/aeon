@@ -124,10 +124,14 @@ impl Decision {
             let with = lands["with"].as_array().context("Missing stack")?;
             ensure!(commits > 0 && earlier <= commits, "Invalid scope");
             let size = card["change"].as_str().unwrap_or("Size unknown");
-            text += &format!("{} into {into}. {size}. {commits} commits. ", g.target());
+            let noun = |count| if count == 1 { "commit" } else { "commits" };
+            text += &format!("{} into {into}. {size}. {commits} {}. ", g.target(), noun(commits));
             if earlier > 0 || !with.is_empty() {
-                text +=
-                    &format!("Includes {earlier} earlier commits. Stacked items {}. ", json!(with));
+                text += &format!(
+                    "Includes {earlier} earlier {}. Stacked items {}. ",
+                    noun(earlier),
+                    json!(with)
+                );
             }
             if !card["unpictured"].is_null() {
                 text += "Missing visual comparison. ";

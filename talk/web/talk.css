@@ -10,6 +10,7 @@
 }
 * {box-sizing: border-box; min-width: 0; scrollbar-width: thin}
 body,h1,h2,p {margin: 0}
+html,body {overscroll-behavior-y: none}
 body {height: 100dvh; display: flex; flex-direction: column}
 button,input,select,textarea {font: inherit; letter-spacing: inherit; color: inherit}
 button {cursor: pointer; border: 0; background: transparent; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 12px; min-height: 44px; min-width: 44px; transition: background-color .14s, transform .14s}
@@ -29,7 +30,7 @@ h2 {font-size: 22px; font-weight: 600}
 main {display: grid; grid-template-columns: 1fr clamp(364px,32vw,490px); grid-template-rows: 100%; flex: 1; min-height: 0; position: relative}
 #stage {display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: clip; isolation: isolate; text-align: center; --tone: var(--accent)}
 [data-mode=listening]#stage {--tone: var(--live)}
-#art {width: 100%; height: min(36dvh,430px); min-height: 0; position: relative}
+#art {width: 100%; flex: 1; min-height: 0; position: relative}
 #art::before {content: ""; position: absolute; inset: -15% 0; background: radial-gradient(closest-side,color-mix(in srgb,var(--tone) 10%,transparent),transparent); z-index: -1}
 canvas {position: absolute; inset: 0; width: 100%; height: 100%}
 #indicator {font-size: 16px; color: var(--tone); font-weight: 590; gap: 9px; margin: 0 0 16px}
@@ -189,7 +190,11 @@ label:first-child {flex: 2}
 #chips {height: auto; flex-wrap: wrap; overflow: visible}
 #chips button {max-width: 100%; white-space: normal; line-height: 1.2}
 #compose input {font-size: 16px}
-#hint {text-wrap: balance}
+#hint {text-wrap: balance; height: 20px; flex: none; overflow: auto}
+#resume {color: var(--accent); font-weight: 550; flex: none}
+#caption.more {mask-image: linear-gradient(black calc(100% - .85em), transparent)}
+#indicator:has(+ .more)::after {content: "↓ Scroll"; color: var(--muted); font-size: 12px}
+#board button.primary {margin-top: 10px}
 aside {min-height: 0}
 #board .row {flex-wrap: wrap; gap: 4px}
 #board .row button {color: var(--accent)}
@@ -202,7 +207,6 @@ aside {min-height: 0}
   #brand svg {width: 26px}
   main {display: flex; flex-direction: column}
   #stage {flex: 1; min-height: 0; padding: 0}
-  #art {height: 31dvh}
   .stats .word b {font-size: 14px; line-height: 1.6}
   .stats div {padding: 10px}
   #caption {font-size: clamp(21px,6.5vw,28px)}
@@ -217,11 +221,10 @@ aside {min-height: 0}
   #controls {margin-top: 2vh}
   #controls button {width: 50px; height: 50px}
   #controls #mic {width: 67px; height: 67px}
-  #hint {margin: 6px 8px; font-size: 13px}
-  #sources:not(:empty) ~ #controls {margin-top: 10px}
-  #stage:has(.source:not(.overview)) #compose {margin-top: 9px}
+  #hint {margin: 6px 8px; height: 40px; font-size: 13px}
   #compose {margin-top: 13px}
-  #chips {width: 100%; padding-inline: 12px}
+  #chips {width: 100%; padding-inline: 12px; flex-wrap: nowrap}
+  #chips button {flex: 0 1 auto; min-width: 0}
   #chips button {font-size: 12px; padding: 0 12px}
   #chips button:nth-child(n+3) {display: none}
   aside {border: 0; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom)}
@@ -248,7 +251,7 @@ aside {min-height: 0}
   main:has(.open) {align-items: center; text-align: center; isolation: isolate}
   main:has(.open) #stage {display: contents}
   main:has(.open) aside {text-align: left}
-  main:has(.open) #art {height: 12dvh}
+  main:has(.open) #art {flex: 0 1 12dvh}
   main:has(.open) :is(#hint,#chips,#compose) {display: none}
   main:has(.open) #indicator {font-size: 13px; margin-bottom: 5px}
   main:has(.open) #caption {font-size: 17px; max-height: 4.95em; margin-bottom: 9px}
@@ -280,11 +283,11 @@ aside {min-height: 0}
   #sources {padding-block: 2px}
   .source {padding: 5px 8px}
   #caption {margin-bottom: 4px}
-  main:has(.open) #art {height: 7dvh}
+  main:has(.open) #art {flex-basis: 7dvh}
   #cards .cover {height: 56px}
   nav {gap: 6px}
   #controls,#indicator {margin: 4px 0}
-  #caption,#caption.long,main:has(.open) #caption {font-size: 16px; height: 2.55em}
+  #caption,#caption.long,main:has(.open) #caption {font-size: 16px; height: 2.48em; max-height: 2.48em}
   #controls #mic {width: 50px; height: 50px}
 }
 @media (width < 370px), (height <= 480px) and (width < 920px) {
@@ -292,7 +295,6 @@ aside {min-height: 0}
   nav, .open nav {gap: 8px}
 }
 @media (height <= 480px) {
-  #art {height: 12dvh}
   #sources .source :is(.graphic, small) {display: none}
   #sources .source {min-height: 38px}
 }
@@ -305,3 +307,9 @@ aside:has(#decision:not([hidden])) > :not(#decision) {display: none}
 #decision:has(#hold:not([hidden])) {scroll-padding-bottom: 120px}
 #hold {bottom: 44px; z-index: 1}
 #cancel {background: var(--rail)}
+.stats .word b {text-transform: none}
+.pictures {display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px}
+.pictures figure {margin: 0}
+.pictures figure:not(:has(img)) {display: none}
+.pictures .eyebrow {margin: 0 0 4px}
+#cards .pictures figure:not(:only-child) .thumbnail {height: clamp(56px,13dvh,180px)}

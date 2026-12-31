@@ -61,6 +61,16 @@ impl Gate {
         Ok(json!({"lease":self.lease}))
     }
 
+    pub fn owns(&self, lease: &str) -> bool {
+        !lease.is_empty() && self.lease == lease
+    }
+
+    pub fn forget(&mut self, dialogue: i64) {
+        if self.pending.as_ref().is_some_and(|p| p.dialogue == dialogue) {
+            self.clear();
+        }
+    }
+
     pub fn clear(&mut self) {
         self.pending = None;
     }
@@ -72,7 +82,7 @@ impl Gate {
     }
 
     pub fn prepare(&mut self, dialogue: i64, lease: &str, review: Review) -> Result<Value> {
-        ensure!(lease == self.lease, "Another session started. Reconnect and ask again.");
+        ensure!(self.owns(lease), "Another session started. Reconnect and ask again.");
         let id = access::nonce()?;
         let now = Instant::now();
         let ttl = if matches!(review.change, Change::MergeCard(_)) { 120 } else { 600 };
@@ -495,12 +505,12 @@ mod tests {
             (
                 json!({"tool":"setting","key":"calm","value":"on"}),
                 "from off to on",
-                "Setting changed.",
+                "Calm mode is now on.",
             ),
             (
                 json!({"tool":"setting","key":"max_agents","value":"5"}),
                 "from 3 to 5",
-                "Setting changed.",
+                "Agent limit set to 5.",
             ),
         ] {
             let action: Tool = serde_json::from_value(tool).unwrap();
@@ -593,7 +603,7 @@ mod tests {
             };
             for phrase in [
                 "PR 12 into main",
-                "earlier commits",
+                "1 earlier commit.",
                 "Add release notes",
                 "Access",
                 "unverified",

@@ -1,15 +1,29 @@
 // A read supplies both its excerpt and any numbers we can draw. Never
 // extract measurements from generated speech or from a clipped observation.
+// The limit reached first is the one that matters, whichever Aeon lists first.
+export function tightest(view) {
+  return view.sections.flatMap(p => p.meters || []).reduce((most, m) => most?.used >= m.used ? most : m, undefined);
+}
+
+// A list cannot say which of its rows the answer is about, so name the list and
+// never quote its first row.
 export function excerpt(view) {
-  for (const part of view.sections) {
-    const meter = part.meters?.[0];
-    if (meter) return [meter.label, meter.used + "% used", meter.note].filter(Boolean).join(" · ");
-    if (part.text) return part.text;
-    const first = part.rows?.[0];
-    if (first) return [first.title, first.detail, first.meta].filter(Boolean).join(" · ");
-  }
-  const stats = view.sections.find(p => p.stats)?.stats;
-  return stats?.map(s => s.value + " " + s.label.toLowerCase()).join(" · ") || view.receipt || view.note;
+  const meter = tightest(view);
+  if (meter) return [meter.label, meter.used + "% used", meter.note].filter(Boolean).join(" · ");
+  const text = view.sections.find(p => p.text)?.text;
+  if (text) return text;
+  const stats = view.sections.find(p => p.stats?.length)?.stats;
+  if (stats) return stats.map(s => s.value + " " + s.label.toLowerCase()).join(" · ");
+  const rows = view.sections.flatMap(p => p.rows || []);
+  if (rows.length === 1) return [rows[0].title, rows[0].detail, rows[0].meta].filter(Boolean).join(" · ");
+  if (view.receipt && view.receipt !== view.title) return view.receipt;
+  return rows.map(r => r.title).join(", ") || view.receipt || view.note;
+}
+
+// The pictures to lead with: both sides of a comparison, otherwise the first.
+export function covers(parts) {
+  const rows = parts.map(p => (p.rows || []).filter(r => r.image)).find(list => list.length) || [];
+  return rows.slice(0, rows[0]?.lead === "Before" && rows[1]?.lead === "After" ? 2 : 1);
 }
 
 export function comparison({before, after, unit}) {

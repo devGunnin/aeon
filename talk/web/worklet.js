@@ -1,4 +1,4 @@
-// Runs on the browser's audio thread while dictation listens: brings the microphone's rate down
+// Runs on the browser's audio thread while dictation listens: converts the microphone's rate
 // to the 16 kHz Parakeet takes, and hands the sound over in 40 ms blocks with how loud each is.
 const RATE = 16_000;
 const BLOCK = 640;
@@ -24,8 +24,11 @@ class Down extends AudioWorkletProcessor {
       this.count += 1;
       this.due += RATE / sampleRate;
       if (this.due < 1) continue;
-      this.due -= 1;
-      this.give(this.sum / this.count);
+      // Call-mode headsets can supply 8 kHz. Repeat samples to keep time.
+      while (this.due >= 1) {
+        this.due -= 1;
+        this.give(this.sum / this.count);
+      }
       this.sum = this.count = 0;
     }
     return true;

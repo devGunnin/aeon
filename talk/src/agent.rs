@@ -48,7 +48,8 @@ pub struct Agent {
 
 #[derive(Default)]
 struct State {
-    active: Option<oneshot::Sender<()>>,
+    // A typed question on another device must not cut off the voice answer.
+    active: [Option<oneshot::Sender<()>>; 2],
     spare: Option<Spare>,
 }
 
@@ -139,11 +140,12 @@ impl Agent {
         input: &str,
         model: &str,
         effort: &str,
+        voice: bool,
     ) -> Result<String> {
         let host = Host::local()?;
         let token = host.subscription()?;
         self.check(&token, INCLUDED).await?;
-        self.ask_with(&host, [system, model, effort], input, IDLE, &token).await
+        self.ask_with(&host, [system, model, effort], input, IDLE, &token, voice).await
     }
 
     async fn ask_with(
@@ -153,10 +155,12 @@ impl Agent {
         input: &str,
         idle: Duration,
         verified: &str,
+        voice: bool,
     ) -> Result<String> {
+        let lane = usize::from(voice);
         let (cancel, mut cancelled) = oneshot::channel();
         // Closing the previous sender interrupts a blocked read or write.
-        self.state.lock().unwrap().active = Some(cancel);
+        self.state.lock().unwrap().active[lane] = Some(cancel);
         let spare = self.take_spare();
 
         let generate = async {
@@ -191,7 +195,7 @@ impl Agent {
                 matches!(cancelled.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
                 "Talk generation superseded"
             );
-            state.active.take();
+            state.active[lane].take();
         }
         if let Some(cli) = next {
             self.keep(cli, idle);
@@ -735,6 +739,7 @@ if text == 'bad-exit':
                     text,
                     IDLE,
                     "fake-subscription-token",
+                    true,
                 )
                 .await?;
             Ok(serde_json::from_str(&result)?)
@@ -775,6 +780,7 @@ if text == 'bad-exit':
                 "third",
                 Duration::from_millis(40),
                 "fake-subscription-token",
+                true,
             )
             .await
             .unwrap();
@@ -845,6 +851,21 @@ if text == 'bad-exit':
                 _ = f.wait_for("stall") => (),
             }
             if replace {
+                // The other device types while a voice turn is pending.
+                let typed = f
+                    .agent
+                    .ask_with(
+                        &f.host,
+                        ["system", "haiku", "low"],
+                        "typed",
+                        IDLE,
+                        "fake-subscription-token",
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&typed).unwrap()[1], "typed");
+                assert!(room.exists());
                 let (old, new) = tokio::join!(call, f.ask("replacement"));
                 assert!(old.unwrap_err().to_string().contains("superseded"));
                 assert_eq!(new.unwrap()[1], "replacement");

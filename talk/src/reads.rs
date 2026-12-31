@@ -122,7 +122,7 @@ pub fn evidence(card: &Value, data: Option<Value>) -> Value {
 // Keep the decision ahead of long discussions, canvases and per-file citations.
 pub fn observation(mut data: Value) -> String {
     // Asset URLs serve only the paired display.
-    if let Some(shelves) = data["shelves"].as_array_mut() {
+    if let Some(shelves) = data.get_mut("shelves").and_then(Value::as_array_mut) {
         for shelf in shelves {
             for file in shelf["files"].as_array_mut().into_iter().flatten() {
                 if let Some(fields) = file.as_object_mut() {
@@ -365,6 +365,17 @@ mod tests {
         let item: Value = serde_json::from_str(&data).unwrap();
         assert_eq!(item["item"]["result"], "Done");
         assert_eq!(item["item"]["merged_at"], 1);
+    }
+
+    #[test]
+    fn every_shape_of_read_reaches_the_model() {
+        // Recall returns a bare list. Indexing one by name panics.
+        let hits = json!([{"dialogue":3,"id":9,"title":"Icons","text":"Use sprites"}]);
+        assert_eq!(observation(hits.clone()), hits.to_string());
+        assert_eq!(observation(json!([])), "[]");
+        assert!(observation(json!(["é".repeat(BUDGET)])).ends_with("[truncated]"));
+        // Looking for shelves must not add an empty one.
+        assert_eq!(observation(json!({"text":"Idle"})), r#"{"text":"Idle"}"#);
     }
 
     #[test]

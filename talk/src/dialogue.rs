@@ -89,7 +89,7 @@ impl App {
         self.agent.warm(SYSTEM, &settings.model, &settings.effort).await
     }
 
-    pub async fn think(&self, request: Think) -> Result<Value> {
+    pub async fn think(&self, request: Think, voice: bool) -> Result<Value> {
         let Think { dialogue, turn, mut parts, missed, observations, last } = request;
         let settings = self.settings.lock().unwrap().clone();
         self.validate(&settings)?;
@@ -130,7 +130,9 @@ impl App {
                     .into();
         }
         let ask = async |input: &Value| {
-            self.agent.ask(SYSTEM, &input.to_string(), &settings.model, &settings.effort).await
+            self.agent
+                .ask(SYSTEM, &input.to_string(), &settings.model, &settings.effort, voice)
+                .await
         };
         let decision = match interpret(&ask(&input).await?) {
             Ok(decision) => decision,
@@ -212,6 +214,11 @@ impl App {
                 self.memory.append(dialogue, "activity", &format!("{about}Attempt started"))?;
                 self.apply(dialogue, change, about).await?
             }
+            Outcome::Review(_) if lease.is_empty() => {
+                let say = "Nothing changed. Turn on voice and ask again to hear the read-back.";
+                self.memory.append(dialogue, "talk", say)?;
+                json!({"say":say,"receipt":"Voice confirmation required"})
+            }
             Outcome::Review(review) => {
                 self.memory.append(dialogue, "talk", &review.text)?;
                 self.gate.lock().unwrap().prepare(dialogue, lease, review)?
@@ -232,7 +239,7 @@ impl App {
         tokio::spawn(async move {
             let (ok, receipt, id) = match job.aeon.apply(change).await {
                 Ok((message, id)) => (true, message, id),
-                Err(error) => (false, format!("{error:#}. Check Aeon before retrying."), None),
+                Err(error) => (false, crate::aeon::failure(&error), None),
             };
             job.memory.append(dialogue, "activity", &format!("{about}{receipt}"))?;
             let mut result = json!({"say":receipt,"receipt":receipt,"ok":ok});

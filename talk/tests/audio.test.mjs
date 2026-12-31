@@ -430,3 +430,38 @@ test("a hold ignores its own tap and steady noise but stops for speech", () => {
     assert.equal(stops, expected);
   }
 });
+
+test("a varying fan settles after speech and a quiet room admits soft speech", () => {
+  for (const level of [0, .009, .012, .016, .022]) {
+    const ends = [];
+    const hear = detector(() => {}, (_, reason) => ends.push(reason));
+    const samples = new Int16Array(640);
+    const fan = () => {
+      for (let i = 0; i < 200; ++i) hear({samples, level:level * [.8, 1.22, .92, 1.14][i % 4]});
+    };
+    fan();
+    assert.ok(!hear.recording());
+    ends.length = 0;
+    for (let i = 0; i < 22; ++i) hear({samples, level:level ? .08 : .010});
+    assert.ok(hear.recording());
+    fan();
+    assert.deepEqual(ends, ["quiet"]);
+  }
+});
+
+test("the worklet preserves duration and pitch even at headset rates", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { runInNewContext } = await import("node:vm");
+  const js = await readFile(new URL("../web/worklet.js", import.meta.url), "utf8");
+  for (const sampleRate of [8000, 16000, 44100, 48000]) {
+    let processor;
+    const output = [];
+    runInNewContext(js, { sampleRate, AudioWorkletProcessor: class {},
+      registerProcessor: (_, Worklet) => { processor = new Worklet(); } });
+    processor.port = {postMessage: ({samples}) => output.push(...samples)};
+    processor.process([[Float32Array.from({length:sampleRate + 1},
+      (_, i) => .1 * Math.sin(2 * Math.PI * 440 * i / sampleRate))]]);
+    assert.equal(output.length, 16000);
+    assert.equal(output.filter((v, i) => v > 0 && (output[i - 1] ?? 0) <= 0).length, 440);
+  }
+});

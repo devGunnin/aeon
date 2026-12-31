@@ -174,6 +174,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/configure", post(configure))
         .route("/api/dialogues", post(dialogues))
         .route("/api/prepare", post(prepare))
+        .route("/api/progress", post(progress))
         .route("/api/hear", post(hear).layer(DefaultBodyLimit::max(120 * 32000)))
         .route("/api/type", post(typed))
         .route("/api/preview", post(preview))
@@ -237,6 +238,21 @@ async fn authorize(
         return (StatusCode::FORBIDDEN, "Tap Talk in the Aeon chat to open it here.")
             .into_response();
     }
+    // A typed-only page never claims the mic. Check ownership and invalidate
+    // a pending review together so a delayed upload cannot cancel a new call.
+    if let Some(lease) = headers.get("x-talk-session") {
+        let mut gate = app.gate.lock().unwrap();
+        if !gate.owns(lease.to_str().unwrap_or_default()) {
+            return (
+                StatusCode::CONFLICT,
+                "Talk continued on another device. Tap the mic to bring it back here.",
+            )
+                .into_response();
+        }
+        if matches!(request.uri().path(), "/api/hear" | "/api/type") {
+            gate.clear();
+        }
+    }
     let mut response = next.run(request).await;
     let out = response.headers_mut();
     out.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'".parse().unwrap());
@@ -291,7 +307,7 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
         Library::List(query) => json!({"dialogues":app.memory.list(&query)?}),
         Library::Open(id) => json!({"turns":app.memory.history(id,usize::MAX)?}),
         Library::Forget(id) => {
-            app.gate.lock().unwrap().clear();
+            app.gate.lock().unwrap().forget(id);
             app.memory.forget(id)?;
             json!({})
         }
@@ -301,10 +317,19 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
 async fn prepare(State(app): Shared) -> Reply {
     // Explain a blocked subscription before downloading or loading voice models.
     app.warm().await?;
-    // Serialize first use to limit peak memory and disk activity.
-    app.hearing.prepare().await?;
-    app.voice.prepare().await?;
+    // A disconnect drops the handle but leaves the serial downloads running.
+    tokio::spawn(async move {
+        app.hearing.prepare().await?;
+        app.voice.prepare().await
+    })
+    .await
+    .context("Voice setup stopped")??;
     Ok(Json(json!({})))
+}
+
+async fn progress(State(app): Shared) -> Reply {
+    let (done, total) = app.hearing.progress().or_else(|| app.voice.progress()).unwrap_or_default();
+    Ok(Json(json!({"done": done, "total": total})))
 }
 
 #[derive(Deserialize)]
@@ -315,7 +340,6 @@ struct Hear {
 }
 async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Reply {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    app.gate.lock().unwrap().clear();
     let Some(segment) = query.segment else {
         let text = app.hearing.transcribe(&audio).await?;
         return Ok(Json(app.heard(query.dialogue, text)?));
@@ -358,9 +382,8 @@ struct Typed {
     text: String,
 }
 // A typed turn is the Captain's own words, like a heard one. It ends any
-// pending review and can never be a confirmation.
+// pending review on this device and can never be a confirmation.
 async fn typed(State(app): Shared, Json(turn): Json<Typed>) -> Reply {
-    app.gate.lock().unwrap().clear();
     let text = turn.text.trim();
     if text.chars().count() > 2000 {
         return Err(anyhow::anyhow!("Keep a typed message under 2,000 characters.").into());
@@ -388,8 +411,12 @@ async fn glance(State(app): Shared) -> Reply {
         "waiting":brief["waiting_on_captain"].as_array().map_or(0, Vec::len)})))
 }
 
-async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Reply {
-    Ok(Json(app.think(request).await?))
+async fn think(
+    State(app): Shared,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<dialogue::Think>,
+) -> Reply {
+    Ok(Json(app.think(request, headers.contains_key("x-talk-session")).await?))
 }
 
 #[derive(Deserialize)]

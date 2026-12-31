@@ -37,8 +37,9 @@
   <section id="stage" data-mode="idle">
     <div id="question"></div>
     <div id="art" aria-hidden="true"><canvas id="wave"></canvas></div>
-    <div id="indicator"><svg class="icon"><use href="#i-mic"/></svg><span id="state">Ready</span></div>
+    <div id="indicator"><svg class="icon"><use href="#i-mic"/></svg><span id="state" role="status">Ready</span></div>
     <div id="caption" aria-live="polite">What’s on your mind?</div>
+    <button id="resume" hidden>Continue last conversation ›</button>
     <div id="fallback"></div>
     <div id="sources" aria-label="Sources"></div>
     <div id="peek"></div>
@@ -49,7 +50,7 @@
       <button id="end" aria-label="End conversation" title="End conversation"><svg class="icon"><use href="#i-end"/></svg></button>
     </div>
     <form id="compose"><input id="typed" placeholder="Or type a question" aria-label="Type a question" autocomplete="off" enterkeyhint="send" maxlength="2000"><button aria-label="Send" title="Send"><svg class="icon"><use href="#i-send"/></svg></button></form>
-    <div id="hint">Tap the mic to talk · Saved on this computer</div>
+    <div id="hint">Tap the mic to talk · Saved on your Aeon computer</div>
   </section>
   <aside>
     <nav>
@@ -69,7 +70,7 @@
     <div id="timeline">
       <h2>Activity</h2>
       <p id="meta">This conversation</p>
-      <div id="log" aria-live="polite"></div>
+      <div id="log"></div>
       <p id="empty">Tool calls and replies will appear here.</p>
     </div>
   </aside>

@@ -2,7 +2,7 @@
 // *everything* since playback, even a quiet "do not" seconds before onset.
 export function detector(onStart, onEnd, confirmation = () => null, ready = () => {}) {
   let frames = [], loud = 0, quiet = 0, active = false, ticket;
-  let floor = .003, quietLead = true, peak = 0, hum = 0;
+  let floor = .003, steady = false, quietLead = true, peak = 0, hum = 0;
   const levels = [];
   function flush(reason) {
     const pcm = new Int16Array(frames.length * 640);
@@ -20,7 +20,12 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
   const background = level => {
     levels.push(level);
     if (levels.length > 50) levels.shift();
-    if (levels.length === 50) floor = Math.min(...levels);
+    if (levels.length === 50) {
+      floor = Math.min(...levels);
+      // A constant hum leaves room for a softer voice. Keep that calibration
+      // through the utterance. Fluctuating fans need a wider noise margin.
+      if (!active && !loud) steady = levels.filter(v => v <= floor * 1.1).length >= 40;
+    }
     return floor;
   };
   const hear = ({ samples, level }, playing) => {
@@ -37,7 +42,8 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     }
     if (!active) {
       if (!ticket && frames.length > 20) frames.shift();
-      if (level > (playing ? Math.max(.028, floor * 3) : Math.max(.013, floor * 1.8))) loud++;
+      const onset = ticket ? Math.max(.013, floor * 1.8) : Math.max(.009, floor * (steady ? 1.8 : 3));
+      if (level > (playing ? Math.max(.028, floor * 3) : onset)) loud++;
       else loud = 0;
       // Allow 20 s to start, including an onset straddling the deadline.
       if (ticket && frames.length >= 500 && !loud) {
@@ -52,7 +58,7 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     peak = Math.max(peak, level);
     // A long answer can raise the adaptive noise floor above speech.
     // During confirmation only real quiet counts toward the server’s tail.
-    const silent = level <= Math.max(.008, floor * 1.35) && (!ticket || level < .013);
+    const silent = level <= Math.max(.008, floor * (ticket || steady ? 1.35 : 2)) && (!ticket || level < .013);
     quiet = silent ? quiet + 1 : 0;
     // A noisy endpoint is never a quiet tail. The worklet measures before
     // PCM conversion, which can round borderline noise below the server limit.
@@ -111,7 +117,7 @@ export class Intake {
     if (this.missed.length > 60) this.missed.shift();
   }
 
-  enqueue(pcm, possibleNoise = false) {
+  enqueue(pcm, possibleNoise = false, lease) {
     // Always transcribe, even a soft "stop". Only an empty, isolated
     // automatic endpoint can be noise. Never bridge a gap between words.
     const isolated = possibleNoise && !this.depth && !this.parts.length;
@@ -125,7 +131,7 @@ export class Intake {
     const job = this.tail.then(async () => {
       this.dialogue ??= (await this.api("dialogues", "new")).id;
       const url = "hear?dialogue=" + this.dialogue + "&segment=" + id;
-      const heard = await this.api(url, pcm, AbortSignal.timeout(60000));
+      const heard = await this.api(url, pcm, AbortSignal.timeout(60000), lease);
       if (parts !== this.parts) {
         if (heard.text) this.forget(heard);
       } else if (heard.text) parts.push(heard);
@@ -212,7 +218,7 @@ export function likelyReads(text, focus) {
     [/\b(usage|subscription|quota|rate limit(ed)?|limits? (left|reset)|how much (claude|codex|agy) .{0,12}left)\b/i, "usage"],
     [/\b(agents?|workers?)\b.{0,40}\b(doing|working|busy|up to|running|stuck|quiet)\b|\bwho(?:'s| is) working\b|\bwhich model\b|\bwhat(?:'s| is) running\b|\brunning (?:right )?now\b/i, "agents"],
     [/\bdirectives?\b/i, "directives"],
-    [/\b(memory|memories|remembers?|remembered)\b/i, "memory"],
+    [/\b(memory|memories)\b|\baeon (\w+ )?remember(s|ed)?\b/i, "memory"],
     [/\b(screenshots?|recordings?|videos?|assets?|evidence|attachments?)\b/i, "assets"],
     [/\b(settings?|repos|repositories|calm mode|how many agents|agents? (can|may) run)\b/i, "settings"],
   ]) if (pattern.test(said)) pages.push({ tool });
@@ -270,7 +276,9 @@ export class AudioCall {
     }, 500);
     signal.addEventListener("abort", () => clearInterval(watchdog), { once: true });
     processor.port.onmessage = ({ data }) => {
-      if (this.ready && !signal.aborted) this.receive(data, performance.now());
+      if (signal.aborted) return;
+      if (this.ready) this.receive(data, performance.now());
+      else if (data.level > .013) this.early = true;
     };
     this.context.createMediaStreamSource(stream).connect(processor);
   }
@@ -344,6 +352,7 @@ export class AudioCall {
     const load = part => fetchWave(part).then(bytes => this.context.decodeAudioData(bytes))
       .then(buffer => ({ buffer }), error => ({ error }));
     let next = load(parts[0]);
+    let offset = 0;
     for (const part of parts.keys()) {
       const { buffer, error } = await next;
       signal.throwIfAborted();
@@ -358,7 +367,8 @@ export class AudioCall {
       const done = new Promise(resolve => { source.onended = resolve; });
       this.started = this.context.currentTime;
       source.start();
-      playing(parts[part]);
+      playing(parts[part], offset);
+      offset += parts[part].length;
       if (part + 1 < parts.length) next = load(parts[part + 1]);
       await done;
       signal.removeEventListener("abort", stop);

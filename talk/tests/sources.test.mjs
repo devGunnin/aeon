@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { comparison, excerpt, sources } from "../web/sources.mjs";
+import { comparison, covers, excerpt, sources, tightest } from "../web/sources.mjs";
+import { likelyReads } from "../web/audio.mjs";
 
 test("parallel reads keep separate sources and a late result cannot replace the next turn", () => {
   let shown;
@@ -37,4 +38,38 @@ test("the report cover belongs to the same item and turn", () => {
   assert.equal(shown[0].tool, "assets");
   assert.deepEqual(shown[1].cover, image);
   assert.equal(shown[2].cover, undefined);
+});
+
+test("a list names itself and never quotes a row the answer may not be about", () => {
+  const rows = [{title:"Merge the export?"}, {title:"Sign people out?"}];
+  assert.equal(excerpt({title:"Waiting on you", receipt:"2 open cards", sections:[{rows}]}), "2 open cards");
+  assert.equal(excerpt({receipt:"1 open cards", sections:[{rows:[{title:"Merge?", meta:"api"}]}]}), "Merge? · api");
+  assert.equal(excerpt({title:"Settings", receipt:"Settings",
+    sections:[{rows:[{title:"Calm mode"}]}, {rows:[{title:"api"}]}]}), "Calm mode, api");
+  assert.equal(excerpt({title:"Aeon now", receipt:"Overview",
+    sections:[{stats:[{label:"Waiting on you", value:2}]}, {rows}]}), "2 waiting on you");
+  assert.equal(excerpt({receipt:"0 open cards", sections:[{rows:[]}]}), "0 open cards");
+});
+
+test("usage shows the limit reached first, not the one listed first", () => {
+  const view = {sections:[{meters:[{label:"5 hours", used:34}, {label:"Weekly", used:71}, {label:"Codex", used:9}]}]};
+  assert.equal(tightest(view).label, "Weekly");
+  assert.equal(excerpt(view), "Weekly · 71% used");
+  assert.equal(tightest({sections:[{meters:[]}, {text:"Signed out"}]}), undefined);
+});
+
+test("a comparison leads with both sides, anything else with one picture", () => {
+  const before = {lead:"Before", image:{}}, after = {lead:"After", image:{}}, file = {lead:"File", image:{}};
+  assert.deepEqual(covers([{text:"Why"}, {rows:[before, after]}, {rows:[file]}]), [before, after]);
+  assert.deepEqual(covers([{rows:[file, file]}]), [file]);
+  assert.deepEqual(covers([{rows:[{lead:"Before"}, after]}]), [after]);
+  assert.deepEqual(covers([{text:"Why"}]), []);
+});
+
+test("remembering a past conversation does not read Aeon's memory", () => {
+  const tools = text => likelyReads(text).map(read => read.tool);
+  for (const text of ["Do you remember what I said about sprites last week?",
+    "Aeon, do you remember our talk about icons?"]) assert.deepEqual(tools(text), [], text);
+  for (const text of ["What does Aeon remember about releases?", "What did I ask Aeon to remember?",
+    "What is in the memory?"]) assert.deepEqual(tools(text), ["memory"], text);
 });
