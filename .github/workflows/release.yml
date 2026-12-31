@@ -2,7 +2,7 @@ name: Release
 
 on:
   pull_request:
-    paths: [.github/workflows/release.yml, install.sh]
+    paths: [.github/workflows/release.yml, install.sh, tests/install.sh]
   push:
     tags: ['v*']
 
@@ -16,22 +16,33 @@ jobs:
         include:
           - runner: ubuntu-22.04
             platform: linux-x86_64
+            bin: aeon
+            dir: .
           - runner: macos-15
             platform: macos-arm64
+            bin: aeon
+            dir: .
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+            bin: aeon-talk
+            dir: talk
     runs-on: ${{ matrix.runner }}
     env:
-      ASSET: aeon-${{ matrix.platform }}
+      ASSET: ${{ matrix.bin }}-${{ matrix.platform }}
+      BIN: ${{ matrix.bin }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: |
-          cargo build --locked --release --bin aeon
-          target/release/aeon --help
-          mkdir dist
-          cp target/release/aeon "dist/$ASSET"
-          cd dist
+      - working-directory: ${{ matrix.dir }}
+        run: |
+          cargo build --locked --release --bin "$BIN"
+          "target/release/$BIN" --help
+          mkdir "$GITHUB_WORKSPACE/dist"
+          cp "target/release/$BIN" "$GITHUB_WORKSPACE/dist/$ASSET"
+          cd "$GITHUB_WORKSPACE/dist"
           shasum -a 256 "$ASSET" > "$ASSET.sha256"
           shasum -a 256 -c "$ASSET.sha256"
+      - run: sh tests/install.sh "$BIN" "${{ matrix.platform }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ASSET }}
@@ -45,10 +56,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: dist
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+      - run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then
+            set -- --notes-file "$notes"
+          else
+            set -- --generate-notes
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag "$@"
         env:
           GH_TOKEN: ${{ github.token }}

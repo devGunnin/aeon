@@ -12,17 +12,19 @@ For [phone access](#phone-on-a-private-tailnet), set up the private Serve routes
 
 ## Start manually on the Aeon computer
 
-Use a Linux host with Rust 1.89 or later, standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. The tested combination was Linux x86-64, CPython 3.14 and Claude Code 2.1.358. Run Aeon from this checkout with Tau available for model discovery.
+Use [the separate Talk installer option](../README.md#talk) on Linux x86_64 (glibc), the only tested host platform. Have standard CPython 3 with a compatible sherpa-onnx wheel, curl and a recent Claude Code CLI on PATH. Tests used CPython 3.14 and Claude Code 2.1.358 with synthetic audio. See [Known limits](#known-limits) for what has not been tried. Start Aeon with Tau available for model discovery.
 
 Use a personal Claude subscription with **usage credits, paid overflow and auto-reload disabled**. Keep them off in the account throughout the session. Sign in with `claude auth login`. Talk reads the CLI’s file-based subscription login and checks the local account flag and Claude’s usage endpoint. It reuses an affirmative usage check for up to five minutes on the same token, including checks made during warm-up. Turning on paid extra usage during the session may go unnoticed until the cached check expires. At a limit, keep the conversation and resume when usage resets. There is no API key, paid fallback or automatic top-up.
 
-From this directory, in a second terminal, run
+Normally you [tap **Talk** in Chat](../README.md#talk) and start nothing yourself. Start it by hand only if you aren’t using that button, and stop that copy before you tap it. With Aeon running, start the installed binary in a second terminal with
 
 ```sh
-cargo run --locked --release
+aeon-talk
 ```
 
-Open the private link printed by Talk. Its fragment pairs this browser tab for the life of that process. Keep the link private. Restarting Talk changes it. The defaults are Talk on `127.0.0.1:7422` and Aeon on `127.0.0.1:7420`. For other ports, append `-- --port 7432 --aeon-port 7430`.
+Open the private link printed by Talk. Its fragment pairs this browser tab for the life of that process. Keep the link private. Restarting Talk changes it. The defaults are Talk on `127.0.0.1:7422` and Aeon on `127.0.0.1:7420`. For other ports, use `aeon-talk --port 7432 --aeon-port 7430`.
+
+To build from source with Rust 1.89 or later, run `cargo run --locked --release` from the `talk/` directory. Put any flags after `--`.
 
 Tap the mic once, grant audio access, and wait for **Listening**. First use downloads about 1 GB. Allow 2 GB of free space. The UI and conversation library work without downloading any voice files. Keep the tab in front. Talk pauses when hidden, and keeps the screen on while you talk where the browser allows it. Speaking cuts off a reply, including one in progress. While speaking, pause briefly or tap the mic to finish your phrase. Starting again interrupts a reply while earlier phrases finish transcribing in order. Talk waits longer after a hesitation. If it misses audio, repeat the missing part. The speaker control mutes replies. The mic pauses while idle and interrupts during playback. The red button ends the conversation and can cut off unfinished speech. Try headphones if background sound or echo causes interruptions.
 
@@ -41,16 +43,22 @@ The clock opens saved conversations. Search by keyword, read a transcript, conti
 
 The sliders open reply preferences, model and effort. On first run, Talk defaults to the newest Sonnet in the Claude Code catalogue returned by Aeon’s `/api/engines`, at low effort. If Sonnet is unavailable, Talk uses the Quick chat recommendation. Quick chat prefers a smaller model at low effort. Deeper thinking prefers a larger one at high effort. Model access can vary by account. Saved choices take precedence over the first-run default, and the choices affect only Talk. If the list changes, reopen settings to refresh it and select an available model.
 
+## Known limits
+
+- **The merge phrase does not prove who spoke.** It shows that someone answered the current read-back through a paired Talk tab. Talk does not recognize voices, and a different voice saying the phrase was accepted in tests. Anyone with the private link can pair a tab while Talk runs.
+- **Noise gets in the way of spoken approvals.** Steady road, fan or crowd noise can end one early or keep it waiting for up to 30 seconds. Changing noise can also hide words. When Talk can’t verify an approval, it says that nothing was recorded. Move somewhere quieter, or answer in Aeon’s Inbox.
+- **Physical devices are untested.** Release testing used synthetic speech, a simulated mic, and a phone-sized desktop browser. It did not use a physical phone, a real microphone or speakers, or a moving car. The caller check for Serve was tested only with stand-in routes, not real Tailscale Serve. Try a hold and a spoken approval on an unimportant card before you rely on them.
+
 ## Phone on a private tailnet
 
 Talk binds only to loopback. Use [private Tailscale Serve for Aeon](../README.md#open-it-from-another-device-tailnet) to make tap links available. For Talk, choose another unused HTTPS port on that same host, separate from the app and assets. Restrict access to trusted devices. **Never enable Funnel or a public proxy.** For example, with 10000 free and Talk on 7422, run
 
 ```sh
 tailscale serve --bg --https=10000 http://127.0.0.1:7422
-cargo run --locked --release -- --tailscale
+aeon-talk --tailscale
 ```
 
-Open the printed HTTPS link on the phone. Talk checks Serve configuration at startup and refuses discovery with Funnel enabled. Requests that Tailscale marks as coming through Funnel are refused at any time. Restart after route changes. Only audio, captions and app data travel between Talk and the phone. No camera, screen sharing or remote control is needed. Keep the computer awake and the phone unlocked in a secure browser context.
+With the Chat button, run only the `tailscale serve` command, then tap **Talk** on the phone. Otherwise open the printed HTTPS link on the phone. Talk checks Serve configuration at startup and refuses discovery with Funnel enabled. Requests that Tailscale marks as coming through Funnel are refused at any time. Restart after route changes. Only audio, captions and app data travel between Talk and the phone. No camera, screen sharing or remote control is needed. Keep the computer awake and the phone unlocked in a secure browser context.
 
 ## Boundaries
 
