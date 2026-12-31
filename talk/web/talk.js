@@ -341,7 +341,7 @@ function activity(title, symbol = "read") {
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let intake, lease, review, proposal, repeat;
 // Shared by every conversation, so continuing a saved one keeps its cancelled turns out.
-const missed = [];
+const cancellations = new Map();
 let canInterrupt = false;
 let cutOff = false;
 let prompting = false;
@@ -420,7 +420,7 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(upload, dialogue, missed);
+    intake ??= new Intake(upload, dialogue, cancellations);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
       if (confirmation) return stopConfirmation(call, "Audio skipped.");
 
@@ -505,27 +505,30 @@ async function speechEnd(pcm, reason, low) {
       return await trouble(MISSED, signal);
     }
     if (!lane.parts.length) return listening("");
-    const parts = lane.parts.slice();
-    const text = parts.map(part => part.text).join(" ");
-    const heard = parts.at(-1);
-    const incomplete = unfinished(text);
+    const pending = lane.parts.map(part => part.text).join(" ");
+    const incomplete = unfinished(pending);
     // Start recognition at 600 ms. Count that work towards the continuation
     // grace period, especially on a slow uplink.
     const wait = (incomplete ? 1600 : 500) - (performance.now() - ended);
     if (reason !== "finish" && wait > 0) {
-      display("listening", "Listening", text, "Go on, or pause for a reply");
+      display("listening", "Listening", pending, "Go on, or pause for a reply");
       $("caption").scrollTop = $("caption").scrollHeight;
       await new Promise(resolve => setTimeout(resolve, wait));
       signal.throwIfAborted();
     }
     if (incomplete) return await reply({ say: "What comes next?" }, signal);
-    display("thinking", "Thinking", text, "Speak to interrupt");
+    display("thinking", "Thinking", pending, "Speak to interrupt");
     $("caption").scrollTop = $("caption").scrollHeight;
     control("mic", "Interrupt");
     // An interrupted send still runs. Let its receipt reach history before
     // asking the model whether the preceding request still needs to be sent.
     await sending?.catch(() => {});
     signal.throwIfAborted();
+    // A refused send can restore earlier speech while we wait for its receipt.
+    const parts = lane.parts.slice();
+    const text = parts.map(part => part.text).join(" ");
+    const heard = parts.at(-1);
+    if (text !== pending) caption(text);
     const observations = [];
     const focus = lane.focus;
     lane.focus = null;
@@ -895,6 +898,7 @@ async function openConversation(id) {
     if (!confirm("Delete this conversation from this computer?")) return;
     try {
       await api("dialogues", { forget: id });
+      cancellations.delete(id);
       if (dialogue === id) end();
       library();
     } catch (err) { results.textContent = err.message; }
