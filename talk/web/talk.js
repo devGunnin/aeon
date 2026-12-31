@@ -24,7 +24,8 @@ const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it ag
 async function api(name, body = {}, signal, owner = lease) {
   const audio = body instanceof Int16Array;
   const response = await fetch("/api/" + name, {
-    method: "POST", signal, body: audio ? body : JSON.stringify(body),
+    // A cancellation must still arrive if the page is reloaded right after the tap.
+    method: "POST", signal, keepalive: !!body.cancel, body: audio ? body : JSON.stringify(body),
     headers: { ...(owner && { "x-talk-session": owner }), "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
@@ -48,7 +49,7 @@ async function api(name, body = {}, signal, owner = lease) {
   return name === "speak" || name === "preview" ? response : response.json();
 }
 
-// Retry only opening the conversation and saving speech. Reuse the same
+// Retry only opening the conversation, saving and cancelling speech. Reuse the same
 // segment URL and audio so a lost response cannot duplicate a saved turn.
 async function upload(...args) {
   for (let attempt = 0; ; attempt++) {
@@ -1042,7 +1043,7 @@ async function turn(lane, signal, reason, before) {
       // Refused before dispatch, so the request is still pending unless a tap cancelled it.
       if (!typed && immediate && tool.observation) {
         if (lane.parts === open) open.unshift(...parts);
-        else parts.forEach(part => lane.forget(part));
+        else lane.cancel(parts);
       }
       signal.throwIfAborted();
       if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
@@ -1286,6 +1287,7 @@ async function reply(result, signal, echo = false) {
 }
 
 $("mic").onclick = () => {
+  if (asked && canInterrupt) intake.cancel(asked);
   if (!session && canInterrupt) { interrupt(); listening("Stopped."); }
   else if (!session) start();
   else if (review) {

@@ -55,16 +55,6 @@ pub struct Think {
     last: bool,
 }
 
-// A saved fragment from a broken utterance isn't an interrupted send.
-// Keep the receipts for any earlier actions, even when speech was lost.
-fn include_in_history(row: &Value, missed: &[i64]) -> bool {
-    match row["role"].as_str() {
-        Some("note") => false,
-        Some("captain") => !row["id"].as_i64().is_some_and(|id| missed.contains(&id)),
-        _ => true,
-    }
-}
-
 /// Text without an object is a reply that forgot its wrapping. It is only ever spoken.
 fn interpret(reply: &str) -> Result<Decision> {
     let reply = reply.trim();
@@ -100,14 +90,15 @@ impl App {
             parts.last() == Some(&turn) && parts.windows(2).all(|w| w[0] < w[1]),
             "Check speech order"
         );
+        // Usually stored already. This catches a cancellation that was lost on the way.
+        self.memory.cancel(dialogue, &missed)?;
         let current = parts
             .iter()
             .map(|id| self.memory.words(dialogue, *id))
             .collect::<Result<Vec<_>>>()?
             .join(" ");
-        let mut history = self.memory.history(dialogue, 60)?;
+        let mut history = self.memory.recent(dialogue, 60)?;
         let note = self.memory.summary(dialogue)?;
-        history.retain(|row| include_in_history(row, &missed));
         // Favor recent dialogue; tool results last only for this turn.
         let mut budget = 24000;
         let mut used = 0;
@@ -138,6 +129,7 @@ impl App {
             Ok(decision) => decision,
             // The Captain cannot fix the model's format, but the model usually can.
             Err(_) => {
+                self.memory.words(dialogue, turn)?;
                 input["correction"] = "Your last reply did not fit. Return exactly one of the listed objects, with only its listed fields.".into();
                 interpret(&ask(&input).await?).context(
                     "I couldn't work that out. Try rephrasing or choose a different model.",
@@ -147,15 +139,16 @@ impl App {
         let mut result = match decision {
             Decision::Speech { say, note } => {
                 ensure!(!say.trim().is_empty(), "No reply. Try asking again.");
-                if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
-                    self.memory.append(dialogue, "note", &clip(&note, 3000))?;
-                }
-                self.memory.append(dialogue, "talk", &say)?;
+                let note = note.filter(|n| !n.trim().is_empty()).map(|n| clip(&n, 3000));
+                self.memory.reply(dialogue, turn, note.as_deref(), &say)?;
                 json!({"say":say})
             }
             // A preparation note can describe an action that never finishes.
             // Accept the shape but leave the working summary to spoken replies.
-            Decision::Action { action, .. } => json!({"action":action}),
+            Decision::Action { action, .. } => {
+                self.memory.words(dialogue, turn)?;
+                json!({"action":action})
+            }
         };
         if !recall.is_empty() {
             result["recalled"] = json!(recall.iter().map(|r| &r["title"]).collect::<Vec<_>>());
@@ -251,11 +244,15 @@ impl App {
         .await?
     }
 
-    pub fn heard(&self, dialogue: i64, text: String) -> Result<Value> {
+    pub fn heard(&self, dialogue: i64, text: String, stopped: bool) -> Result<Value> {
         if text.trim().is_empty() {
             return Ok(json!({"text":""}));
         }
-        let id = self.memory.append(dialogue, "captain", &text)?;
+        let id = if stopped {
+            self.memory.stopped_speech(dialogue, &text)?
+        } else {
+            self.memory.append(dialogue, "captain", &text)?
+        };
         Ok(json!({"id":id,"text":text}))
     }
 }
@@ -280,18 +277,6 @@ pub(crate) fn clip(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn missed_speech_cannot_look_like_an_interrupted_send() {
-        let history = [
-            json!({"id":1,"role":"activity","text":"Sent."}),
-            json!({"id":2,"role":"captain","text":"Send this"}),
-            json!({"id":3,"role":"captain","text":"What changed?"}),
-        ];
-        let recent: Vec<_> = history.iter().filter(|row| include_in_history(row, &[2])).collect();
-        assert_eq!(recent, [&history[0], &history[2]]);
-        assert!(include_in_history(&history[1], &[]));
-    }
 
     #[test]
     fn a_note_can_accompany_one_action_but_never_a_second_decision() {
