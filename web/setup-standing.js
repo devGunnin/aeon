@@ -1,7 +1,7 @@
 // Where setup stands for this home: `first_run`, `offer`, `completed`, `skipped` or
 // `dismissed`. The daemon keeps it apart from the settings; the page only reads and settles it.
 
-import { get, put } from "./api.js";
+import { getThrough, put } from "./api.js";
 import { assert } from "./dom.js";
 
 const STATES = ["first_run", "offer", "completed", "skipped", "dismissed"];
@@ -24,10 +24,10 @@ export function watch(watcher) {
   return () => watchers.delete(watcher);
 }
 
-/** Asks once at start. A daemon that does not say leaves the app as it was. */
-export async function ask() {
+/** Asks at start. A daemon that does not say leaves the app as it was. `onLost` as for `getThrough`. */
+export async function ask(onLost) {
   try {
-    learned((await get("/api/setup")).state);
+    learned((await getThrough("/api/setup", { onLost })).state);
   } catch {
     known = null;
   }

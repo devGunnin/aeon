@@ -168,10 +168,12 @@ async function boot() {
   const calm = document.getElementById("calm");
   const shelfToggle = document.getElementById("shelf-toggle");
   const link = document.getElementById("link-state");
-  assert(view && nav && calm && shelfToggle && link, "index.html has the app's hosts");
+  const lost = document.getElementById("connection-lost");
+  assert(view && nav && calm && shelfToggle && link && lost, "index.html has the app's hosts");
+  const onLost = () => { lost.hidden = false; };
   wireTheme(document.querySelector(".appearance"));
   try {
-    await start();
+    await start(onLost);
   } catch (err) {
     calm.hidden = true;
     shelfToggle.hidden = true;
@@ -182,7 +184,7 @@ async function boot() {
     return;
   }
   // A new home opens setup once by itself; one that was in use is only told where it is.
-  if ((await askSetup()) === "first_run" && ["", "#/", "#/chat"].includes(window.location.hash)) {
+  if ((await askSetup(onLost)) === "first_run" && ["", "#/", "#/chat"].includes(window.location.hash)) {
     window.history.replaceState(null, "", "#/setup");
   }
   wireCalm(calm);
@@ -199,4 +201,19 @@ async function boot() {
   mountRouter(view, nav);
 }
 
-boot();
+/** Whether the page, theme.js and the app's own stylesheets are there. A browser extension may add others. */
+function whole() {
+  if (document.readyState === "loading" || !window.aeonTheme) return false;
+  const styles = [...document.querySelectorAll('link[rel="stylesheet"][href^="/assets/"]')];
+  try {
+    return styles.every((link) => link.sheet?.cssRules.length > 0);
+  } catch {
+    // WebKit does not let a stylesheet that was cut be read; in Chromium it has no rules.
+    return false;
+  }
+}
+
+// No file waits for another. When one is lost, loading.js opens the page again; it may be lost itself.
+while (!whole()) await new Promise((resolve) => window.setTimeout(resolve, 20));
+window.aeonWhole = true;
+if (window.aeonSettle?.() ?? true) boot();

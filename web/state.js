@@ -1,6 +1,6 @@
 // What the app knows, kept current from the event stream. Views subscribe to topics.
 
-import { get, live } from "./api.js";
+import { get, getThrough, live } from "./api.js";
 import { assert, toast } from "./dom.js";
 
 const CHAT_PAGE = 300;
@@ -92,9 +92,11 @@ export function addNote(text) {
 
 export function putItem(item) {
   assert(Number.isInteger(item.id), "an item has a numeric id");
-  // Events carry items without their brief: keep the one already loaded.
-  const brief = item.brief ?? state.items.get(item.id)?.brief;
-  state.items.set(item.id, { ...item, brief });
+  // The list carries neither brief nor result, and events no brief: keep the ones already loaded.
+  // A result of null says that there is none.
+  const known = state.items.get(item.id);
+  const { brief = known?.brief, result = known?.result } = item;
+  state.items.set(item.id, { ...item, brief, result });
   emit("items", item.id);
 }
 
@@ -145,12 +147,19 @@ function keepShelf(shelf) {
 
 // The owners heard from while a load is under way: the stream is newer than its answer.
 let heard = new Set();
+let shelfLoad = new AbortController();
 
 async function loadShelves() {
   const during = new Set();
   heard = during;
+  shelfLoad.abort();
+  shelfLoad = new AbortController();
+  const failed = (err) => {
+    state.shelfLink = { ...state.shelfLink, error: err.message };
+    emit("assets");
+  };
   try {
-    const { origin, dir = null, shelves, more } = await get("/api/assets");
+    const { origin, dir = null, shelves, more } = await getThrough("/api/assets", { signal: shelfLoad.signal, onLost: failed });
     assert(Array.isArray(shelves) && typeof more === "boolean", "the shelves come as a list");
     assert(dir === null || (typeof dir === "string" && dir.startsWith("/")), "the shelves' directory is absolute");
     // A later connection has started its own load.
@@ -162,8 +171,8 @@ async function loadShelves() {
     shelves.filter((shelf) => !during.has(shelf.item_id)).forEach(keepShelf);
     state.shelfLink = { loaded: true, origin, dir, more, error: null };
   } catch (err) {
-    if (heard !== during) return;
-    state.shelfLink = { ...state.shelfLink, error: err.message };
+    if (heard === during) failed(err);
+    return;
   }
   emit("assets");
 }
@@ -282,20 +291,24 @@ function onLink(online) {
   emit("online", online);
 }
 
-/** Loads the first picture, then follows the live stream from where it was taken. */
-export async function start() {
-  const status = await get("/api/status");
+/** Loads the first picture, then follows the live stream from where it was taken.
+ *  `onLost` as for `getThrough`. */
+export async function start(onLost) {
+  const status = await getThrough("/api/status", { onLost });
   assert(Number.isInteger(status.last_event_id), "status carries last_event_id");
   state.version = status.version;
   state.maxAgents = status.max_agents;
   state.lastEventId = status.last_event_id;
   setCalm(status.calm === true);
+  // An error that the daemon explains for one of them ends the tries for the others.
+  const over = new AbortController();
+  const through = (path) => getThrough(path, { signal: over.signal, onLost });
   const [chat, items, agents, inbox] = await Promise.all([
-    get(`/api/chat?limit=${CHAT_PAGE}`),
-    get("/api/items?all=true"),
-    get("/api/agents"),
-    get("/api/cards?all=true"),
-  ]);
+    through(`/api/chat?limit=${CHAT_PAGE}`),
+    through("/api/items?all=true"),
+    through("/api/agents"),
+    through("/api/cards?all=true"),
+  ]).finally(() => over.abort());
   assert(Array.isArray(items.items) && Array.isArray(agents.agents), "items and agents come as lists");
   assert(Array.isArray(inbox.cards), "cards come as a list");
   items.items.forEach(putItem);

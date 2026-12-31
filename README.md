@@ -898,6 +898,8 @@ Light and dark follow the system until you choose one. Every view fills the wind
 a phone to an ultrawide screen. On a phone the sections move to the bottom of the screen
 and the agents become a strip above the chat. While the page stays open, each view returns
 to what you were reading; Chat returns to the newest message unless you had scrolled up.
+If the connection drops or stalls while the app opens, it says that it is connecting and
+keeps trying by itself.
 
 The app uses plain HTML, CSS and JavaScript modules in `web/`. It needs no build step
 or external services. The binary includes Inter and IBM Plex Mono alongside the app.
@@ -1004,6 +1006,7 @@ cargo test
 ```
 
 Run the browser regressions with `node --test tests/web-ui.test.mjs` (Node and Chromium).
+`node --test tests/web-start.test.mjs` opens the app over connections that are cut or stall.
 Set `CHROMIUM` to use a different Chromium binary.
 
 The demo and tests use Python 3 for a scripted bus. The default tests use

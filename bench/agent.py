@@ -57,7 +57,8 @@ def history(path, key):
 
 def snapshot():
     chat = history("chat", "messages")
-    items = api("items?all=true")["items"]
+    # The list leaves out briefs and reports.
+    items = [api(f"items/{item['id']}")["item"] for item in api("items?all=true")["items"]]
     save("chat.json", chat)
     save("items.json", items)
     for item in items:

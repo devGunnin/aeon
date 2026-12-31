@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="apple-mobile-web-app-title" content="Aeon">
   <title>Aeon</title>
+  <script async fetchpriority="high" src="/assets/loading.js"></script>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
   <link rel="manifest" href="/assets/manifest.webmanifest">
@@ -22,8 +23,8 @@
   <link rel="stylesheet" href="/assets/dictation.css">
   <link rel="stylesheet" href="/assets/setup.css">
   <link rel="stylesheet" href="/assets/packs.css">
-  <script src="/assets/theme.js"></script>
-  <script type="module" src="/assets/app.js"></script>
+  <script async blocking="render" fetchpriority="high" src="/assets/theme.js"></script>
+  <script async type="module" src="/assets/app.js"></script>
 </head>
 <body>
   <header class="rail">
@@ -36,7 +37,16 @@
       <div class="appearance" role="group" aria-label="Appearance"></div>
     </div>
   </header>
-  <main id="view" tabindex="-1"><noscript>Turn on JavaScript to use Aeon.</noscript></main>
+  <main id="view" tabindex="-1">
+    <noscript>Turn on JavaScript to use Aeon.</noscript>
+    <div class="page connecting">
+      <header class="page-title"><div>
+        <h1>Connecting…</h1>
+        <p role="status"><span id="connection-lost" hidden>No answer yet. Aeon keeps trying by itself. If this takes long, check your connection and that aeon serve is running.</span></p>
+        <p><a class="button" href="">Reload</a></p>
+      </div></header>
+    </div>
+  </main>
   <aside id="shelf" aria-label="Assets" hidden></aside>
   <div id="link-state" role="status" hidden>Reconnecting…</div>
   <div id="toasts" role="status" aria-live="polite"></div>
