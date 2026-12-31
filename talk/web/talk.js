@@ -917,7 +917,13 @@ function speechEnd(pcm, reason) {
       await decide(pcm, reason, confirmation, signal);
       return false;
     }
-    await lane.enqueue(pcm, repeat ? "repeat" : reason, lease);
+    const heard = await lane.enqueue(pcm, repeat ? "repeat" : reason, lease);
+    if (!signal.aborted && !lane.gap && !heard.text && pcm.length > 2 * 16000) {
+      const note = node("small", "Didn’t catch that");
+      $("indicator").append(note);
+      signal.addEventListener("abort", () => note.remove(), {once:true});
+      setTimeout(() => note.remove(), 3500);
+    }
   });
 }
 
@@ -1045,12 +1051,13 @@ async function turn(lane, signal, reason, before) {
       const view = tool.view ?? (tool.say ? receiptView(action, tool) : null);
       complete(tool.receipt, tool.ok, view);
       if (tool.message) sessionStorage.setItem("sent", tool.message);
-      // Refused before dispatch, so the request is still pending unless a tap cancelled it.
+      // Only a stop replaces the open array while sending. Speech aborts the
+      // old signal but still needs both parts if dispatch was refused.
       if (immediate && tool.observation) {
-        if (lane.parts !== open) lane.cancel(parts);
+        if (lane.parts !== open) lane.cancel(parts, [], typedRequest);
         else {
           if (!typed) open.unshift(...parts);
-          if (!signal.aborted) asked = typedRequest;
+          asked = typedRequest;
         }
       }
       signal.throwIfAborted();
@@ -1104,8 +1111,10 @@ async function turn(lane, signal, reason, before) {
       const slow = setTimeout(() => {
         if (!signal.aborted) $("state").textContent = "Still thinking · Tap to stop";
       }, 10000);
-      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), missed: lane.missed, observations, last: turn === 7 }, signal)
-        .finally(() => clearTimeout(slow));
+      const result = await api("think", {
+        dialogue, turn: heard.id, parts: parts.map(part => part.id),
+        missed: lane.missed, segments: lane.stoppedSegments, observations, last: turn === 7,
+      }, signal).finally(() => clearTimeout(slow));
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
       if (result.say) { lane.parts = []; return await reply(result, signal); }
@@ -1296,10 +1305,7 @@ async function reply(result, signal, echo = false) {
 }
 
 function discardRequest(lane) {
-  const request = asked ?? interrupted?.asked;
-  lane.discard(request);
-  // As with speech, learn the turn ID so the next question repeats a lost stop.
-  if (request && !request.part) request.saved.then(part => lane.cancel([part]), () => {});
+  lane.discard(asked ?? interrupted?.asked);
   asked = interrupted = null;
 }
 

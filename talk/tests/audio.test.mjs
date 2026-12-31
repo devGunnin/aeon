@@ -281,8 +281,26 @@ test("a failed or stopped request stays out of the next question while cancellat
   lane.discard({segment:"b", part:{id:3}});
   await lane.enqueue(4);
   assert.deepEqual(stops[1], {dialogue:1, turns:[], segments:["a"]});
+  assert.deepEqual(lane.stoppedSegments, ["a"]);
   assert.deepEqual(lane.missed, [1, 2, 3]);
   assert.deepEqual(lane.parts, [{id:4, text:"question 4"}]);
+});
+
+test("a late refusal cancels both parts of a stopped request and leaves newer speech alone", async () => {
+  const saved = Promise.withResolvers(), stop = Promise.withResolvers();
+  const lane = new Intake(async (_, body) => body.cancel ? stop.promise : {id:body, text:"fresh"}, 1);
+  await lane.enqueue(3);
+  lane.cancel([{id:2}], [], {segment:"typed", saved:saved.promise});
+  assert.deepEqual(lane.stoppedSegments, ["typed"]);
+  assert.deepEqual(lane.missed, [2]);
+  saved.resolve({id:1});
+  await new Promise(setImmediate);
+  assert.deepEqual(lane.missed, [2, 1]);
+  stop.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(lane.stoppedSegments, []);
+  assert.deepEqual(lane.missed, []);
+  assert.deepEqual(lane.parts, [{id:3, text:"fresh"}]);
 });
 
 test("acknowledged stops leave only undelivered turns to retry", async () => {

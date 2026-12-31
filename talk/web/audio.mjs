@@ -106,28 +106,38 @@ export class Intake {
   // Saves already queued still belong in the library. Keep them out of
   // both the next request and interrupted-send recovery in recent history.
   discard(typed) {
-    const parts = typed?.part ? [...this.parts, typed.part] : this.parts;
-    const segments = this.uploading ? [this.uploading] : [];
-    if (typed && !typed.part) segments.push(typed.segment);
-    this.cancel(parts, segments);
+    this.cancel(this.parts, this.uploading ? [this.uploading] : [], typed);
     this.parts = [];
     this.focus = null;
     this.gap = false;
   }
 
   get missed() {
-    return this.cancellations.get(this.dialogue) ?? [];
+    return this.cancellations.get(this.dialogue)?.turns ?? [];
+  }
+
+  get stoppedSegments() {
+    return this.cancellations.get(this.dialogue)?.segments ?? [];
   }
 
   // Talk stores this for later pages and conversations. Nothing waits for it,
   // because the next request repeats any unacknowledged stops.
-  cancel(parts, segments = []) {
+  cancel(parts, segments = [], typed) {
+    if (typed?.part && !parts.includes(typed.part)) parts = [...parts, typed.part];
+    if (typed && !typed.part) {
+      segments.push(typed.segment);
+      typed.saved?.then(part => this.cancel([part]), () => {});
+    }
     if (!this.dialogue || !(parts.length || segments.length)) return;
     const turns = parts.map(part => part.id);
-    this.cancellations.set(this.dialogue, [...this.missed, ...turns].slice(-60));
+    this.cancellations.set(this.dialogue, {
+      turns: [...this.missed, ...turns].slice(-60),
+      segments: [...this.stoppedSegments, ...segments].slice(-60),
+    });
     this.api("dialogues", { cancel: { dialogue: this.dialogue, turns, segments } }).then(() => {
       const pending = this.missed.filter(id => !turns.includes(id));
-      if (pending.length) this.cancellations.set(this.dialogue, pending);
+      const unsaved = this.stoppedSegments.filter(id => !segments.includes(id));
+      if (pending.length || unsaved.length) this.cancellations.set(this.dialogue, {turns:pending, segments:unsaved});
       else this.cancellations.delete(this.dialogue);
     }).catch(() => {});
   }

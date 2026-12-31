@@ -50,6 +50,8 @@ pub struct Think {
     parts: Vec<i64>,
     #[serde(default)]
     missed: Vec<i64>,
+    #[serde(default)]
+    segments: Vec<String>,
     observations: Vec<Value>,
     #[serde(default)]
     last: bool,
@@ -80,7 +82,7 @@ impl App {
     }
 
     pub async fn think(&self, request: Think, voice: bool) -> Result<Value> {
-        let Think { dialogue, turn, mut parts, missed, observations, last } = request;
+        let Think { dialogue, turn, mut parts, missed, segments, observations, last } = request;
         let settings = self.settings.lock().unwrap().clone();
         self.validate(&settings)?;
         if parts.is_empty() {
@@ -91,7 +93,7 @@ impl App {
             "Check speech order"
         );
         // Usually stored already. This catches a cancellation that was lost on the way.
-        self.memory.cancel(dialogue, &missed)?;
+        self.cancel(dialogue, missed, segments)?;
         let current = parts
             .iter()
             .map(|id| self.memory.words(dialogue, *id))

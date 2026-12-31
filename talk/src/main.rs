@@ -313,6 +313,33 @@ enum Library {
     Cancel { dialogue: i64, turns: Vec<i64>, segments: Vec<String> },
 }
 
+impl App {
+    fn cancel(
+        &self,
+        dialogue: i64,
+        mut turns: Vec<i64>,
+        segments: Vec<String>,
+    ) -> anyhow::Result<()> {
+        if segments.is_empty() {
+            return self.memory.cancel(dialogue, &turns);
+        }
+        // A small stop request can overtake its upload. Mark the segment
+        // even then. A completed upload already has a turn we can cancel now.
+        let mut cache = self.segments.lock().unwrap();
+        for segment in segments {
+            let entry = cache.entry((dialogue, segment)).or_insert_with(Segment::new);
+            entry.stopped = true;
+            if let Some((_, receipt)) = &entry.upload
+                && let Some(Ok(heard)) = &*receipt.borrow()
+                && let Some(turn) = heard["id"].as_i64()
+            {
+                turns.push(turn);
+            }
+        }
+        self.memory.cancel(dialogue, &turns)
+    }
+}
+
 async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
     Ok(Json(match request {
         Library::New => json!({"id":app.memory.start()?}),
@@ -324,21 +351,7 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
             json!({})
         }
         Library::Cancel { dialogue, turns, segments } => {
-            // A small stop request can overtake its upload. Mark the segment
-            // even then. A completed upload already has a turn we can cancel now.
-            let mut turns = turns;
-            let mut cache = app.segments.lock().unwrap();
-            for segment in segments {
-                let entry = cache.entry((dialogue, segment)).or_insert_with(Segment::new);
-                entry.stopped = true;
-                if let Some((_, receipt)) = &entry.upload
-                    && let Some(Ok(heard)) = &*receipt.borrow()
-                    && let Some(turn) = heard["id"].as_i64()
-                {
-                    turns.push(turn);
-                }
-            }
-            app.memory.cancel(dialogue, &turns)?;
+            app.cancel(dialogue, turns, segments)?;
             json!({})
         }
     }))

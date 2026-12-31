@@ -34,6 +34,7 @@ main {display: grid; grid-template-columns: 1fr clamp(364px,32vw,490px); grid-te
 #art::before {content: ""; position: absolute; inset: -15% 0; background: radial-gradient(closest-side,color-mix(in srgb,var(--tone) 10%,transparent),transparent); z-index: -1}
 canvas {position: absolute; inset: 0; width: 100%; height: 100%}
 #indicator {font-size: 16px; color: var(--tone); font-weight: 590; gap: 9px; margin: 0 0 16px}
+#indicator small {color: var(--muted); font-size: 13px; font-weight: 500}
 #indicator svg {width: 18px}
 #caption {font-size: clamp(24px,min(2.45vw,4.25vh),41px); font-weight: 500; line-height: 1.24; letter-spacing: -.035em; width: min(90%,22em); flex: none; height: min(15dvh,5em); overflow: auto; overflow-wrap: anywhere; text-wrap: balance; white-space: pre-wrap}
 #caption.long {font-size: clamp(18px,2.4vh,24px); width: min(90%,32em); text-wrap: pretty}
