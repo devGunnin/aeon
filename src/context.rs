@@ -632,6 +632,10 @@ pub const CLAUDE_WORKER_PROMPT: &str = "\
 Aeon records your branch when your run exits. Stop monitors and scheduled wakeups you no \
 longer need before finishing; a repeated monitor duplicates its notifications.";
 
+/// Follows a Codex worker's brief: gpt-6.2-sol often answers without using a tool unless the
+/// prompt names a concrete first step.
+pub const CODEX_WORKER_START: &str = "Start now: inspect the workspace with a command first.";
+
 /// How a worker shares files with the operator.
 pub const SHELF_NOTE: &str = "\
 Files you write to `.aeon/assets/` appear in Assets and stay out of Git. Link them in chat. \

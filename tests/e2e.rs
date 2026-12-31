@@ -352,9 +352,9 @@ async fn claude_gets_the_brief_and_its_delivery_steps() {
     assert_eq!(worker_notes(shipped.result.as_deref().unwrap()), "edited x.txt");
     let idle = world.wait_item(idle.id, ItemState::Succeeded).await;
     let log = format!("{}.prompts.log", idle.worktree.as_deref().unwrap());
-    assert!(
-        fs::read_to_string(log).unwrap().contains("system=no\nSAY: nothing to change\n\nDelivery:")
-    );
+    let start = "Start now: inspect the workspace with a command first.";
+    let expected = format!("system=no\nSAY: nothing to change\n\n{start}\n\nDelivery:");
+    assert!(fs::read_to_string(log).unwrap().contains(&expected));
     assert_eq!(idle.commit_sha, None);
     assert_eq!(worker_notes(idle.result.as_deref().unwrap()), "nothing to change");
 

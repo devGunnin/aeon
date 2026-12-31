@@ -11,7 +11,9 @@ use serde_json::json;
 
 use crate::assets::{self, Owner};
 use crate::cards::Handed;
-use crate::context::{CLAUDE_WORKER_PROMPT, SHELF_NOTE, delivery_note, worker_resume_prompt};
+use crate::context::{
+    CLAUDE_WORKER_PROMPT, CODEX_WORKER_START, SHELF_NOTE, delivery_note, worker_resume_prompt,
+};
 use crate::daemon::Ctx;
 use crate::items::{FollowUp, Live, Outcome, RETRY_NOTE, clip};
 use crate::log::{output_line, run_started};
@@ -166,7 +168,11 @@ fn fresh_prompt(ctx: &Ctx, item: &Item, repo: &Repo, has_shelf: bool) -> Result<
     let base = ready.base_ref.as_deref().unwrap_or(&repo.base);
     ensure!(ready.worktree.is_some(), "item #{} has no prepared worktree", item.id);
     let delivery = ship::delivery(repo, item);
-    let mut prompt = format!("{}\n\n{}", item.brief, delivery_note(delivery, branch, base));
+    let mut prompt = format!("{}\n\n", item.brief);
+    if item.engine == "codex" {
+        prompt.push_str(&format!("{CODEX_WORKER_START}\n\n"));
+    }
+    prompt.push_str(&delivery_note(delivery, branch, base));
     if has_shelf {
         prompt.push_str(&format!("\n\n{SHELF_NOTE}"));
     }
