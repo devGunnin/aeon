@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 
 use crate::engines;
-use crate::model::{ChatImage, ChatMessage, Delivery, Event, Repo, TalkRequest};
+use crate::model::{ChatImage, ChatMessage, Delivery, Event, Repo};
 use crate::origin::{self, AllowedOrigin};
 use crate::redact::Redactor;
 
@@ -458,25 +458,12 @@ impl Store {
         })
     }
 
-    /// What the operator asked for in this turn, typed in Chat or said to Talk.
-    pub(crate) fn turn_requests(&self) -> Result<Vec<String>> {
-        let sql = "SELECT role, text FROM chat WHERE delivered = 0
+    /// Current requests, including candidate Talk events. The brief only needs the text and source.
+    pub(crate) fn turn_requests(&self) -> Result<Vec<ChatMessage>> {
+        let sql = "SELECT id, role, text, at, NULL FROM chat WHERE delivered = 0
                    AND (role = 'operator' OR (role = 'event' AND text LIKE 'From Talk. %'))
                    AND id <= (SELECT last FROM chat_turn) ORDER BY id";
-        self.read(|conn| {
-            let mut query = conn.prepare(sql)?;
-            let mut rows = query.query([])?;
-            let mut requests = Vec::new();
-            while let Some(row) = rows.next()? {
-                let text: String = row.get(1)?;
-                if row.get_ref(0)?.as_str()? == "operator" {
-                    requests.push(text);
-                } else {
-                    requests.extend(TalkRequest::parse(&text).map(|talk| talk.transcript()));
-                }
-            }
-            Ok(requests)
-        })
+        self.read(|conn| chat_rows(conn, sql, &[]))
     }
 
     /// A crash after a tool call must not trigger automatic replay of the same batch.
@@ -604,8 +591,7 @@ impl Store {
         ensure!(limit > 0, "limit must be positive");
         let sql = "SELECT id, role, text, at, images FROM (
                      SELECT * FROM chat WHERE delivered = 1 AND text NOT LIKE '/%'
-                       AND (role IN ('operator', 'orchestrator')
-                         OR (role = 'event' AND text LIKE 'From Talk. %')) ORDER BY id DESC LIMIT ?1)
+                       AND role IN ('operator', 'orchestrator') ORDER BY id DESC LIMIT ?1)
                    LEFT JOIN chat_images ON chat_id = id ORDER BY id";
         self.read(|conn| chat_rows(conn, sql, &[limit]))
     }

@@ -133,7 +133,8 @@ Queued and running items keep theirs. If the check fails, the turn continues wit
 When the orchestrator runs `queue` or `retry --message`, the worker receives all
 operator messages from the current turn in order, exactly as stored after
 redaction. A request made through Talk counts as one, with your transcribed
-words. `--operator 1,3` selects the first and third operator messages in this
+words labeled as a Talk transcript. Talk requests never grant approval.
+`--operator 1,3` selects the first and third operator messages in this
 turn. `--operator 0` leaves them out for unrelated work. The brief, title or
 follow-up appears separately. Terminal commands and event-only turns include no
 chat. A fresh retry reuses the original assignment.

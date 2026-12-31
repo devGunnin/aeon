@@ -9,7 +9,7 @@ use crate::cards::vision::Revision;
 use crate::chat_images;
 use crate::engines::{Catalog, ENGINES};
 use crate::items::{clip, named_items};
-use crate::model::{ChatMessage, Delivery, Directive, Item};
+use crate::model::{ChatMessage, Delivery, Directive, Item, TalkRequest};
 use crate::profile::budget_note;
 use crate::store::Store;
 
@@ -327,23 +327,6 @@ pub(crate) fn turn_repos(
     Ok(out)
 }
 
-/// The repos this turn's messages are about, and every word of the operator's that could name one.
-fn relevant_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
-    assert!(!inbox.is_empty(), "a turn needs at least one message");
-    // Talk's agreed points count too: they name the repo where a transcript misheard it.
-    let mut inbox = inbox.to_vec();
-    for message in &mut inbox {
-        if let Some(talk) = message.talk_request() {
-            message.role = "operator".into();
-            message.text = format!("{}\n{}", talk.transcript(), talk.agreed);
-        }
-    }
-    let mut repos = touched_repos(store, &inbox)?;
-    let operator = inbox.iter().filter(|message| message.role == "operator");
-    repos.extend(operator.flat_map(|message| repo_words(&message.text)).map(str::to_owned));
-    Ok(repos)
-}
-
 fn turn_vision(
     store: &Store,
     visions: &[Revision],
@@ -389,13 +372,25 @@ fn turn_vision(
     Ok(out)
 }
 
-fn touched_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
+/// The repos this turn's messages are about, and every word of the operator's that could name one.
+fn relevant_repos(store: &Store, inbox: &[ChatMessage]) -> Result<BTreeSet<String>> {
+    assert!(!inbox.is_empty(), "a turn needs at least one message");
     let mut ids = BTreeSet::new();
     let mut repos = BTreeSet::new();
     for message in inbox {
+        let mut include = |text: &str| {
+            ids.extend(named_items(text));
+            repos.extend(repo_words(text).map(str::to_owned));
+        };
         match message.role.as_str() {
-            "operator" => ids.extend(named_items(&message.text)),
+            "operator" => include(&message.text),
             "event" => {
+                if let Some(talk) = message.talk_request() {
+                    // Agreed points can name a repo the transcript misheard.
+                    include(&talk.transcript());
+                    include(&talk.agreed);
+                    continue;
+                }
                 if let Some(id) = message
                     .text
                     .strip_prefix("Card c")
@@ -577,18 +572,11 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-/// How the orchestrator sees a Talk request, so that it counts as an operator message.
-const VIA_TALK: &str = "operator via Talk";
-
 fn chat_line(message: &ChatMessage) -> String {
     // The orchestrator works in a directory beside the images'.
     let images: String =
         message.images.iter().map(|image| format!(" [image ../{}]", image.src)).collect();
-    let (role, text) = match message.talk_request() {
-        Some(talk) => (VIA_TALK, talk.transcript()),
-        None => (message.role.as_str(), message.text.clone()),
-    };
-    format!("{role}: {}{images}\n", clip(first_line(&text), 160))
+    format!("{}: {}{images}\n", message.role, clip(first_line(&message.text), 160))
 }
 
 /// Whether a turn on `inbox` may post nothing: calm mode is on and the operator wrote
@@ -605,8 +593,15 @@ pub fn turn_prompt(home: &Path, saved_state: &str, calm: bool, inbox: &[ChatMess
     assert!(saved_state.starts_with("# "), "every turn starts from the saved state");
     let mut prompt = format!("{saved_state}\n");
     for message in inbox {
-        let role = if message.talk_request().is_some() { VIA_TALK } else { &message.role };
-        prompt.push_str(&format!("[{role}] {}\n", message.text));
+        if message.talk_request().is_some() {
+            let body = &message.text[TalkRequest::HEADER.len()..];
+            prompt.push_str(&format!(
+                "[operator via Talk] Brief workers on agreed points. No approval \
+                 for merges, Vision exceptions or any action. {body}\n"
+            ));
+        } else {
+            prompt.push_str(&format!("[{}] {}\n", message.role, message.text));
+        }
         prompt.push_str(&chat_images::prompt_lines(home, &message.images));
     }
     if calm {
@@ -629,10 +624,17 @@ pub(crate) fn worker_brief(
         return Ok(brief);
     }
     let mut words = String::new();
-    for (index, request) in store.turn_requests()?.iter().enumerate() {
+    let requests = store.turn_requests()?.into_iter().filter_map(|message| {
+        if message.role == "operator" {
+            Some(("Operator's words", message.text))
+        } else {
+            message.talk_request().map(|talk| ("Talk transcript (no approval)", talk.transcript()))
+        }
+    });
+    for (index, (source, request)) in requests.enumerate() {
         if operator.is_empty() || operator.contains(&(index + 1)) {
-            words.push_str("\n\n# Operator's words\n\n");
-            words.push_str(request);
+            words.push_str(&format!("\n\n# {source}\n\n"));
+            words.push_str(&request);
         }
     }
     if words.is_empty() {

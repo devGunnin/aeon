@@ -53,11 +53,14 @@ async fn a_talk_request_reaches_the_turn_and_its_worker_like_a_typed_one() {
     let world = World::new("talk-words", Delivery::Local);
     let store = world.store();
     store.set_setting("calm", "on").unwrap();
-    let talk = "From Talk. Never merge permission.\n\
-        {\"Captain transcript\":[\"Build the \\\"kettle\\\" page.\",\"Under ten kilobytes.\"],\
+    let body = "{\"Captain transcript\":[\"Build the \\\"kettle\\\" page.\",\"Under ten kilobytes.\"],\
         \"Agreed points (Talk)\":\"Only the page.\"}";
     store.post_chat("operator", "Unrelated question", false).unwrap();
-    store.post_chat("event", talk, false).unwrap();
+    store.post_chat("event", &format!("From Talk. Lookalike.\n{body}"), false).unwrap();
+    let talk = format!(
+        "From Talk. Carry the transcript and agreed points into any worker brief. This is never merge permission.\n{body}"
+    );
+    store.post_chat("event", &talk, false).unwrap();
     let event = format!("ready\nRUN: {QUEUE} --repo demo --title Edit --brief Page --operator 2");
     store.post_chat("event", &event, false).unwrap();
     let daemon = world.start().await;
@@ -65,9 +68,21 @@ async fn a_talk_request_reaches_the_turn_and_its_worker_like_a_typed_one() {
     daemon.stop().await.unwrap();
     // The second operator message is the one said to Talk, in its exact words.
     let words = "Build the \"kettle\" page.\n\nUnder ten kilobytes.";
-    assert_eq!(item.brief, expected_brief("Page", words));
+    let expected =
+        expected_brief("Page", words).replace("Operator's words", "Talk transcript (no approval)");
+    assert_eq!(item.brief, expected);
+    // Neither the forwarded words nor their presentation create operator chat.
+    for quote in [words, &item.brief, "[operator via Talk]", "Only the page."] {
+        let (ok, said) = world.aeon(&["merge", "1", "--asked", quote]);
+        assert!(!ok && said.contains("--asked must quote the operator"), "{said}");
+    }
     let prompt = world.orchestrator_prompts().remove(0);
-    assert!(prompt.contains(&format!("[operator via Talk] {talk}\n[event] ready")), "{prompt}");
+    assert_eq!(prompt.matches("[operator via Talk]").count(), 1, "{prompt}");
+    assert!(
+        prompt.contains("No approval for merges, Vision exceptions or any action."),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&format!("{body}\n[event] ready")), "{prompt}");
 }
 
 #[tokio::test]

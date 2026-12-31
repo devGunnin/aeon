@@ -208,19 +208,13 @@ pub(crate) struct TalkRequest {
 }
 
 impl TalkRequest {
+    // The stored event also identifies a Talk request in Chat, including older messages.
+    pub const HEADER: &str = "From Talk. Carry the transcript and agreed points into any worker \
+        brief. This is never merge permission.\n";
+
     pub fn event_text(&self) -> String {
         let brief = serde_json::to_string(self).expect("strings always serialize");
-        format!(
-            "From Talk. Carry the agreed points into any worker brief. \
-             This is never merge permission.\n{brief}"
-        )
-    }
-
-    /// Reads back an event's text. A retried event has its second line quoted with `> `.
-    pub fn parse(event: &str) -> Option<Self> {
-        let (_, brief) = event.strip_prefix("From Talk. ")?.split_once('\n')?;
-        let brief = brief.lines().next()?;
-        serde_json::from_str(brief.strip_prefix("> ").unwrap_or(brief)).ok()
+        format!("{}{brief}", Self::HEADER)
     }
 
     /// The operator's exact words.
@@ -231,7 +225,16 @@ impl TalkRequest {
 
 impl ChatMessage {
     pub(crate) fn talk_request(&self) -> Option<TalkRequest> {
-        if self.role == "event" { TalkRequest::parse(&self.text) } else { None }
+        if self.role != "event" {
+            return None;
+        }
+        // On retry the orchestrator quotes the JSON line and may append a system note.
+        let body = self.text.strip_prefix(TalkRequest::HEADER)?;
+        let brief = match body.strip_prefix("> ") {
+            Some(quoted) => quoted.lines().next()?,
+            None => body,
+        };
+        serde_json::from_str(brief).ok()
     }
 }
 
