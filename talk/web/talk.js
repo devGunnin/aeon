@@ -340,6 +340,8 @@ function activity(title, symbol = "read") {
 
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
 let intake, lease, review, proposal, repeat;
+// Shared by every conversation, so continuing a saved one keeps its cancelled turns out.
+const missed = [];
 let canInterrupt = false;
 let cutOff = false;
 let prompting = false;
@@ -418,7 +420,7 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(upload, dialogue);
+    intake ??= new Intake(upload, dialogue, missed);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
       if (confirmation) return stopConfirmation(call, "Audio skipped.");
 
@@ -544,6 +546,7 @@ async function speechEnd(pcm, reason, low) {
       const request_id = immediate ? crypto.randomUUID() : undefined;
       const request = api("tool", { dialogue, action, request_id, lease }, sendDeadline ?? signal);
       if (immediate) { lane.parts = []; sending = request; }
+      const open = lane.parts;
       let tool;
       try {
         tool = await request;
@@ -556,6 +559,11 @@ async function speechEnd(pcm, reason, low) {
         if (sending === request) sending = null;
       }
       complete(tool.receipt, tool.ok);
+      // Refused before dispatch, so the request is still pending unless a tap cancelled it.
+      if (immediate && tool.observation) {
+        if (lane.parts === open) open.unshift(...parts);
+        else parts.forEach(part => lane.forget(part));
+      }
       signal.throwIfAborted();
       if (action.tool === "card" && tool.revision != null && !revisions.has(action.id)) {
         revisions.set(action.id, tool.revision);
@@ -616,9 +624,9 @@ async function speechEnd(pcm, reason, low) {
       // A failed chunk is still mid-utterance. Ask once at its endpoint
       // so the remaining audio cannot be taken as a fresh request.
       if (reason === "chunk" && lane.gap) return;
-      const missed = lane.gap;
-      if (missed) lane.discard();
-      await trouble(missed ? MISSED : message, signal);
+      const gap = lane.gap;
+      if (gap) lane.discard();
+      await trouble(gap ? MISSED : message, signal);
     }
   }
 }
@@ -775,7 +783,7 @@ $("mic").onclick = () => {
   else if (call.hear.finish()) return;
   else if (canInterrupt) {
     // A tap cancels pending speech. Speaking over Talk still continues it.
-    if (intake.parts.length || intake.depth) intake.discard();
+    if (intake.parts.length || intake.depth || sending) intake.discard();
     interrupt();
     listening("I’m listening.");
   }
@@ -808,8 +816,8 @@ async function follow(signal) {
       offline?.("Reconnected.");
       offline = null;
     } catch (err) {
-      if (!offline && !signal.aborted) {
-        offline = activity("Talk connection");
+      if (!signal.aborted) {
+        offline ??= activity("Talk connection");
         offline(err.name === "NetworkError" ? "Connection lost. Retrying…" : err.message, false);
       }
     }
