@@ -93,17 +93,29 @@ export function unfinished(text) {
 // One lane per conversation. Its parts are the open request: the words the next
 // question will carry. Talk shows the model nothing else that is still unanswered,
 // so a stop only has to forget them. Only the Captain stops a request. Noise, a
-// dropped frame or a failed save never costs the words already heard. `lost`
-// learns of a save that never arrived, so the rest is not taken for the whole.
+// dropped frame or a failed save never costs the words already heard.
 export class Intake {
-  constructor(api, dialogue, lost = () => {}) {
+  constructor(api, dialogue) {
     this.api = api;
     this.dialogue = dialogue;
-    this.lost = lost;
     this.tail = Promise.resolve();
     this.depth = 0;
     this.speech = 0;
     this.parts = [];
+  }
+
+  // A first save can fail before the page even knows the conversation number.
+  // Keep the gap with these words, separate from later playback notices.
+  miss(reason) {
+    this.missing ??= { after_parts: this.parts.length, reason };
+  }
+
+  told(say) {
+    this.notice = { after_turn: this.parts.at(-1)?.id, said: say };
+  }
+
+  observations() {
+    return this.missing || this.notice ? [{ tool: "app", missing: this.missing, notice: this.notice }] : [];
   }
 
   // Retry only saves, conversation creation and stops. Reuse the segment.
@@ -131,6 +143,7 @@ export class Intake {
     if (this.dialogue && !this.speech) this.tail = Promise.resolve();
     this.parts = [];
     this.focus = null;
+    this.missing = undefined;
   }
 
   // Speech as PCM, or typed words as a string.
@@ -144,14 +157,19 @@ export class Intake {
       this.dialogue ??= (await this.upload("dialogues", "new")).id;
       const heard = typed ? await this.upload("type", { dialogue: this.dialogue, text: input, segment }, undefined, lease ?? null, parts) :
         await this.upload("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
-      // A sound without words is noise. It adds nothing and takes nothing away.
-      if (heard.text && parts === this.parts) parts.push(typed ? { ...heard, typed } : heard);
+      if (parts === this.parts) {
+        if (heard.text) parts.push(typed ? { ...heard, typed } : heard);
+        else if (input.length > 2 * 16000) this.miss("Several seconds of audio yielded no words.");
+      }
       return heard;
     }).finally(() => {
       this.depth--;
       if (!typed) this.speech--;
     });
-    this.tail = job.catch(() => { if (parts === this.parts) this.lost(input); });
+    this.tail = job.catch(() => {
+      if (parts === this.parts) this.miss(typed ? "A typed message could not be saved." :
+        "About " + Math.ceil(input.length / 16000) + " seconds of speech could not be saved.");
+    });
     return job;
   }
 }
@@ -351,7 +369,13 @@ export class AudioCall {
     this.last = now;
     if (broken) {
       this.hear.discard();
-      return this.broken();
+      return this.broken(true);
+    }
+    // Include a gap in the rolling lead-in, even if it erased the first word.
+    if (skipped) this.gapUntil = data.sequence + 20;
+    if (data.sequence < this.gapUntil && this.hear.recording()) {
+      this.gapUntil = undefined;
+      this.broken(false);
     }
     this.level(data.level);
     if (this.guard) {

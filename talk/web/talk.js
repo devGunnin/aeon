@@ -19,12 +19,6 @@ if (location.hash) {
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
-// What the page itself told the Captain, or could not make out, since the model last
-// spoke. The next question carries it, so Talk can explain its own words.
-let asides = [];
-const seconds = pcm => Math.ceil(pcm.length / 16000);
-const lost = input => asides.push((typeof input === "string" ? "A typed message" : "About " + seconds(input) +
-  " seconds of the Captain’s speech") + " could not be saved and is missing from the request.");
 const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it again.";
 async function api(name, body = {}, signal, owner = lease) {
   const audio = body instanceof Int16Array;
@@ -705,7 +699,6 @@ let resumeId = Number(localStorage.getItem("conversation"));
 function remember(id) {
   if (id == null && Number(localStorage.getItem("conversation")) === dialogue) localStorage.removeItem("conversation");
   if (id != null && id !== dialogue) localStorage.setItem("conversation", id);
-  if (id !== dialogue) asides = [];
   dialogue = id;
   resumeId = null;
   $("resume").hidden = true;
@@ -747,7 +740,7 @@ function control(id, label) {
   $(id).title = label;
   $(id).setAttribute("aria-label", label);
 }
-// Only speech continues the open request. Any other interruption drops it.
+// Speech and repairs can continue the open request. An explicit stop drops it.
 function interrupt(join) {
   if (!join && intake && (intake.parts.length || intake.depth || sending)) intake.discard();
   playback = interrupted = null;
@@ -836,9 +829,9 @@ async function start() {
   session = new AbortController();
   const { signal } = session;
   try {
-    intake ??= new Intake(api, dialogue, lost);
+    intake ??= new Intake(api, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket,
-      () => stopConfirmation(call, "Audio skipped."), () => {
+      confirming => confirming ? stopConfirmation(call, "Audio skipped.") : intake.miss("Audio skipped during speech."), () => {
       if (ticket) display("listening", "Awaiting approval", undefined, "Speak now · Say cancel to leave it open");
     });
     display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
@@ -908,7 +901,6 @@ function speechEnd(pcm, reason) {
     }
     const heard = await lane.enqueue(pcm, lease);
     if (!signal.aborted && !heard.text && pcm.length > 2 * 16000) {
-      asides.push("Heard about " + seconds(pcm) + " seconds of sound without making out any words.");
       const note = node("small", "Didn’t catch that");
       $("indicator").append(note);
       signal.addEventListener("abort", () => note.remove(), {once:true});
@@ -930,9 +922,11 @@ async function ask(text, field) {
     field.value = "";
     if (matchMedia("(pointer: coarse)").matches) field.blur();
   }
-  const signal = interrupt();
+  // Typing a repair after an upload failed must keep the heard words and
+  // their gap together. A normal typed replacement still starts fresh.
+  const signal = interrupt(field && intake?.missing);
   repeat = proposal = null;
-  intake ??= new Intake(api, dialogue, lost);
+  intake ??= new Intake(api, dialogue);
   question("");
   display("thinking", "Thinking", text, call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
   control("mic", "Interrupt");
@@ -955,7 +949,8 @@ async function turn(lane, signal, reason, before) {
     if (reason === "chunk") return;
     const prior = interrupted;
     interrupted = null;
-    if (!lane.parts.length) {
+    // A cough after an error isn't a request to retry the failed command.
+    if (!lane.parts.length || lane.notice?.after_turn === lane.parts.at(-1).id) {
       if (prior?.remaining) return await reply(prior, signal);
       return listening(prior?.say || "I’m listening.");
     }
@@ -986,7 +981,7 @@ async function turn(lane, signal, reason, before) {
     const heard = parts.at(-1);
     const ids = parts.map(part => part.id);
     if (text !== pending) question(text);
-    const observations = asides.length ? [{ tool: "app", events: asides.slice(-4) }] : [];
+    const observations = lane.observations();
     const focus = lane.focus;
     lane.focus = null;
     const revisions = new Map();
@@ -1050,10 +1045,11 @@ async function turn(lane, signal, reason, before) {
     const again = /^(?:yes[, ]+)?(?:repeat|read it again|try again)[.!]?$/i.test(text.trim());
     const previous = repeat ?? (again && proposal);
     repeat = proposal = null;
-    if (previous && (again || /^yes[.!]?$/i.test(text.trim()))) {
+    if (!lane.missing && previous && (again || /^yes[.!]?$/i.test(text.trim()))) {
       lane.parts = [];
       const fresh = await run(previous);
-      return await reply(fresh.say ? fresh : { say: "I couldn’t prepare that again. Shall I check the current details?" }, signal);
+      if (!fresh.say) return await trouble("I couldn’t prepare that again. Shall I check the current details?", signal);
+      return await reply(fresh, signal);
     }
     const reads = likelyReads(text, focus, shownItems());
     const fetched = await Promise.all(reads.map(run));
@@ -1081,7 +1077,11 @@ async function turn(lane, signal, reason, before) {
         .finally(() => clearTimeout(slow));
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
-      if (result.say) { lane.parts = []; asides = []; return await reply(result, signal); }
+      if (result.say) {
+        lane.parts = [];
+        lane.missing = lane.notice = undefined;
+        return await reply(result, signal);
+      }
       const tool = await run(result.action);
       if (tool.say) { lane.parts = []; return await reply(tool, signal); }
     }
@@ -1097,14 +1097,15 @@ async function turn(lane, signal, reason, before) {
       // The words heard so far stay in the request, so “try again” is enough.
       // A send has already left it and is never repeated.
       if (message !== err.message) activity("Talk")(err.message, false);
-      await trouble(message, signal);
+      await trouble(message === UNREACHABLE && lane.missing
+        ? "I lost the connection. Please add just the missing part when it’s back." : message, signal);
     }
   }
 }
 
 // Say what went wrong, as the Captain may only be listening. Details stay on screen.
 async function trouble(message, signal) {
-  asides.push("Talk said: " + message.split(": ")[0]);
+  intake.told(message.split(": ")[0]);
   prompting = true;
   try { await reply({ say: message.split(": ")[0] }, signal); } catch { /* It is shown below. */ }
   prompting = false;
@@ -1167,7 +1168,7 @@ async function decide(pcm, reason, armed, signal) {
       if (result.retry) repeat = proposal;
       complete(result.say || again);
       audio.guard = spokenAfter = review = null;
-      return await reply({ say: result.say || again }, signal);
+      return await trouble(result.say || again, signal);
     }
     audio.guard = spokenAfter = review = null;
     display("thinking", "Recording decision", undefined, "Check activity for the receipt");

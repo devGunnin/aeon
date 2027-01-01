@@ -133,19 +133,20 @@ test("continuations queue behind dialogue creation and delayed middle recognitio
 });
 
 test("noise, a failed save and a long backlog cost none of the words around them", async () => {
-  const stops = [], lost = [], hold = Promise.withResolvers();
+  const stops = [], hold = Promise.withResolvers();
+  const missing = new Int16Array(64000);
   const lane = new Intake(async (_, n) => {
     if (n.cancel) return stops.push(n);
-    if (n === 3) throw Error("offline");
+    if (n === missing) throw Error("offline");
     if (n === 5) await hold.promise;
     return { id: n, text: n === 2 ? "" : "part " + n };
-  }, 1, input => lost.push(input));
+  }, 1);
   await lane.enqueue(1);
   await lane.enqueue(2);
-  await Promise.allSettled([lane.enqueue(3), lane.enqueue(4)]);
+  await Promise.allSettled([lane.enqueue(missing), lane.enqueue(4)]);
   assert.deepEqual(lane.parts.map(part => part.id), [1, 4]);
   // The failed save is reported, so the rest is not taken for the whole request.
-  assert.deepEqual(lost, [3]);
+  assert.equal(lane.observations()[0].missing.after_parts, 1);
   const backlog = Array.from({ length: 12 }, (_, i) => lane.enqueue(5 + i));
   hold.resolve();
   await Promise.all(backlog);
@@ -197,9 +198,13 @@ test("complete choices and sentence endings go through to the model", () => {
 
 test("late or dropped audio keeps ordinary speech, confirmations fail closed", () => {
   let ticket = null, gaps = 0, stopped = 0, now = 0, sequence = 0;
+  const skipped = [];
   const heard = [];
   const call = new AudioCall(() => {}, pcm => heard.push(pcm), () => {}, () => stopped++,
-    () => ticket, () => { ticket = null; gaps++; });
+    () => ticket, confirming => {
+      if (confirming) { ticket = null; gaps++; }
+      else skipped.push(sequence);
+    });
   const feed = (count, level) => {
     for (let i = 0; i < count; i++) {
       call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
@@ -211,6 +216,7 @@ test("late or dropped audio keeps ordinary speech, confirmations fail closed", (
     feed(15, 0);
   }
   assert.equal(heard.length, 6);
+  assert.deepEqual(skipped, []);
   assert.equal(gaps, 0);
   assert.equal(stopped, 0);
   // Frames dropped while idle and in the middle of a phrase.
@@ -221,6 +227,7 @@ test("late or dropped audio keeps ordinary speech, confirmations fail closed", (
   feed(6, .08);
   feed(15, 0);
   assert.equal(heard.length, 7);
+  assert.equal(skipped.length, 2);
   assert.equal(heard[6].length, (1 + 12 + 15) * 640);
   assert.equal(gaps, 0);
   assert.equal(stopped, 0);
@@ -259,6 +266,7 @@ test("discard separates a repeat from saved, failed and still queued fragments",
   lane.discard();
   await Promise.all([queued, lane.enqueue(4)]);
   assert.deepEqual(lane.parts, [{ id: 4, text: "read the queue" }]);
+  assert.deepEqual(lane.observations(), []);
 });
 
 test("a stop only forgets the open request, whether or not Talk hears of it", async () => {
@@ -354,6 +362,24 @@ test("words stopped before their conversation exists are not retried", async () 
   assert.deepEqual(calls, ["dialogues", "dialogues", "type"]);
 });
 
+test("a failed first save and the page's explanation reach the next question together", async () => {
+  for (const first of ["A correction", new Int16Array(48000)]) {
+    const lane = new Intake(async (name, body) => {
+      if (name === "dialogues") return { id: 1 };
+      if (body === first || body.text === first) throw Error("offline");
+      return { id: 4, text: "Send that." };
+    });
+    await Promise.all([assert.rejects(lane.enqueue(first)), lane.enqueue(new Int16Array(8000))]);
+    lane.told("I couldn’t reach Talk.");
+    const [app] = lane.observations();
+    assert.equal(app.missing.after_parts, 0);
+    assert.match(app.missing.reason, typeof first === "string" ? /typed/ : /3 seconds/);
+    assert.equal(app.notice.after_turn, 4);
+    assert.equal(app.notice.said, "I couldn’t reach Talk.");
+    assert.equal(lane.parts[0].text, "Send that.");
+  }
+});
+
 test("noise while typing, a replacement, and speech after a failed save", async () => {
   const save = Promise.withResolvers();
   const lane = new Intake(async (path, body) => {
@@ -373,7 +399,7 @@ test("noise while typing, a replacement, and speech after a failed save", async 
   lane.discard();
   const failed = lane.enqueue("lost");
   await Promise.all([assert.rejects(failed), lane.enqueue(1)]);
-  // The spoken words that did arrive stand on their own.
+  assert.equal(lane.observations()[0].missing.after_parts, 0);
   assert.deepEqual(lane.parts.map(part => part.text), [1]);
   lane.discard();
   await lane.enqueue("fresh");
