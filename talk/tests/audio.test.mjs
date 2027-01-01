@@ -165,7 +165,7 @@ test("late consecutive audio survives, gaps require repair, confirmations fail c
   let ticket = null, gaps = 0, stopped = 0, now = 0, sequence = 0;
   const heard = [];
   const call = new AudioCall(() => {}, pcm => heard.push(pcm), () => {}, () => stopped++,
-    () => ticket, () => gaps++);
+    () => ticket, decision => { if (decision) ticket = null; gaps++; });
   const feed = (count, level) => {
     for (let i = 0; i < count; i++) {
       call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
@@ -186,5 +186,103 @@ test("late consecutive audio survives, gaps require repair, confirmations fail c
   ticket = "armed";
   now += 600;
   feed(1, 0);
-  assert.equal(stopped, 1);
+  assert.equal(stopped, 0);
+  assert.equal(gaps, 2);
+  assert.equal(ticket, null);
+  assert.equal(call.hear.confirming(), false);
+});
+
+test("a short stop aborts the echo window and cannot become the next command", async () => {
+  const call = new AudioCall();
+  const controller = new AbortController();
+  const waiting = call.quiet(controller.signal);
+  for (let i = 0; i < 41; i++) call.onQuietFrame();
+  controller.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  const drain = call.drain(new AbortController().signal);
+  for (let i = 0; i < 5; i++) call.guard(.08);
+  for (let i = 0; i < 12; i++) call.guard(0);
+  await drain;
+  assert.equal(call.guard, null);
+});
+
+test("discard separates a repeat from saved, failed and still queued fragments", async () => {
+  const lane = new Intake(async (_, id) => {
+    if (id === 2) throw Error("missed");
+    return { id, text: id === 4 ? "read the queue" : "send this" };
+  }, 1);
+  await lane.enqueue(1);
+  await assert.rejects(lane.enqueue(2));
+  assert.ok(lane.gap);
+  const queued = lane.enqueue(3);
+  lane.discard();
+  await Promise.all([queued, lane.enqueue(4)]);
+  assert.deepEqual(lane.missed, [1, 3]);
+  assert.deepEqual(lane.parts, [{ id: 4, text: "read the queue" }]);
+  assert.equal(lane.gap, false);
+});
+
+test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
+  for (const stage of ["waiting", "capturing", "echo"]) {
+    let ticket = "armed", sequence = 0, now = 0, drained;
+    const starts = [], recordings = [];
+    const controller = new AbortController();
+    const call = new AudioCall(key => { starts.push(key); ticket = null; },
+      pcm => recordings.push(pcm), () => {}, assert.fail, () => ticket, broken => {
+        assert.ok(broken);
+        ticket = null;
+        controller.abort();
+        drained = call.drain(new AbortController().signal);
+      });
+    function feed(count, level, sample = 0) {
+      for (let i = 0; i < count; i++) {
+        call.receive({ sequence: sequence++, samples: new Int16Array(640).fill(sample), level }, now += 40);
+      }
+    }
+    feed(5, 0);
+    if (stage === "capturing") feed(8, .1, 1);
+    if (stage === "echo") {
+      ticket = null;
+      call.hear.discard();
+      call.guard = assert.fail;
+      call.quiet(controller.signal).catch(() => {});
+    }
+    if (stage === "waiting") now += 700;
+    else sequence++;
+    // Speech dips between syllables, so it never counts as background.
+    for (let i = 0; i < 12; i++) { feed(7, .1, 1); feed(2, .02, 1); }
+    assert.ok(call.guard);
+    feed(12, 0);
+    assert.ok(drained);
+    await drained;
+    assert.equal(call.onQuietFrame ?? null, null);
+    assert.equal(call.hear.recording(), false);
+    assert.equal(recordings.length, 0);
+    feed(6, .1, 2);
+    feed(15, 0);
+    assert.equal(starts.at(-1), null);
+    assert.equal(recordings.length, 1);
+    assert.ok(!recordings[0].includes(1));
+  }
+});
+
+test("steady noise after a broken confirmation still lets the Captain answer", async () => {
+  let sequence = 0, now = 0;
+  const recordings = [];
+  const call = new AudioCall(() => {}, (_, reason) => recordings.push(reason), () => {}, assert.fail, () => null);
+  const feed = (count, level) => {
+    for (let i = 0; i < count; i++) {
+      call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
+    }
+  };
+  feed(50, .002);
+  const drain = call.drain(new AbortController().signal);
+  feed(75, .02);
+  await drain;
+  assert.equal(call.guard, null);
+  feed(50, .02);
+  assert.equal(recordings.length, 0);
+  feed(10, .1);
+  feed(15, .02);
+  assert.deepEqual(recordings, ["quiet"]);
 });

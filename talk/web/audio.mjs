@@ -13,12 +13,16 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     ticket = null;
     onEnd(pcm, reason);
   }
-  const hear = ({ samples, level }, playing) => {
-    // Even an abrupt, sustained rise (a fan starting) must eventually
-    // count as background. Follow the quietest part of the last two seconds.
+  // Even an abrupt, sustained rise (a fan starting) must eventually
+  // count as background. Follow the quietest part of the last two seconds.
+  const background = level => {
     levels.push(level);
     if (levels.length > 50) levels.shift();
     if (levels.length === 50) floor = Math.min(...levels);
+    return floor;
+  };
+  const hear = ({ samples, level }, playing) => {
+    background(level);
     if (!active && !loud) {
       const next = confirmation();
       if (next !== ticket) frames = [];
@@ -41,6 +45,13 @@ export function detector(onStart, onEnd, confirmation = () => null) {
     if (quiet >= (ticket ? 40 : 15)) flush("quiet");
     else if (ticket && frames.length >= 300) flush("timeout");
     else if (frames.length >= 2250) flush("chunk"); // never treat a size limit as an endpoint
+  };
+  hear.background = background;
+  hear.discard = () => {
+    frames = [];
+    quiet = loud = 0;
+    active = false;
+    ticket = null;
   };
   hear.finish = () => {
     if (!active || ticket) return false;
@@ -66,6 +77,20 @@ export class Intake {
     this.tail = Promise.resolve();
     this.depth = 0;
     this.parts = [];
+    this.missed = [];
+  }
+
+  // Saves already queued still belong in the library. Keep them out of
+  // both the next request and interrupted-send recovery in recent history.
+  discard() {
+    for (const part of this.parts) this.forget(part);
+    this.parts = [];
+    this.gap = false;
+  }
+
+  forget(part) {
+    this.missed.push(part.id);
+    if (this.missed.length > 60) this.missed.shift();
   }
 
   enqueue(pcm) {
@@ -73,17 +98,20 @@ export class Intake {
       this.gap = true;
       return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
     }
+    const parts = this.parts;
     this.depth++;
     const id = crypto.randomUUID();
     const job = this.tail.then(async () => {
       this.dialogue ??= (await this.api("dialogues", "new")).id;
       const url = "hear?dialogue=" + this.dialogue + "&segment=" + id;
       const heard = await this.api(url, pcm, AbortSignal.timeout(60000));
-      if (heard.text) this.parts.push(heard);
+      if (parts !== this.parts) {
+        if (heard.text) this.forget(heard);
+      } else if (heard.text) parts.push(heard);
       else this.gap = true;
       return heard;
     }).finally(() => this.depth--);
-    this.tail = job.catch(() => { this.gap = true; });
+    this.tail = job.catch(() => { if (parts === this.parts) this.gap = true; });
     return job;
   }
 }
@@ -182,14 +210,53 @@ export class AudioCall {
     // A busy page can deliver an entire run of frames late. Keep them if
     // consecutive. A decision additionally requires timely audio.
     const skipped = this.sequence !== undefined && data.sequence !== this.sequence + 1;
-    if (this.hear.confirming() && (skipped || now - this.last > 500)) {
-      return this.lost("Confirmation interrupted. Ask for a new readback.");
-    }
-    if (skipped) this.skipped();
+    const broken = (this.guard || this.hear.confirming()) && (skipped || now - this.last > 500);
     this.sequence = data.sequence;
     this.last = now;
+    if (broken) {
+      this.hear.discard();
+      return this.skipped(true);
+    }
+    if (skipped) this.skipped(false);
     this.level(data.level);
-    this.hear(data, !!this.source);
+    if (this.guard) {
+      this.guard(data.level);
+      this.onQuietFrame?.();
+    } else this.hear(data, !!this.source);
+  }
+
+  drain(signal) {
+    let quiet = 0, frames = 0;
+    return new Promise((resolve, reject) => {
+      const abort = () => { this.guard = null; reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      this.guard = level => {
+        // Prompt even over sustained noise, but don't feed a long tail of
+        // a cancelled answer into the ordinary speech detector. Steady noise
+        // must become background, or the microphone would never reopen.
+        quiet = level < Math.max(.013, this.hear.background(level) * 1.35) ? quiet + 1 : 0;
+        if (++frames === 75) resolve();
+        if (quiet < 12) return;
+        this.guard = null;
+        signal.removeEventListener("abort", abort);
+        resolve();
+      };
+    });
+  }
+
+  // Count actual microphone frames, never a timer on a suspended page.
+  quiet(signal) {
+    return new Promise((resolve, reject) => {
+      let count = 0;
+      const abort = () => { this.onQuietFrame = null; reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      this.onQuietFrame = () => {
+        if (++count < 42) return;
+        signal.removeEventListener("abort", abort);
+        this.onQuietFrame = null;
+        resolve();
+      };
+    });
   }
 
   async say(text, fetchWave, signal, playing) {
