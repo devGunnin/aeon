@@ -2,8 +2,11 @@
 mod access;
 mod aeon;
 mod agent;
+mod approval;
 mod dialogue;
 mod memory;
+mod merge;
+mod reads;
 mod settings;
 mod speech;
 
@@ -57,7 +60,7 @@ struct App {
     memory: memory::Memory,
     settings: Mutex<Settings>,
     catalog: Mutex<Option<Catalog>>,
-    pending: Mutex<Option<dialogue::Pending>>,
+    gate: Mutex<approval::Gate>,
     segments: Mutex<Segments>,
     tool_receipts: Mutex<HashMap<(i64, String), (Instant, ToolReceipt)>>,
     voice: speech::Speech,
@@ -120,7 +123,7 @@ async fn main() -> Result<()> {
         memory: memory::Memory::open(&home)?,
         settings: Mutex::new(Settings::load(&home)?),
         catalog: Mutex::default(),
-        pending: Mutex::default(),
+        gate: Mutex::default(),
         segments: Mutex::default(),
         tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
@@ -154,6 +157,11 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/dialogues", post(dialogues))
         .route("/api/prepare", post(prepare))
         .route("/api/hear", post(hear).layer(DefaultBodyLimit::max(120 * 32000)))
+        .route("/api/session", post(session))
+        .route("/api/cancel", post(cancel))
+        .route("/api/arm", post(arm))
+        .route("/api/confirm", post(confirm).layer(DefaultBodyLimit::max(approval::MAX_AUDIO)))
+        .route("/api/commit", post(commit))
         .route("/api/think", post(think))
         .route("/api/tool", post(tool))
         .route("/api/speak", post(speak))
@@ -234,7 +242,7 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
         Library::List(query) => json!({"dialogues":app.memory.list(&query)?}),
         Library::Open(id) => json!({"turns":app.memory.history(id,usize::MAX)?}),
         Library::Forget(id) => {
-            app.pending.lock().unwrap().take();
+            app.gate.lock().unwrap().clear();
             app.memory.forget(id)?;
             json!({})
         }
@@ -253,14 +261,15 @@ async fn prepare(State(app): Shared) -> Reply {
 #[derive(Deserialize)]
 struct Hear {
     dialogue: i64,
-    ticket: Option<String>,
+
     segment: Option<String>,
 }
 async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Reply {
     use std::hash::{DefaultHasher, Hash, Hasher};
+    app.gate.lock().unwrap().clear();
     let Some(segment) = query.segment else {
         let text = app.hearing.transcribe(&audio).await?;
-        return Ok(Json(app.heard(query.dialogue, text, query.ticket).await?));
+        return Ok(Json(app.heard(query.dialogue, text)?));
     };
     // The browser may replay a body even after recognition started. Save
     // once, independently of the HTTP connection, without caching any PCM.
@@ -278,7 +287,7 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
             tokio::spawn(async move {
                 let result = async {
                     let text = job.hearing.transcribe(&audio).await?;
-                    job.heard(query.dialogue, text, None).await
+                    job.heard(query.dialogue, text)
                 }
                 .await;
                 sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
@@ -301,15 +310,57 @@ async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Repl
 struct Call {
     dialogue: i64,
     action: aeon::Tool,
+    #[serde(default)]
+    lease: String,
     request_id: Option<String>,
 }
 async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
-    let Call { dialogue, action, request_id } = call;
+    let Call { dialogue, action, request_id, lease } = call;
     let Some(id) =
         request_id.filter(|_| matches!(action, aeon::Tool::Send { .. } | aeon::Tool::Ask { .. }))
     else {
-        return Ok(Json(app.tool(dialogue, action).await?));
+        return Ok(Json(app.tool(dialogue, action, &lease).await?));
     };
+    let job = app.clone();
+    once(
+        &app,
+        dialogue,
+        format!("tool-{id}"),
+        async move { job.tool(dialogue, action, &lease).await },
+    )
+    .await
+}
+
+async fn session(State(app): Shared) -> Reply {
+    Ok(Json(app.gate.lock().unwrap().start()?))
+}
+async fn cancel(State(app): Shared, Json(review): Json<String>) -> Reply {
+    app.gate.lock().unwrap().cancel(&review);
+    Ok(Json(json!({})))
+}
+async fn arm(State(app): Shared, Json(key): Json<approval::Key>) -> Reply {
+    Ok(Json(app.gate.lock().unwrap().arm(&key)?))
+}
+async fn confirm(State(app): Shared, Query(key): Query<approval::Key>, audio: Bytes) -> Reply {
+    Ok(Json(app.confirm(key, &audio).await?))
+}
+async fn commit(State(app): Shared, Json(key): Json<approval::Key>) -> Reply {
+    let job = app.clone();
+    once(
+        &app,
+        key.dialogue,
+        format!("decision-{}", key.ticket),
+        async move { job.commit(key).await },
+    )
+    .await
+}
+
+async fn once(
+    app: &Arc<App>,
+    dialogue: i64,
+    id: String,
+    run: impl Future<Output = Result<Value>> + Send + 'static,
+) -> Reply {
     // Chromium can replay a POST on a reused connection after delivery but before
     // response headers. Keep the same outcome for the browser's 10-second deadline.
     let receipt = {
@@ -319,10 +370,9 @@ async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
             .entry((dialogue, id))
             .or_insert_with(|| {
                 let (sender, receiver) = watch::channel(None);
-                let app = app.clone();
                 // The first HTTP connection may disappear while the action is running.
                 tokio::spawn(async move {
-                    let result = app.tool(dialogue, action).await.map_err(|err| format!("{err:#}"));
+                    let result = run.await.map_err(|err| format!("{err:#}"));
                     sender.send_replace(Some(result));
                 });
                 (Instant::now(), receiver)
@@ -351,11 +401,15 @@ struct Speech {
 }
 async fn speak(State(app): Shared, Json(speech): Json<Speech>) -> Result<Response, Problem> {
     let wav = app.voice.speak(&speech.text).await?;
+    // speech.py emits a standard WAV with a 44-byte PCM header.
+    let rate =
+        u32::from_le_bytes(wav.get(28..32).context("Invalid voice sample")?.try_into().unwrap());
+    let duration =
+        Duration::from_secs_f64(wav.len().saturating_sub(44) as f64 / rate.max(1) as f64);
     let mut response = ([(header::CONTENT_TYPE, "audio/wav")], wav).into_response();
     if let Some(id) = &speech.review {
-        let mut state = app.pending.lock().unwrap();
-        let pending = state.as_mut().context("Readback interrupted. Ask again.")?;
-        if let Some(ticket) = pending.read(id, &speech.text)? {
+        let mut gate = app.gate.lock().unwrap();
+        if let Some(ticket) = gate.read(id, &speech.text, duration)? {
             response.headers_mut().insert("x-confirm", ticket.parse().expect("hex ticket"));
         }
     }

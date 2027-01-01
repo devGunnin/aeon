@@ -22,6 +22,7 @@ if (location.hash) {
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
+const MISSED = "I missed part of that. Please repeat the whole request.";
 const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it again.";
 async function api(name, body = {}, signal) {
   const audio = body instanceof Int16Array;
@@ -85,8 +86,10 @@ function activity(title, symbol = "read") {
 }
 
 let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, sending;
-let intake;
+let intake, lease, review, proposal, repeat;
 let canInterrupt = false;
+let cutOff = false;
+let prompting = false;
 let muted = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 function display(mode, state, words, hint) {
@@ -107,6 +110,9 @@ function control(id, label) {
   $(id).setAttribute("aria-label", label);
 }
 function interrupt() {
+  if (review) api("cancel", review).catch(() => {});
+  review = null;
+  if (call) call.guard = null;
   work?.abort();
   work = new AbortController();
   ticket = null;
@@ -121,10 +127,12 @@ function listening(words) {
 
 function pause(message = "Tap the mic to continue.") {
   const partial = call?.hear.recording();
-  if (partial && intake) intake.parts = [];
-  if (partial) message += " Last phrase cut short. Please repeat it.";
+  if (partial && intake) intake.discard();
+  if (review) message += " Confirmation cancelled. Ask for a new readback.";
+  else if (partial) message += " Last phrase cut short. Please repeat it.";
   if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
   interrupt();
+  repeat = proposal = null;
   session?.abort();
   call = session = null;
   $("art").style.scale = "";
@@ -149,9 +157,17 @@ async function start() {
     intake ??= new Intake(api, dialogue);
     call = new AudioCall(speechStart, speechEnd, level => {
       if (!motion.matches) $("art").style.scale = 1 + Math.min(.10, level * .9);
-    }, pause, () => ticket, () => {
+    }, pause, () => ticket, confirmation => {
+      if (confirmation) return stopConfirmation(call, "Audio skipped.");
+
       if (call.hear.recording() || intake.depth) intake.gap = true;
-      else trouble("I missed part of that. Please repeat it before I go on.", interrupt());
+      else {
+        call.hear.discard();
+        intake.discard();
+        trouble(MISSED, interrupt());
+      }
+    }, () => {
+      if (ticket) display("listening", "Awaiting approval", undefined, "Speak now · Say cancel to keep it open");
     });
     display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
     control("mic", "Cancel connection");
@@ -162,10 +178,14 @@ async function start() {
     display("thinking", "Starting voice", "Preparing your local voice.", "First use downloads the speech models. You can cancel anytime.");
     await api("prepare", {}, signal);
     signal.throwIfAborted();
+    intake.focus = null;
     if (!dialogue) {
       $("log").replaceChildren();
       showLatest();
     }
+    const active = await api("session", {}, signal);
+    signal.throwIfAborted();
+    lease = active.lease;
     call.ready = true;
     stayAwake(signal);
     listening("I’m listening, Captain.");
@@ -189,7 +209,10 @@ async function stayAwake(signal) {
 function speechStart(atOnset) {
   // A mute or interrupt can invalidate the ticket during the detector's attack.
   const confirmation = !muted && atOnset === ticket ? atOnset : null;
-  interrupt();
+  // A sound that stops an answer needs a prompt, even if it had no words.
+  cutOff = canInterrupt && !prompting;
+  if (confirmation) ticket = null;
+  else interrupt();
   spokenAfter = confirmation;
   // Have the voice, hearing and model ready by the time this sentence ends.
   api("prepare", {}, session.signal).catch(() => {});
@@ -198,37 +221,27 @@ function speechStart(atOnset) {
   control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
-async function speechEnd(pcm, reason) {
+async function speechEnd(pcm, reason, low) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
   const lane = intake;
   const ended = performance.now();
-  let complete, sendDeadline;
+  let sendDeadline;
   try {
     if (reason !== "chunk") {
       display("thinking", "Transcribing", undefined, "On this computer");
       control("mic", "Interrupt");
     }
-    if (confirmation) {
-      complete = activity(pendingTitle, "answer");
-      const heard = reason === "timeout" ? {} :
-        await api("hear?dialogue=" + dialogue + "&ticket=" + encodeURIComponent(confirmation), pcm, signal);
-      signal.throwIfAborted();
-      spokenAfter = null;
-      const cancelled = /^(cancel|no|stop|never mind|nevermind)[.!]?$/i.test(heard.text?.trim());
-      const say = heard.receipt || (cancelled ? "Cancelled." : "I couldn’t verify that. Shall I read it again?");
-      complete(say, !!heard.ok);
-      complete = null;
-      return await reply({ say }, signal);
-    }
-    await lane.enqueue(pcm);
+    if (confirmation) return await decide(pcm, reason, confirmation, signal);
+    await lane.enqueue(pcm, low && reason === "quiet" && !cutOff && !repeat && !sending);
     signal.throwIfAborted();
     dialogue = lane.dialogue;
     if (reason === "chunk") return;
     if (lane.gap) {
-      lane.gap = false;
-      return await trouble("I missed part of that. Please repeat it before I go on.", signal);
+      lane.discard();
+      return await trouble(MISSED, signal);
     }
+    if (!lane.parts.length) return listening("");
     const parts = lane.parts.slice();
     const text = parts.map(part => part.text).join(" ");
     const heard = parts.at(-1);
@@ -251,62 +264,178 @@ async function speechEnd(pcm, reason) {
     await sending?.catch(() => {});
     signal.throwIfAborted();
     const observations = [];
+    const focus = lane.focus;
+    lane.focus = null;
+    const revisions = new Map();
+    if (focus?.complete) revisions.set(focus.id, focus.revision);
     // Only the server knows whether a failed call is safe to correct. A lost
     // response can mean Aeon already has the message, so end the turn on error.
     const run = async action => {
       const [name, symbol] = actions[action.tool];
       const title = name + (action.id ? " " + action.id : action.repo ? " · " + action.repo : "");
-      complete = activity(title, symbol);
+      const complete = activity(title, symbol);
+      if (action.tool === "answer" && revisions.has(action.id)) {
+        action.revision = revisions.get(action.id);
+      }
       const immediate = action.tool === "send" || action.tool === "ask";
       // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
       if (immediate) sendDeadline = AbortSignal.timeout(10000);
       const request_id = immediate ? crypto.randomUUID() : undefined;
-      const request = api("tool", { dialogue, action, request_id }, sendDeadline ?? signal);
+      const request = api("tool", { dialogue, action, request_id, lease }, sendDeadline ?? signal);
       if (immediate) { lane.parts = []; sending = request; }
       let tool;
       try {
         tool = await request;
         sendDeadline = null;
+      } catch (err) {
+        complete(signal.aborted ? "Interrupted. Check activity before retrying." :
+          sendDeadline?.aborted ? "Check Aeon before retrying." : err.message, false);
+        throw err;
       } finally {
         if (sending === request) sending = null;
       }
       complete(tool.receipt, tool.ok);
-      complete = null;
       signal.throwIfAborted();
-      if (tool.review) pendingTitle = title;
+      if (action.tool === "card" && tool.revision != null && !revisions.has(action.id)) {
+        revisions.set(action.id, tool.revision);
+      }
+      if (tool.review) {
+        pendingTitle = title;
+        proposal = action;
+      }
       if (tool.observation) observations.push(tool.observation);
       return tool;
     };
-    for (const action of likelyReads(text)) await run(action);
+    // A retry only prepares another readback against the current card.
+    // Its previous ticket, words and challenge cannot be reused.
+    const previous = repeat;
+    repeat = null;
+    if (previous && /^(?:yes|repeat|read it again|try again)[.!]?$/i.test(text.trim())) {
+      lane.parts = [];
+      const fresh = await run(previous);
+      return await reply(fresh.say ? fresh : { say: "I couldn’t prepare that again. Shall I check the current details?" }, signal);
+    }
+    const reads = likelyReads(text, focus);
+    const fetched = await Promise.all(reads.map(run));
+    signal.throwIfAborted();
+    if (fetched[0]?.say) {
+      lane.parts = [];
+      const reading = { id: reads[0].id, revision: fetched[0].revision };
+      lane.focus = reading;
+      await reply(fetched[0], signal);
+      // Muted readouts are shown in full. Barge-in aborts playback and
+      // leaves complete unset, so an ordinal will replay the current list.
+      reading.complete = !signal.aborted;
+      return;
+    }
     for (let turn = 0; turn < 8; turn++) {
-      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), observations }, signal);
+      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), missed: lane.missed, observations, last: turn === 7 }, signal);
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
       if (result.say) { lane.parts = []; return await reply(result, signal); }
       const tool = await run(result.action);
       if (tool.say) { lane.parts = []; return await reply(tool, signal); }
     }
+    lane.discard();
     await reply({ say: "There’s more to check. What should I focus on?" }, signal);
   } catch (err) {
     // The browser can time out even after Aeon has received the message.
-    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying."
-      : signal.aborted ? "Interrupted. Check activity before retrying." : err.message;
-    complete?.(message, false);
+    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying." : err.message;
     if (!signal.aborted) {
+      if (review) {
+        repeat = proposal;
+        return await trouble("I couldn’t finish the readback. Shall I try again?", interrupt());
+      }
+      // A failed chunk is still mid-utterance. Ask once at its endpoint
+      // so the remaining audio cannot be taken as a fresh request.
+      if (reason === "chunk" && lane.gap) return;
       const missed = lane.gap;
-      lane.gap = false;
-      await trouble(missed ? "I missed part of that. Please repeat it." : message, signal);
+      if (missed) lane.discard();
+      await trouble(missed ? MISSED : message, signal);
     }
   }
 }
 
 // Say what went wrong, as the Captain may only be listening. Details stay on screen.
 async function trouble(message, signal) {
+  prompting = true;
   try { await reply({ say: message.split(": ")[0] }, signal); } catch { /* It is shown below. */ }
+  prompting = false;
   if (!signal.aborted) listening(message);
 }
 
-async function reply(result, signal) {
+// Invalidate the review before draining. Neither a correction nor the
+// tail of a broken confirmation should start a new model turn.
+function stopConfirmation(audio, reason) {
+  if (review && !audio.guard) activity(pendingTitle, "answer")(reason + " Nothing recorded.", false);
+  const next = interrupt();
+  repeat = proposal;
+  audio.drain(next).then(() => {
+    if (!next.aborted) trouble(reason + " Nothing recorded. Shall I read it again?", next);
+  }, () => {});
+}
+
+// Never pass an uncertain approval back through the agent as a new instruction.
+// Once the server has recognized the whole clip, keep listening through the
+// spoken consequence and a final correction window before sending the receipt key.
+async function decide(pcm, reason, armed, signal) {
+  const audio = call;
+  if (reason === "noisy") {
+    return stopConfirmation(audio, "It’s too noisy to confirm by voice. You can use Inbox.");
+  }
+  if (reason === "timeout") {
+    return stopConfirmation(audio, "The confirmation window ended.");
+  }
+  const complete = activity(pendingTitle, "answer");
+  const again = "Nothing recorded. Shall I read it again?";
+  let dispatch, received;
+  try {
+    audio.guard = level => {
+      if (level < .013) return;
+      stopConfirmation(audio, "Stopped.");
+    };
+    const key = await armed;
+    signal.throwIfAborted();
+    if (!key) throw Error(again);
+    const result = await api("confirm?" + new URLSearchParams(key), pcm, signal);
+    signal.throwIfAborted();
+    let receipt = result.ticket;
+    if (result.review) {
+      receipt = await reply(result, signal, true);
+      display("listening", "Say stop to cancel", result.say, "Listening before authorization");
+      await audio.quiet(signal);
+    }
+    signal.throwIfAborted();
+    if (!receipt) {
+      if (result.retry) repeat = proposal;
+      complete(result.say || again);
+      audio.guard = spokenAfter = review = null;
+      return await reply({ say: result.say || again }, signal);
+    }
+    audio.guard = spokenAfter = review = null;
+    display("thinking", "Recording decision", undefined, "Check activity for the receipt");
+    dispatch = sending = api("commit", { dialogue, lease, ticket: receipt }, AbortSignal.timeout(15000));
+    received = await dispatch;
+    complete(received.receipt, received.ok);
+    if (!signal.aborted) await reply(received, signal);
+  } catch (err) {
+    if (received) {
+      if (!signal.aborted) listening(received.receipt);
+      return;
+    }
+    const message = dispatch ? "I couldn’t verify delivery. Check Aeon before retrying." : again;
+    complete(message, false);
+    if (!signal.aborted) {
+      if (!dispatch) repeat = proposal;
+      const next = interrupt();
+      await trouble(message, next);
+    }
+  } finally {
+    if (dispatch && sending === dispatch) sending = null;
+  }
+}
+
+async function reply(result, signal, echo = false) {
   const { say, link } = result;
   if (muted) listening(say);
   else display("thinking", "Preparing voice", say, "Speak to interrupt");
@@ -322,6 +451,7 @@ async function reply(result, signal) {
     return;
   }
   control("mic", "Interrupt");
+  review = result.review;
   let confirmation;
   let cursor = 0;
   await call.say(say, async text => {
@@ -337,12 +467,30 @@ async function reply(result, signal) {
     cursor += part.length;
   });
   signal.throwIfAborted();
-  ticket = confirmation;
-  listening();
+  if (echo) return confirmation;
+  if (!result.review) return listening();
+  // Capture from onended, including the round trip to acknowledge playback.
+  ticket = api("arm", { dialogue, lease, ticket: confirmation }, signal)
+    .then(({ ticket }) => ({ dialogue, lease, ticket }), () => {
+      if (!signal.aborted && !spokenAfter) {
+        repeat = proposal;
+        trouble("I couldn’t start confirmation. Shall I read it again?", interrupt());
+      }
+      return null;
+    });
+  display("listening", "Awaiting approval", undefined, "Wait a moment…");
+  $("caption").scrollTop = $("caption").scrollHeight;
+  activity(pendingTitle, "answer")("Waiting for your confirmation");
+  control("mic", "Cancel confirmation");
 }
 
 $("mic").onclick = () => {
   if (!session) start();
+  else if (review) {
+    if (call.hear.recording()) return pause("Nothing recorded.");
+    interrupt();
+    listening("Cancelled. Nothing recorded.");
+  }
   else if (call.hear.finish()) return;
   else if (canInterrupt) { interrupt(); listening("I’m listening."); }
   else pause();
@@ -352,8 +500,8 @@ $("sound").onclick = () => {
   muted = !muted;
   control("sound", muted ? "Unmute replies" : "Mute replies");
   $("sound").querySelector("use").setAttribute("href", muted ? "#i-mute" : "#i-sound");
-  if (muted && spokenAfter) return pause("Confirmation interrupted. Check activity before trying again.");
-  if (muted && (ticket || $("stage").dataset.mode === "speaking" || $("state").textContent === "Preparing voice")) {
+  if (muted && spokenAfter) return pause("Replies muted.");
+  if (muted && (review || ticket || $("stage").dataset.mode === "speaking" || $("state").textContent === "Preparing voice")) {
     interrupt();
     listening();
   }

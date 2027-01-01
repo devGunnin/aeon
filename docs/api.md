@@ -22,7 +22,8 @@ The daemon (`aeon serve`) serves HTTP and one WebSocket on `127.0.0.1` (default 
   pending profile suggestion, web file or path. Invalid requests return `400`, including
   unreadable bodies or queries. A failed settings transaction returns `500`.
 - There is deliberately no endpoint that merges. The operator asks the orchestrator for it in
-  chat, or taps an option with `effect: "merge"` on a merge card to authorize that commit.
+  chat, or selects an option with `effect: "merge"` on a merge card to authorize that commit
+  by tap or [Talk confirmation](../talk/README.md#what-to-say).
 
 ## Objects
 
@@ -116,7 +117,7 @@ the card agent composed to show this decision.
 | `change` | The size of the change behind the card, in words, or `null`. |
 | `canvas` | What the card agent composed, top to bottom: a list of blocks, described below. Can be empty. |
 | `backed` | Whether the canvas has something the operator can see for themselves: a file, a comparison, a measurement, a quote, a diff or facets read from one. A view has to say when it does not. |
-| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (a Profile or Vision proposal). Only a merge card can offer `merge`. Show its detail and require a tap for each such option. |
+| `options` | What can be chosen. `effect` is `answer` (says what to do, gives no right), `defer` (tells the orchestrator to use its judgement), `merge`, `approve` or `reject` (a Profile or Vision proposal). Only a merge card can offer `merge`. Show its detail. Each grant needs its own tap or a complete Talk readback and spoken confirmation. Talk posts the same revision-bound choice. A handoff or free card answer never grants it. |
 | `withheld` | Why an open merge card does not offer Merge: Aeon has not read yet what the merge brings, could not read it, or the card no longer fits its item. Otherwise `null`. |
 | `unpictured` | For a merge that changes an interface while `canvas` compares no before with its after: `{"files", "first"}`, how many such files and one of them. Otherwise `null`. Aeon goes by the names of the files. A view has to say it. |
 | `suggest` | The label of the option the card agent would pick, or `null`. |
