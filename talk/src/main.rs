@@ -295,12 +295,11 @@ async fn settings(State(app): Shared, headers: axum::http::HeaderMap) -> Reply {
         settings.model = model.into();
         settings.effort = effort.into();
     }
-    let aeon = if headers[header::ORIGIN] == app.origins[0] {
-        Some(&app.aeon_local)
-    } else {
-        app.aeon_remote.as_ref()
-    };
-    let result = json!({"config":*settings,"defaultPrompt":settings::DEFAULT,"catalog":catalog,"quick":quick,"deep":catalog.suggest(true),"aeon":aeon});
+    let local = headers[header::ORIGIN] == app.origins[0];
+    let aeon = if local { Some(&app.aeon_local) } else { app.aeon_remote.as_ref() };
+    // An older launcher, or none, supplies no asset site to frame.
+    let drawings = app.assets[usize::from(!local)].is_some();
+    let result = json!({"config":*settings,"defaultPrompt":settings::DEFAULT,"catalog":catalog,"quick":quick,"deep":catalog.suggest(true),"aeon":aeon,"drawings":drawings});
     *app.catalog.lock().unwrap() = Some(catalog);
     Ok(Json(result))
 }

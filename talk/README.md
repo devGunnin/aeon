@@ -44,7 +44,7 @@ While the page is visible, **Activity** collects receipts and updates, even betw
 
 Open **Inbox** beside the waveform or from the bottom of the phone screen. Browse without starting the mic. **Read options** starts Talk if necessary and reads the current choices. The mic stays on until you pause or end the call. Teal lines follow your voice, orange lines follow playback, and three dots show work in progress. The waveform rests in silence and respects reduced motion.
 
-When you open Talk from Chat, a card’s HTML and SVG drawings appear inline. Tap **Enlarge** and swipe across a wide drawing. **Ask the card** sends the typed question to that card’s agent. **Decide** jumps to the choices and leaves confirmation to you. For interactive pages, or when running Talk manually, use **Open in Aeon**.
+When you open Talk from Chat, a card’s HTML and SVG drawings appear inline. Tap **Enlarge** and swipe across a wide drawing. **Ask the card** sends the typed question to that card’s agent. **Decide** jumps to the choices and leaves confirmation to you. For interactive pages, use **Open in Aeon**. The same link replaces a drawing when Talk runs manually or Aeon is older than Talk, so update both together.
 
 On a question or direction card, tap a choice to hear the same read-back as a spoken request. Check the consequence. After playback, say **approve** or press and hold **Hold to approve** until the decision starts recording. A short press cancels. The keyboard equivalent is holding Space or Enter on the focused button. Use Cancel or Escape to leave the card open. Use **Next card** on the receipt to continue with the next open decision. Check **Activity** for earlier receipts.
 

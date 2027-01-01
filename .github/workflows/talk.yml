@@ -3,10 +3,10 @@ name: Talk
 
 on:
   pull_request:
-    paths: ["talk/**", "src/caller.rs", ".github/workflows/talk.yml"]
+    paths: ["talk/**", "src/caller.rs", "web/still.js", ".github/workflows/talk.yml"]
   push:
     branches: [main]
-    paths: ["talk/**", "src/caller.rs", ".github/workflows/talk.yml"]
+    paths: ["talk/**", "src/caller.rs", "web/still.js", ".github/workflows/talk.yml"]
 
 permissions:
   contents: read

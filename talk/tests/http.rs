@@ -311,6 +311,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(news["updates"][0], json!(["Latest reply", "Checking.", 29]));
     let settings = send("settings", json!({})).await;
     assert_eq!(settings["quick"], json!(["claude-haiku-test", "low"]));
+    assert_eq!(settings["drawings"], true);
     let mut config = settings["config"].clone();
     assert_eq!(config["model"], "claude-sonnet-5-6");
     assert_eq!(config["effort"], "low");

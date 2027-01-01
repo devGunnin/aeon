@@ -315,12 +315,17 @@ function draw(view = home) {
 
 // Resolve the shelf once for this view. Reserve the author's height while it
 // loads so a late drawing cannot move a choice under someone's finger.
-function drawing({page, title}, shelf) {
+function drawing({page, title}, shelf, link) {
   const figure = node("figure");
   figure.className = "drawing";
+  const caption = node("figcaption", title || "Drawn by an agent");
+  if (!shelf) {
+    if (link && config.aeon) caption.append(openInAeon(link));
+    figure.append(caption);
+    return figure;
+  }
   const place = node("div", "Loading visual…");
   place.style.height = page.height + "px";
-  const caption = node("figcaption", title || "Drawn by an agent");
   figure.append(place, caption);
   const unavailable = () => { place.textContent = "Visual unavailable"; };
   shelf.then(({origin, pages}) => {
@@ -346,8 +351,9 @@ function sections(container, parts, link, leading = []) {
   let shelf;
   for (const part of parts) {
     if (part.page) {
-      shelf ??= api("pages", part.page.item);
-      container.append(drawing(part, shelf));
+      // Without an asset site no drawing can come, so leave no empty space for one.
+      if (config?.drawings !== false) shelf ??= api("pages", part.page.item);
+      container.append(drawing(part, shelf, link));
       continue;
     }
     if (part.title) container.append(label(part.title));
@@ -463,7 +469,8 @@ function showCard(card, focus = true) {
   // News about a different card must not reload the frame or interrupt typing.
   const same = selected === card.id ? cards.querySelector(".card-actions") : null;
   if (same && !focus && same.snapshot === JSON.stringify(card)) return;
-  const draft = same?.querySelector("input").value;
+  const field = same?.querySelector("input");
+  const typing = field && field === document.activeElement;
   if (selected !== card.id) shown = performance.now();
   selected = card.id;
   const back = node("button", "‹ Inbox");
@@ -510,8 +517,8 @@ function showCard(card, focus = true) {
   if (illustrated) {
     const rest = evidence.filter(part => part !== illustrated);
     if (detail) rest.unshift({text: card.question});
-    sections(cards, [illustrated, ...rest]);
-    cards.append(cardActions(card, instructions, read, draft));
+    sections(cards, [illustrated, ...rest], "inbox/" + card.id);
+    cards.append(cardActions(card, instructions, read, field?.value));
   }
   cards.append(instructions);
   for (const [index, option] of card.options.entries()) {
@@ -529,6 +536,12 @@ function showCard(card, focus = true) {
   if (config?.aeon) cards.append(openInAeon("inbox/" + card.id));
   cards.scrollTop = 0;
   if (focus) back.focus({preventScroll: true});
+  // A change to this card must not swallow the rest of a sentence.
+  const next = typing && cards.querySelector(".card-actions input");
+  if (next) {
+    next.focus({preventScroll: true});
+    next.setSelectionRange(field.selectionStart, field.selectionEnd);
+  }
 }
 
 async function inbox(restore = false, refresh = false, after) {
