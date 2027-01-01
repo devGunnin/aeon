@@ -1,7 +1,7 @@
 // The canvas of a card: whatever its agent made to show the decision. All untrusted: words become
 // text, files come from the asset origin, a page stands in the shelf's sandboxed frame, unscripted.
 
-import { assetUrl, stillPage } from "./asset.js";
+import { assetUrl, stillAsset } from "./asset.js";
 import { diffFiles, patchFiles, patchLine } from "./diff.js";
 import { h, icon, present } from "./dom.js";
 import { inline, markdown } from "./markdown.js";
@@ -21,7 +21,7 @@ function textView(card, { text }, references) {
 function pageView(card, { file, caption: said, height, scripted }) {
   const asset = assetOf(card, file);
   const reachable = asset?.kind === "html" && !asset.writing && assetUrl(asset);
-  const page = reachable ? Object.assign(stillPage(asset), { loading: "lazy", inert: true, tabIndex: -1 }) : null;
+  const page = reachable ? stillAsset(asset) : null;
   const place = h("div.canvas-page", {}, page ?? absent(asset, file.path));
   place.style.setProperty("--tall", `${height}px`);
   const open = reachable && h("button.proof-tool", { type: "button", onclick: openFile(card, asset) },

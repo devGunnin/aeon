@@ -315,13 +315,11 @@ impl App {
                     if value["aloud"] == true
                         && let Some(say) = crate::reads::aloud(&data, value["summary"] == true)
                     {
-                        result["card"] = crate::inbox::view(&data["card"]);
                         result["say"] = say.into();
                     }
-                }
-                if name == "card" && data["card"]["state"] == "open" && result.get("card").is_none()
-                {
-                    result["card"] = crate::inbox::view(&data["card"]);
+                    if data["card"]["state"] == "open" || result["say"].is_string() {
+                        result["card"] = crate::inbox::view(&data["card"], &data["visuals"]);
+                    }
                 }
                 result["view"] = crate::show::source(&value, &data, &receipt);
                 result["observation"] = json!({"tool":name,"data":crate::reads::observation(data)});

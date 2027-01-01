@@ -1,3 +1,4 @@
+import { shelfUrl, stillPage } from "./still.js";
 import { comparison, covers, excerpt, sources, tightest } from "./sources.mjs";
 import { waveform } from "./wave.mjs";
 import { AudioCall, likelyReads, Intake, unfinished } from "./audio.mjs";
@@ -24,7 +25,7 @@ async function api(name, body = {}, signal, owner = lease) {
   const audio = body instanceof Int16Array;
   const response = await fetch("/api/" + name, {
     // A cancellation must still arrive if the page is reloaded right after the tap.
-    method: "POST", signal, keepalive: !!body.cancel, body: audio ? body : JSON.stringify(body),
+    method: "POST", signal, keepalive: !!body?.cancel, body: audio ? body : JSON.stringify(body),
     headers: { ...(owner && { "x-talk-session": owner }), "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
@@ -312,8 +313,43 @@ function draw(view = home) {
   board.scrollTop = 0;
 }
 
+// Resolve the shelf once for this view. Reserve the author's height while it
+// loads so a late drawing cannot move a choice under someone's finger.
+function drawing({page, title}, shelf) {
+  const figure = node("figure");
+  figure.className = "drawing";
+  const place = node("div", "Loading visual…");
+  place.style.height = page.height + "px";
+  const caption = node("figcaption", title || "Drawn by an agent");
+  figure.append(place, caption);
+  const unavailable = () => { place.textContent = "Visual unavailable"; };
+  shelf.then(({origin, pages}) => {
+    if (!figure.isConnected) return;
+    const asset = pages.find(file => file.path === page.path);
+    const url = shelfUrl(origin, asset?.src);
+    if (!url) return unavailable();
+    const frame = stillPage(url, caption.textContent, "talk");
+    frame.onerror = unavailable;
+    place.replaceChildren(frame);
+    const zoom = node("button", "Enlarge");
+    zoom.onclick = () => {
+      const large = figure.classList.toggle("large");
+      zoom.textContent = large ? "Fit" : "Enlarge";
+      place.scrollLeft = 0;
+    };
+    caption.append(zoom);
+  }).catch(unavailable);
+  return figure;
+}
+
 function sections(container, parts, link, leading = []) {
+  let shelf;
   for (const part of parts) {
+    if (part.page) {
+      shelf ??= api("pages", part.page.item);
+      container.append(drawing(part, shelf));
+      continue;
+    }
     if (part.title) container.append(label(part.title));
     if (part.measure) container.append(graph(part.measure));
     if (part.stats) {
@@ -396,7 +432,38 @@ async function glance(force) {
   } catch (err) { dirty = true; if (!current) board.textContent = err.message; }
 }
 
+function cardActions(card, instructions, read, draft) {
+  const actions = node("div");
+  actions.className = "card-actions";
+  const form = node("form");
+  const field = node("input");
+  actions.snapshot = JSON.stringify(card);
+  field.value = draft || "";
+  field.placeholder = "Ask the card";
+  field.setAttribute("aria-label", "Ask the agent on card " + card.id);
+  field.maxLength = 1900;
+  field.autocomplete = "off";
+  const send = $("compose").querySelector("button").cloneNode(true);
+  form.append(field, send);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (field.value.trim()) ask(field.value, field, card.id);
+  };
+  const decide = node("button", "Decide ↓");
+  decide.className = "primary";
+  decide.onclick = () => {
+    instructions.scrollIntoView({block: "start"});
+    read.focus({preventScroll: true});
+  };
+  actions.append(form, decide);
+  return actions;
+}
+
 function showCard(card, focus = true) {
+  // News about a different card must not reload the frame or interrupt typing.
+  const same = selected === card.id ? cards.querySelector(".card-actions") : null;
+  if (same && !focus && same.snapshot === JSON.stringify(card)) return;
+  const draft = same?.querySelector("input").value;
   if (selected !== card.id) shown = performance.now();
   selected = card.id;
   const back = node("button", "‹ Inbox");
@@ -405,7 +472,10 @@ function showCard(card, focus = true) {
   row.className = "row";
   row.append(back, node("small", ["Card " + card.id, card.repo, card.kind, card.item && "Item " + card.item].filter(Boolean).join(" · ")));
   reset(cards, row, node("h2", card.title || card.question));
-  if (card.title && card.question !== card.title) cards.append(node("p", card.question));
+  const evidence = card.evidence || [];
+  const illustrated = evidence.find(part => part.page);
+  const detail = card.title && card.question !== card.title;
+  if (detail && !illustrated) cards.append(node("p", card.question));
   const merge = card.kind === "merge";
   const ordinary = ["direction", "question"].includes(card.kind) && !card.standing;
   if (merge) {
@@ -416,8 +486,7 @@ function showCard(card, focus = true) {
   if (card.backed === false) cards.append(node("small", "No supporting evidence on this card."));
   if (card.unpictured) cards.append(node("small", "Interface changes without a before and after."));
   if (card.notice) cards.append(node("p", card.notice));
-  const evidence = card.evidence || [];
-  const leading = covers(evidence);
+  const leading = illustrated ? [] : covers(evidence);
   if (leading.length) {
     const pictures = node("div");
     pictures.className = "pictures";
@@ -438,6 +507,12 @@ function showCard(card, focus = true) {
   instructions.className = "row instructions";
   instructions.append(label(ordinary ? "Tap for read-back · Uses your mic" :
     card.standing ? "Choose in Aeon" : "Voice only · Say the card number and choice"), read);
+  if (illustrated) {
+    const rest = evidence.filter(part => part !== illustrated);
+    if (detail) rest.unshift({text: card.question});
+    sections(cards, [illustrated, ...rest]);
+    cards.append(cardActions(card, instructions, read, draft));
+  }
   cards.append(instructions);
   for (const [index, option] of card.options.entries()) {
     const choose = ordinary && ["answer","defer"].includes(option.effect);
@@ -450,7 +525,7 @@ function showCard(card, focus = true) {
     }
     cards.append(row);
   }
-  sections(cards, evidence, undefined, leading);
+  if (!illustrated) sections(cards, evidence, undefined, leading);
   if (config?.aeon) cards.append(openInAeon("inbox/" + card.id));
   cards.scrollTop = 0;
   if (focus) back.focus({preventScroll: true});
@@ -947,12 +1022,13 @@ function speechEnd(pcm, reason) {
 // A typed or tapped question takes the same path as a spoken one. It is answered
 // aloud while a call is open and on screen otherwise. It can never approve anything:
 // the server drops any waiting read-back when typed words arrive.
-async function ask(text, field) {
+async function ask(text, field, cardId) {
   text = text.trim();
   if (!text || choosing || holding != null) return;
   if (session && !call?.ready) return caption("Still connecting. Try again in a moment.");
   if (call?.hear.recording() || intake?.speech) return caption("Finish speaking, then type or tap.");
   if (sending) return caption("Waiting for the previous receipt. Try again in a moment.");
+  if (cardId && intake?.missing) return caption("Finish the interrupted request before asking the card.");
   if (field) {
     field.value = "";
     if (matchMedia("(pointer: coarse)").matches) field.blur();
@@ -971,15 +1047,16 @@ async function ask(text, field) {
     // The save outlives an empty interruption, and a tap leaves it out of the request.
     // Words that could not be saved go back where they were typed.
     const parts = lane.parts;
-    await lane.enqueue(text, lease).catch(err => {
+    const words = cardId ? "Ask the agent on card " + cardId + ": " + text : text;
+    await lane.enqueue(words, lease).catch(err => {
       if (field && !field.value && lane === intake && parts === lane.parts) field.value = text;
       throw err;
     });
-  });
+  }, cardId && {tool: "ask", id: cardId, question: text});
   glance();
 }
 
-async function turn(lane, signal, reason, before) {
+async function turn(lane, signal, reason, before, cardQuestion) {
   const ended = performance.now();
   let sendDeadline;
   try {
@@ -1084,6 +1161,13 @@ async function turn(lane, signal, reason, before) {
       if (tool.observation) observations.push(tool.observation);
       return tool;
     };
+    // An explicit card question goes verbatim to that card through the same
+    // receipt path as a spoken ask. It is never an answer or an approval.
+    if (cardQuestion) {
+      const result = await run(cardQuestion);
+      if (!result.say) return await trouble(result.receipt, signal);
+      return await reply(result, signal);
+    }
     // A retry only prepares another readback against the current card.
     // Its previous ticket, words and challenge cannot be reused.
     const again = /^(?:yes[, ]+)?(?:repeat|read it again|try again)[.!]?$/i.test(text.trim());

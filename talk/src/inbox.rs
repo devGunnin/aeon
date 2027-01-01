@@ -9,11 +9,11 @@ use axum::{Json, extract::State};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub fn view(c: &Value) -> Value {
+pub fn view(c: &Value, canvas: &Value) -> Value {
     json!({
         "id":c["id"], "revision":c["revision"], "repo":c["repo"], "item":c["item_id"],
         "kind":c["kind"], "title":c["title"], "question":c["question"],
-        "evidence":crate::show::evidence(c,&c["canvas"]),
+        "evidence":crate::show::evidence(c,canvas),
         "revised":c["revised"].is_object(),"unpictured":c["unpictured"],"backed":c["backed"],
         "options":c["options"], "suggest":c["suggest"], "standing":!c["grants"].is_null(),
         "change":c["change"], "into":c["lands"]["into"], "pr":c["pr_url"],
@@ -21,10 +21,32 @@ pub fn view(c: &Value) -> Value {
     })
 }
 
+/// Only send versioned shelf references. HTML goes from the asset site directly
+/// to an inert frame and never passes through Talk.
+pub async fn pages(
+    State(app): Shared,
+    headers: axum::http::HeaderMap,
+    Json(item): Json<Option<u64>>,
+) -> Reply {
+    let remote = headers[axum::http::header::ORIGIN] != app.origins[0];
+    let origin = app.assets[usize::from(remote)].as_ref().context("Open this page in Aeon")?;
+    let (_, files) = app.aeon.shelf(item).await?;
+    let pages: Vec<_> = files
+        .iter()
+        .filter(|f| f["kind"] == "html" && f["writing"] != true && f["src"].is_string())
+        .map(|f| json!({"path":f["path"],"src":f["src"]}))
+        .collect();
+    Ok(Json(json!({"origin":origin,"pages":pages})))
+}
+
 pub async fn list(State(app): Shared) -> Reply {
     let data = app.aeon.get("cards").await?;
-    let cards =
-        data["cards"].as_array().context("Expected an Inbox")?.iter().map(view).collect::<Vec<_>>();
+    let cards = data["cards"]
+        .as_array()
+        .context("Expected an Inbox")?
+        .iter()
+        .map(|c| view(c, &c["canvas"]))
+        .collect::<Vec<_>>();
     Ok(Json(json!({"cards":cards})))
 }
 

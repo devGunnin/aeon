@@ -216,6 +216,10 @@ async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
     use futures_util::SinkExt;
 
     let world = World::new("web-talk", Delivery::Local);
+    world.store().set_setting("asset_origin", "https://aeon.example.ts.net:8445").unwrap();
+    let files = world.home.join("assets/orchestrator");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("drawing.html"), "<svg></svg>").unwrap();
     let binary = world.bin.join("aeon");
     std::fs::hard_link(aeon_bin(), &binary).unwrap();
     let routes = world.root.join("serve.json");
@@ -232,6 +236,10 @@ async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
     let pc = format!("Host: {addr}\r\nOrigin: http://{addr}\r\n");
     let phone = format!("Host: {proxy_host}\r\nOrigin: {proxy_origin}\r\n");
     let other = format!("Host: {other_host}\r\nOrigin: {other_origin}\r\n");
+    let (_, data) = http(addr, "GET", "/api/assets", None).await;
+    let site: SocketAddr = data["origin"].as_str().unwrap()[7..].parse().unwrap();
+    let still = "/orchestrator/drawing.html?still=talk";
+    assert!(get(site, still).await.1.contains("frame-ancestors 'none'"));
     let path = "/api/talk/open";
     let open = async |headers: &str| exchange(addr, "POST", path, headers, None).await;
     let phone_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -251,6 +259,7 @@ async fn talk_pairs_only_this_chat_and_reuses_only_its_live_child() {
             r#"#!/bin/sh
 set -eu
 echo "$$" >> '{}'
+test "$AEON_TALK_REMOTE_ASSETS" = https://aeon.example.ts.net:8445
 test "$1 $3 $4 $5" = "--port --aeon-port {} --tailscale"
 key=$(printf '%048x' "$$")
 for address in "http://127.0.0.1:$2" "https://aeon.example.ts.net:$(cat '{}')"; do
@@ -390,6 +399,24 @@ exec sleep 60
     let key = first.strip_prefix(&format!("http://127.0.0.1:{port}/#")).unwrap();
     assert_eq!(url(mobile), format!("https://aeon.example.ts.net:8444/#{key}"));
     assert_eq!(url(tailnet_desktop), format!("https://aeon.example.ts.net:8444/#{key}"));
+    // Only the live companion on the matching route can frame its still.
+    let remote_still = async |port: u16| {
+        let parent = format!("https://aeon.example.ts.net:{port}");
+        let headers = format!("Host: aeon.example.ts.net:8445\r\nOrigin: {parent}\r\n");
+        let (code, head, body) = exchange(site, "GET", still, &headers, None).await;
+        assert_eq!(code, 200);
+        assert!(body.contains("aeon-still"));
+        assert!(head.contains(&format!("frame-ancestors {parent}\r\n")), "{head}");
+        assert!(head.contains("cache-control: no-store"));
+        assert!(!head.contains("allow-scripts") && !head.contains("access-control-allow-origin"));
+        let (_, normal, _) =
+            exchange(site, "GET", "/orchestrator/drawing.html?still=1", &headers, None).await;
+        assert!(!normal.contains(&parent));
+    };
+    remote_still(8444).await;
+    assert!(
+        get(site, still).await.1.contains(&format!("frame-ancestors http://127.0.0.1:{port}\r\n"))
+    );
     let proxied = as_agent(&world.home, host_proxy.port(), &worker(&phone)).await;
     assert!(proxied.starts_with("HTTP/1.1 403") && !proxied.contains(key), "{proxied}");
     let starts = std::fs::read_to_string(&marker).unwrap();
@@ -410,6 +437,7 @@ exec sleep 60
     save(&status);
     std::fs::write(&https, "9443").unwrap();
     let moved = url(open_phone().await);
+    remote_still(9443).await;
     let key = moved.strip_prefix("https://aeon.example.ts.net:9443/#").unwrap();
     assert!(!first.ends_with(key));
     assert!(url(open(&pc).await).ends_with(key));

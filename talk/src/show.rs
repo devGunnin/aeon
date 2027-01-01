@@ -483,7 +483,19 @@ pub fn source(action: &Value, data: &Value, receipt: &str) -> Value {
 /// Aeon's shelf when a preview comes into view.
 pub fn evidence(card: &Value, canvas: &Value) -> Vec<Value> {
     let mut parts = Vec::new();
-    for block in canvas.as_array().into_iter().flatten().take(12) {
+    for (index, block) in canvas.as_array().into_iter().flatten().enumerate() {
+        // Aeon limits the number of pages separately. Keep even a late drawing.
+        if block["kind"] == "file"
+            && let Some(height @ 60..=1600) = block["height"].as_u64()
+            && let Some(path) = block["file"]["path"].as_str()
+        {
+            parts.push(json!({"title":block["caption"], "page":{
+                "item":card["item_id"], "path":path, "height":height}}));
+            continue;
+        }
+        if index >= 12 {
+            continue;
+        }
         let caption = clip(text(&block["caption"]), 240);
         match text(&block["kind"]) {
             "measure" if block["after"].is_number() => {
@@ -1020,9 +1032,7 @@ mod tests {
         let parts = evidence(&card, &canvas);
         assert_eq!(parts[0]["text"], "Keep x");
         assert_eq!((&parts[1]["text"], &parts[2]["text"]), (&json!(exact), &json!(exact)));
-        let mut inbox = card.clone();
-        inbox["canvas"] = canvas;
-        let inbox = crate::inbox::view(&inbox);
+        let inbox = crate::inbox::view(&card, &canvas);
         for key in ["title", "question", "options", "suggest"] {
             assert_eq!(inbox[key], card[key]);
         }

@@ -49,6 +49,7 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
         .env("HOME", &home.0)
         .env("PATH", &home.0)
         .env("AEON_TALK_AEON_HOME", &aeon_home)
+        .env("AEON_TALK_REMOTE_ASSETS", "https://aeon.example.ts.net:8445")
         .args(["--port", &addr.port().to_string(), "--aeon-port", "1", "--tailscale", "--home"])
         .arg(&home.0)
         .stderr(Stdio::piped())
@@ -71,6 +72,11 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
             .header("x-talk", secret)
             .json(&json!({"list":""}))
     };
+    let policy =
+        |r: &reqwest::Response| r.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    assert!(policy(&api(local).send().await.unwrap()).contains("frame-src 'none';"));
+    let phone = api(remote).header("x-forwarded-for", "100.64.0.2").send().await.unwrap();
+    assert!(policy(&phone).contains("frame-src https://aeon.example.ts.net:8445;"));
     assert_eq!(api(local).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
         api(remote).header("x-forwarded-for", "100.64.0.2").send().await.unwrap().status(),
@@ -160,7 +166,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let delayed = release.clone();
     let ordinary = json!({"id":44,"title":"Reminder","kind":"direction","state":"open",
         "revision":7,"question":"When?","options":[{"effect":"answer","label":"Morning","detail":"9 am"}],
-        "canvas":["private"]});
+        "item_id":2,"canvas":[{"kind":"file","height":230,"scripted":true,
+            "caption":"A drawing","file":{"path":"page.html"}},{"kind":"measure","after":2}]});
     let listed = ordinary.clone();
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -175,7 +182,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             assert_eq!(uri.query(),Some("item=2"));
             Json(json!({"origin":format!("http://127.0.0.1:{port}"), "shelves":[{"item_id":2,"assets":[
                 {"path":"sample.png","kind":"image","src":"2/sample.png?v=1"},
-                {"path":"page.html","kind":"html","src":"2/page.html?v=1"}
+                {"path":"page.html","kind":"html","src":"2/page.html?v=1"},
+                {"path":"busy.html","kind":"html","src":"2/busy.html?v=2","writing":true}
             ]}]}))
         }))
         .route("/2/sample.png",get(async || ([("content-type","image/png")],"test image")))
@@ -237,6 +245,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             .env_clear()
             .env("HOME", &home.0)
             .env("PATH", &home.0)
+            .env("AEON_TALK_ASSETS", "http://127.0.0.1:17420")
             .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
             .arg(&home.0)
             .stderr(Stdio::piped())
@@ -282,6 +291,15 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let preview = async |path: &str, src: &str| {
         private("preview").json(&json!({"item":2,"path":path,"src":src})).send().await.unwrap()
     };
+    let pages = send("pages", json!(2)).await;
+    assert_eq!(
+        pages,
+        json!({"origin":"http://127.0.0.1:17420",
+        "pages":[{"path":"page.html","src":"2/page.html?v=1"}]})
+    );
+    let page = client.get(origin).send().await.unwrap();
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("frame-src http://127.0.0.1:17420;"), "{policy}");
     let picture = preview("sample.png", "2/sample.png?v=1").await;
     assert_eq!(picture.headers()["content-type"], "image/png");
     assert_eq!(picture.text().await.unwrap(), "test image");
@@ -488,6 +506,12 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let cards = send("inbox", json!({})).await;
     assert_eq!(cards["cards"][0]["options"][0]["detail"], "9 am");
     assert!(cards["cards"][0].get("canvas").is_none());
+    let drawing = json!({"page":{"item":2,"height":230,"path":"page.html"},"title":"A drawing"});
+    assert_eq!(cards["cards"][0]["evidence"][0], drawing);
+    let read = tool(json!({"tool":"card","id":44,"aloud":true})).await;
+    assert_eq!(read["card"]["evidence"][0], drawing);
+    assert_eq!(read["view"]["sections"][1], drawing);
+    assert_eq!(read["card"]["evidence"][1]["measure"]["after"], 2);
     let lease = send("session", json!({})).await["lease"].clone();
     let select = |id, revision, label: &str| {
         json!({

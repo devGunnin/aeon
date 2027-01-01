@@ -195,6 +195,21 @@ impl Aeon {
             .with_context(|| format!("There is no number {id}. Read the list again."))
     }
 
+    pub async fn shelf(&self, item: Option<u64>) -> Result<(Url, Vec<Value>)> {
+        let route = item.map_or_else(|| "assets".into(), |id| format!("assets?item={id}"));
+        let mut data = self.get(&route).await?;
+        let origin = Url::parse(data["origin"].as_str().context("No asset origin")?)?;
+        let files = data["shelves"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|s| s["item_id"] == json!(item))
+            .context("No asset shelf")?["assets"]
+            .as_array_mut()
+            .context("No files")?;
+        Ok((origin, std::mem::take(files)))
+    }
+
     // The paired browser can read only a listed image. Neither the model
     // nor the browser supplies the host, route or content type.
     pub async fn preview(
@@ -203,19 +218,13 @@ impl Aeon {
         path: &str,
         version: Option<&str>,
     ) -> Result<(&'static str, axum::body::Bytes)> {
-        let route = item.map_or_else(|| "assets".into(), |id| format!("assets?item={id}"));
-        let data = self.get(&route).await?;
-        let file = data["shelves"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["item_id"] == json!(item))
-            .flat_map(|s| s["assets"].as_array().into_iter().flatten())
+        let (base, files) = self.shelf(item).await?;
+        let file = files
+            .iter()
             .find(|f| f["path"] == path && f["kind"] == "image")
             .context("No image preview")?;
         let src = file["src"].as_str().context("Image not ready")?;
         ensure!(version.is_none_or(|v| v == src), "Image changed");
-        let base = Url::parse(data["origin"].as_str().context("No asset origin")?)?;
         let url = base.join(src)?;
         ensure!(
             base.scheme() == "http"

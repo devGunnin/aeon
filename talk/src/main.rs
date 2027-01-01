@@ -59,6 +59,7 @@ struct App {
     aeon_home: PathBuf,
     aeon_port: u16,
     origins: Vec<String>,
+    assets: [Option<String>; 2],
     pairing: String,
     aeon_local: String,
     aeon_remote: Option<String>,
@@ -135,6 +136,10 @@ async fn main() -> Result<()> {
         aeon_port: args.aeon_port,
         aeon: aeon::Aeon::new(args.aeon_port)?,
         aeon_local: format!("http://127.0.0.1:{}", args.aeon_port),
+        assets: [
+            access::asset_origin("AEON_TALK_ASSETS", &origins[0]),
+            origins.get(1).and_then(|o| access::asset_origin("AEON_TALK_REMOTE_ASSETS", o)),
+        ],
         pairing: access::nonce()?,
         origins,
         aeon_remote,
@@ -173,6 +178,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/talk.js", asset!("talk.js", "text/javascript"))
         .route("/audio.mjs", asset!("audio.mjs", "text/javascript"))
         .route("/sources.mjs", asset!("sources.mjs", "text/javascript"))
+        .route("/still.js", asset!("../../web/still.js", "text/javascript"))
         .route("/wave.mjs", asset!("wave.mjs", "text/javascript"))
         .route("/worklet.js", asset!("worklet.js", "text/javascript"))
         .route("/api/settings", post(settings))
@@ -183,6 +189,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/hear", post(hear).layer(DefaultBodyLimit::max(120 * 32000)))
         .route("/api/type", post(typed))
         .route("/api/preview", post(preview))
+        .route("/api/pages", post(inbox::pages))
         .route("/api/glance", post(glance))
         .route("/api/session", post(session))
         .route("/api/cancel", post(cancel))
@@ -260,7 +267,16 @@ async fn authorize(
     }
     let mut response = next.run(request).await;
     let out = response.headers_mut();
-    out.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'".parse().unwrap());
+    let frames = app.assets[usize::from(origin != &app.origins[0])].as_deref().unwrap_or("'none'");
+    out.insert(
+        header::CONTENT_SECURITY_POLICY,
+        format!(
+            "default-src 'self'; img-src 'self' blob:; frame-src {frames}; frame-ancestors 'none'; \
+             base-uri 'none'; object-src 'none'; form-action 'none'"
+        )
+        .parse()
+        .unwrap(),
+    );
     out.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     out.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     out.insert(

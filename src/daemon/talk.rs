@@ -73,6 +73,20 @@ impl Launcher {
         Ok(format!("{destination}/#{}", talk.pairing))
     }
 
+    /// Only the child we paired can frame a still on the corresponding asset site.
+    pub(crate) async fn frame_parent(&self, local: bool) -> Option<String> {
+        let mut running = self.running.lock().await;
+        let talk = running.as_mut()?;
+        if !talk.alive() {
+            return None;
+        }
+        if local {
+            Some(format!("http://127.0.0.1:{}", self.app_port + 2))
+        } else {
+            talk.remote.clone()
+        }
+    }
+
     async fn start(
         &self,
         ctx: &Ctx,
@@ -83,8 +97,13 @@ impl Launcher {
         let mut command = Command::new(ctx.aeon_dir.join("aeon-talk"));
         command.args(["--port", &port.to_string(), "--aeon-port", &self.app_port.to_string()]);
         command.env("AEON_TALK_AEON_HOME", &ctx.home);
-        if remote.is_some() {
+        command.env("AEON_TALK_ASSETS", ctx.site.origin_for("127.0.0.1").unwrap());
+        command.env_remove("AEON_TALK_REMOTE_ASSETS");
+        if let Some(address) = &remote {
             command.arg("--tailscale");
+            if let Some(site) = ctx.site.origin_for(address.trim_start_matches("https://")) {
+                command.env("AEON_TALK_REMOTE_ASSETS", site);
+            }
         }
         crate::engines::contain(&mut command);
         let mut child =

@@ -323,3 +323,23 @@ aside:has(#decision:not([hidden])) > :not(#decision) {display: none}
 .pictures figure:not(:has(img)) {display: none}
 .pictures .eyebrow {margin: 0 0 4px}
 #cards .pictures figure:not(:only-child) .thumbnail {height: clamp(56px,13dvh,180px)}
+.drawing {margin: 0}
+.drawing > div {display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; overflow: auto; background: var(--card); color: var(--muted); border-radius: 14px}
+.drawing iframe {display: block; border: 0; pointer-events: none; width: 100%; height: 100%}
+.drawing.large iframe {width: 180%; justify-self: start}
+.drawing figcaption {display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; line-height: 1.35}
+.drawing button {margin-left: auto; flex: none; color: var(--accent); font-weight: 560}
+.card-actions {position: sticky; bottom: 0; background: var(--rail); display: flex; gap: 9px; padding: 8px 0; border-top: 1px solid var(--line)}
+.card-actions::before {content: ""; position: absolute; inset: -18px 0 100%; background: linear-gradient(transparent,var(--rail)); pointer-events: none}
+.card-actions form {display: flex; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; flex: 1}
+.card-actions form:focus-within {border-color: var(--accent)}
+.card-actions input {background: transparent; font-size: 16px; padding: 0 0 0 13px; border: 0; outline: 0}
+.card-actions form button {color: var(--muted)}
+.card-actions button.primary {flex: none; padding-inline: 16px; font-weight: 560}
+#cards:has(.card-actions) > p {color: var(--ink); font-size: 15px}
+#cards:has(.card-actions) {padding-bottom: 0}
+#cards:has(.card-actions) > :last-child {margin-bottom: 12px}
+@media (width <= 540px) and (height < 660px) {
+  main:has(.open #cards:not([hidden]) .card-actions) #stage[data-mode=idle] #art {flex-basis: 0}
+  main:has(.open #cards:not([hidden]) .card-actions) #stage[data-mode=idle] #caption:not(.long) {height: auto}
+}

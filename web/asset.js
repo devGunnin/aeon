@@ -6,6 +6,7 @@ import { addDiff } from "./diff.js";
 import { assert, h, icon, present } from "./dom.js";
 import { jsonTree } from "./json.js";
 import { addMarkdown, markdown } from "./markdown.js";
+import { shelfUrl, stillPage } from "./still.js";
 import { state } from "./state.js";
 
 const POLICY_TIMEOUT_MS = 5000;
@@ -19,11 +20,7 @@ const POSTER_AT = "#t=0.1";
 
 /** Where the file is served, or null while it cannot be shown. */
 export function assetUrl(asset) {
-  const { origin } = state.shelfLink;
-  if (!asset.src || !origin || !URL.canParse(asset.src, `${origin}/`)) return null;
-  const base = new URL(origin);
-  const url = new URL(asset.src, `${origin}/`);
-  return url.protocol === base.protocol && url.origin === base.origin ? url.href : null;
+  return shelfUrl(state.shelfLink.origin, asset.src);
 }
 
 export function assetTitle(asset) {
@@ -232,9 +229,9 @@ function pageFrame(asset, url, sandbox) {
 }
 
 /** A page as it stands, without its scripts and animations: it costs the view around it nothing. */
-export function stillPage(asset) {
+export function stillAsset(asset) {
   assert(asset.kind === "html" && assetUrl(asset), "only a page that can be reached is shown in place");
-  const page = pageFrame(asset, `${assetUrl(asset)}&still=1`, "");
+  const page = stillPage(assetUrl(asset), assetTitle(asset));
   return revealed(page, "load", () => page.replaceWith(message(`${asset.path} could not be loaded.`)));
 }
 
