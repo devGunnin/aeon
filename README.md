@@ -373,11 +373,13 @@ weighed. Without a line of the diff they are marked as its judgement.
   Once you have answered, a rewrite still under way is refused.
 - On a merge card, tap **Merge** or a choice marked **authorizes this commit, no other**.
   For example, **Merge, add to the release** sends the extra instruction and your approval to
-  the orchestrator together. Other choices say **nothing is merged**. Talk cannot give approval.
+  the orchestrator together. Other choices say **nothing is merged**.
+  [Talk](talk/README.md#what-to-say) can record the same choice after a spoken readback,
+  a fresh confirmation naming the PR or item, and a chance to stop.
   Aeon offers the merge once it has read what the commit brings into the branch shown.
   The orchestrator then runs `aeon merge ID`, which finds it. Your last answer about an item
   counts: a later "not yet" takes an earlier permission back. Newer work on the item closes the
-  card, and the authorization does not carry over. Words never authorize a merge. If the item
+  card, and the authorization does not carry over. A free card answer never authorizes a merge. If the item
   builds on unmerged work, the card shows that this lands too.
 - **What waits** for a card is listed on it, and cards that hold up work come first.
 - A card says when its item moved on since it was written, and offers to check again. A card
