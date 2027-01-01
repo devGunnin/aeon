@@ -334,6 +334,41 @@ pub fn brief(parts: Parts) -> Value {
     out
 }
 
+/// What the Captain may mean without saying where it is: the repositories and the start of
+/// their Visions, the work under way and the latest exchange with the orchestrator. It is
+/// small and holds no clocks or live activity, so the same question makes the same prompt.
+pub fn around(repos: Vec<(String, Option<Value>)>, items: &Value, chat: &Value) -> Value {
+    let repos: Vec<_> = repos
+        .into_iter()
+        .map(|(name, vision)| {
+            let vision = vision.as_ref().map_or("", |v| text(&v["text"]));
+            compact(json!({"name": name, "vision_starts": clip(vision, 500)}))
+        })
+        .collect();
+    let work: Vec<_> = rows(items, "items")
+        .filter(|i| !matches!(text(&i["state"]), "succeeded" | "failed" | "cancelled"))
+        .take(12)
+        .map(|i| {
+            compact(json!({"item": i["id"], "repo": i["repo"], "state": i["state"],
+                "title": clip(text(&i["title"]), 100)}))
+        })
+        .collect();
+    let spoken = |m: &&Value| match text(&m["role"]) {
+        "operator" | "orchestrator" => true,
+        _ => text(&m["text"]).starts_with("From Talk."),
+    };
+    let mut said: Vec<_> = rows(chat, "messages").filter(spoken).collect();
+    said.drain(..said.len().saturating_sub(6));
+    let said: Vec<_> = said
+        .into_iter()
+        .map(|m| {
+            let from = if m["role"] == "orchestrator" { "orchestrator" } else { "captain" };
+            json!({"id": m["id"], "from": from, "text": clip(text(&m["text"]), 400)})
+        })
+        .collect();
+    compact(json!({"repositories": repos, "open_work": work, "latest_chat": said}))
+}
+
 // The harness line about the recorded commit is for the screen in Aeon.
 fn report(result: &str) -> &str {
     result.split_once("### Worker report").map_or(result, |(_, rest)| rest).trim()
@@ -780,6 +815,49 @@ mod tests {
             directives: json!({"directives":[{"id":1,"text":"Ask first"}]}),
             last_talked: Some(now() - 3600),
         }
+    }
+
+    #[test]
+    fn what_is_around_is_short_and_reads_the_same_a_minute_later() {
+        let vision = json!({"version": 3, "text": "Ferries first. ".repeat(80)});
+        let repos = vec![("harbor".to_owned(), Some(vision)), ("tides".to_owned(), None)];
+        let items = json!({"items": [
+            {"id": 7, "repo": "harbor", "state": "running", "title": "Berth map", "activity": "cargo test", "started_at": 1},
+            {"id": 6, "repo": "tides", "state": "succeeded", "title": "Old table"},
+        ]});
+        let mut chat: Vec<_> = (1..=9)
+            .map(|id| json!({"id": id, "role": "operator", "text": format!("Note {id}"), "at": id}))
+            .collect();
+        chat.push(json!({"id": 10, "role": "event", "text": "item 7 started", "at": 10}));
+        chat.push(
+            json!({"id": 11, "role": "event", "text": "From Talk. Plan the berth map.", "at": 11}),
+        );
+        chat.push(json!({"id": 12, "role": "orchestrator", "text": "Queued.", "at": 12}));
+        let view = around(repos, &items, &json!({"messages": chat}));
+        assert_eq!(view["repositories"][1], json!({"name": "tides"}));
+        let start = view["repositories"][0]["vision_starts"].as_str().unwrap();
+        assert!(start.starts_with("Ferries first.") && start.chars().count() < 560);
+        assert_eq!(
+            view["open_work"],
+            json!([{"item": 7, "repo": "harbor", "state": "running", "title": "Berth map"}])
+        );
+        let said: Vec<_> = view["latest_chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (&m["id"], &m["from"]))
+            .collect();
+        assert_eq!(said.len(), 6);
+        assert_eq!(
+            said[3..],
+            [
+                (&json!(9), &json!("captain")),
+                (&json!(11), &json!("captain")),
+                (&json!(12), &json!("orchestrator"))
+            ]
+        );
+        assert!(!view.to_string().contains("\"at\""));
+        assert_eq!(around(Vec::new(), &Value::Null, &Value::Null), json!({}));
     }
 
     #[test]

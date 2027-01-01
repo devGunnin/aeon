@@ -74,6 +74,7 @@ struct App {
     agent: agent::Agent,
     // A typed question on another device has its own, like its own model lane.
     thoughts: [dialogue::Thought; 2],
+    around: Mutex<Option<(Instant, Value)>>,
 }
 
 impl App {
@@ -145,6 +146,7 @@ async fn main() -> Result<()> {
         tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
         thoughts: Default::default(),
+        around: Mutex::default(),
         voice: speech::Speech::new(&home, speech::Mode::Speak),
         hearing: speech::Speech::new(&home, speech::Mode::Hear),
         home,
@@ -325,6 +327,7 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
 }
 
 async fn prepare(State(app): Shared) -> Reply {
+    drop(app.look_around());
     // Explain a blocked subscription before downloading or loading voice models.
     app.warm().await?;
     // A disconnect drops the handle but leaves the serial downloads running.
@@ -411,6 +414,7 @@ async fn typed(State(app): Shared, Json(turn): Json<Typed>) -> Reply {
     if text.chars().count() > 2000 {
         return Err(anyhow::anyhow!("Keep a typed message under 2,000 characters.").into());
     }
+    app.look_around().await;
     save(app, turn.dialogue, turn.segment, Input::Typed(text.to_owned())).await
 }
 

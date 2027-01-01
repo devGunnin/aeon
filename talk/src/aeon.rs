@@ -263,6 +263,23 @@ impl Aeon {
         }))
     }
 
+    /// Reads what [`show::around`] needs. Every part is optional, so a busy or older Aeon
+    /// only leaves it shorter.
+    pub async fn around(&self) -> Value {
+        let (repos, items, chat) =
+            tokio::join!(self.get("repos"), self.get("items"), self.get("chat?limit=40"));
+        let names = repos.iter().flat_map(|r| r["repos"].as_array().into_iter().flatten());
+        let mut repos = Vec::new();
+        for name in names.filter_map(|r| r["name"].as_str()).take(6) {
+            let vision = match self.vision(name) {
+                Ok(url) => self.request(Method::GET, url, None).await.ok(),
+                Err(_) => None,
+            };
+            repos.push((name.to_owned(), vision));
+        }
+        show::around(repos, &items.unwrap_or_default(), &chat.unwrap_or_default())
+    }
+
     pub async fn prepare(
         &self,
         tool: Tool,
