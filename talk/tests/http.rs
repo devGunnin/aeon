@@ -240,20 +240,22 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .unwrap();
     std::os::unix::fs::symlink("/bin/false", home.0.join("claude")).unwrap();
-    let launch = || {
-        Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
+    let launch = |drawings: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aeon-talk"));
+        command
             .env_clear()
             .env("HOME", &home.0)
             .env("PATH", &home.0)
-            .env("AEON_TALK_ASSETS", "http://127.0.0.1:17420")
             .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
             .arg(&home.0)
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap()
+            .kill_on_drop(true);
+        if drawings {
+            command.env("AEON_TALK_ASSETS", "http://127.0.0.1:17420");
+        }
+        command.spawn().unwrap()
     };
-    let mut child = launch();
+    let mut child = launch(true);
     let line =
         BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
     let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
@@ -568,8 +570,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert!(!home.0.join("talk").exists());
     child.kill().await.unwrap();
 
-    // A fresh process must honor the saved model and effort as well.
-    let mut child = launch();
+    // A fresh process without the launcher must honor the saved preferences too.
+    let mut child = launch(false);
     let line =
         BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
     let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
@@ -587,5 +589,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
         .await
         .unwrap();
     assert_eq!(reopened["config"], config);
+    assert_eq!(reopened["drawings"], false);
+    assert_eq!(reopened["aeon"], format!("http://127.0.0.1:{port}"));
     child.kill().await.unwrap();
 }

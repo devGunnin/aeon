@@ -319,8 +319,11 @@ function drawing({page, title}, shelf, link) {
   const figure = node("figure");
   figure.className = "drawing";
   const caption = node("figcaption", title || "Drawn by an agent");
+  const showLink = () => {
+    if (link && config?.aeon) caption.append(openInAeon(link));
+  };
   if (!shelf) {
-    if (link && config.aeon) caption.append(openInAeon(link));
+    showLink();
     figure.append(caption);
     return figure;
   }
@@ -328,8 +331,14 @@ function drawing({page, title}, shelf, link) {
   place.style.height = page.height + "px";
   figure.append(place, caption);
   const unavailable = () => { place.textContent = "Visual unavailable"; };
-  shelf.then(({origin, pages}) => {
+  shelf.then(result => {
     if (!figure.isConnected) return;
+    if (!result) {
+      place.remove();
+      showLink();
+      return;
+    }
+    const {origin, pages} = result;
     const asset = pages.find(file => file.path === page.path);
     const url = shelfUrl(origin, asset?.src);
     if (!url) return unavailable();
@@ -352,7 +361,11 @@ function sections(container, parts, link, leading = []) {
   for (const part of parts) {
     if (part.page) {
       // Without an asset site no drawing can come, so leave no empty space for one.
-      if (config?.drawings !== false) shelf ??= api("pages", part.page.item);
+      if (config?.drawings !== false) {
+        // Inbox can open while the initial settings request is still in flight.
+        shelf ??= (config ? Promise.resolve() : initialSettings)
+          .then(() => config?.drawings === false ? null : api("pages", part.page.item));
+      }
       container.append(drawing(part, shelf, link));
       continue;
     }
@@ -1599,7 +1612,7 @@ $("resume").onclick = () => {
   $("saved").showModal();
   openConversation(resumeId).catch(library);
 };
-loadSettings().then(() => {
+const initialSettings = loadSettings().then(() => {
   $("resume").hidden = !resumeId;
   glance(true);
   follow();
