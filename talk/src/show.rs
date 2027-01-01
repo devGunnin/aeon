@@ -32,6 +32,113 @@ fn compact(mut row: Value) -> Value {
     row
 }
 
+// Inline marks only. Code keeps its contents, and a mark without a partner stays,
+// unless the text was cut before the partner.
+fn unmarked(line: &str, out: &mut String) {
+    let cut = line.ends_with("… [truncated]");
+    let mut rest = line;
+    let mut last = ' ';
+    while let Some(next) = rest.chars().next() {
+        if next == '`' {
+            let body = &rest[1..];
+            if let Some(end) = body.find('`') {
+                *out += &body[..end];
+                rest = &body[end + 1..];
+                last = '`';
+                continue;
+            } else if cut {
+                rest = body;
+                continue;
+            }
+        } else if next == '*' {
+            let mark = if rest.starts_with("**") { "**" } else { "*" };
+            let body = &rest[mark.len()..];
+            let opens = body.starts_with(|c: char| !c.is_whitespace() && c != '*')
+                && (mark == "**" || !(last.is_alphanumeric() || last == '/'));
+            let end = body.find('*').filter(|end| {
+                body[*end..].starts_with(mark) && !body[..*end].ends_with(char::is_whitespace)
+            });
+            if opens && let Some(end) = end {
+                unmarked(&body[..end], out);
+                rest = &body[end + mark.len()..];
+                last = '*';
+                continue;
+            } else if opens && cut && mark == "**" && !body.contains('*') {
+                rest = body;
+                continue;
+            }
+        } else if next == '[' || rest.starts_with("![") {
+            // A label ends at the next bracket, so a run of them is read once.
+            let body = &rest[if next == '!' { 2 } else { 1 }..];
+            let end = body.find(['[', ']']).unwrap_or(body.len());
+            if let Some((target, after)) =
+                body[end..].strip_prefix("](").and_then(|link| link.split_once(')'))
+                && !target.contains(char::is_whitespace)
+                && (next == '!' || target.starts_with("http"))
+            {
+                unmarked(&body[..end], out);
+                rest = after;
+                last = ')';
+                continue;
+            }
+        }
+        // Keep an unmatched pair whole, or its second half could open emphasis.
+        let kept = if rest.starts_with("**") { 2 } else { next.len_utf8() };
+        *out += &rest[..kept];
+        last = next;
+        rest = &rest[kept..];
+    }
+}
+
+/// Text that Aeon itself renders as Markdown, for a page that shows plain text.
+/// Never use it on a question, choice, quote, diff, note or document: those are
+/// shown exactly as written, because they are what the Captain approves.
+fn prose(text: &str, limit: usize) -> String {
+    // A report has any length. Read only what could fill the excerpt.
+    let text = clip(text, limit * 4);
+    let mut out = String::new();
+    let mut code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            out += line;
+            out.push('\n');
+            continue;
+        }
+        let mut line = line.trim_end();
+        while let Some(quoted) = line.trim_start().strip_prefix('>') {
+            line = quoted.strip_prefix(' ').unwrap_or(quoted);
+        }
+        let body = line.trim_start();
+        let heading = body.trim_start_matches('#');
+        let solid: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let rule = |c: char| solid.len() > 2 && solid.chars().all(|each| each == c);
+        if ['-', '*', '_'].into_iter().any(rule) {
+            continue;
+        }
+        if body.len() > 1 && body.starts_with('|') && body.ends_with('|') {
+            if body.contains("--") && body.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+                continue;
+            }
+            let cells: Vec<_> = body.trim_matches('|').split('|').map(str::trim).collect();
+            unmarked(&cells.join(" · "), &mut out);
+        } else if heading.len() < body.len() && heading.starts_with(' ') {
+            unmarked(heading.trim_start(), &mut out);
+        } else if let Some(point) = ["- ", "* ", "+ "].iter().find_map(|b| body.strip_prefix(b)) {
+            out += &line[..line.len() - body.len()];
+            out += "• ";
+            unmarked(point, &mut out);
+        } else {
+            unmarked(line, &mut out);
+        }
+        out.push('\n');
+    }
+    clip(out.trim_matches('\n'), limit)
+}
+
 pub fn agents(data: &Value) -> Value {
     let list: Vec<_> = rows(data, "agents")
         .map(|a| {
@@ -140,8 +247,14 @@ pub fn changes(data: Option<Value>) -> Value {
         .take(40)
         .map(|(file, added, removed)| json!({"file": file, "added": added, "removed": removed}))
         .collect();
-    json!({"files_total": files.len(), "files": list, "diff": clip(diff, 3000),
-        "partial_diff": diff.chars().nth(3000).is_some() || data.unwrap()["truncated"] == true})
+    let truncated = data.as_ref().is_some_and(|d| d["truncated"] == true);
+    let mut out = json!({"files_total": files.len(), "files": list, "diff": clip(diff, 3000),
+        "partial_diff": diff.chars().nth(3000).is_some() || truncated});
+    // A long diff loses only its excerpt here. Files go missing when Aeon cut it, or past 40.
+    if truncated || files.len() > 40 {
+        out["partial_files"] = true.into();
+    }
+    out
 }
 
 pub fn steps(data: Option<Value>) -> Value {
@@ -221,6 +334,41 @@ pub fn brief(parts: Parts) -> Value {
     out
 }
 
+/// What the Captain may mean without saying where it is: the repositories and the start of
+/// their Visions, the work under way and the latest exchange with the orchestrator. It is
+/// small and holds no clocks or live activity, so the same question makes the same prompt.
+pub fn around(repos: Vec<(String, Option<Value>)>, items: &Value, chat: &Value) -> Value {
+    let repos: Vec<_> = repos
+        .into_iter()
+        .map(|(name, vision)| {
+            let vision = vision.as_ref().map_or("", |v| text(&v["text"]));
+            compact(json!({"name": name, "vision_starts": clip(vision, 500)}))
+        })
+        .collect();
+    let work: Vec<_> = rows(items, "items")
+        .filter(|i| !matches!(text(&i["state"]), "succeeded" | "failed" | "cancelled"))
+        .take(12)
+        .map(|i| {
+            compact(json!({"item": i["id"], "repo": i["repo"], "state": i["state"],
+                "title": clip(text(&i["title"]), 100)}))
+        })
+        .collect();
+    let spoken = |m: &&Value| match text(&m["role"]) {
+        "operator" | "orchestrator" => true,
+        _ => text(&m["text"]).starts_with("From Talk."),
+    };
+    let mut said: Vec<_> = rows(chat, "messages").filter(spoken).collect();
+    said.drain(..said.len().saturating_sub(6));
+    let said: Vec<_> = said
+        .into_iter()
+        .map(|m| {
+            let from = if m["role"] == "orchestrator" { "orchestrator" } else { "captain" };
+            json!({"id": m["id"], "from": from, "text": clip(text(&m["text"]), 400)})
+        })
+        .collect();
+    compact(json!({"repositories": repos, "open_work": work, "latest_chat": said}))
+}
+
 // The harness line about the recorded commit is for the screen in Aeon.
 fn report(result: &str) -> &str {
     result.split_once("### Worker report").map_or(result, |(_, rest)| rest).trim()
@@ -264,9 +412,12 @@ fn item_row(item: &Value) -> Value {
     let state = text(&item["state"]);
     let detail = ["doing", "activity", "waiting", "error", "report"]
         .iter()
-        .map(|key| text(&item[*key]))
-        .find(|s| !s.is_empty())
-        .unwrap_or("");
+        .map(|key| (key, text(&item[*key])))
+        .find(|(_, s)| !s.is_empty())
+        .map_or(
+            String::new(),
+            |(key, s)| if *key == "report" { prose(s, 300) } else { s.to_owned() },
+        );
     let ask = match state {
         "failed" => format!("Why did item {id} fail?"),
         "blocked" => format!("What is item {id} blocked on?"),
@@ -274,6 +425,7 @@ fn item_row(item: &Value) -> Value {
         _ => format!("How is item {id} going?"),
     };
     let mut out = row(format!("#{id}"), text(&item["title"]));
+    out["item"] = id.into();
     out["detail"] = detail.into();
     out["meta"] = [text(&item["repo"]), state].join(" · ").into();
     out["tone"] = tone(state).into();
@@ -331,7 +483,19 @@ pub fn source(action: &Value, data: &Value, receipt: &str) -> Value {
 /// Aeon's shelf when a preview comes into view.
 pub fn evidence(card: &Value, canvas: &Value) -> Vec<Value> {
     let mut parts = Vec::new();
-    for block in canvas.as_array().into_iter().flatten().take(12) {
+    for (index, block) in canvas.as_array().into_iter().flatten().enumerate() {
+        // Aeon limits the number of pages separately. Keep even a late drawing.
+        if block["kind"] == "file"
+            && let Some(height @ 60..=1600) = block["height"].as_u64()
+            && let Some(path) = block["file"]["path"].as_str()
+        {
+            parts.push(json!({"title":block["caption"], "page":{
+                "item":card["item_id"], "path":path, "height":height}}));
+            continue;
+        }
+        if index >= 12 {
+            continue;
+        }
         let caption = clip(text(&block["caption"]), 240);
         match text(&block["kind"]) {
             "measure" if block["after"].is_number() => {
@@ -349,9 +513,8 @@ pub fn evidence(card: &Value, canvas: &Value) -> Vec<Value> {
                 }
                 parts.push(json!({"title":caption,"rows":files}));
             }
-            "quote" | "text" => {
-                parts.push(json!({"title":caption,"text":clip(text(&block["text"]),500)}))
-            }
+            "quote" => parts.push(json!({"title":caption,"text":clip(text(&block["text"]),500)})),
+            "text" => parts.push(json!({"title":caption,"text":prose(text(&block["text"]), 500)})),
             _ => {}
         }
     }
@@ -383,7 +546,9 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
                 }
             }
             for m in rows(data, "messages").take(3) {
-                parts.push(json!({"title":m["role"],"text":clip(text(&m["text"]),300)}));
+                let said = text(&m["text"]);
+                let said = if m["role"] == "agent" { prose(said, 300) } else { clip(said, 300) };
+                parts.push(json!({"title":m["role"],"text":said}));
             }
             json!({"title":format!("Card {id} · {}",text(&card["title"])), "link":format!("inbox/{id}"), "sections":parts})
         }
@@ -414,7 +579,7 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
                 ));
             }
             if let Some(message) = data["orchestrator_last_message"].as_object() {
-                let mut said = row("Chat", &clip(text(&message["text"]), 220));
+                let mut said = row("Chat", &prose(text(&message["text"]), 220));
                 said["meta"] = format!("Orchestrator · {} min ago", message["minutes_ago"]).into();
                 said["ask"] = "What did the orchestrator say?".into();
                 said["link"] = "chat".into();
@@ -536,7 +701,7 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
         }
         "items" => json!({"title": "Queue", "link": "queue",
             "sections": [section("", rows(data, "items").map(item_row).collect())]}),
-        "inbox" => json!({"title": "Waiting on you", "link": "inbox",
+        "inbox" => json!({"title": "Waiting on you", "link": "inbox", "total":data["total"],
             "sections": [section("", rows(data, "cards").map(card_row).collect())]}),
         "item" => {
             let item = &data["item"];
@@ -546,7 +711,7 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
                 .map(|k| text(&item[*k]))
                 .find(|s| !s.is_empty());
             let mut sections = vec![json!({"stats": [
-                {"label": "State", "value": state, "tone": tone(state)},
+                {"label": "State", "value": title_case(state), "tone": tone(state)},
                 {"label": "Repository", "value": item["repo"]},
                 {"label": "Cost", "value": item["cost_usd"].as_f64().map_or("—".into(),|v|format!("${v:.2}"))},
             ]})];
@@ -555,7 +720,7 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
             }
             let result = report(text(&item["result"]));
             if !result.is_empty() {
-                sections.push(json!({"title": "Worker report", "text": clip(result, 700)}));
+                sections.push(json!({"title": "Worker report", "text": prose(result, 700)}));
             }
             if data["changes"]["files"].is_array() {
                 let files = rows(&data["changes"], "files")
@@ -565,7 +730,7 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
                     })
                     .collect();
                 sections.push(section(
-                    if data["changes"]["partial_diff"] == true {
+                    if data["changes"]["partial_files"] == true {
                         "Files changed · partial"
                     } else {
                         "Files changed"
@@ -596,8 +761,12 @@ pub fn view(tool: &str, data: &Value) -> Option<Value> {
                 .filter(|m| matches!(text(&m["role"]), "orchestrator" | "operator"))
                 .take(5)
                 .map(|m| {
-                    let who = if m["role"] == "orchestrator" { "Orch" } else { "You" };
-                    row(who, &clip(text(&m["text"]), 260))
+                    let said = text(&m["text"]);
+                    if m["role"] == "orchestrator" {
+                        row("Orch", &prose(said, 260))
+                    } else {
+                        row("You", &clip(said, 260))
+                    }
                 })
                 .collect();
             json!({"title": "Chat", "link": "chat", "sections": [section("", list)]})
@@ -661,6 +830,49 @@ mod tests {
     }
 
     #[test]
+    fn what_is_around_is_short_and_reads_the_same_a_minute_later() {
+        let vision = json!({"version": 3, "text": "Ferries first. ".repeat(80)});
+        let repos = vec![("harbor".to_owned(), Some(vision)), ("tides".to_owned(), None)];
+        let items = json!({"items": [
+            {"id": 7, "repo": "harbor", "state": "running", "title": "Berth map", "activity": "cargo test", "started_at": 1},
+            {"id": 6, "repo": "tides", "state": "succeeded", "title": "Old table"},
+        ]});
+        let mut chat: Vec<_> = (1..=9)
+            .map(|id| json!({"id": id, "role": "operator", "text": format!("Note {id}"), "at": id}))
+            .collect();
+        chat.push(json!({"id": 10, "role": "event", "text": "item 7 started", "at": 10}));
+        chat.push(
+            json!({"id": 11, "role": "event", "text": "From Talk. Plan the berth map.", "at": 11}),
+        );
+        chat.push(json!({"id": 12, "role": "orchestrator", "text": "Queued.", "at": 12}));
+        let view = around(repos, &items, &json!({"messages": chat}));
+        assert_eq!(view["repositories"][1], json!({"name": "tides"}));
+        let start = view["repositories"][0]["vision_starts"].as_str().unwrap();
+        assert!(start.starts_with("Ferries first.") && start.chars().count() < 560);
+        assert_eq!(
+            view["open_work"],
+            json!([{"item": 7, "repo": "harbor", "state": "running", "title": "Berth map"}])
+        );
+        let said: Vec<_> = view["latest_chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (&m["id"], &m["from"]))
+            .collect();
+        assert_eq!(said.len(), 6);
+        assert_eq!(
+            said[3..],
+            [
+                (&json!(9), &json!("captain")),
+                (&json!(11), &json!("captain")),
+                (&json!(12), &json!("orchestrator"))
+            ]
+        );
+        assert!(!view.to_string().contains("\"at\""));
+        assert_eq!(around(Vec::new(), &Value::Null, &Value::Null), json!({}));
+    }
+
+    #[test]
     fn one_brief_answers_catch_up_cost_and_who_is_waiting_without_the_bulk() {
         let brief = brief(sample());
         assert_eq!(
@@ -719,6 +931,17 @@ mod tests {
             json!([{"file":"src/a.rs","added":2,"removed":1},{"file":"docs/b.md","added":1,"removed":0}])
         );
         assert_eq!(changed["partial_diff"], false);
+        // A clipped excerpt still lists every file. Only a list with gaps is partial.
+        let heading = |diff: &str, truncated: bool| {
+            let changes = changes(Some(json!({"diff":diff,"truncated":truncated})));
+            assert_eq!(changes["partial_diff"], true);
+            let item = json!({"item":{"id":3,"state":"succeeded"},"changes":changes});
+            view("item", &item).unwrap()["sections"][1]["title"].clone()
+        };
+        let long = format!("{diff}{}", "+more\n".repeat(900));
+        assert_eq!(heading(&long, false), "Files changed");
+        assert_eq!(heading(&long, true), "Files changed · partial");
+        assert_eq!(heading(&diff.repeat(21), false), "Files changed · partial");
         assert!(changes(Some(json!({"diff":""})))["error"].is_string());
         assert!(changes(None)["error"].is_string());
         let log =
@@ -759,6 +982,76 @@ mod tests {
         let bars = meters(&provider["providers"]);
         assert_eq!(bars.len(), 1);
         assert_eq!(bars[0]["used"], 0.0);
+    }
+
+    #[test]
+    fn reports_lose_their_markdown_and_keep_their_words() {
+        for (written, shown) in [
+            (
+                "> **I recommend 30 quiet minutes.** It helps.",
+                "I recommend 30 quiet minutes. It helps.",
+            ),
+            (
+                "Added `GET /audit/**/*.csv` and *one* test.",
+                "Added GET /audit/**/*.csv and one test.",
+            ),
+            (
+                "## Result\n\n- **Fast**: `a_b`\n  * [PR #4](https://x.test/pull/4)",
+                "Result\n\n• Fast: a_b\n  • PR #4",
+            ),
+            (
+                "| Build | Time |\n| --- | ---: |\n| old | **41 s** |\n\n---\nDone",
+                "Build · Time\nold · 41 s\n\nDone",
+            ),
+            ("```sh\n# **kept**\n```", "# **kept**"),
+            ("![After](8/after.png) **`x`**", "After x"),
+            // Not Markdown: every character counts.
+            (
+                "2 ** 3, src/**/*.rs, *.rs and *.js, a[0](b), #4, __init__",
+                "2 ** 3, src/**/*.rs, *.rs and *.js, a[0](b), #4, __init__",
+            ),
+            ("A lone ` or ** stays", "A lone ` or ** stays"),
+            ("Ran `npm te… [truncated]", "Ran npm te… [truncated]"),
+            ("Say **no… [truncated]", "Say no… [truncated]"),
+        ] {
+            assert_eq!(prose(written, 500), shown);
+        }
+        // Only the start of a long text is read, whatever it holds.
+        for mark in ["[", "[a](", "**a", "`", "> ", "* ", "é"] {
+            assert!(prose(&mark.repeat(1_000_000), 100).chars().count() <= 113, "{mark}");
+        }
+    }
+
+    #[test]
+    fn only_descriptions_lose_marks_and_never_what_is_approved() {
+        let exact = "> **Keep** `x`";
+        let card = json!({"id":2,"kind":"vision","item_id":5,"title":exact,"question":exact,
+            "options":[{"label":exact,"detail":exact}],"suggest":exact});
+        let canvas = json!([{"kind":"text","text":exact},{"kind":"quote","text":exact},
+            {"kind":"measure","label":exact,"after":1,"quote":exact}]);
+        let parts = evidence(&card, &canvas);
+        assert_eq!(parts[0]["text"], "Keep x");
+        assert_eq!((&parts[1]["text"], &parts[2]["text"]), (&json!(exact), &json!(exact)));
+        let inbox = crate::inbox::view(&card, &canvas);
+        for key in ["title", "question", "options", "suggest"] {
+            assert_eq!(inbox[key], card[key]);
+        }
+        let shown = view(
+            "card",
+            &json!({"card":card,"change":exact,"messages":[
+            {"role":"agent","text":exact},{"role":"operator","text":exact}]}),
+        )
+        .unwrap();
+        let texts: Vec<_> = rows(&shown, "sections").map(|p| text(&p["text"])).collect();
+        assert_eq!(texts, [exact, exact, "Keep x", exact]);
+        for tool in ["profile", "vision", "preferences"] {
+            let shown = view(tool, &json!({"text":exact})).unwrap();
+            assert_eq!(shown["sections"][0]["text"], exact);
+        }
+        for tool in ["memory", "directives"] {
+            let shown = view(tool, &json!({tool:[{"id":1,"text":exact}]})).unwrap();
+            assert_eq!(shown["sections"][0]["rows"][0]["title"], exact);
+        }
     }
 
     #[test]

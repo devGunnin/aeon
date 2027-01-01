@@ -432,7 +432,10 @@ Agents write these files, so a page among them must never act for the operator:
   runs no scripts.
 - A PDF can carry scripts and has no `sandbox`, because Chrome's viewer refuses to run in one:
   treat it like a running page. The API's `Origin` and `Sec-Fetch-Site` checks do not depend on it.
-- Only the app's own origins may read the bytes across origins or frame a file.
+- Only the app's own origins may read the bytes across origins. They are also the only frame
+  parents, except for HTML requested with `&still=talk`. That still permits only the local or
+  remote Talk origin paired by the running launcher on the corresponding route. It runs no
+  scripts and is never cached. Talk gets no cross-origin read access.
 
 ### Chat images
 

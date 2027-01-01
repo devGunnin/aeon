@@ -61,6 +61,16 @@ impl Gate {
         Ok(json!({"lease":self.lease}))
     }
 
+    pub fn owns(&self, lease: &str) -> bool {
+        !lease.is_empty() && self.lease == lease
+    }
+
+    pub fn forget(&mut self, dialogue: i64) {
+        if self.pending.as_ref().is_some_and(|p| p.dialogue == dialogue) {
+            self.clear();
+        }
+    }
+
     pub fn clear(&mut self) {
         self.pending = None;
     }
@@ -72,7 +82,7 @@ impl Gate {
     }
 
     pub fn prepare(&mut self, dialogue: i64, lease: &str, review: Review) -> Result<Value> {
-        ensure!(lease == self.lease, "Another session started. Reconnect and ask again.");
+        ensure!(self.owns(lease), "Another session started. Reconnect and ask again.");
         let id = access::nonce()?;
         let now = Instant::now();
         let ttl = if matches!(review.change, Change::MergeCard(_)) { 120 } else { 600 };
@@ -80,8 +90,12 @@ impl Gate {
             Change::MergeCard(decision) => decision.summary(),
             _ => Value::Null,
         };
+        let answer = match &review.change {
+            Change::Answer { preview, .. } => Some(preview),
+            _ => None,
+        };
         let reply = json!({"say":review.text,"receipt":"Ready for readback","review":id,
-            "merge":merge, "ordinary":matches!(review.change,Change::Answer(..))});
+            "merge":merge, "ordinary":answer.is_some(), "answer":answer});
         self.pending = Some(Pending {
             dialogue,
             change: review.change,
@@ -146,7 +160,7 @@ impl Gate {
     // pointer-down so a competing voice upload cannot also win this review.
     pub fn hold(&mut self, key: &Key) -> Result<Value> {
         let p = self.check(key, Step::Capture)?;
-        ensure!(matches!(p.change, Change::Answer(..)), "This review needs voice confirmation.");
+        ensure!(matches!(p.change, Change::Answer { .. }), "This review needs voice confirmation.");
         p.ticket = access::nonce()?;
         p.step = Step::Ready;
         p.earliest = Instant::now() + Duration::from_millis(1200);
@@ -313,7 +327,10 @@ mod tests {
         assert!(gate.hold(&key).is_err()); // profile edit
         for event in ["commit", "cancel", "replace", "voice"] {
             let lease = gate.start().unwrap()["lease"].as_str().unwrap().to_owned();
-            let review = Review { text: "Morning.".into(), change: Change::Answer(44, json!({})) };
+            let review = Review {
+                text: "Morning.".into(),
+                change: Change::Answer { id: 44, body: json!({}), preview: json!({}) },
+            };
             let reply = gate.prepare(1, &lease, review).unwrap();
             assert_eq!(reply["ordinary"], true);
             let id = reply["review"].as_str().unwrap();
@@ -337,7 +354,7 @@ mod tests {
                 "replace" => {
                     gate.start().unwrap();
                 }
-                _ => assert!(matches!(gate.take(&key), Ok(Change::Answer(44, _)))),
+                _ => assert!(matches!(gate.take(&key), Ok(Change::Answer { id: 44, .. }))),
             }
             assert!(gate.take(&key).is_err());
         }
@@ -495,16 +512,17 @@ mod tests {
             (
                 json!({"tool":"setting","key":"calm","value":"on"}),
                 "from off to on",
-                "Setting changed.",
+                "Calm mode is now on.",
             ),
             (
                 json!({"tool":"setting","key":"max_agents","value":"5"}),
                 "from 3 to 5",
-                "Setting changed.",
+                "Agent limit set to 5.",
             ),
         ] {
             let action: Tool = serde_json::from_value(tool).unwrap();
-            let Outcome::Review(review) = aeon.prepare(action, &memory, 1).await.unwrap() else {
+            let Outcome::Review(review) = aeon.prepare(action, &memory, 1, &[]).await.unwrap()
+            else {
                 panic!()
             };
             let reply = gate.prepare(1, &lease, review).unwrap();
@@ -525,7 +543,7 @@ mod tests {
         }
         for (key, value) in [("merge_method", "merge"), ("calm", "yes"), ("max_agents", "17")] {
             let action = Tool::Setting { key: key.into(), value: value.into() };
-            assert!(!matches!(aeon.prepare(action, &memory, 1).await, Ok(Outcome::Review(_))));
+            assert!(!matches!(aeon.prepare(action, &memory, 1, &[]).await, Ok(Outcome::Review(_))));
         }
         drop(memory);
         std::fs::remove_dir_all(dir).unwrap();
@@ -593,7 +611,7 @@ mod tests {
             };
             for phrase in [
                 "PR 12 into main",
-                "earlier commits",
+                "1 earlier commit.",
                 "Add release notes",
                 "Access",
                 "unverified",

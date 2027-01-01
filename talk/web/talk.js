@@ -1,4 +1,5 @@
-import { comparison, excerpt, sources } from "./sources.mjs";
+import { shelfUrl, stillPage } from "./still.js";
+import { comparison, covers, excerpt, sources, tightest } from "./sources.mjs";
 import { waveform } from "./wave.mjs";
 import { AudioCall, likelyReads, Intake, unfinished } from "./audio.mjs";
 
@@ -19,20 +20,28 @@ if (location.hash) {
   sessionStorage.setItem("talk", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
-const MISSED = "I missed part of that. Please repeat the whole request.";
 const UNREACHABLE = "Can’t reach Talk. Tap Talk in the Aeon chat to open it again.";
-async function api(name, body = {}, signal) {
+async function api(name, body = {}, signal, owner = lease) {
   const audio = body instanceof Int16Array;
   const response = await fetch("/api/" + name, {
-    method: "POST", signal, body: audio ? body : JSON.stringify(body),
-    headers: { "x-talk": sessionStorage.getItem("talk") || "",
+    // A cancellation must still arrive if the page is reloaded right after the tap.
+    method: "POST", signal, keepalive: !!body?.cancel, body: audio ? body : JSON.stringify(body),
+    headers: { ...(owner && { "x-talk-session": owner }), "x-talk": sessionStorage.getItem("talk") || "",
       "Content-Type": audio ? "application/octet-stream" : "application/json" },
   }).catch(err => {
     if (signal?.aborted) throw err;
-    throw Error(UNREACHABLE);
+    throw new DOMException(UNREACHABLE, "NetworkError");
   });
   if (!response.ok) {
     const text = await response.text();
+    if (response.status === 409 && owner && owner === lease) {
+      pause(text);
+      throw new DOMException(text, "AbortError");
+    }
+    if (response.status === 403 && text.startsWith("Tap Talk")) {
+      if (session || canInterrupt) pause();
+      display("idle", "Disconnected", "Open Talk again from Aeon Chat.", "You can continue your saved conversation there.");
+    }
     let message = text;
     try { message = JSON.parse(text).error; } catch { /* Plain HTTP error */ }
     throw Error(message || UNREACHABLE);
@@ -182,13 +191,15 @@ function sourceCard(view) {
   };
   const graphic = node("span");
   graphic.className = "graphic";
-  const file = view.sections.flatMap(p => p.rows || []).find(r => r.image);
-  const meter = view.sections.find(p => p.meters?.length)?.meters[0];
+  // One small picture stands for the result, so a comparison shows its "after".
+  const file = covers(view.sections).at(-1);
+  const meter = tightest(view);
   const stats = view.sections.find(p => p.stats)?.stats;
   const measure = view.sections.find(p => p.measure)?.measure;
   if (file || view.cover) graphic.append(thumbnail(view.cover ?? file.image));
   else if (meter) {
     graphic.classList.add("ring");
+    if (meter.tone) graphic.dataset.tone = meter.tone;
     graphic.style.setProperty("--used", Math.min(100, Math.max(0, meter.used)) + "%");
     graphic.append(node("b", meter.used + "%"));
   } else if (measure || stats?.every(s => Number.isFinite(s.value))) {
@@ -216,21 +227,32 @@ function beginSources(signal, text, who) {
     reset(sourcesBar, ...views.map(sourceCard));
     // On phones the strip is the preview. Never expand a sheet from a read.
     if (cards.hidden && $("timeline").hidden && current !== views[0]) draw(views[0]);
-  });
+  }, text);
 }
 
 function receiptView(action, result) {
   const id = action.id ?? action.clear;
   const link = {send:"chat", ask:"inbox/" + id, answer:"inbox/" + id,
     edit_profile:"profile", edit_vision:"profile", directive:"directives", forget:"memory", setting:"agents"}[action.tool];
-  return {tool:action.tool, result:true, id:result.message ?? id, link:result.link || link,
-    title:result.message ? "Chat · Sent as message " + result.message :
-      result.review ? "Read-back" : result.ok === false ? "Check delivery" : "Receipt",
-    sections:[...new Set([action.agreed || action.question || action.label, result.say, result.receipt])]
-      .filter(Boolean).map(text => ({text}))};
+  const answered = action.tool === "answer" && result.ok;
+  const choice = action.label || action.agreed || action.question || action.text;
+  const sections = [];
+  if (choice) sections.push({title: answered ? "Your choice" : undefined, text:choice});
+  if (!answered || !choice || result.merge || result.say !== "Answered card " + id + ".") {
+    for (const text of new Set([result.say, result.receipt])) {
+      if (text && text !== choice) sections.push({text});
+    }
+  }
+  return {tool:action.tool, result:true, answered, id:result.message ?? id, link:result.link || link,
+    revision:answered ? action.revision : undefined,
+    note:answered ? "Recorded at " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : undefined,
+    title:result.message ? "Chat · Message " + result.message :
+      answered ? "Card " + id + " · Answer recorded" :
+      result.review ? "Read-back" : result.ok === false ? "Check delivery" : result.ok ? "Receipt" : "Not applied",
+    sections};
 }
 
-function entry(row, link, cover) {
+function entry(row, link, leading) {
   const act = row.card ? () => { inbox(); selected = row.card; } : row.ask ? () => ask(row.ask) : null;
   const el = tile(row.title, row.detail, act);
   el.classList.add("entry");
@@ -245,7 +267,7 @@ function entry(row, link, cover) {
     meta.className = "meta";
     el.append(meta);
   }
-  if (row.image && row !== cover) el.append(thumbnail(row.image));
+  if (row.image && !leading.includes(row)) el.append(thumbnail(row.image));
   if (row.added + row.removed > 0) {
     const lines = node("i");
     lines.className = "delta";
@@ -275,18 +297,78 @@ function draw(view = home) {
   reset(board, node("h2", view.title));
   if (view.revision != null || typeof view.id === "string") {
     board.append(node("small", [typeof view.id === "string" && view.id,
-      view.revision != null && (view.tool === "vision" ? "Version " : "Revision ") + view.revision].filter(Boolean).join(" · ")));
+      view.revision != null && (view.tool === "vision" ? "Version " : "Revision ") + String(view.revision).replace(/^([0-9a-f]{7})[0-9a-f]{33}$/, "$1")].filter(Boolean).join(" · ")));
   }
   if (top.childElementCount) board.prepend(top);
   if (view.note) board.append(node("small", view.note));
   if (view.cover) board.append(thumbnail(view.cover));
   sections(board, view.sections, view.link);
+  if (view.answered) {
+    const next = node("button", "Next card →");
+    next.className = "primary";
+    next.onclick = () => inbox(false, false, view.id);
+    board.append(next);
+  }
   if (!view.sections.length) board.append(node("small", "Nothing here."));
   board.scrollTop = 0;
 }
 
-function sections(container, parts, link, cover) {
+// Resolve the shelf once for this view. Reserve the author's height while it
+// loads so a late drawing cannot move a choice under someone's finger.
+function drawing({page, title}, shelf, link) {
+  const figure = node("figure");
+  figure.className = "drawing";
+  const caption = node("figcaption", title || "Drawn by an agent");
+  const showLink = () => {
+    if (link && config?.aeon) caption.append(openInAeon(link));
+  };
+  if (!shelf) {
+    showLink();
+    figure.append(caption);
+    return figure;
+  }
+  const place = node("div", "Loading visual…");
+  place.style.height = page.height + "px";
+  figure.append(place, caption);
+  const unavailable = () => { place.textContent = "Visual unavailable"; };
+  shelf.then(result => {
+    if (!figure.isConnected) return;
+    if (!result) {
+      place.remove();
+      showLink();
+      return;
+    }
+    const {origin, pages} = result;
+    const asset = pages.find(file => file.path === page.path);
+    const url = shelfUrl(origin, asset?.src);
+    if (!url) return unavailable();
+    const frame = stillPage(url, caption.textContent, "talk");
+    frame.onerror = unavailable;
+    place.replaceChildren(frame);
+    const zoom = node("button", "Enlarge");
+    zoom.onclick = () => {
+      const large = figure.classList.toggle("large");
+      zoom.textContent = large ? "Fit" : "Enlarge";
+      place.scrollLeft = 0;
+    };
+    caption.append(zoom);
+  }).catch(unavailable);
+  return figure;
+}
+
+function sections(container, parts, link, leading = []) {
+  let shelf;
   for (const part of parts) {
+    if (part.page) {
+      // Without an asset site no drawing can come, so leave no empty space for one.
+      if (config?.drawings !== false) {
+        // Inbox can open while the initial settings request is still in flight.
+        shelf ??= (config ? Promise.resolve() : initialSettings)
+          .then(() => config?.drawings === false ? null : api("pages", part.page.item));
+      }
+      container.append(drawing(part, shelf, link));
+      continue;
+    }
     if (part.title) container.append(label(part.title));
     if (part.measure) container.append(graph(part.measure));
     if (part.stats) {
@@ -311,7 +393,7 @@ function sections(container, parts, link, cover) {
       if (meter.note) el.append(node("small", meter.note));
       container.append(el);
     }
-    for (const row of part.rows || []) container.append(entry(row, link, cover));
+    for (const row of part.rows || []) container.append(entry(row, link, leading));
     if (part.rows?.length === 0) container.append(node("small", "Nothing here."));
     if (part.text) container.append(node("p", part.text));
   }
@@ -335,6 +417,12 @@ function suggest() {
     };
     return chip;
   }));
+}
+
+// Items the overview lists, by number and title.
+function shownItems() {
+  return (home?.sections ?? []).flatMap(section => section.rows ?? [])
+    .filter(row => row.item).map(row => ({ id: row.item, title: row.title }));
 }
 
 async function glance(force) {
@@ -363,7 +451,39 @@ async function glance(force) {
   } catch (err) { dirty = true; if (!current) board.textContent = err.message; }
 }
 
+function cardActions(card, instructions, read, draft) {
+  const actions = node("div");
+  actions.className = "card-actions";
+  const form = node("form");
+  const field = node("input");
+  actions.snapshot = JSON.stringify(card);
+  field.value = draft || "";
+  field.placeholder = "Ask the card";
+  field.setAttribute("aria-label", "Ask the agent on card " + card.id);
+  field.maxLength = 1900;
+  field.autocomplete = "off";
+  const send = $("compose").querySelector("button").cloneNode(true);
+  form.append(field, send);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (field.value.trim()) ask(field.value, field, card.id);
+  };
+  const decide = node("button", "Decide ↓");
+  decide.className = "primary";
+  decide.onclick = () => {
+    instructions.scrollIntoView({block: "start"});
+    read.focus({preventScroll: true});
+  };
+  actions.append(form, decide);
+  return actions;
+}
+
 function showCard(card, focus = true) {
+  // News about a different card must not reload the frame or interrupt typing.
+  const same = selected === card.id ? cards.querySelector(".card-actions") : null;
+  if (same && !focus && same.snapshot === JSON.stringify(card)) return;
+  const field = same?.querySelector("input");
+  const typing = field && field === document.activeElement;
   if (selected !== card.id) shown = performance.now();
   selected = card.id;
   const back = node("button", "‹ Inbox");
@@ -372,7 +492,10 @@ function showCard(card, focus = true) {
   row.className = "row";
   row.append(back, node("small", ["Card " + card.id, card.repo, card.kind, card.item && "Item " + card.item].filter(Boolean).join(" · ")));
   reset(cards, row, node("h2", card.title || card.question));
-  if (card.title && card.question !== card.title) cards.append(node("p", card.question));
+  const evidence = card.evidence || [];
+  const illustrated = evidence.find(part => part.page);
+  const detail = card.title && card.question !== card.title;
+  if (detail && !illustrated) cards.append(node("p", card.question));
   const merge = card.kind === "merge";
   const ordinary = ["direction", "question"].includes(card.kind) && !card.standing;
   if (merge) {
@@ -383,12 +506,19 @@ function showCard(card, focus = true) {
   if (card.backed === false) cards.append(node("small", "No supporting evidence on this card."));
   if (card.unpictured) cards.append(node("small", "Interface changes without a before and after."));
   if (card.notice) cards.append(node("p", card.notice));
-  const evidence = card.evidence || [];
-  const cover = evidence.flatMap(p => p.rows || []).find(row => row.image);
-  if (cover) {
-    const image = thumbnail(cover.image);
-    image.classList.add("cover");
-    cards.append(image);
+  const leading = illustrated ? [] : covers(evidence);
+  if (leading.length) {
+    const pictures = node("div");
+    pictures.className = "pictures";
+    for (const {lead, image} of leading) {
+      const figure = node("figure");
+      if (lead === "Before" || lead === "After") figure.append(label(lead));
+      const picture = thumbnail(image);
+      if (leading.length === 1) picture.classList.add("cover");
+      figure.append(picture);
+      pictures.append(figure);
+    }
+    cards.append(pictures);
   }
   const read = node("button", "Read options");
   read.className = "choice";
@@ -397,6 +527,12 @@ function showCard(card, focus = true) {
   instructions.className = "row instructions";
   instructions.append(label(ordinary ? "Tap for read-back · Uses your mic" :
     card.standing ? "Choose in Aeon" : "Voice only · Say the card number and choice"), read);
+  if (illustrated) {
+    const rest = evidence.filter(part => part !== illustrated);
+    if (detail) rest.unshift({text: card.question});
+    sections(cards, [illustrated, ...rest], "inbox/" + card.id);
+    cards.append(cardActions(card, instructions, read, field?.value));
+  }
   cards.append(instructions);
   for (const [index, option] of card.options.entries()) {
     const choose = ordinary && ["answer","defer"].includes(option.effect);
@@ -409,13 +545,19 @@ function showCard(card, focus = true) {
     }
     cards.append(row);
   }
-  sections(cards, evidence, undefined, cover);
+  if (!illustrated) sections(cards, evidence, undefined, leading);
   if (config?.aeon) cards.append(openInAeon("inbox/" + card.id));
   cards.scrollTop = 0;
   if (focus) back.focus({preventScroll: true});
+  // A change to this card must not swallow the rest of a sentence.
+  const next = typing && cards.querySelector(".card-actions input");
+  if (next) {
+    next.focus({preventScroll: true});
+    next.setSelectionRange(field.selectionStart, field.selectionEnd);
+  }
 }
 
-async function inbox(restore = false, refresh = false) {
+async function inbox(restore = false, refresh = false, after) {
   const request = ++generation;
   const current = selected;
   if (!refresh) {
@@ -430,6 +572,10 @@ async function inbox(restore = false, refresh = false) {
     if (request !== generation) return;
     $("count").textContent = data.cards.length;
     if (cards.hidden || review || (refresh && choosing)) return;
+    if (after != null) {
+      const next = data.cards.find(card => card.id !== after);
+      if (next) return showCard(next);
+    }
     const active = data.cards.find(card => card.id === selected);
     if (active) return showCard(active, false);
     selected = null;
@@ -502,7 +648,7 @@ async function select(card, label) {
     if (!dialogue) {
       const created = await api("dialogues", "new", signal);
       signal.throwIfAborted();
-      dialogue = intake.dialogue = created.id;
+      remember(intake.dialogue = created.id);
     }
     intake.focus = null;
     const add = beginSources(signal, card.question, "Card " + card.id);
@@ -532,7 +678,7 @@ async function select(card, label) {
   } catch (err) {
     if (!signal.aborted) {
       interrupt();
-      listening(err.message);
+      listening(explain(err));
       choosing = false;
       inbox();
     }
@@ -541,7 +687,7 @@ async function select(card, label) {
   }
 }
 
-function showReview({merge, ordinary, say}) {
+function showReview({merge, ordinary, answer, say}) {
   if ($("decision").hidden) wasOpen = panel.classList.contains("open");
   panel.classList.add("open");
   $("decision").hidden = false;
@@ -550,7 +696,7 @@ function showReview({merge, ordinary, say}) {
     scope.replaceChildren(label("Voice only · Card " + merge.id),
       node("h2", "Authorize " + merge.target + "?"), node("p", merge.title),
       tile(merge.repo + " · Item " + merge.item + " → " + merge.into,
-        [merge.choice, merge.commits + " commits", merge.change].filter(Boolean).join(" · ") +
+        [merge.choice, merge.commits + (merge.commits === 1 ? " commit" : " commits"), merge.change].filter(Boolean).join(" · ") +
         "\nOnly this revision. Review and checks unverified."),
       label("Say after the read-back"));
     const challenge = tile("Confirm merge " + merge.target);
@@ -558,10 +704,15 @@ function showReview({merge, ordinary, say}) {
     const full = node("details");
     full.append(node("summary", "Full read-back"), node("p", say));
     scope.append(challenge, full);
+  } else if (ordinary && answer) {
+    const choice = tile(answer.label, answer.detail);
+    if (answer.index != null) choice.dataset.letter = String.fromCharCode(65 + answer.index);
+    scope.replaceChildren(label("Close card " + answer.id), node("h2", answer.question), choice);
   } else {
     scope.replaceChildren(label(ordinary ? "Read-back" : "Voice only · Read-back"),
       node("p", say));
   }
+  $("cancel").textContent = proposal?.tool === "answer" ? "Cancel · Keep open" : "Cancel";
   reset($("context"));
   $("decision").scrollTop = 0;
   $("cancel").focus({preventScroll: true});
@@ -641,17 +792,36 @@ let config, session, call, work, dialogue, ticket, pendingTitle, spokenAfter, se
 let intake, lease, review, proposal, repeat;
 let canInterrupt = false;
 let wasOpen = false;
-let cutOff = false;
+let playback, interrupted;
 let prompting = false;
 let muted = false;
+let resumeId = Number(localStorage.getItem("conversation"));
+
+function remember(id) {
+  if (id == null && Number(localStorage.getItem("conversation")) === dialogue) localStorage.removeItem("conversation");
+  if (id != null && id !== dialogue) localStorage.setItem("conversation", id);
+  dialogue = id;
+  resumeId = null;
+  $("resume").hidden = true;
+}
+
+function scrollHint() {
+  const el = $("caption");
+  el.classList.toggle("more", el.scrollHeight > el.clientHeight + el.scrollTop + 1);
+}
+new ResizeObserver(scrollHint).observe($("caption"));
+$("caption").onscroll = scrollHint;
 
 function caption(words) {
+  delete $("stage").dataset.draft;
   $("caption").textContent = words;
   $("caption").classList.toggle("long", words.length > 90);
   $("caption").scrollTop = 0;
+  requestAnimationFrame(scrollHint);
 }
 
 function display(mode, state, words, hint) {
+  $("caption").setAttribute("aria-live", session && !muted ? "off" : "polite");
   $("stage").dataset.mode = mode;
   wave.state(mode);
   $("indicator").querySelector("use").setAttribute("href", mode === "speaking" ? "#i-wave" : "#i-mic");
@@ -663,6 +833,15 @@ function display(mode, state, words, hint) {
   if (hint !== undefined) $("hint").textContent = hint;
 }
 
+// The open request stays readable while it grows, is recognized and is thought about.
+function draft(more) {
+  const text = (intake?.parts ?? []).map(part => part.text).join(" ");
+  $("fallback").replaceChildren();
+  caption(text ? text + (more ? " …" : "") : "…");
+  $("stage").dataset.draft = "";
+  $("caption").scrollTop = $("caption").scrollHeight;
+}
+
 function control(id, label) {
   if (id === "mic") {
     canInterrupt = label === "Interrupt";
@@ -672,7 +851,10 @@ function control(id, label) {
   $(id).title = label;
   $(id).setAttribute("aria-label", label);
 }
-function interrupt() {
+// Speech and repairs can continue the open request. An explicit stop drops it.
+function interrupt(join) {
+  if (!join && intake && (intake.parts.length || intake.depth || sending)) intake.discard();
+  playback = interrupted = null;
   if (review) api("cancel", review).catch(() => {});
   clearReview();
   choosing = false;
@@ -694,18 +876,34 @@ function listening(words) {
   control("mic", "Pause microphone");
 }
 
-function pause(message = "Tap the mic to continue.") {
-  const partial = call?.hear.recording();
-  if (partial && intake) intake.discard();
+// Leaving the page, a lost microphone and the pause button end the call, not the request.
+// The phrase being spoken is saved as far as it got, and what was heard stays on this page
+// until the Captain continues or drops it. Speech that was becoming an approval is
+// discarded with its read-back.
+function pause(message) {
+  const answer = playback?.say ?? interrupted?.say;
+  if (call?.hear.recording() && !call.hear.finish("pause")) call.hear.discard();
+  const hint = message ?? "Kept on this page · Tap the mic to continue";
+  message ??= answer || "Tap the mic to continue.";
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
-  else if (partial) message += " Last phrase cut short. Please repeat it.";
-  if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
-  interrupt();
+  interrupt(true);
   repeat = proposal = null;
   session?.abort();
-  call = session = null;
+  call = session = lease = null;
   display("idle", "Paused", message, "Tap the mic to resume");
   control("mic", "Resume talking");
+  parked(hint);
+}
+
+// What a paused call still holds, with the two ways on. A save still landing joins it.
+function parked(hint) {
+  if (session || !intake?.open) return;
+  draft(intake.saving > 0);
+  const go = node("button", "Continue"), drop = node("button", "Drop it");
+  go.onclick = () => $("mic").click();
+  drop.onclick = () => { intake.discard(); listening("Dropped. Nothing was sent."); };
+  $("fallback").append(go, drop);
+  if (hint) $("hint").textContent = hint;
 }
 
 function end() {
@@ -715,11 +913,47 @@ function end() {
   panel.classList.remove("open");
   const partial = call?.hear.recording();
   const saving = intake?.depth;
+  // Ending is a stop. The phrase being spoken and the open request go with it.
+  call?.hear.discard();
+  intake?.discard();
   pause();
   display("idle", "Ready", partial ? "Last phrase cut short. Earlier turns are in history." :
     saving ? "Finishing transcription. Check saved conversations." : dialogue ? "Conversation saved." : "Tap the mic to start talking.", "Tap the mic for a new conversation");
   control("mic", "Start talking");
-  dialogue = intake = null;
+  remember(null);
+  intake = null;
+}
+
+async function prepareVoice(signal) {
+  let timer;
+  const progress = async () => {
+    try {
+      const {done, total} = await api("progress", {}, signal);
+      if (timer && !signal.aborted && total) {
+        caption("Downloading voice\n" + Math.floor(done / 1e6) + " of " + Math.ceil(total / 1e6) + " MB");
+      }
+    } catch { /* The preparation request reports setup errors. */ }
+    if (timer && !signal.aborted) timer = setTimeout(progress, 1000);
+  };
+  timer = setTimeout(progress, 1000);
+  try { await api("prepare", {}, signal); }
+  finally { clearTimeout(timer); timer = null; }
+}
+
+function explain(err) {
+  if (err.name === "NotAllowedError") return "Allow microphone access in your browser, then tap to try again.";
+  if (err.name === "NotFoundError") return "I can’t find a microphone. Connect one and tap to try again.";
+  if (err.name === "NotReadableError") return "The microphone is busy. Close other calls and tap to try again.";
+  const message = err.message;
+  if (intake?.parts.length && /generation timed out|superseded|Claude returned|I couldn't work that out|No reply\./.test(message)) {
+    return "I couldn’t answer. I kept your request. Just say “try again” or add a correction.";
+  }
+  if (/generation timed out/.test(message)) return "That took too long. Try asking again.";
+  if (/superseded/.test(message)) return "Another question interrupted this one. Please ask again.";
+  if (/Local speech:/.test(message)) return "Voice setup failed. Check Activity for details and tap the mic to retry.";
+  if (/Claude returned/.test(message)) return "Claude couldn’t answer. Please try again.";
+  if (/Cannot reach Aeon|https?:\/\//.test(message)) return "I couldn’t reach Aeon. Check the connection and try again.";
+  return message.split(": ")[0];
 }
 
 async function start() {
@@ -727,16 +961,8 @@ async function start() {
   const { signal } = session;
   try {
     intake ??= new Intake(api, dialogue);
-    call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket, confirmation => {
-      if (confirmation) return stopConfirmation(call, "Audio skipped.");
-
-      if (call.hear.recording() || intake.depth) intake.gap = true;
-      else {
-        call.hear.discard();
-        intake.discard();
-        trouble(MISSED, interrupt());
-      }
-    }, () => {
+    call = new AudioCall(speechStart, speechEnd, level => wave.sample(level, call), pause, () => ticket,
+      confirming => confirming ? stopConfirmation(call, "Audio skipped.") : intake.miss("Audio skipped during speech."), () => {
       if (ticket) display("listening", "Awaiting approval", undefined, "Speak now · Say cancel to leave it open");
     });
     display("thinking", "Connecting", "Allow microphone access to talk.", "Audio only · Tap the mic to cancel");
@@ -745,8 +971,9 @@ async function start() {
     signal.throwIfAborted();
     if (!config) await loadSettings();
     signal.throwIfAborted();
-    display("thinking", "Starting voice", "Preparing your local voice.", "First use downloads the speech models. You can cancel anytime.");
-    await api("prepare", {}, signal);
+    stayAwake(signal);
+    display("thinking", "Starting voice", "Wait for Listening before speaking.", "First use downloads the voice files · Tap to pause");
+    await prepareVoice(signal);
     signal.throwIfAborted();
     intake.focus = null;
 
@@ -754,11 +981,15 @@ async function start() {
     signal.throwIfAborted();
     lease = active.lease;
     call.ready = true;
-    stayAwake(signal);
-    listening("I’m listening, Captain.");
+    listening(call.early ? "I’m listening now. Please repeat anything you said during setup." : "I’m listening, Captain.");
+    // Back with words still open: show them, leave room to go on, then answer.
+    if (intake.open) turn(intake, interrupt(true), "resume", lane => lane.tail);
     glance();
   } catch (err) {
-    if (!signal.aborted) pause(err.name === "NotAllowedError" ? "Allow the microphone in your browser, then tap to try again." : err.message);
+    if (!signal.aborted) {
+      activity("Starting voice")(err.message, false);
+      pause(explain(err));
+    }
   }
 }
 
@@ -776,104 +1007,127 @@ async function stayAwake(signal) {
 function speechStart(atOnset) {
   // A mute or interrupt can invalidate the ticket during the detector's attack.
   const confirmation = !muted && atOnset === ticket ? atOnset : null;
-  // A sound that stops an answer needs a prompt, even if it had no words.
-  cutOff = canInterrupt && !prompting;
+  // Keep the answer and sources until we know this was speech. Never resume
+  // a confirmation or a read-back after an interruption.
+  const prior = playback ?? interrupted ?? (!review && !canInterrupt && {say:$("caption").textContent});
   if (confirmation) { ticket = null; hold.hidden = true; }
-  else { interrupt(); question(""); }
+  else { interrupt(true); interrupted = prior || {}; }
   spokenAfter = confirmation;
   // Have the voice, hearing and model ready by the time this sentence ends.
   api("prepare", {}, session.signal).catch(() => {});
-  display("listening", confirmation ? "Confirming" : "Listening", "…",
+  display("listening", confirmation ? "Confirming" : "Listening", confirmation ? "…" : undefined,
     confirmation ? "Tap the mic to cancel" : "Pause or tap the mic to finish");
+  if (!confirmation) draft(true);
   control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
-function speechEnd(pcm, reason, low) {
+function speechEnd(pcm, reason) {
   const { signal } = work;
   const confirmation = muted ? null : spokenAfter;
   return turn(intake, signal, reason, async lane => {
     if (reason !== "chunk") {
-      display("thinking", "Transcribing", undefined, "On this computer");
+      display("thinking", "Transcribing", undefined, "On your Aeon computer");
       control("mic", "Interrupt");
     }
     if (confirmation) {
       await decide(pcm, reason, confirmation, signal);
       return false;
     }
-    await lane.enqueue(pcm, low && reason === "quiet" && !cutOff && !repeat && !sending);
+    let heard;
+    try { heard = await lane.enqueue(pcm, lease, reason); }
+    finally { if (signal.aborted && lane === intake) parked(); }
+    if (!signal.aborted && !heard.text && pcm.length > 2 * 16000) {
+      const note = node("small", "Didn’t catch that");
+      $("indicator").append(note);
+      signal.addEventListener("abort", () => note.remove(), {once:true});
+      setTimeout(() => note.remove(), 3500);
+    }
   });
 }
 
 // A typed or tapped question takes the same path as a spoken one. It is answered
 // aloud while a call is open and on screen otherwise. It can never approve anything:
 // the server drops any waiting read-back when typed words arrive.
-async function ask(text) {
+async function ask(text, field, cardId) {
   text = text.trim();
   if (!text || choosing || holding != null) return;
   if (session && !call?.ready) return caption("Still connecting. Try again in a moment.");
-  if (call?.hear.recording() || intake?.depth) return caption("Finish speaking, then type or tap.");
+  if (call?.hear.recording() || intake?.speech) return caption("Finish speaking, then type or tap.");
   if (sending) return caption("Waiting for the previous receipt. Try again in a moment.");
-  const signal = interrupt();
+  if (cardId && intake?.missing) return caption("Finish the interrupted request before asking the card.");
+  if (field) {
+    field.value = "";
+    if (matchMedia("(pointer: coarse)").matches) field.blur();
+  }
+  // Typing a repair after an upload failed must keep the heard words and
+  // their gap together. A normal typed replacement still starts fresh.
+  const signal = interrupt(field && intake?.missing);
   repeat = proposal = null;
   intake ??= new Intake(api, dialogue);
-  // A typed request must never become part of a cut-off spoken command.
-  if (intake.parts.length || intake.gap) intake.discard();
   question("");
   display("thinking", "Thinking", text, call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
   control("mic", "Interrupt");
   await turn(intake, signal, "typed", async lane => {
     if (!config) await loadSettings();
     signal.throwIfAborted();
-    lease ??= (await api("session", {}, signal)).lease;
-    if (!lane.dialogue) {
-      lane.dialogue = (await api("dialogues", "new", signal)).id;
-    }
-    signal.throwIfAborted();
-    const typed = await api("type", { dialogue: lane.dialogue, text }, signal);
-    signal.throwIfAborted();
-    lane.parts.push(typed);
-  });
+    // The save outlives an empty interruption, and a tap leaves it out of the request.
+    // Words that could not be saved go back where they were typed.
+    const parts = lane.parts;
+    const words = cardId ? "Ask the agent on card " + cardId + ": " + text : text;
+    await lane.enqueue(words, lease).catch(err => {
+      if (field && !field.value && lane === intake && parts === lane.parts) field.value = text;
+      throw err;
+    });
+  }, cardId && {tool: "ask", id: cardId, question: text});
   glance();
 }
 
-async function turn(lane, signal, reason, before) {
+async function turn(lane, signal, reason, before, cardQuestion) {
   const ended = performance.now();
   let sendDeadline;
   try {
     if (await before(lane) === false) return;
     signal.throwIfAborted();
-    dialogue = lane.dialogue;
+    remember(lane.dialogue);
     if (reason === "chunk") return;
-    if (lane.gap) {
-      lane.discard();
-      return await trouble(MISSED, signal);
+    // A send this sound talked over still finishes. Its refusal reopens the request.
+    if (!lane.parts.length) await sending?.catch(() => {});
+    signal.throwIfAborted();
+    const prior = interrupted;
+    interrupted = null;
+    // A cough after an error isn't a request to retry the failed command.
+    if (!lane.parts.length || lane.notice?.after_turn === lane.parts.at(-1).id) {
+      if (prior?.remaining) return await reply(prior, signal);
+      return listening(prior?.say || "I’m listening.");
     }
-    if (!lane.parts.length) return listening("");
-    const parts = lane.parts.slice();
-    const text = parts.map(part => part.text).join(" ");
-    const heard = parts.at(-1);
-    const typed = reason === "typed";
-    if (typed) lane.parts = [];
-    const incomplete = !typed && unfinished(text);
+    const pending = lane.parts.map(part => part.text).join(" ");
+    // Also a typed request resumed after an empty interruption.
+    const typed = lane.parts.every(part => part.typed);
     // Start recognition at 600 ms. Count that work towards the continuation
-    // grace period, especially on a slow uplink.
-    const wait = (incomplete ? 1600 : 500) - (performance.now() - ended);
-    if (reason !== "finish" && !typed && wait > 0) {
-      display("listening", "Listening", text, "Go on, or pause for a reply");
-      $("caption").scrollTop = $("caption").scrollHeight;
-      await new Promise(resolve => setTimeout(resolve, wait));
+    // grace period, especially on a slow uplink. A trailing “um” means the
+    // Captain is still thinking, so wait quietly instead of prompting.
+    const grace = reason === "resume" ? 4000 : typed || reason === "finish" ? 0 : unfinished(pending) ? 4000 : 500;
+    if (grace - (performance.now() - ended) > 0) {
+      display("listening", "Listening", undefined, "Go on, or pause for a reply");
+      draft();
+      await new Promise(resolve => setTimeout(resolve, grace - (performance.now() - ended)));
       signal.throwIfAborted();
     }
-    const add = beginSources(signal, text);
-    if (incomplete) return await reply({ say: "What comes next?" }, signal);
-    display("thinking", "Thinking", "", call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
-    $("caption").scrollTop = $("caption").scrollHeight;
+    const add = beginSources(signal, pending);
+    display("thinking", "Thinking", undefined, call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
+    draft();
     control("mic", "Interrupt");
     // An interrupted send still runs. Let its receipt reach history before
     // asking the model whether the preceding request still needs to be sent.
     await sending?.catch(() => {});
     signal.throwIfAborted();
-    const observations = [];
+    // A refused send can restore earlier speech while we wait for its receipt.
+    const parts = lane.parts.slice();
+    const text = parts.map(part => part.text).join(" ");
+    const heard = parts.at(-1);
+    const ids = parts.map(part => part.id);
+    if (text !== pending) { question(text); draft(); }
+    const observations = lane.observations();
     const focus = lane.focus;
     lane.focus = null;
     const revisions = new Map();
@@ -889,11 +1143,13 @@ async function turn(lane, signal, reason, before) {
         action.revision = revisions.get(action.id);
       }
       const immediate = action.tool === "send" || action.tool === "ask";
-      // Talk gives Aeon 8 seconds. Past that the link is stalled, and later turns wait on this.
-      if (immediate) sendDeadline = AbortSignal.timeout(10000);
+      // Allow 8 seconds for Aeon and up to 4 to look for an unconfirmed send in Chat.
+      if (immediate) sendDeadline = AbortSignal.timeout(15000);
       const request_id = immediate ? crypto.randomUUID() : undefined;
-      const request = api("tool", { dialogue, action, request_id, lease }, sendDeadline ?? signal);
+      // Naming the parts lets Talk keep this request in view once it is answered or sent.
+      const request = api("tool", { dialogue, action, request_id, parts: ids, lease: muted ? undefined : lease || undefined }, sendDeadline ?? signal);
       if (immediate) { lane.parts = []; sending = request; }
+      const open = lane.parts;
       let tool;
       try {
         tool = await request;
@@ -908,6 +1164,10 @@ async function turn(lane, signal, reason, before) {
       const view = tool.view ?? (tool.say ? receiptView(action, tool) : null);
       complete(tool.receipt, tool.ok, view);
       if (tool.message) sessionStorage.setItem("sent", tool.message);
+      // Refused before dispatch, so the request is still open, also for speech that
+      // came meanwhile. Only a stop replaces the array, and then it stays dropped.
+      if (immediate && tool.observation && lane.parts === open) { open.unshift(...parts); parked(); }
+      if (immediate) owe(tool, signal);
       signal.throwIfAborted();
       if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
       // Show what was read before the answer is ready to be spoken.
@@ -927,16 +1187,25 @@ async function turn(lane, signal, reason, before) {
       if (tool.observation) observations.push(tool.observation);
       return tool;
     };
+    // An explicit card question goes verbatim to that card through the same
+    // receipt path as a spoken ask. It is never an answer or an approval.
+    if (cardQuestion) {
+      const result = await run(cardQuestion);
+      if (!result.say) return await trouble(result.receipt, signal);
+      return await reply(result, signal);
+    }
     // A retry only prepares another readback against the current card.
     // Its previous ticket, words and challenge cannot be reused.
-    const previous = repeat;
-    repeat = null;
-    if (previous && /^(?:yes|repeat|read it again|try again)[.!]?$/i.test(text.trim())) {
+    const again = /^(?:yes[, ]+)?(?:repeat|read it again|try again)[.!]?$/i.test(text.trim());
+    const previous = repeat ?? (again && proposal);
+    repeat = proposal = null;
+    if (!lane.missing && previous && (again || /^yes[.!]?$/i.test(text.trim()))) {
       lane.parts = [];
       const fresh = await run(previous);
-      return await reply(fresh.say ? fresh : { say: "I couldn’t prepare that again. Shall I check the current details?" }, signal);
+      if (!fresh.say) return await trouble("I couldn’t prepare that again. Shall I check the current details?", signal);
+      return await reply(fresh, signal);
     }
-    const reads = likelyReads(text, focus);
+    const reads = likelyReads(text, focus, shownItems());
     const fetched = await Promise.all(reads.map(run));
     signal.throwIfAborted();
     if (fetched[0]?.say) {
@@ -955,35 +1224,48 @@ async function turn(lane, signal, reason, before) {
       return;
     }
     for (let turn = 0; turn < 8; turn++) {
-      const result = await api("think", { dialogue, turn: heard.id, parts: parts.map(part => part.id), missed: lane.missed, observations, last: turn === 7 }, signal);
+      const slow = setTimeout(() => {
+        if (!signal.aborted) $("state").textContent = "Still thinking · Tap to stop";
+      }, 10000);
+      const result = await api("think", { dialogue, turn: heard.id, parts: ids, observations, last: turn === 7 }, signal)
+        .finally(() => clearTimeout(slow));
       signal.throwIfAborted();
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
-      if (result.say) { lane.parts = []; return await reply(result, signal); }
+      if (result.say) {
+        lane.parts = [];
+        lane.missing = lane.lost = lane.notice = undefined;
+        return await reply(result, signal);
+      }
       const tool = await run(result.action);
       if (tool.say) { lane.parts = []; return await reply(tool, signal); }
     }
-    lane.discard();
-    await reply({ say: "There’s more to check. What should I focus on?" }, signal);
+    await trouble("There’s more to check. What should I focus on?", signal);
   } catch (err) {
     // The browser can time out even after Aeon has received the message.
-    const message = sendDeadline?.aborted ? "I couldn’t confirm delivery. Check Aeon before retrying." : err.message;
+    const message = sendDeadline ? "I couldn’t confirm delivery. Check Aeon before retrying." : explain(err);
     if (!signal.aborted) {
       if (review) {
         repeat = proposal;
         return await trouble("I couldn’t finish the readback. Shall I try again?", interrupt());
       }
-      // A failed chunk is still mid-utterance. Ask once at its endpoint
-      // so the remaining audio cannot be taken as a fresh request.
-      if (reason === "chunk" && lane.gap) return;
-      const missed = lane.gap;
-      if (missed) lane.discard();
-      await trouble(missed ? MISSED : message, signal);
+      // The words heard so far stay in the request, so “try again” is enough.
+      // A send has already left it and is never repeated.
+      if (message !== err.message) activity("Talk")(err.message, false);
+      await trouble(message === UNREACHABLE && lane.missing
+        ? "I lost the connection. Please add just the missing part when it’s back." : message, signal);
     }
   }
 }
 
+// A sound that cut off a write must not swallow its receipt. If the sound held no
+// words the receipt is spoken after it. Words start a question that already knows it.
+function owe(result, signal) {
+  if (signal.aborted && interrupted && !interrupted.say && result.say) interrupted.say = interrupted.remaining = result.say;
+}
+
 // Say what went wrong, as the Captain may only be listening. Details stay on screen.
 async function trouble(message, signal) {
+  intake.told(message.split(": ")[0]);
   prompting = true;
   try { await reply({ say: message.split(": ")[0] }, signal); } catch { /* It is shown below. */ }
   prompting = false;
@@ -1046,12 +1328,14 @@ async function decide(pcm, reason, armed, signal) {
       if (result.retry) repeat = proposal;
       complete(result.say || again);
       audio.guard = spokenAfter = review = null;
-      return await reply({ say: result.say || again }, signal);
+      return await trouble(result.say || again, signal);
     }
     audio.guard = spokenAfter = review = null;
     display("thinking", "Recording decision", undefined, "Check activity for the receipt");
+    proposal = null;
     dispatch = sending = api("commit", { dialogue, lease, ticket: receipt }, AbortSignal.timeout(15000));
     received = await dispatch;
+    owe(received, signal);
     const view = receiptView(decision, received);
     complete(received.receipt, received.ok, view);
     if (!signal.aborted) {
@@ -1081,9 +1365,13 @@ async function decide(pcm, reason, armed, signal) {
 async function reply(result, signal, echo = false) {
   const { say, link } = result;
   const silent = muted || !call?.ready;
-  if (!sourcesBar.childElementCount && $("question").textContent && !echo) {
-    const text = $("question").textContent;
-    sourcesBar.append(sourceCard({tool:"recall", title:"This conversation", sections:[{text}, {text:say}]}));
+  // Card readouts ask a question, then end with the options or suggestion.
+  if (intake) intake.asked = !!result.card || /\?\W*$/.test(say);
+  if (silent && result.review) {
+    api("cancel", result.review).catch(() => {});
+    reset(sourcesBar);
+    listening("Nothing changed. Turn on voice and ask again to hear the read-back.");
+    return;
   }
   if (silent) listening(say);
   else display("thinking", "Preparing voice", say, "Speak to interrupt");
@@ -1094,29 +1382,25 @@ async function reply(result, signal, echo = false) {
     open.rel = "noopener";
     $("fallback").append(open);
   }
-  if (silent) {
-    if (result.review) {
-      api("cancel", result.review).catch(() => {});
-      $("hint").textContent = muted ? "Unmute and ask again to hear the readback." :
-        "Changes are confirmed by voice. Tap the mic and ask again.";
-    }
-    return;
-  }
+  if (silent) return;
   control("mic", "Interrupt");
   review = result.review;
   if (review && !echo) showReview(result);
   let confirmation;
-  await call.say(say, async text => {
+  const remaining = result.remaining ?? say;
+  if (!review && !prompting) playback = {say, remaining};
+  await call.say(remaining, async text => {
     const wave = await api("speak", { text, review: result.review }, signal);
     confirmation = wave.headers.get("x-confirm");
     return wave.arrayBuffer();
-  }, signal, part => {
+  }, signal, (part, offset) => {
+    if (playback) playback.remaining = remaining.slice(offset);
     display("speaking", echo ? "Say stop to cancel" : review ? "Reading back" : "Speaking");
     caption(part.trim());
-  });
+  }, result.remaining != null);
   signal.throwIfAborted();
   if (echo) return confirmation;
-  if (!result.review) { caption(say); return listening(); }
+  if (!result.review) { playback = null; caption(say); return listening(); }
   // Capture from onended, including the round trip to acknowledge playback.
   ticket = api("arm", { dialogue, lease, ticket: confirmation }, signal)
     .then(({ ticket: key }) => {
@@ -1140,7 +1424,7 @@ async function reply(result, signal, echo = false) {
 }
 
 $("mic").onclick = () => {
-  if (!session && canInterrupt) { interrupt(); listening("Stopped."); }
+  if (!session && canInterrupt) { intake.discard(); interrupt(); listening("Stopped."); }
   else if (!session) start();
   else if (review) {
     if (call.hear.recording()) return pause("Nothing recorded.");
@@ -1148,16 +1432,17 @@ $("mic").onclick = () => {
     listening("Cancelled. Nothing recorded.");
   }
   else if (call.hear.finish()) return;
-  else if (canInterrupt) { interrupt(); listening("I’m listening."); }
+  else if (canInterrupt) {
+    // A tap cancels pending speech. Speaking over Talk still continues it.
+    interrupt();
+    listening("I’m listening.");
+  }
   else pause();
 };
 $("end").onclick = () => { end(); news = null; draw(); suggest(); };
 $("compose").onsubmit = event => {
   event.preventDefault();
-  const text = $("typed").value;
-  $("typed").value = "";
-  if (matchMedia("(pointer: coarse)").matches) $("typed").blur();
-  ask(text);
+  ask($("typed").value, $("typed"));
 };
 $("sound").onclick = () => {
   muted = !muted;
@@ -1166,8 +1451,10 @@ $("sound").onclick = () => {
   if (muted && spokenAfter) return pause("Replies muted.");
   if (muted && choosing && call?.ready) { interrupt(); listening("Replies muted."); return; }
   if (muted && (review || ticket || $("stage").dataset.mode === "speaking" || $("state").textContent === "Preparing voice")) {
-    interrupt();
-    listening();
+    const message = review ? "Confirmation cancelled. Unmute and ask again." : playback?.say;
+    // Muting ends the voice, not a sentence Talk asked the Captain to finish.
+    interrupt(true);
+    listening(message);
   }
 };
 window.addEventListener("pagehide", () => pause());
@@ -1177,7 +1464,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && ses
 // It only ever shows a chip. Talk does not start speaking by itself.
 async function follow() {
   const cursor = sessionStorage.getItem("after");
-  let after = cursor == null ? undefined : Number(cursor), offline = false;
+  let after = cursor == null ? undefined : Number(cursor), offline;
   for (;;) {
     if (!document.hidden) try {
       const data = await api("updates", { after });
@@ -1200,10 +1487,21 @@ async function follow() {
       }
       dirty ||= data.changed;
       if (dirty) glance();
-      offline = false;
+      if (offline) {
+        offline("Reconnected.");
+        offline = null;
+        $("connection").hidden = true;
+      }
     } catch (err) {
-      if (!offline) activity("Waiting for Aeon")(err.message, false);
-      offline = true;
+      if (err.name === "AbortError") continue;
+      if (err.name === "NetworkError" && $("connection").hidden) {
+        const status = $("connection");
+        status.replaceChildren("Reconnecting… If Aeon restarted, open Talk again from Chat. ");
+        if (config?.aeon) status.append(openInAeon("chat"));
+        status.hidden = false;
+      }
+      offline ??= activity("Talk connection");
+      offline(err.name === "NetworkError" ? "Connection lost. Retrying…" : err.message, false);
     }
     await new Promise(resolve => setTimeout(resolve, offline || !session ? 5000 : 2500));
   }
@@ -1263,12 +1561,20 @@ async function openConversation(id) {
   const current = ++page;
   const { turns } = await api("dialogues", { open: id });
   if (current !== page) return;
+  if (!turns.length) {
+    if (id === resumeId) {
+      $("resume").hidden = true;
+      localStorage.removeItem("conversation");
+      resumeId = null;
+    }
+    return library();
+  }
   const resume = node("button", "Continue this conversation");
   resume.onclick = () => {
-    intake = null;
+    if (intake?.dialogue !== id) intake = null;
     question("");
     draw();
-    dialogue = id;
+    remember(id);
     $("saved").close();
     $("log").replaceChildren();
     for (const turn of turns.filter(t => t.role === "activity")) activity("Earlier activity")(turn.text);
@@ -1278,10 +1584,13 @@ async function openConversation(id) {
   back.onclick = library;
   const forget = node("button", "Delete conversation");
   forget.onclick = async () => {
-    if (!confirm("Delete this conversation from this computer?")) return;
+    if (!confirm("Delete this conversation from your Aeon computer?")) return;
     try {
       await api("dialogues", { forget: id });
-      if (dialogue === id) end();
+      if (dialogue === id || resumeId === id) {
+        localStorage.removeItem("conversation");
+        end();
+      }
       library();
     } catch (err) { results.textContent = err.message; }
   };
@@ -1299,4 +1608,12 @@ $("library").onclick = () => {
 };
 $("new").onclick = () => { end(); $("saved").close(); start(); };
 search.oninput = library;
-loadSettings().then(() => { glance(true); follow(); }, err => { if (!session) display("idle", "Setup", err.message); });
+$("resume").onclick = () => {
+  $("saved").showModal();
+  openConversation(resumeId).catch(library);
+};
+const initialSettings = loadSettings().then(() => {
+  $("resume").hidden = !resumeId;
+  glance(true);
+  follow();
+}, err => { if (!session) display("idle", "Setup", err.message); });

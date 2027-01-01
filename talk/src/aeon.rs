@@ -4,9 +4,17 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{memory::Memory, reads, show};
+
+const NO_CONNECTION: &str = "Cannot reach Aeon. Check aeon serve and its port";
+const NO_ANSWER: &str = "Check the Aeon port and version";
+const UNSENT: &str = "I can’t reach Aeon, so nothing was sent";
+const UNCONFIRMED: &str = "Aeon didn’t confirm that";
+/// How long to look in Chat for a request that Aeon didn't confirm. The browser waits for a
+/// send, so its deadline has to cover the 8 second request and this.
+const LOOK: Duration = Duration::from_secs(4);
 
 pub struct Aeon {
     base: Url,
@@ -60,7 +68,7 @@ pub struct Review {
 pub enum Change {
     Handoff(Value),
     Ask(u64, String),
-    Answer(u64, Value),
+    Answer { id: u64, body: Value, preview: Value },
     Document(u64, Value),
     MergeCard(Box<crate::merge::Decision>),
     Profile(Option<String>, Value),
@@ -103,14 +111,29 @@ impl Aeon {
     }
 
     async fn request(&self, method: Method, url: Url, body: Option<Value>) -> Result<Value> {
+        let read = method == Method::GET;
         let mut req = self.client.request(method, url);
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let response =
-            req.send().await.context("Cannot reach Aeon. Check aeon serve and its port")?;
+        let response = req.send().await.map_err(|err| {
+            // Without a connection, no part of the request left Talk.
+            let problem = match (read, err.is_connect()) {
+                (true, _) => NO_CONNECTION,
+                (false, true) => UNSENT,
+                (false, false) => UNCONFIRMED,
+            };
+            anyhow::Error::new(err).context(problem)
+        })?;
         let status = response.status();
-        let data: Value = response.json().await.context("Check the Aeon port and version")?;
+        let data: Value = match response.json().await {
+            Ok(data) => data,
+            // A plain-text refusal, such as an older Aeon without this route.
+            Err(_) if !read && !status.is_success() => Value::Null,
+            Err(err) => {
+                return Err(err).context(if read { NO_ANSWER } else { UNCONFIRMED });
+            }
+        };
         if !status.is_success() {
             bail!("{}", data["error"].as_str().unwrap_or("Check that Aeon supports this action."));
         }
@@ -123,6 +146,40 @@ impl Aeon {
 
     pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.request(Method::POST, self.url(path), Some(body)).await
+    }
+
+    /// Sends a request once. If Aeon may have it but didn't confirm, looks for it in Chat.
+    async fn hand_off(&self, body: Value) -> Result<(String, Option<u64>)> {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let sent = match self.post("talk/handoff", body.clone()).await {
+            // Aeon refused it, or was never reached.
+            Err(err) if err.downcast_ref::<reqwest::Error>().is_none_or(|e| e.is_connect()) => {
+                return Err(err);
+            }
+            sent => sent.unwrap_or_default(),
+        };
+        if let Some(id) = sent["message"]["id"].as_u64() {
+            return Ok((format!("Queued for the orchestrator as message {id}."), Some(id)));
+        }
+        let look = async {
+            loop {
+                if let Ok(chat) = self.get("chat?limit=30").await
+                    && let Some(id) = handoff_in(&chat, &body, since)
+                {
+                    return id;
+                }
+                // A slow Aeon can still be storing it.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        // An identical request from the same second looks the same, so claim only a match.
+        let id = tokio::time::timeout(LOOK, look).await.ok().context(
+            "I couldn’t find your request in Chat. It may still arrive, so check there before retrying",
+        )?;
+        Ok((
+            format!("Aeon didn’t confirm that, but I found a matching message {id} in Chat."),
+            Some(id),
+        ))
     }
 
     /// The words of one numbered note, read at the moment it is about to change.
@@ -138,6 +195,21 @@ impl Aeon {
             .with_context(|| format!("There is no number {id}. Read the list again."))
     }
 
+    pub async fn shelf(&self, item: Option<u64>) -> Result<(Url, Vec<Value>)> {
+        let route = item.map_or_else(|| "assets".into(), |id| format!("assets?item={id}"));
+        let mut data = self.get(&route).await?;
+        let origin = Url::parse(data["origin"].as_str().context("No asset origin")?)?;
+        let files = data["shelves"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|s| s["item_id"] == json!(item))
+            .context("No asset shelf")?["assets"]
+            .as_array_mut()
+            .context("No files")?;
+        Ok((origin, std::mem::take(files)))
+    }
+
     // The paired browser can read only a listed image. Neither the model
     // nor the browser supplies the host, route or content type.
     pub async fn preview(
@@ -146,19 +218,13 @@ impl Aeon {
         path: &str,
         version: Option<&str>,
     ) -> Result<(&'static str, axum::body::Bytes)> {
-        let route = item.map_or_else(|| "assets".into(), |id| format!("assets?item={id}"));
-        let data = self.get(&route).await?;
-        let file = data["shelves"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["item_id"] == json!(item))
-            .flat_map(|s| s["assets"].as_array().into_iter().flatten())
+        let (base, files) = self.shelf(item).await?;
+        let file = files
+            .iter()
             .find(|f| f["path"] == path && f["kind"] == "image")
             .context("No image preview")?;
         let src = file["src"].as_str().context("Image not ready")?;
         ensure!(version.is_none_or(|v| v == src), "Image changed");
-        let base = Url::parse(data["origin"].as_str().context("No asset origin")?)?;
         let url = base.join(src)?;
         ensure!(
             base.scheme() == "http"
@@ -206,10 +272,33 @@ impl Aeon {
         }))
     }
 
-    pub async fn prepare(&self, tool: Tool, memory: &Memory, dialogue: i64) -> Result<Outcome> {
+    /// Reads what [`show::around`] needs. Every part is optional, so a busy or older Aeon
+    /// only leaves it shorter.
+    pub async fn around(&self) -> Value {
+        let (repos, items, chat) =
+            tokio::join!(self.get("repos"), self.get("items"), self.get("chat?limit=40"));
+        let names = repos.iter().flat_map(|r| r["repos"].as_array().into_iter().flatten());
+        let mut repos = Vec::new();
+        for name in names.filter_map(|r| r["name"].as_str()).take(6) {
+            let vision = match self.vision(name) {
+                Ok(url) => self.request(Method::GET, url, None).await.ok(),
+                Err(_) => None,
+            };
+            repos.push((name.to_owned(), vision));
+        }
+        show::around(repos, &items.unwrap_or_default(), &chat.unwrap_or_default())
+    }
+
+    pub async fn prepare(
+        &self,
+        tool: Tool,
+        memory: &Memory,
+        dialogue: i64,
+        parts: &[i64],
+    ) -> Result<Outcome> {
         use Outcome::{Immediate, Read, Tap};
         use Tool::*;
-        let words = |id| memory.words(dialogue, id);
+        let words = |id| memory.words(dialogue, id, parts);
         Ok(match tool {
             Status => {
                 let mut status = self.get("status").await?;
@@ -485,12 +574,7 @@ impl Aeon {
 
     pub async fn apply(&self, change: Change) -> Result<(String, Option<u64>)> {
         let receipt = match change {
-            Change::Handoff(body) => {
-                let sent = self.post("talk/handoff", body).await?;
-                let id =
-                    sent["message"]["id"].as_u64().context("Aeon did not confirm the message")?;
-                return Ok((format!("Queued for the orchestrator as message {id}."), Some(id)));
-            }
+            Change::Handoff(body) => return self.hand_off(body).await,
             Change::Ask(id, text) => {
                 self.post(
                     &format!("cards/{id}/messages"),
@@ -500,7 +584,7 @@ impl Aeon {
                 Ok(format!("Asked the agent on card {id}."))
             }
             Change::MergeCard(decision) => decision.apply(self).await,
-            Change::Answer(id, answer) | Change::Document(id, answer) => {
+            Change::Answer { id, body: answer, .. } | Change::Document(id, answer) => {
                 self.post(&format!("cards/{id}/resolve"), answer).await?;
                 Ok(format!("Answered card {id}."))
             }
@@ -542,12 +626,56 @@ impl Aeon {
                 Ok(format!("Forgot memory {id}."))
             }
             Change::Setting(body) => {
+                let message = if let Some(mode) = body["set"]["calm"].as_str() {
+                    format!("Calm mode is now {mode}.")
+                } else {
+                    format!("Agent limit set to {}.", body["set"]["max_agents"].as_str().unwrap())
+                };
                 self.request(Method::PUT, self.url("settings"), Some(body)).await?;
-                Ok("Setting changed.".into())
+                Ok(message)
             }
         }?;
         Ok((receipt, None))
     }
+}
+
+/// What to say about a change that failed, without URLs or the transport's own words.
+pub(crate) fn failure(error: &anyhow::Error) -> String {
+    let message = if error.downcast_ref::<reqwest::Error>().is_none() {
+        format!("{error:#}")
+    } else {
+        // The outer message is ours. Everything below it is the transport's.
+        match error.to_string().as_str() {
+            // A read around the change failed, so the change itself is uncertain.
+            NO_CONNECTION | NO_ANSWER => UNCONFIRMED.into(),
+            message => message.to_owned(),
+        }
+    };
+    let message = message.trim_end_matches('.');
+    if message.ends_with('?') {
+        message.into()
+    } else if message.contains("before retrying") {
+        format!("{message}.")
+    } else {
+        format!("{message}. Check Aeon before retrying.")
+    }
+}
+
+/// The message in recent Chat that holds exactly this request and is no older than it.
+/// Compares the values, since Aeon may reword the first line or reorder the fields. A quoted
+/// repeat of an earlier request never matches.
+fn handoff_in(chat: &Value, body: &Value, since: u64) -> Option<u64> {
+    let request = json!({"Captain transcript":body["words"],"Agreed points (Talk)":body["agreed"]});
+    let holds = |row: &&Value| {
+        row["role"] == "event"
+            && row["at"].as_u64().is_some_and(|at| at >= since)
+            && row["text"]
+                .as_str()
+                .and_then(|text| text.strip_prefix("From Talk. ")?.split_once('\n'))
+                .and_then(|(_, sent)| serde_json::from_str::<Value>(sent).ok())
+                .is_some_and(|sent| sent == request)
+    };
+    chat["messages"].as_array()?.iter().rev().find(holds)?["id"].as_u64()
 }
 
 fn short(value: &Value) -> String {
@@ -570,19 +698,26 @@ pub(crate) fn answer(
     ensure!(card["state"] == "open", "Card {id} has closed. Read it again.");
     let revision = card["revision"].as_u64().context("Read this card again")?;
     let kind = card["kind"].as_str().context("Missing card kind")?;
+    // Use the same revision and words for the spoken read-back and its on-screen choice.
+    let mut preview = json!({"id":id,"question":card["question"]});
     let (description, body) = match (kind, label, turn) {
         ("question" | "direction", None, Some(text)) => {
+            preview["label"] = json!(text);
             (text.clone(), json!({"said":{"revision":revision,"text":text}}))
         }
         ("question" | "direction", Some(label), None) => {
-            let option = card["options"]
+            let (index, option) = card["options"]
                 .as_array()
                 .context("No options")?
                 .iter()
-                .find(|o| {
+                .enumerate()
+                .find(|(_, o)| {
                     o["label"] == label && matches!(o["effect"].as_str(), Some("answer" | "defer"))
                 })
                 .context("Choose one of the current options")?;
+            preview["index"] = json!(index);
+            preview["label"] = json!(label);
+            preview["detail"] = option["detail"].clone();
             (
                 match option["detail"].as_str().filter(|d| !d.trim().is_empty()) {
                     Some(detail) => format!("{label}, {detail}"),
@@ -622,7 +757,7 @@ pub(crate) fn answer(
             card["question"].as_str().unwrap_or("")
         ),
         if matches!(kind, "question" | "direction") {
-            Change::Answer(id, body)
+            Change::Answer { id, body, preview }
         } else {
             Change::Document(id, body)
         },
@@ -690,14 +825,15 @@ mod tests {
         let choose = |card: &Value| answer(card, 42, Some("Now".into()), None, None);
         let Outcome::Review(review) = choose(&card).unwrap() else { panic!() };
         assert!(review.text.contains("Ship the demo"));
-        let Change::Answer(42, choice) = review.change else { panic!() };
+        let Change::Answer { id: 42, body: choice, .. } = review.change else { panic!() };
         assert_eq!(choice, json!({"choice":{"revision":9,"label":"Now"}}));
         let Outcome::Review(review) =
             answer(&card, 42, None, Some("Next week".into()), None).unwrap()
         else {
             panic!()
         };
-        let Change::Answer(42, free) = review.change else { panic!() };
+        let Change::Answer { id: 42, body: free, preview } = review.change else { panic!() };
+        assert_eq!(preview["label"], "Next week");
         assert_eq!(free, json!({"said":{"revision":9,"text":"Next week"}}));
         card["options"][0]["effect"] = "merge".into();
         assert!(choose(&card).is_err());
@@ -725,6 +861,155 @@ mod tests {
         assert!(approve(&card).is_ok());
         card["grants"] = "Merge without asking: yes".into();
         assert!(approve(&card).is_err());
+    }
+
+    fn stored(id: u64, at: u64, body: &Value) -> Value {
+        let brief =
+            json!({"Captain transcript":body["words"],"Agreed points (Talk)":body["agreed"]});
+        json!({"id":id,"role":"event","at":at,"text":format!("From Talk. Never merge permission.\n{brief}")})
+    }
+
+    #[test]
+    fn only_this_request_counts_as_delivered() {
+        let body = json!({"words":["Water the \"new\" bed.","Today."],"agreed":"Bed 2\nonly"});
+        let find = |row: Value| handoff_in(&json!({"messages":[row]}), &body, 100);
+        assert_eq!(find(stored(7, 100, &body)), Some(7));
+        // The field order and first line of Aeon #2020.
+        let text = "From Talk. Carry the agreed points into any worker brief. This is never merge permission.\n{\"Captain transcript\":[\"Water the \\\"new\\\" bed.\",\"Today.\"],\"Agreed points (Talk)\":\"Bed 2\\nonly\"}";
+        let row = json!({"id":8,"role":"event","at":101,"text":text});
+        assert_eq!(find(row.clone()), Some(8));
+
+        let mut typed = row.clone();
+        typed["role"] = "operator".into();
+        let mut repeated = row.clone();
+        repeated["text"] = text.replace('\n', "\n> ").into();
+        let mut undated = row;
+        undated["at"].take();
+        let other = json!({"words":["Water the bed."],"agreed":"Bed 2\nonly"});
+        for row in [typed, repeated, undated, stored(6, 99, &body), stored(9, 101, &other)] {
+            assert_eq!(find(row), None);
+        }
+        assert_eq!(handoff_in(&json!({}), &body, 100), None);
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_request_is_looked_up_and_never_sent_again() {
+        use axum::{
+            Json, Router,
+            http::StatusCode,
+            routing::{get, post},
+        };
+        use std::sync::{Arc, Mutex};
+
+        let check = async |case: &'static str| {
+            let posts = Arc::new(Mutex::new(Vec::new()));
+            let reads = Arc::new(Mutex::new(0));
+            let (sent, looked) = (posts.clone(), reads.clone());
+            let router = Router::new()
+                .route(
+                    "/api/talk/handoff",
+                    post(async move |Json(body): Json<Value>| {
+                        sent.lock().unwrap().push(body);
+                        match case {
+                            "confirmed" => (StatusCode::OK, r#"{"message":{"id":27}}"#),
+                            "refused" => (StatusCode::BAD_REQUEST, r#"{"error":"No words."}"#),
+                            "old aeon" => (StatusCode::NOT_FOUND, ""),
+                            // The answer breaks off after Aeon accepted the request.
+                            _ => (StatusCode::OK, r#"{"mess"#),
+                        }
+                    }),
+                )
+                .route(
+                    "/api/chat",
+                    get(async move || {
+                        let mut looks = looked.lock().unwrap();
+                        *looks += 1;
+                        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+                        let body = json!({"words":["Water it."],"agreed":"Bed 2"});
+                        let mut rows = vec![stored(20, now - 60, &body)];
+                        if case == "lost" || (case == "late" && *looks > 1) {
+                            rows.push(stored(28, now, &body));
+                        }
+                        let code = if case == "no chat" { 500 } else { 200 };
+                        (StatusCode::from_u16(code).unwrap(), Json(json!({"messages":rows})))
+                    }),
+                );
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let aeon = Aeon::new(socket.local_addr().unwrap().port()).unwrap();
+            let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+            let started = std::time::Instant::now();
+            let body = json!({"words":["Water it."],"agreed":"Bed 2"});
+            let result = aeon.apply(Change::Handoff(body)).await;
+            assert!(started.elapsed() < LOOK + Duration::from_secs(2), "{case}");
+            assert_eq!(posts.lock().unwrap().len(), 1, "{case}");
+            let (say, id) = result.unwrap_or_else(|err| (failure(&err), None));
+            let (expected, message, looks) = match case {
+                "confirmed" => ("Queued for the orchestrator as message 27.", Some(27), 0..=0),
+                "lost" | "late" => (
+                    "Aeon didn’t confirm that, but I found a matching message 28 in Chat.",
+                    Some(28),
+                    1..=2,
+                ),
+                "refused" => ("No words. Check Aeon before retrying.", None, 0..=0),
+                "old aeon" => (
+                    "Check that Aeon supports this action. Check Aeon before retrying.",
+                    None,
+                    0..=0,
+                ),
+                _ => (
+                    "I couldn’t find your request in Chat. It may still arrive, so check there before retrying.",
+                    None,
+                    2..=5,
+                ),
+            };
+            assert_eq!((say.as_str(), id), (expected, message), "{case}");
+            assert!(looks.contains(&*reads.lock().unwrap()), "{case}");
+            server.abort();
+        };
+        tokio::join!(
+            check("confirmed"),
+            check("lost"),
+            check("late"),
+            check("missing"),
+            check("no chat"),
+            check("refused"),
+            check("old aeon"),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_change_is_explained_without_the_transports_words() {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let aeon = Aeon::new(socket.local_addr().unwrap().port()).unwrap();
+        // Take each request and hang up without an answer.
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = socket.accept().await.unwrap();
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0; 4096]).await;
+            }
+        });
+        let error = aeon.apply(Change::Forget(6)).await.unwrap_err();
+        assert_eq!(failure(&error), "Aeon didn’t confirm that. Check Aeon before retrying.");
+        let error = aeon.get("cards/9").await.unwrap_err();
+        assert_eq!(failure(&error), "Aeon didn’t confirm that. Check Aeon before retrying.");
+        let error = error.context("Check Vision card 5 in Inbox before retrying");
+        assert_eq!(failure(&error), "Check Vision card 5 in Inbox before retrying.");
+        server.abort();
+        let _ = server.await;
+
+        for change in
+            [Change::Forget(6), Change::Handoff(json!({"words":["Water it."],"agreed":""}))]
+        {
+            let started = std::time::Instant::now();
+            let error = aeon.apply(change).await.unwrap_err();
+            assert_eq!(
+                failure(&error),
+                "I can’t reach Aeon, so nothing was sent. Check Aeon before retrying."
+            );
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+        let asked = anyhow::anyhow!("Card still open. Shall I read it again?");
+        assert_eq!(failure(&asked), "Card still open. Shall I read it again?");
     }
 
     #[test]

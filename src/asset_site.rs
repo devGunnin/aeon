@@ -177,7 +177,13 @@ async fn asset(
         Ok(Err(err)) => unreadable(&err.into()),
         Err(err) => unreadable(&err),
     };
-    protect(&mut response, &site, &ctx.site.app_origins, &headers);
+    let talk = if wanted.still.as_deref() == Some("talk") {
+        let local = only(&headers, header::HOST).is_some_and(is_loopback_host);
+        Some(ctx.talk.frame_parent(local).await.unwrap_or_else(|| "'none'".into()))
+    } else {
+        None
+    };
+    protect(&mut response, &site, &ctx.site.app_origins, &headers, talk.as_deref());
     response
 }
 
@@ -375,7 +381,13 @@ fn known_mime(path: &str) -> Option<&'static str> {
 }
 
 /// What the bytes may do in a browser. This is what keeps a rendered asset powerless.
-fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &HeaderMap) {
+fn protect(
+    response: &mut Response,
+    site: &str,
+    app_origins: &[String],
+    asked: &HeaderMap,
+    talk: Option<&str>,
+) {
     let mime = response.headers().get(header::CONTENT_TYPE).and_then(|mime| mime.to_str().ok());
     let framed_by = format!("frame-ancestors {}", app_origins.join(" "));
     let policy = match mime {
@@ -384,7 +396,12 @@ fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &
         Some(HTML) => {
             // `frame-src` of the app keeps a framed page here. Alone in a tab it could leave.
             let alone = only(asked, SEC_FETCH_DEST) == Some("document");
-            let scripts = if alone { "" } else { " allow-scripts" };
+            // Talk may frame a static view only. It never gets CORS read access.
+            let scripts = if alone || talk.is_some() { "" } else { " allow-scripts" };
+            let framed_by = match talk {
+                Some(parent) => format!("frame-ancestors {parent}"),
+                None => framed_by,
+            };
             format!(
                 "sandbox{scripts}; default-src {site} data: blob: 'unsafe-inline' 'unsafe-eval'; \
                  connect-src 'none'; form-action 'none'; webrtc 'block'; {framed_by}"
@@ -397,6 +414,10 @@ fn protect(response: &mut Response, site: &str, app_origins: &[String], asked: &
         ),
     };
     let headers = response.headers_mut();
+    if talk.is_some() {
+        // The parent can change when the companion restarts.
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     let policy = HeaderValue::from_str(&policy).expect("origins are validated");
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     headers.insert(CONNECTION_ALLOWLIST, HeaderValue::from_static("(response-origin)"));

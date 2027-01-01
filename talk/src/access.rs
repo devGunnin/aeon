@@ -6,6 +6,20 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use tokio::process::Command;
 
+/// The launcher supplies the dedicated shelf for each route. Never accept a URL
+/// from a card, the browser or the model as a frame origin.
+pub fn asset_origin(key: &str, talk: &str) -> Option<String> {
+    let value = std::env::var(key).ok()?;
+    let url = reqwest::Url::parse(&value).ok()?;
+    let local = talk.starts_with("http://");
+    let valid = if local {
+        url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+    } else {
+        url.scheme() == "https"
+    };
+    (valid && url.origin().ascii_serialization() == value && value != talk).then_some(value)
+}
+
 pub fn nonce() -> Result<String> {
     let mut bytes = [0; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;

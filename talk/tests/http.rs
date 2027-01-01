@@ -49,6 +49,7 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
         .env("HOME", &home.0)
         .env("PATH", &home.0)
         .env("AEON_TALK_AEON_HOME", &aeon_home)
+        .env("AEON_TALK_REMOTE_ASSETS", "https://aeon.example.ts.net:8445")
         .args(["--port", &addr.port().to_string(), "--aeon-port", "1", "--tailscale", "--home"])
         .arg(&home.0)
         .stderr(Stdio::piped())
@@ -71,6 +72,11 @@ async fn agents_cannot_reach_talk_even_with_the_pairing_key() {
             .header("x-talk", secret)
             .json(&json!({"list":""}))
     };
+    let policy =
+        |r: &reqwest::Response| r.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    assert!(policy(&api(local).send().await.unwrap()).contains("frame-src 'none';"));
+    let phone = api(remote).header("x-forwarded-for", "100.64.0.2").send().await.unwrap();
+    assert!(policy(&phone).contains("frame-src https://aeon.example.ts.net:8445;"));
     assert_eq!(api(local).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
         api(remote).header("x-forwarded-for", "100.64.0.2").send().await.unwrap().status(),
@@ -160,7 +166,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let delayed = release.clone();
     let ordinary = json!({"id":44,"title":"Reminder","kind":"direction","state":"open",
         "revision":7,"question":"When?","options":[{"effect":"answer","label":"Morning","detail":"9 am"}],
-        "canvas":["private"]});
+        "item_id":2,"canvas":[{"kind":"file","height":230,"scripted":true,
+            "caption":"A drawing","file":{"path":"page.html"}},{"kind":"measure","after":2}]});
     let listed = ordinary.clone();
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -175,7 +182,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
             assert_eq!(uri.query(),Some("item=2"));
             Json(json!({"origin":format!("http://127.0.0.1:{port}"), "shelves":[{"item_id":2,"assets":[
                 {"path":"sample.png","kind":"image","src":"2/sample.png?v=1"},
-                {"path":"page.html","kind":"html","src":"2/page.html?v=1"}
+                {"path":"page.html","kind":"html","src":"2/page.html?v=1"},
+                {"path":"busy.html","kind":"html","src":"2/busy.html?v=2","writing":true}
             ]}]}))
         }))
         .route("/2/sample.png",get(async || ([("content-type","image/png")],"test image")))
@@ -232,19 +240,22 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .unwrap();
     std::os::unix::fs::symlink("/bin/false", home.0.join("claude")).unwrap();
-    let launch = || {
-        Command::new(env!("CARGO_BIN_EXE_aeon-talk"))
+    let launch = |drawings: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aeon-talk"));
+        command
             .env_clear()
             .env("HOME", &home.0)
             .env("PATH", &home.0)
             .args(["--port", "0", "--aeon-port", &port.to_string(), "--home"])
             .arg(&home.0)
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap()
+            .kill_on_drop(true);
+        if drawings {
+            command.env("AEON_TALK_ASSETS", "http://127.0.0.1:17420");
+        }
+        command.spawn().unwrap()
     };
-    let mut child = launch();
+    let mut child = launch(true);
     let line =
         BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
     let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
@@ -282,6 +293,15 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let preview = async |path: &str, src: &str| {
         private("preview").json(&json!({"item":2,"path":path,"src":src})).send().await.unwrap()
     };
+    let pages = send("pages", json!(2)).await;
+    assert_eq!(
+        pages,
+        json!({"origin":"http://127.0.0.1:17420",
+        "pages":[{"path":"page.html","src":"2/page.html?v=1"}]})
+    );
+    let page = client.get(origin).send().await.unwrap();
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("frame-src http://127.0.0.1:17420;"), "{policy}");
     let picture = preview("sample.png", "2/sample.png?v=1").await;
     assert_eq!(picture.headers()["content-type"], "image/png");
     assert_eq!(picture.text().await.unwrap(), "test image");
@@ -293,6 +313,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(news["updates"][0], json!(["Latest reply", "Checking.", 29]));
     let settings = send("settings", json!({})).await;
     assert_eq!(settings["quick"], json!(["claude-haiku-test", "low"]));
+    assert_eq!(settings["drawings"], true);
     let mut config = settings["config"].clone();
     assert_eq!(config["model"], "claude-sonnet-5-6");
     assert_eq!(config["effort"], "low");
@@ -310,8 +331,10 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     send("configure", config.clone()).await;
     assert_eq!(send("settings", json!({})).await["config"], config);
     let dialogue = send("dialogues", json!("new")).await["id"].clone();
-    let tool =
-        async |action: Value| send("tool", json!({"action":action,"dialogue":dialogue})).await;
+    let first = send("session", json!({})).await["lease"].clone();
+    let tool = async |action: Value| {
+        send("tool", json!({"action":action,"dialogue":dialogue,"lease":first})).await
+    };
     // A browser replay identifies the same ordinary PCM, never a new turn.
     let upload =
         |pcm: Vec<u8>| private(&format!("hear?dialogue={dialogue}&segment=1")).body(pcm).send();
@@ -450,7 +473,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert_eq!(read["view"]["revision"], 3);
     assert_eq!(read["view"]["link"], "inbox/42");
     assert_eq!(read["view"]["id"], 42);
-    assert_eq!(read["view"]["sections"][1]["text"], "> **Water less on wet days.**");
+    assert_eq!(read["view"]["sections"][1]["text"], "Water less on wet days.");
     let draft = tool(json!({"tool":"edit_profile","old":"Blue","new":"Red"})).await;
     assert!(draft["say"].as_str().unwrap().contains("Replace. Blue\nWith. Red"));
     assert!(draft["review"].is_string() && draft.get("ticket").is_none());
@@ -461,10 +484,37 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     let typed = send("type", json!({"dialogue":dialogue,"text":"approve"})).await;
     assert_eq!(typed["text"], "approve");
     assert!(typed.get("ticket").is_none());
+    // A stop names the turns it knows. A replayed save keeps the same, stopped turn.
+    let body = json!({"dialogue":dialogue,"segment":"typed","text":"Cancelled question"});
+    let (saved, retry) = tokio::join!(send("type", body.clone()), send("type", body.clone()));
+    assert_eq!(saved, retry);
+    // A lost stop leaves an unanswered save. A different request cannot quote it.
+    let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;
+    assert_eq!(refused["ok"], false);
+    send("dialogues", json!({"cancel":{"dialogue":dialogue,"turns":[saved["id"]]}})).await;
+    assert_eq!(send("type", body).await, saved);
+    let refused = tool(json!({"tool":"send","turns":[saved["id"]],"agreed":"No"})).await;
+    assert_eq!(refused["ok"], false);
+    assert!(refused["receipt"].as_str().unwrap().contains("Captain excerpt unavailable"));
+    // Words stay out of later questions until the call that answers them names them.
+    let other = send("dialogues", json!("new")).await["id"].clone();
+    let zircon = send("type", json!({"dialogue":other,"text":"Read the zircon card"})).await;
+    let read = json!({"tool":"card","id":42,"aloud":true});
+    for (parts, matches) in [(json!([]), "0 matches"), (json!([zircon["id"]]), "1 matches")] {
+        send("tool", json!({"dialogue":other,"action":read,"parts":parts})).await;
+        let recalled = tool(json!({"tool":"recall","query":"zircon"})).await;
+        assert!(recalled["receipt"].as_str().unwrap().starts_with(matches), "{recalled}");
+    }
     assert!(messages.try_recv().is_err());
     let cards = send("inbox", json!({})).await;
     assert_eq!(cards["cards"][0]["options"][0]["detail"], "9 am");
     assert!(cards["cards"][0].get("canvas").is_none());
+    let drawing = json!({"page":{"item":2,"height":230,"path":"page.html"},"title":"A drawing"});
+    assert_eq!(cards["cards"][0]["evidence"][0], drawing);
+    let read = tool(json!({"tool":"card","id":44,"aloud":true})).await;
+    assert_eq!(read["card"]["evidence"][0], drawing);
+    assert_eq!(read["view"]["sections"][1], drawing);
+    assert_eq!(read["card"]["evidence"][1]["measure"]["after"], 2);
     let lease = send("session", json!({})).await["lease"].clone();
     let select = |id, revision, label: &str| {
         json!({
@@ -485,6 +535,32 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     )
     .await;
     assert_eq!(tap["say"], voice["say"]);
+    assert_eq!(tap["answer"], voice["answer"]);
+    assert_eq!(
+        tap["answer"],
+        json!({"id":44,"question":"When?","index":0,"label":"Morning","detail":"9 am"})
+    );
+    // Typed-only requests cannot create or replace the voice review. An old
+    // page learns about takeover on the next poll or upload, whichever is first.
+    let other = send("type", json!({"dialogue":dialogue,"text":"Add a directive."})).await;
+    assert!(other["id"].is_number());
+    let quiet = send(
+        "tool",
+        json!({"dialogue":dialogue,"action":{"tool":"directive","text":"No releases."}}),
+    )
+    .await;
+    assert!(quiet.get("review").is_none());
+    assert!(quiet["say"].as_str().unwrap().contains("Nothing changed"));
+    for path in ["updates", "hear?dialogue=1", "think", "tool"] {
+        let response = private(path)
+            .header("x-talk-session", first.as_str().unwrap())
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response.text().await.unwrap().contains("Tap the mic"));
+    }
     assert_eq!(tap["ordinary"], true);
     assert!(tap["review"].is_string() && tap.get("ticket").is_none());
     assert_eq!(decline["ordinary"], false);
@@ -494,8 +570,8 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
     assert!(!home.0.join("talk").exists());
     child.kill().await.unwrap();
 
-    // A fresh process must honor the saved model and effort as well.
-    let mut child = launch();
+    // A fresh process without the launcher must honor the saved preferences too.
+    let mut child = launch(false);
     let line =
         BufReader::new(child.stderr.take().unwrap()).lines().next_line().await.unwrap().unwrap();
     let (origin, secret) = line.split_whitespace().last().unwrap().split_once("/#").unwrap();
@@ -513,5 +589,7 @@ async fn private_link_saved_preferences_and_no_voice_side_effects() {
         .await
         .unwrap();
     assert_eq!(reopened["config"], config);
+    assert_eq!(reopened["drawings"], false);
+    assert_eq!(reopened["aeon"], format!("http://127.0.0.1:{port}"));
     child.kill().await.unwrap();
 }

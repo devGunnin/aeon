@@ -59,6 +59,7 @@ struct App {
     aeon_home: PathBuf,
     aeon_port: u16,
     origins: Vec<String>,
+    assets: [Option<String>; 2],
     pairing: String,
     aeon_local: String,
     aeon_remote: Option<String>,
@@ -72,6 +73,9 @@ struct App {
     voice: speech::Speech,
     hearing: speech::Speech,
     agent: agent::Agent,
+    // A typed question on another device has its own, like its own model lane.
+    thoughts: [dialogue::Thought; 2],
+    around: Mutex<Option<(Instant, Value)>>,
 }
 
 impl App {
@@ -132,6 +136,10 @@ async fn main() -> Result<()> {
         aeon_port: args.aeon_port,
         aeon: aeon::Aeon::new(args.aeon_port)?,
         aeon_local: format!("http://127.0.0.1:{}", args.aeon_port),
+        assets: [
+            access::asset_origin("AEON_TALK_ASSETS", &origins[0]),
+            origins.get(1).and_then(|o| access::asset_origin("AEON_TALK_REMOTE_ASSETS", o)),
+        ],
         pairing: access::nonce()?,
         origins,
         aeon_remote,
@@ -142,6 +150,8 @@ async fn main() -> Result<()> {
         segments: Mutex::default(),
         tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
+        thoughts: Default::default(),
+        around: Mutex::default(),
         voice: speech::Speech::new(&home, speech::Mode::Speak),
         hearing: speech::Speech::new(&home, speech::Mode::Hear),
         home,
@@ -168,15 +178,18 @@ fn router(app: Arc<App>) -> Router {
         .route("/talk.js", asset!("talk.js", "text/javascript"))
         .route("/audio.mjs", asset!("audio.mjs", "text/javascript"))
         .route("/sources.mjs", asset!("sources.mjs", "text/javascript"))
+        .route("/still.js", asset!("../../web/still.js", "text/javascript"))
         .route("/wave.mjs", asset!("wave.mjs", "text/javascript"))
         .route("/worklet.js", asset!("worklet.js", "text/javascript"))
         .route("/api/settings", post(settings))
         .route("/api/configure", post(configure))
         .route("/api/dialogues", post(dialogues))
         .route("/api/prepare", post(prepare))
+        .route("/api/progress", post(progress))
         .route("/api/hear", post(hear).layer(DefaultBodyLimit::max(120 * 32000)))
         .route("/api/type", post(typed))
         .route("/api/preview", post(preview))
+        .route("/api/pages", post(inbox::pages))
         .route("/api/glance", post(glance))
         .route("/api/session", post(session))
         .route("/api/cancel", post(cancel))
@@ -237,9 +250,33 @@ async fn authorize(
         return (StatusCode::FORBIDDEN, "Tap Talk in the Aeon chat to open it here.")
             .into_response();
     }
+    // A typed-only page never claims the mic. Check ownership and invalidate
+    // a pending review together so a delayed upload cannot cancel a new call.
+    if let Some(lease) = headers.get("x-talk-session") {
+        let mut gate = app.gate.lock().unwrap();
+        if !gate.owns(lease.to_str().unwrap_or_default()) {
+            return (
+                StatusCode::CONFLICT,
+                "Talk continued on another device. Tap the mic to bring it back here.",
+            )
+                .into_response();
+        }
+        if matches!(request.uri().path(), "/api/hear" | "/api/type") {
+            gate.clear();
+        }
+    }
     let mut response = next.run(request).await;
     let out = response.headers_mut();
-    out.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'".parse().unwrap());
+    let frames = app.assets[usize::from(origin != &app.origins[0])].as_deref().unwrap_or("'none'");
+    out.insert(
+        header::CONTENT_SECURITY_POLICY,
+        format!(
+            "default-src 'self'; img-src 'self' blob:; frame-src {frames}; frame-ancestors 'none'; \
+             base-uri 'none'; object-src 'none'; form-action 'none'"
+        )
+        .parse()
+        .unwrap(),
+    );
     out.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     out.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     out.insert(
@@ -258,12 +295,11 @@ async fn settings(State(app): Shared, headers: axum::http::HeaderMap) -> Reply {
         settings.model = model.into();
         settings.effort = effort.into();
     }
-    let aeon = if headers[header::ORIGIN] == app.origins[0] {
-        Some(&app.aeon_local)
-    } else {
-        app.aeon_remote.as_ref()
-    };
-    let result = json!({"config":*settings,"defaultPrompt":settings::DEFAULT,"catalog":catalog,"quick":quick,"deep":catalog.suggest(true),"aeon":aeon});
+    let local = headers[header::ORIGIN] == app.origins[0];
+    let aeon = if local { Some(&app.aeon_local) } else { app.aeon_remote.as_ref() };
+    // An older launcher, or none, supplies no asset site to frame.
+    let drawings = app.assets[usize::from(!local)].is_some();
+    let result = json!({"config":*settings,"defaultPrompt":settings::DEFAULT,"catalog":catalog,"quick":quick,"deep":catalog.suggest(true),"aeon":aeon,"drawings":drawings});
     *app.catalog.lock().unwrap() = Some(catalog);
     Ok(Json(result))
 }
@@ -283,6 +319,7 @@ enum Library {
     List(String),
     Open(i64),
     Forget(i64),
+    Cancel { dialogue: i64, turns: Vec<i64> },
 }
 
 async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
@@ -291,54 +328,81 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
         Library::List(query) => json!({"dialogues":app.memory.list(&query)?}),
         Library::Open(id) => json!({"turns":app.memory.history(id,usize::MAX)?}),
         Library::Forget(id) => {
-            app.gate.lock().unwrap().clear();
+            app.gate.lock().unwrap().forget(id);
+            app.thoughts.iter().for_each(|thought| thought.forget(id, None));
             app.memory.forget(id)?;
+            json!({})
+        }
+        Library::Cancel { dialogue, turns } => {
+            app.thoughts.iter().for_each(|thought| thought.forget(dialogue, Some(&turns)));
+            app.memory.cancel(dialogue, &turns)?;
             json!({})
         }
     }))
 }
 
 async fn prepare(State(app): Shared) -> Reply {
+    drop(app.look_around());
     // Explain a blocked subscription before downloading or loading voice models.
     app.warm().await?;
-    // Serialize first use to limit peak memory and disk activity.
-    app.hearing.prepare().await?;
-    app.voice.prepare().await?;
+    // A disconnect drops the handle but leaves the serial downloads running.
+    tokio::spawn(async move {
+        app.hearing.prepare().await?;
+        app.voice.prepare().await
+    })
+    .await
+    .context("Voice setup stopped")??;
     Ok(Json(json!({})))
+}
+
+async fn progress(State(app): Shared) -> Reply {
+    let (done, total) = app.hearing.progress().or_else(|| app.voice.progress()).unwrap_or_default();
+    Ok(Json(json!({"done": done, "total": total})))
 }
 
 #[derive(Deserialize)]
 struct Hear {
     dialogue: i64,
-
     segment: Option<String>,
 }
 async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Reply {
+    save(app, query.dialogue, query.segment, Input::Audio(audio)).await
+}
+
+#[derive(Hash)]
+enum Input {
+    Audio(Bytes),
+    Typed(String),
+}
+
+impl Input {
+    async fn words(self, app: &App) -> Result<String> {
+        match self {
+            Self::Audio(pcm) => app.hearing.transcribe(&pcm).await,
+            Self::Typed(text) => Ok(text),
+        }
+    }
+}
+
+// Replayed saves share one result, without caching the audio.
+async fn save(app: Arc<App>, dialogue: i64, segment: Option<String>, input: Input) -> Reply {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    app.gate.lock().unwrap().clear();
-    let Some(segment) = query.segment else {
-        let text = app.hearing.transcribe(&audio).await?;
-        return Ok(Json(app.heard(query.dialogue, text)?));
+    let Some(segment) = segment else {
+        return Ok(Json(app.heard(dialogue, input.words(&app).await?)?));
     };
-    // The browser may replay a body even after recognition started. Save
-    // once, independently of the HTTP connection, without caching any PCM.
     let mut hash = DefaultHasher::new();
-    audio.hash(&mut hash);
+    input.hash(&mut hash);
     let fingerprint = hash.finish();
     let receipt = {
         let mut cache = app.segments.lock().unwrap();
         cache.retain(|_, (start, _, result)| {
-            result.borrow().is_none() || start.elapsed().as_secs() < 300
+            start.elapsed().as_secs() < 300 || result.borrow().is_none()
         });
-        let (_, original, receipt) = cache.entry((query.dialogue, segment)).or_insert_with(|| {
+        let (_, original, receipt) = cache.entry((dialogue, segment)).or_insert_with(|| {
             let (sender, receiver) = watch::channel(None);
             let job = app.clone();
             tokio::spawn(async move {
-                let result = async {
-                    let text = job.hearing.transcribe(&audio).await?;
-                    job.heard(query.dialogue, text)
-                }
-                .await;
+                let result = input.words(&job).await.and_then(|text| job.heard(dialogue, text));
                 sender.send_replace(Some(result.map_err(|err| format!("{err:#}"))));
             });
             (Instant::now(), fingerprint, receiver)
@@ -355,17 +419,18 @@ async fn hear(State(app): Shared, Query(query): Query<Hear>, audio: Bytes) -> Re
 #[serde(deny_unknown_fields)]
 struct Typed {
     dialogue: i64,
+    segment: Option<String>,
     text: String,
 }
 // A typed turn is the Captain's own words, like a heard one. It ends any
-// pending review and can never be a confirmation.
+// pending review on this device and can never be a confirmation.
 async fn typed(State(app): Shared, Json(turn): Json<Typed>) -> Reply {
-    app.gate.lock().unwrap().clear();
     let text = turn.text.trim();
     if text.chars().count() > 2000 {
         return Err(anyhow::anyhow!("Keep a typed message under 2,000 characters.").into());
     }
-    Ok(Json(app.heard(turn.dialogue, text.to_owned())?))
+    app.look_around().await;
+    save(app, turn.dialogue, turn.segment, Input::Typed(text.to_owned())).await
 }
 
 #[derive(Deserialize)]
@@ -388,8 +453,12 @@ async fn glance(State(app): Shared) -> Reply {
         "waiting":brief["waiting_on_captain"].as_array().map_or(0, Vec::len)})))
 }
 
-async fn think(State(app): Shared, Json(request): Json<dialogue::Think>) -> Reply {
-    Ok(Json(app.think(request).await?))
+async fn think(
+    State(app): Shared,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<dialogue::Think>,
+) -> Reply {
+    Ok(Json(app.think(request, headers.contains_key("x-talk-session")).await?))
 }
 
 #[derive(Deserialize)]
@@ -399,21 +468,20 @@ struct Call {
     #[serde(default)]
     lease: String,
     request_id: Option<String>,
+    #[serde(default)]
+    parts: Vec<i64>,
 }
 async fn tool(State(app): Shared, Json(call): Json<Call>) -> Reply {
-    let Call { dialogue, action, request_id, lease } = call;
+    let Call { dialogue, action, request_id, lease, parts } = call;
     let Some(id) =
         request_id.filter(|_| matches!(action, aeon::Tool::Send { .. } | aeon::Tool::Ask { .. }))
     else {
-        return Ok(Json(app.tool(dialogue, action, &lease).await?));
+        return Ok(Json(app.tool(dialogue, action, &lease, &parts).await?));
     };
     let job = app.clone();
-    once(
-        &app,
-        dialogue,
-        format!("tool-{id}"),
-        async move { job.tool(dialogue, action, &lease).await },
-    )
+    once(&app, dialogue, format!("tool-{id}"), async move {
+        job.tool(dialogue, action, &lease, &parts).await
+    })
     .await
 }
 
@@ -451,7 +519,7 @@ async fn once(
     run: impl Future<Output = Result<Value>> + Send + 'static,
 ) -> Reply {
     // Chromium can replay a POST on a reused connection after delivery but before
-    // response headers. Keep the same outcome for the browser's 10-second deadline.
+    // response headers. Keep the same outcome for the browser's 15-second deadline.
     let receipt = {
         let mut receipts = app.tool_receipts.lock().unwrap();
         receipts.retain(|_, (started, _)| started.elapsed() < Duration::from_secs(60));
