@@ -781,7 +781,7 @@ function listening(words) {
 // discarded with its read-back.
 function pause(message) {
   const answer = playback?.say ?? interrupted?.say;
-  if (call?.hear.recording() && !call.hear.finish()) call.hear.discard();
+  if (call?.hear.recording() && !call.hear.finish("pause")) call.hear.discard();
   const hint = message ?? "Kept on this page · Tap the mic to continue";
   message ??= answer || "Tap the mic to continue.";
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
@@ -844,6 +844,9 @@ function explain(err) {
   if (err.name === "NotFoundError") return "I can’t find a microphone. Connect one and tap to try again.";
   if (err.name === "NotReadableError") return "The microphone is busy. Close other calls and tap to try again.";
   const message = err.message;
+  if (intake?.parts.length && /generation timed out|superseded|Claude returned|I couldn't work that out|No reply\./.test(message)) {
+    return "I couldn’t answer. I kept your request. Just say “try again” or add a correction.";
+  }
   if (/generation timed out/.test(message)) return "That took too long. Try asking again.";
   if (/superseded/.test(message)) return "Another question interrupted this one. Please ask again.";
   if (/Local speech:/.test(message)) return "Voice setup failed. Check Activity for details and tap the mic to retry.";
@@ -930,7 +933,7 @@ function speechEnd(pcm, reason) {
       return false;
     }
     let heard;
-    try { heard = await lane.enqueue(pcm, lease); }
+    try { heard = await lane.enqueue(pcm, lease, reason); }
     finally { if (signal.aborted && lane === intake) parked(); }
     if (!signal.aborted && !heard.text && pcm.length > 2 * 16000) {
       const note = node("small", "Didn’t catch that");
@@ -967,8 +970,9 @@ async function ask(text, field) {
     signal.throwIfAborted();
     // The save outlives an empty interruption, and a tap leaves it out of the request.
     // Words that could not be saved go back where they were typed.
+    const parts = lane.parts;
     await lane.enqueue(text, lease).catch(err => {
-      if (field && !field.value && !signal.aborted) field.value = text;
+      if (field && !field.value && lane === intake && parts === lane.parts) field.value = text;
       throw err;
     });
   });
@@ -1119,7 +1123,7 @@ async function turn(lane, signal, reason, before) {
       if (result.recalled && !turn) activity("Recalled earlier conversations", "history")(result.recalled.join(" · "));
       if (result.say) {
         lane.parts = [];
-        lane.missing = lane.notice = undefined;
+        lane.missing = lane.lost = lane.notice = undefined;
         return await reply(result, signal);
       }
       const tool = await run(result.action);
@@ -1251,8 +1255,8 @@ async function decide(pcm, reason, armed, signal) {
 async function reply(result, signal, echo = false) {
   const { say, link } = result;
   const silent = muted || !call?.ready;
-  // After a question a lone "A" can be the chosen option. Otherwise it is a cough.
-  if (intake) intake.asked = /\?\W*$/.test(say);
+  // Card readouts ask a question, then end with the options or suggestion.
+  if (intake) intake.asked = !!result.card || /\?\W*$/.test(say);
   if (silent && result.review) {
     api("cancel", result.review).catch(() => {});
     reset(sourcesBar);
@@ -1457,7 +1461,7 @@ async function openConversation(id) {
   }
   const resume = node("button", "Continue this conversation");
   resume.onclick = () => {
-    intake = null;
+    if (intake?.dialogue !== id) intake = null;
     question("");
     draw();
     remember(id);

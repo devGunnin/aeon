@@ -233,20 +233,24 @@ impl App {
         let around = self.around.lock().unwrap().as_ref().map(|(_, view)| view.clone());
         let mut input = json!({"reply_preferences":settings.prompt,"summary":note,"recent":history,
             "earlier_matches":recall,"current_captain":{"id":turn,"parts":parts,"text":current},"observations":observations});
-        if let Some(around) = around.filter(|view| view != &json!({})) {
-            input["around"] = around;
-        }
         if last {
             input["instruction"] =
                 "Last round. Use say now. Give the answer so far and say what remains uncertain."
                     .into();
         }
         let ask = async |input: &Value| {
-            let (app, text) = (self.clone(), input.to_string());
+            let app = self.clone();
             let (model, effort) = (settings.model.clone(), settings.effort.clone());
-            let question = format!("{model} {effort} {text}");
-            let call =
-                move || async move { app.agent.ask(SYSTEM, &text, &model, &effort, voice).await };
+            // Keep the original snapshot for a pending answer. A cough can refresh
+            // Chat during a long turn, but only new words or observations change it.
+            let question = format!("{model} {effort} {input}");
+            let call = || {
+                let mut prompt = input.clone();
+                if let Some(view) = around.as_ref().filter(|v| **v != json!({})) {
+                    prompt["around"] = view.clone();
+                }
+                async move { app.agent.ask(SYSTEM, &prompt.to_string(), &model, &effort, voice).await }
+            };
             self.thoughts[usize::from(voice)].ask((dialogue, &parts), question, call).await
         };
         let decision = match interpret(&ask(&input).await?) {

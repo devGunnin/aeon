@@ -75,9 +75,9 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
     active = false;
     ticket = null;
   };
-  hear.finish = () => {
+  hear.finish = (reason = "finish") => {
     if (!active || ticket) return false;
-    flush("finish");
+    flush(reason);
     return true;
   };
   hear.recording = () => active;
@@ -115,11 +115,12 @@ export class Intake {
     this.parts = [];
   }
 
-  // Speech that was lost for certain: a failed save or skipped audio. A first save can
-  // fail before the page even knows the conversation number. Keep the gap with these
-  // words, separate from later playback notices. A sound without words is no gap.
-  miss(reason) {
-    this.missing ??= { after_parts: this.parts.length, reason };
+  // Retyping can repair a single failed message, never a separate gap in the audio.
+  miss(reason, typed) {
+    if (!this.missing || (this.lost && !typed)) {
+      this.missing = { after_parts: this.parts.length, reason };
+      this.lost = typed;
+    } else if (this.lost !== typed) this.lost = undefined;
   }
 
   told(say) {
@@ -168,7 +169,7 @@ export class Intake {
   }
 
   // Speech as PCM, or typed words as a string.
-  enqueue(input, lease) {
+  enqueue(input, lease, reason) {
     const parts = this.parts;
     landing.set(parts, this.saving + 1);
     this.depth++;
@@ -181,6 +182,12 @@ export class Intake {
         await this.upload("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
       // The library keeps a cough that came back as "Uh". The request does not.
       if (parts === this.parts && heard.text && (typed || !wordless(heard.text, this.asked))) parts.push(typed ? { ...heard, typed } : heard);
+      // Only an open draft can have a missing middle or a cut-off ending. Don't
+      // carry an isolated noise forward to the next, unrelated request.
+      if (parts === this.parts && parts.length && !typed) {
+        if (reason === "pause") this.miss("The microphone paused mid-phrase.");
+        else if (!heard.text && input.length > 2 * 16000) this.miss("Several seconds of audio yielded no words.");
+      }
       // Typed words that failed went back into the box. Sending them again closes their gap.
       if (parts === this.parts && typed && input === this.lost) this.missing = this.lost = undefined;
       return heard;
@@ -191,9 +198,8 @@ export class Intake {
     });
     this.tail = job.catch(() => {
       if (parts !== this.parts) return;
-      if (typed && !this.missing) this.lost = input;
-      this.miss(typed ? "A typed message could not be saved." :
-        "About " + Math.ceil(input.length / 16000) + " seconds of speech could not be saved.");
+      if (typed) this.miss("A typed message could not be saved.", input);
+      else this.miss("About " + Math.ceil(input.length / 16000) + " seconds of speech could not be saved.");
     });
     return job;
   }

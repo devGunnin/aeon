@@ -697,6 +697,44 @@ test("a cough neither opens a request, joins one, nor leaves a gap behind", asyn
   assert.deepEqual(lane.observations(), []);
 });
 
+test("a long blank inside a draft keeps both sides and flags the gap, even with saves queued", async () => {
+  const lane = new Intake(async (_, pcm) => pcm, 1);
+  await Promise.all([
+    lane.enqueue({ id: 1, text: "For the garden," }),
+    lane.enqueue({ text: "", length: 3 * 16000 }),
+    lane.enqueue({ id: 2, text: "send that." }),
+  ]);
+  assert.deepEqual(lane.parts.map(part => part.id), [1, 2]);
+  assert.equal(lane.observations()[0].missing.after_parts, 1);
+  lane.discard();
+  assert.deepEqual(lane.observations(), []);
+});
+
+test("leaving mid-phrase keeps the words but flags the cut, unlike tapping finish", async () => {
+  for (const reason of ["pause", "finish"]) {
+    const lane = new Intake(async () => ({ id: 1, text: "Send the plan" }), 1);
+    const hear = detector(() => {}, (pcm, why) => lane.enqueue(pcm, null, why));
+    for (let i = 0; i < 10; i++) hear({ samples: new Int16Array(640), level: .1 }, false);
+    assert.ok(hear.finish(reason));
+    await lane.tail;
+    assert.equal(lane.parts[0].text, "Send the plan");
+    assert.equal(lane.observations()[0]?.missing?.after_parts, reason === "pause" ? 1 : undefined);
+  }
+});
+
+test("retyping a failed save cannot repair a separate audio gap", async () => {
+  let fail = true;
+  const lane = new Intake(async (_, body) => {
+    if (fail) throw Error("offline");
+    return { id: 1, text: body.text };
+  }, 1);
+  await assert.rejects(lane.enqueue("Send the plan"));
+  lane.miss("Audio skipped during speech.");
+  fail = false;
+  await lane.enqueue("Send the plan");
+  assert.match(lane.observations()[0].missing.reason, /Audio skipped/);
+});
+
 test("typed words that failed and are sent again leave no gap", async () => {
   let fail = true;
   const lane = new Intake(async (path, body) => {
