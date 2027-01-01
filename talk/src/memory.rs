@@ -288,16 +288,27 @@ impl Memory {
     }
 
     /// A long run of tool calls must not push agreed points out of recent history.
+    /// Each reply adds a short note, so the wait to hear it does not grow with the
+    /// conversation. The newest notes that fit are the summary, oldest first.
     pub fn summary(&self, dialogue: i64) -> Result<Option<String>> {
-        Ok(self
-            .db()?
-            .query_row(
-                "SELECT text FROM dialogue_context WHERE dialogue=?1 AND role='note'
-                 AND visible ORDER BY id DESC LIMIT 1",
-                [dialogue],
-                |r| r.get(0),
-            )
-            .optional()?)
+        let db = self.db()?;
+        let mut stmt = db.prepare_cached(
+            "SELECT text FROM dialogue_context WHERE dialogue=?1 AND role='note'
+             AND visible ORDER BY id DESC",
+        )?;
+        let mut notes = Vec::new();
+        let mut room = 6000;
+        for note in stmt.query_map([dialogue], |r| r.get::<_, String>(0))? {
+            let note = note?;
+            let size = note.chars().count() + 1;
+            if size > room && !notes.is_empty() {
+                break;
+            }
+            room = room.saturating_sub(size);
+            notes.push(note);
+        }
+        notes.reverse();
+        Ok((!notes.is_empty()).then(|| notes.join("\n")))
     }
 
     /// Everything saved, for the library.
@@ -571,6 +582,32 @@ mod tests {
         assert!(db.recall(other, "amber saffron")?.is_empty());
         assert_eq!(db.summary(d)?.as_deref(), Some("Azure"));
         assert_eq!(db.recent(d, 60)?[1]["text"], "Blue");
+        Ok(())
+    }
+
+    #[test]
+    fn the_summary_is_every_note_still_in_view_oldest_first_within_bounds() -> Result<()> {
+        let home = Home::new()?;
+        let db = Memory::open(&home.0)?;
+        let d = db.start()?;
+        for (words, note, stop) in [
+            ("One", "Agreed: red", false),
+            ("Two", "Agreed: green", true),
+            ("Three", "Open: blue?", false),
+        ] {
+            let id = db.hear(d, words)?;
+            db.reply(d, &[id], Some(note), "Noted.")?;
+            if stop {
+                db.cancel(d, &[id])?;
+            }
+        }
+        assert_eq!(db.summary(d)?.as_deref(), Some("Agreed: red\nOpen: blue?"));
+        // Old notes give way to new ones, whole.
+        for letter in ["a", "b", "c"] {
+            let id = db.hear(d, "More")?;
+            db.reply(d, &[id], Some(&letter.repeat(2500)), "Noted.")?;
+        }
+        assert_eq!(db.summary(d)?.unwrap(), format!("{}\n{}", "b".repeat(2500), "c".repeat(2500)));
         Ok(())
     }
 

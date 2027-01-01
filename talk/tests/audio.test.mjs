@@ -132,17 +132,25 @@ test("continuations queue behind dialogue creation and delayed middle recognitio
   assert.deepEqual(likelyReads("Read card 42."), [{ tool: "card", id: 42, aloud: true, summary: true }]);
 });
 
-test("an empty or failed segment leaves a gap even if the next save succeeds", async () => {
+test("noise, a failed save and a long backlog cost none of the words around them", async () => {
+  const stops = [], lost = [], hold = Promise.withResolvers();
   const lane = new Intake(async (_, n) => {
-    if (n === 2) throw Error("offline");
-    return { id: n, text: n === 1 ? "" : "send" };
-  }, 1);
+    if (n.cancel) return stops.push(n);
+    if (n === 3) throw Error("offline");
+    if (n === 5) await hold.promise;
+    return { id: n, text: n === 2 ? "" : "part " + n };
+  }, 1, input => lost.push(input));
   await lane.enqueue(1);
-  assert.equal(lane.gap, true);
-  lane.gap = false;
-  await Promise.allSettled([lane.enqueue(2), lane.enqueue(3)]);
-  assert.equal(lane.gap, true);
-  assert.equal(lane.parts.at(-1).text, "send");
+  await lane.enqueue(2);
+  await Promise.allSettled([lane.enqueue(3), lane.enqueue(4)]);
+  assert.deepEqual(lane.parts.map(part => part.id), [1, 4]);
+  // The failed save is reported, so the rest is not taken for the whole request.
+  assert.deepEqual(lost, [3]);
+  const backlog = Array.from({ length: 12 }, (_, i) => lane.enqueue(5 + i));
+  hold.resolve();
+  await Promise.all(backlog);
+  assert.deepEqual(lane.parts.map(part => part.id), [1, 4, ...backlog.keys().map(i => 5 + i)]);
+  assert.equal(stops.length, 0);
 });
 
 test("steady noise settles, a soft voice above the floor survives, finish drains", () => {
@@ -187,11 +195,11 @@ test("complete choices and sentence endings go through to the model", () => {
   }
 });
 
-test("late consecutive audio survives, gaps require repair, confirmations fail closed", () => {
+test("late or dropped audio keeps ordinary speech, confirmations fail closed", () => {
   let ticket = null, gaps = 0, stopped = 0, now = 0, sequence = 0;
   const heard = [];
   const call = new AudioCall(() => {}, pcm => heard.push(pcm), () => {}, () => stopped++,
-    () => ticket, decision => { if (decision) ticket = null; gaps++; });
+    () => ticket, () => { ticket = null; gaps++; });
   const feed = (count, level) => {
     for (let i = 0; i < count; i++) {
       call.receive({ sequence: sequence++, samples: new Int16Array(640), level }, now += 40);
@@ -205,15 +213,22 @@ test("late consecutive audio survives, gaps require repair, confirmations fail c
   assert.equal(heard.length, 6);
   assert.equal(gaps, 0);
   assert.equal(stopped, 0);
+  // Frames dropped while idle and in the middle of a phrase.
   sequence++;
   feed(1, 0);
-  assert.equal(gaps, 1);
+  feed(6, .08);
+  sequence += 3;
+  feed(6, .08);
+  feed(15, 0);
+  assert.equal(heard.length, 7);
+  assert.equal(heard[6].length, (1 + 12 + 15) * 640);
+  assert.equal(gaps, 0);
   assert.equal(stopped, 0);
   ticket = "armed";
   now += 600;
   feed(1, 0);
   assert.equal(stopped, 0);
-  assert.equal(gaps, 2);
+  assert.equal(gaps, 1);
   assert.equal(ticket, null);
   assert.equal(call.hear.confirming(), false);
 });
@@ -240,12 +255,10 @@ test("discard separates a repeat from saved, failed and still queued fragments",
   }, 1);
   await lane.enqueue(1);
   await assert.rejects(lane.enqueue(2));
-  assert.ok(lane.gap);
   const queued = lane.enqueue(3);
   lane.discard();
   await Promise.all([queued, lane.enqueue(4)]);
   assert.deepEqual(lane.parts, [{ id: 4, text: "read the queue" }]);
-  assert.equal(lane.gap, false);
 });
 
 test("a stop only forgets the open request, whether or not Talk hears of it", async () => {
@@ -256,7 +269,7 @@ test("a stop only forgets the open request, whether or not Talk hears of it", as
     return { id: body.text ? 3 : body, text: body.text ?? "words" };
   }, 1);
   await lane.enqueue(1);
-  const late = [lane.enqueue(2), lane.enqueue("typed words", "typed")];
+  const late = [lane.enqueue(2), lane.enqueue("typed words")];
   await new Promise(setImmediate);
   lane.discard();
   // Saves still on their way have no turn to name. They simply never join a request.
@@ -275,19 +288,18 @@ test("typed words wait their turn behind speech and join the same request", asyn
     calls.push(path.split("&")[0]);
     return path === "type" ? { id: 2, text: body.text } : { id: body, text: "spoken" };
   }, 5);
-  const typed = lane.enqueue("Read the queue", "typed");
+  const typed = lane.enqueue("Read the queue");
   assert.equal(lane.depth, 1);
   await Promise.all([typed, lane.enqueue(3)]);
   assert.deepEqual(calls, ["type", "hear?dialogue=5"]);
   assert.deepEqual(lane.parts, [{ id: 2, text: "Read the queue", typed: true }, { id: 3, text: "spoken" }]);
-  // A noise after typed words is no gap in them. After spoken words it may hide one.
+  // A noise adds nothing after typed or spoken words and takes nothing away.
   const noisy = new Intake(async (path, body) => ({ id: 1, text: body.text ?? "" }), 5);
-  await noisy.enqueue("Read the queue", "typed");
-  await noisy.enqueue(2, "quiet");
-  assert.ok(!noisy.gap);
+  await noisy.enqueue("Read the queue");
+  await noisy.enqueue(2);
   noisy.parts.push({ id: 3, text: "and then" });
-  await noisy.enqueue(4, "quiet");
-  assert.ok(noisy.gap);
+  await noisy.enqueue(4);
+  assert.deepEqual(noisy.parts.map(part => part.text), ["Read the queue", "and then"]);
 });
 
 test("only an open typed save retries, with its original segment and session", async () => {
@@ -301,7 +313,7 @@ test("only an open typed save retries, with its original segment and session", a
       }
       return { id: 1, text: body.text };
     }, 1);
-    const save = lane.enqueue("Hello", "typed", "session");
+    const save = lane.enqueue("Hello", "session");
     if (stopped) await assert.rejects(save);
     else await save;
     assert.equal(calls.length, stopped ? 1 : 2);
@@ -318,7 +330,7 @@ test("typed words survive a short outage unless they are replaced meanwhile", as
       if (++calls < 4) throw new DOMException("offline", "NetworkError");
       return { id: 1, text: body.text };
     }, 1);
-    const save = lane.enqueue("Hello", "typed").then(() => true, () => false);
+    const save = lane.enqueue("Hello").then(() => true, () => false);
     for (let i = 0; i < 6; i++) {
       await new Promise(setImmediate);
       if (replaced && calls === 2) lane.discard();
@@ -338,7 +350,7 @@ test("words stopped before their conversation exists are not retried", async () 
     if (calls.length === 2) return { id: 1 };
     throw new DOMException("offline", "NetworkError");
   });
-  await assert.rejects(lane.enqueue("Hello", "typed"));
+  await assert.rejects(lane.enqueue("Hello"));
   assert.deepEqual(calls, ["dialogues", "dialogues", "type"]);
 });
 
@@ -352,21 +364,20 @@ test("noise while typing, a replacement, and speech after a failed save", async 
     }
     return { id: 2, text: body };
   }, 1);
-  const first = lane.enqueue("first", "typed");
-  const noise = lane.enqueue(0, "quiet");
+  const first = lane.enqueue("first");
+  const noise = lane.enqueue("");
   save.resolve();
   await Promise.all([first, noise]);
-  assert.ok(!lane.gap);
-  assert.equal(lane.parts[0].text, "first");
+  assert.deepEqual(lane.parts.map(part => part.text), ["first"]);
 
   lane.discard();
-  const failed = lane.enqueue("lost", "typed");
-  await Promise.all([assert.rejects(failed), lane.enqueue(1, "quiet")]);
-  assert.ok(lane.gap);
+  const failed = lane.enqueue("lost");
+  await Promise.all([assert.rejects(failed), lane.enqueue(1)]);
+  // The spoken words that did arrive stand on their own.
+  assert.deepEqual(lane.parts.map(part => part.text), [1]);
   lane.discard();
-  await lane.enqueue("fresh", "typed");
-  assert.equal(lane.parts[0].text, "fresh");
-  assert.ok(!lane.gap);
+  await lane.enqueue("fresh");
+  assert.deepEqual(lane.parts.map(part => part.text), ["fresh"]);
 });
 
 test("broken confirmation drains its tail and accepts a fresh hands-free turn", async () => {
@@ -375,8 +386,7 @@ test("broken confirmation drains its tail and accepts a fresh hands-free turn", 
     const starts = [], recordings = [];
     const controller = new AbortController();
     const call = new AudioCall(key => { starts.push(key); ticket = null; },
-      pcm => recordings.push(pcm), () => {}, assert.fail, () => ticket, broken => {
-        assert.ok(broken);
+      pcm => recordings.push(pcm), () => {}, assert.fail, () => ticket, () => {
         ticket = null;
         controller.abort();
         drained = call.drain(new AbortController().signal);
@@ -413,7 +423,7 @@ test("broken confirmation drains its tail and accepts a fresh hands-free turn", 
   }
 });
 
-test("isolated noise needs no repeat even when loud and long, but gaps still do", async () => {
+test("noise needs no repeat, alone or between words, even when loud and long", async () => {
   let calls = 0, text = "";
   const lane = new Intake(async () => ({ id: ++calls, text }), 1);
   const clips = [];
@@ -429,28 +439,21 @@ test("isolated noise needs no repeat even when loud and long, but gaps still do"
   }
   assert.equal(clips.length, 5);
   assert.ok(clips.at(-1)[0].length > 2 * 16000);
-  for (const clip of clips) await lane.enqueue(...clip);
+  for (const clip of clips) await lane.enqueue(clip[0]);
   assert.equal(calls, 5);
-  assert.ok(!lane.gap && !lane.parts.length);
-  for (const reason of ["finish", "chunk", "repeat"]) {
-    await lane.enqueue(clips.at(-1)[0], reason);
-    assert.ok(lane.gap);
-    lane.discard();
-  }
+  assert.ok(!lane.parts.length);
   for (text of ["Stop", "A", "No"]) {
-    await lane.enqueue(...clips[0]);
+    await lane.enqueue(clips[0][0]);
     assert.equal(lane.parts.at(-1).text, text);
     lane.discard();
   }
   text = "Send";
-  await lane.enqueue(...clips[0]);
+  await lane.enqueue(clips[0][0]);
   text = "";
-  await lane.enqueue(...clips[0]);
-  assert.ok(lane.gap);
-  lane.discard();
-  lane.gap = true;
-  await lane.enqueue(...clips[0]);
-  assert.ok(lane.gap);
+  for (const clip of clips) await lane.enqueue(clip[0]);
+  text = "it";
+  await lane.enqueue(clips[0][0]);
+  assert.deepEqual(lane.parts.map(part => part.text), ["Send", "it"]);
 });
 
 test("confirmation waits for the quiet lead, permits late onset, never clips a timeout into approval", () => {
@@ -523,6 +526,17 @@ test("merge synthesis keeps the first phrase fast and groups later fragments byt
   assert.equal(parts[0], "Card 42, atlas, item 317.");
   assert.ok(parts.length <= 4);
   assert.equal(parts.join(""), text);
+});
+
+test("a phrase is short enough to be ready when the one before it ends", () => {
+  const text = "Got it. The first part is settled, the second one needs a decision from you before anything moves, and the third can wait until next week. Nothing else is open.";
+  const parts = phrases(text);
+  assert.equal(parts.join(""), text);
+  assert.equal(parts[0], "Got it.");
+  for (let i = 1; i < parts.length; i++) {
+    assert.ok(parts[i].length <= Math.max(60, 2.5 * parts[i - 1].length), parts[i]);
+    assert.match(parts[i - 1], /[.,]$/);
+  }
 });
 
 test("steady noise after a broken confirmation still lets the Captain answer", async () => {

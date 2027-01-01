@@ -86,18 +86,20 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
 }
 
 export function unfinished(text) {
-  // Only a clear hesitation should bypass the model. Even "A" can be an option.
+  // Only a clear hesitation earns a longer wait. Even "A" can be an option.
   return /(?:^|[\s,])(um+|uh+|er+)[.,…]*$/i.test(text.trim());
 }
 
 // One lane per conversation. Its parts are the open request: the words the next
 // question will carry. Talk shows the model nothing else that is still unanswered,
-// so a stop only has to forget them. Speech can interrupt a reply but cannot cancel
-// the first dialogue creation, reorder saves or hide an earlier failure.
+// so a stop only has to forget them. Only the Captain stops a request. Noise, a
+// dropped frame or a failed save never costs the words already heard. `lost`
+// learns of a save that never arrived, so the rest is not taken for the whole.
 export class Intake {
-  constructor(api, dialogue) {
+  constructor(api, dialogue, lost = () => {}) {
     this.api = api;
     this.dialogue = dialogue;
+    this.lost = lost;
     this.tail = Promise.resolve();
     this.depth = 0;
     this.speech = 0;
@@ -129,18 +131,10 @@ export class Intake {
     if (this.dialogue && !this.speech) this.tail = Promise.resolve();
     this.parts = [];
     this.focus = null;
-    this.gap = false;
   }
 
   // Speech as PCM, or typed words as a string.
-  enqueue(input, reason, lease) {
-    // Always transcribe, even a soft "stop". Only an empty, isolated
-    // automatic endpoint can be noise. Never bridge a gap between spoken words.
-    const isolated = reason === "quiet" && !this.speech && this.parts.every(part => part.typed);
-    if (this.depth >= 8) {
-      this.gap = true;
-      return Promise.reject(Error("Speech is backing up. Please repeat the last part."));
-    }
+  enqueue(input, lease) {
     const parts = this.parts;
     this.depth++;
     const segment = crypto.randomUUID();
@@ -150,19 +144,21 @@ export class Intake {
       this.dialogue ??= (await this.upload("dialogues", "new")).id;
       const heard = typed ? await this.upload("type", { dialogue: this.dialogue, text: input, segment }, undefined, lease ?? null, parts) :
         await this.upload("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
-      if (parts !== this.parts) return heard;
-      if (heard.text) parts.push(typed ? { ...heard, typed } : heard);
-      else if (!isolated || this.speech > 1) this.gap = true;
+      // A sound without words is noise. It adds nothing and takes nothing away.
+      if (heard.text && parts === this.parts) parts.push(typed ? { ...heard, typed } : heard);
       return heard;
     }).finally(() => {
       this.depth--;
       if (!typed) this.speech--;
     });
-    // A spoken continuation cannot stand alone if its typed beginning was lost.
-    this.tail = job.catch(() => { if (parts === this.parts) this.gap = true; });
+    this.tail = job.catch(() => { if (parts === this.parts) this.lost(input); });
     return job;
   }
 }
+
+// A phrase is synthesized while the one before it plays, at about a third of the
+// time it takes to say. One much longer than its predecessor leaves silence.
+const room = before => before === undefined ? 180 : Math.min(180, Math.max(60, 2.5 * before.length));
 
 // Keep the full wording in order, including punctuation, across synthesis calls.
 export function phrases(text) {
@@ -172,6 +168,11 @@ export function phrases(text) {
     if (!result.length && (end === -1 || end > 70)) {
       const pause = text.slice(12, 70).search(/[,;:]\s/);
       if (pause >= 0) end = pause + 12;
+    }
+    const limit = room(result.at(-1));
+    if (result.length && (end === -1 ? text.length : end) > limit) {
+      const pause = Math.max(...[", ", "; ", ": "].map(mark => text.lastIndexOf(mark, limit)));
+      if (pause > 12) end = pause;
     }
     if (end > 0) {
       end += 1;
@@ -187,7 +188,7 @@ export function phrases(text) {
     // "Choice. Merge." without changing any bytes of a ticketed review.
     const previous = result.at(-1);
     const punctuation = phrase.length < 24 && !/[\p{L}\p{N}]/u.test(phrase);
-    const fits = result.length > 1 && previous.length + phrase.length <= 100;
+    const fits = result.length > 1 && previous.length + phrase.length <= Math.min(100, room(result.at(-2)));
     if (previous && (punctuation || fits)) result[result.length - 1] += phrase;
     else result.push(phrase);
   }
@@ -292,11 +293,11 @@ export function likelyReads(text, focus, items) {
 }
 
 export class AudioCall {
-  constructor(onStart, onEnd, level, lost, confirmation, skipped = () => {}, ready) {
+  constructor(onStart, onEnd, level, lost, confirmation, broken = () => {}, ready) {
     this.hear = detector(onStart, onEnd, confirmation, ready);
     this.level = level;
     this.lost = lost;
-    this.skipped = skipped;
+    this.broken = broken;
   }
 
   async open(signal) {
@@ -342,17 +343,16 @@ export class AudioCall {
   }
 
   receive(data, now) {
-    // A busy page can deliver an entire run of frames late. Keep them if
-    // consecutive. A decision additionally requires timely audio.
+    // A busy page can deliver frames late or drop some. Ordinary speech keeps
+    // what arrived. Only a decision requires complete and timely audio.
     const skipped = this.sequence !== undefined && data.sequence !== this.sequence + 1;
     const broken = (this.guard || this.hear.confirming()) && (skipped || now - this.last > 500);
     this.sequence = data.sequence;
     this.last = now;
     if (broken) {
       this.hear.discard();
-      return this.skipped(true);
+      return this.broken();
     }
-    if (skipped) this.skipped(false);
     this.level(data.level);
     if (this.guard) {
       this.guard(data.level);
