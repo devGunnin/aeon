@@ -469,6 +469,8 @@ test("noise needs no repeat, alone or between words, even when loud and long", a
   assert.equal(calls, 5);
   assert.ok(!lane.parts.length);
   for (text of ["Stop", "A", "No"]) {
+    // Talk has just asked something, so even "A" can be the answer.
+    lane.asked = true;
     await lane.enqueue(clips[0][0]);
     assert.equal(lane.parts.at(-1).text, text);
     lane.discard();
@@ -665,4 +667,109 @@ test("an item named by its title's words is read before the model is asked", () 
   assert.deepEqual(likelyReads("Yes, read it again.", {id:2}), [{tool:"card", id:2, aloud:true}]);
   // Without the overview nothing changes.
   assert.deepEqual(likelyReads("Why did the icons item fail?"), [{ tool: "status" }]);
+});
+
+import { wordless } from "../web/audio.mjs";
+
+test("a sound that came back as a lone filler is not words", () => {
+  // The recognizer has returned each of the first four for the same recorded cough.
+  for (const text of ["", "Ah", "A", "Uh, uh.", "U", "Um", "Hmm.", "…", "Oh.", "Er…", "ah AH!", "Mm.", "Huh?", "Eh."]) {
+    assert.ok(wordless(text), text);
+  }
+  assert.ok(!wordless("A.", true));
+  assert.ok(wordless("Ah.", true));
+  // A yes, a no, a number and any sentence stay words, in any script.
+  for (const text of ["Mm-hmm.", "Mhm", "Uh-huh", "Uh-uh", "A one", "Oh no", "Привет", "Uh um", "No.", "7", "Um, send it.", "I"]) {
+    assert.ok(!wordless(text), text);
+  }
+});
+
+test("a cough neither opens a request, joins one, nor leaves a gap behind", async () => {
+  const lane = new Intake(async (path, pcm) => ({ id: pcm.id, text: pcm.text }), 1);
+  // Two seconds and more of sound with no words used to warn the next request of a gap.
+  await lane.enqueue({ id: 1, text: "Uh, uh.", length: 3 * 16000 });
+  await lane.enqueue({ id: 2, text: "", length: 3 * 16000 });
+  assert.equal(lane.open, false);
+  assert.deepEqual(lane.observations(), []);
+  await lane.enqueue({ id: 3, text: "Send that to the orchestrator.", length: 16000 });
+  await lane.enqueue({ id: 4, text: "Hmm.", length: 16000 });
+  assert.deepEqual(lane.parts.map(part => part.id), [3]);
+  assert.deepEqual(lane.observations(), []);
+});
+
+test("typed words that failed and are sent again leave no gap", async () => {
+  let fail = true;
+  const lane = new Intake(async (path, body) => {
+    if (path === "type" && fail) throw Error("offline");
+    return { id: 1, text: body.text };
+  }, 1);
+  await assert.rejects(lane.enqueue("Read the queue"));
+  await lane.tail;
+  assert.equal(lane.observations()[0].missing.reason, "A typed message could not be saved.");
+  fail = false;
+  // Other words do not close it. The same words do.
+  await lane.enqueue("and the inbox");
+  assert.equal(lane.observations().length, 1);
+  await lane.enqueue("Read the queue");
+  assert.deepEqual(lane.observations(), []);
+  assert.equal(lane.parts.length, 2);
+});
+
+test("a stop also forgets what was said about an error", async () => {
+  const lane = new Intake(async (_, id) => id.cancel ? {} : { id, text: "words" }, 1);
+  await lane.enqueue(1);
+  lane.told("Claude couldn’t answer.");
+  lane.miss("Audio skipped during speech.");
+  lane.discard();
+  assert.deepEqual(lane.observations(), []);
+});
+
+test("a request is open while its words are still being saved, until a stop", async () => {
+  const hold = Promise.withResolvers();
+  const lane = new Intake(async (_, id) => { await hold.promise; return { id, text: "words" }; }, 1);
+  assert.equal(lane.open, false);
+  const save = lane.enqueue(1);
+  assert.equal(lane.open, true);
+  assert.equal(lane.saving, 1);
+  lane.discard();
+  assert.equal(lane.open, false);
+  const next = lane.enqueue(2);
+  hold.resolve();
+  await Promise.all([save, next]);
+  assert.equal(lane.saving, 0);
+  assert.deepEqual(lane.parts, [{ id: 2, text: "words" }]);
+});
+
+test("an answer cut by a sound goes on from where it stopped, synthesized once", async () => {
+  const call = new AudioCall();
+  const starts = [], fetched = [];
+  let now = 10, playing;
+  call.context = {
+    state: "running",
+    get currentTime() { return now; },
+    decodeAudioData: async bytes => bytes,
+    createBufferSource: () => playing = {
+      connect() {},
+      start(when, at) { starts.push(at); },
+      stop() { this.onended(); },
+    },
+  };
+  const wave = async part => { fetched.push(part); return part; };
+  const text = "The first phrase is long. Then the second.";
+  const controller = new AbortController();
+  await assert.rejects(call.say(text, wave, controller.signal, () => {
+    now += 2;
+    queueMicrotask(() => controller.abort());
+  }), { name: "AbortError" });
+  assert.deepEqual(fetched, ["The first phrase is long.", " Then the second."]);
+  // Two seconds in, less a moment. The rest follows as usual.
+  const rest = call.say(text, wave, new AbortController().signal, () => queueMicrotask(() => playing.onended()), true);
+  await rest;
+  assert.deepEqual(starts, [0, 1.7, 0]);
+  assert.deepEqual(fetched, ["The first phrase is long.", " Then the second.", " Then the second."]);
+  // Another answer, or the same one without `resume`, starts from its beginning.
+  call.cut = { part: "The first", buffer: "old", at: 1 };
+  await call.say("Something else.", wave, new AbortController().signal, () => queueMicrotask(() => playing.onended()), true);
+  assert.equal(starts.at(-1), 0);
+  assert.equal(call.cut, null);
 });

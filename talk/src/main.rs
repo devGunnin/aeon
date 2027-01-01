@@ -72,6 +72,8 @@ struct App {
     voice: speech::Speech,
     hearing: speech::Speech,
     agent: agent::Agent,
+    // A typed question on another device has its own, like its own model lane.
+    thoughts: [dialogue::Thought; 2],
 }
 
 impl App {
@@ -142,6 +144,7 @@ async fn main() -> Result<()> {
         segments: Mutex::default(),
         tool_receipts: Mutex::default(),
         agent: agent::Agent::new(&home),
+        thoughts: Default::default(),
         voice: speech::Speech::new(&home, speech::Mode::Speak),
         hearing: speech::Speech::new(&home, speech::Mode::Hear),
         home,
@@ -309,10 +312,12 @@ async fn dialogues(State(app): Shared, Json(request): Json<Library>) -> Reply {
         Library::Open(id) => json!({"turns":app.memory.history(id,usize::MAX)?}),
         Library::Forget(id) => {
             app.gate.lock().unwrap().forget(id);
+            app.thoughts.iter().for_each(|thought| thought.forget(id, None));
             app.memory.forget(id)?;
             json!({})
         }
         Library::Cancel { dialogue, turns } => {
+            app.thoughts.iter().for_each(|thought| thought.forget(dialogue, Some(&turns)));
             app.memory.cancel(dialogue, &turns)?;
             json!({})
         }

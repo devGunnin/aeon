@@ -86,14 +86,25 @@ export function detector(onStart, onEnd, confirmation = () => null, ready = () =
 }
 
 export function unfinished(text) {
-  // Only a clear hesitation earns a longer wait. Even "A" can be an option.
+  // Only a clear hesitation earns a longer wait.
   return /(?:^|[\s,])(um+|uh+|er+)[.,…]*$/i.test(text.trim());
+}
+
+// A cough, a breath or a bump often comes back as one of these sounds, once or twice.
+// Alone it is neither a request nor an answer. "Mm-hmm" and "uh-huh" are a yes and stay
+// words. So does a lone "A" right after Talk asked something, where it can be an option.
+export function wordless(text, asked) {
+  const sound = /^[^\p{L}\p{N}]*(?:(a+h*|u+h*|u+m+|e+[rh]+|h+m+|m+|o+h+|h+[au]+h*)(?:[^\p{L}\p{N}-]+\1)?[^\p{L}\p{N}]*)?$/iu.exec(text);
+  return !!sound && !(asked && /^a$/i.test(sound[1] ?? ""));
 }
 
 // One lane per conversation. Its parts are the open request: the words the next
 // question will carry. Talk shows the model nothing else that is still unanswered,
 // so a stop only has to forget them. Only the Captain stops a request. Noise, a
-// dropped frame or a failed save never costs the words already heard.
+// dropped frame, a failed save or leaving the page never costs the words already heard.
+// Saves still on their way, by the request they were heard for.
+const landing = new WeakMap();
+
 export class Intake {
   constructor(api, dialogue) {
     this.api = api;
@@ -104,8 +115,9 @@ export class Intake {
     this.parts = [];
   }
 
-  // A first save can fail before the page even knows the conversation number.
-  // Keep the gap with these words, separate from later playback notices.
+  // Speech that was lost for certain: a failed save or skipped audio. A first save can
+  // fail before the page even knows the conversation number. Keep the gap with these
+  // words, separate from later playback notices. A sound without words is no gap.
   miss(reason) {
     this.missing ??= { after_parts: this.parts.length, reason };
   }
@@ -116,6 +128,15 @@ export class Intake {
 
   observations() {
     return this.missing || this.notice ? [{ tool: "app", missing: this.missing, notice: this.notice }] : [];
+  }
+
+  get saving() {
+    return landing.get(this.parts) ?? 0;
+  }
+
+  // Words are waiting for an answer, or may still arrive.
+  get open() {
+    return this.parts.length > 0 || this.saving > 0;
   }
 
   // Retry only saves, conversation creation and stops. Reuse the segment.
@@ -143,12 +164,13 @@ export class Intake {
     if (this.dialogue && !this.speech) this.tail = Promise.resolve();
     this.parts = [];
     this.focus = null;
-    this.missing = undefined;
+    this.missing = this.notice = this.lost = undefined;
   }
 
   // Speech as PCM, or typed words as a string.
   enqueue(input, lease) {
     const parts = this.parts;
+    landing.set(parts, this.saving + 1);
     this.depth++;
     const segment = crypto.randomUUID();
     const typed = typeof input === "string";
@@ -157,17 +179,20 @@ export class Intake {
       this.dialogue ??= (await this.upload("dialogues", "new")).id;
       const heard = typed ? await this.upload("type", { dialogue: this.dialogue, text: input, segment }, undefined, lease ?? null, parts) :
         await this.upload("hear?dialogue=" + this.dialogue + "&segment=" + segment, input, AbortSignal.timeout(60000), lease);
-      if (parts === this.parts) {
-        if (heard.text) parts.push(typed ? { ...heard, typed } : heard);
-        else if (input.length > 2 * 16000) this.miss("Several seconds of audio yielded no words.");
-      }
+      // The library keeps a cough that came back as "Uh". The request does not.
+      if (parts === this.parts && heard.text && (typed || !wordless(heard.text, this.asked))) parts.push(typed ? { ...heard, typed } : heard);
+      // Typed words that failed went back into the box. Sending them again closes their gap.
+      if (parts === this.parts && typed && input === this.lost) this.missing = this.lost = undefined;
       return heard;
     }).finally(() => {
+      landing.set(parts, landing.get(parts) - 1);
       this.depth--;
       if (!typed) this.speech--;
     });
     this.tail = job.catch(() => {
-      if (parts === this.parts) this.miss(typed ? "A typed message could not be saved." :
+      if (parts !== this.parts) return;
+      if (typed && !this.missing) this.lost = input;
+      this.miss(typed ? "A typed message could not be saved." :
         "About " + Math.ceil(input.length / 16000) + " seconds of speech could not be saved.");
     });
     return job;
@@ -428,15 +453,19 @@ export class AudioCall {
     });
   }
 
-  async say(text, fetchWave, signal, playing) {
-    const parts = phrases(text);
+  // `resume` continues an answer a sound cut off. When that sound held no words, the cut
+  // phrase goes on from where it stopped, less a moment, with no second synthesis.
+  async say(text, fetchWave, signal, playing, resume) {
+    const cut = resume && this.cut && text.startsWith(this.cut.part) ? this.cut : null;
+    this.cut = null;
+    const parts = cut ? [cut.part, ...phrases(text.slice(cut.part.length))] : phrases(text);
     // At most one phrase ahead. Decode concurrently with playback and stop on barge-in.
     const load = part => fetchWave(part).then(bytes => this.context.decodeAudioData(bytes))
       .then(buffer => ({ buffer }), error => ({ error }));
-    let next = load(parts[0]);
+    let next = cut ? Promise.resolve(cut) : load(parts[0]);
     let offset = 0;
     for (const part of parts.keys()) {
-      const { buffer, error } = await next;
+      const { buffer, error, at = 0 } = await next;
       signal.throwIfAborted();
       if (error) throw error;
       if (this.context.state !== "running") throw Error("Audio paused. Tap the mic to reconnect.");
@@ -444,11 +473,15 @@ export class AudioCall {
       source.buffer = buffer;
       source.connect(this.context.destination);
       this.source = source;
-      const stop = () => source.stop();
+      const started = this.context.currentTime - at;
+      const stop = () => {
+        source.stop();
+        this.cut = { part: parts[part], buffer, at: Math.max(0, this.context.currentTime - started - .3) };
+      };
       signal.addEventListener("abort", stop, { once: true });
       const done = new Promise(resolve => { source.onended = resolve; });
-      this.started = this.context.currentTime;
-      source.start();
+      this.started = started;
+      source.start(0, at);
       playing(parts[part], offset);
       offset += parts[part].length;
       if (part + 1 < parts.length) next = load(parts[part + 1]);

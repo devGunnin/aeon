@@ -712,6 +712,7 @@ new ResizeObserver(scrollHint).observe($("caption"));
 $("caption").onscroll = scrollHint;
 
 function caption(words) {
+  delete $("stage").dataset.draft;
   $("caption").textContent = words;
   $("caption").classList.toggle("long", words.length > 90);
   $("caption").scrollTop = 0;
@@ -729,6 +730,15 @@ function display(mode, state, words, hint) {
     caption(words);
   }
   if (hint !== undefined) $("hint").textContent = hint;
+}
+
+// The open request stays readable while it grows, is recognized and is thought about.
+function draft(more) {
+  const text = (intake?.parts ?? []).map(part => part.text).join(" ");
+  $("fallback").replaceChildren();
+  caption(text ? text + (more ? " …" : "") : "…");
+  $("stage").dataset.draft = "";
+  $("caption").scrollTop = $("caption").scrollHeight;
 }
 
 function control(id, label) {
@@ -765,20 +775,34 @@ function listening(words) {
   control("mic", "Pause microphone");
 }
 
+// Leaving the page, a lost microphone and the pause button end the call, not the request.
+// The phrase being spoken is saved as far as it got, and what was heard stays on this page
+// until the Captain continues or drops it. Speech that was becoming an approval is
+// discarded with its read-back.
 function pause(message) {
   const answer = playback?.say ?? interrupted?.say;
+  if (call?.hear.recording() && !call.hear.finish()) call.hear.discard();
+  const hint = message ?? "Kept on this page · Tap the mic to continue";
   message ??= answer || "Tap the mic to continue.";
-  const partial = call?.hear.recording();
-  if (partial) intake?.discard();
   if (review) message += " Confirmation cancelled. Ask for a new readback.";
-  else if (partial) message += " Last phrase cut short. Please repeat it.";
-  if (intake?.depth) message += " Finishing transcription. Check saved conversations.";
-  interrupt();
+  interrupt(true);
   repeat = proposal = null;
   session?.abort();
   call = session = lease = null;
   display("idle", "Paused", message, "Tap the mic to resume");
   control("mic", "Resume talking");
+  parked(hint);
+}
+
+// What a paused call still holds, with the two ways on. A save still landing joins it.
+function parked(hint) {
+  if (session || !intake?.open) return;
+  draft(intake.saving > 0);
+  const go = node("button", "Continue"), drop = node("button", "Drop it");
+  go.onclick = () => $("mic").click();
+  drop.onclick = () => { intake.discard(); listening("Dropped. Nothing was sent."); };
+  $("fallback").append(go, drop);
+  if (hint) $("hint").textContent = hint;
 }
 
 function end() {
@@ -788,6 +812,9 @@ function end() {
   panel.classList.remove("open");
   const partial = call?.hear.recording();
   const saving = intake?.depth;
+  // Ending is a stop. The phrase being spoken and the open request go with it.
+  call?.hear.discard();
+  intake?.discard();
   pause();
   display("idle", "Ready", partial ? "Last phrase cut short. Earlier turns are in history." :
     saving ? "Finishing transcription. Check saved conversations." : dialogue ? "Conversation saved." : "Tap the mic to start talking.", "Tap the mic for a new conversation");
@@ -851,6 +878,8 @@ async function start() {
     lease = active.lease;
     call.ready = true;
     listening(call.early ? "I’m listening now. Please repeat anything you said during setup." : "I’m listening, Captain.");
+    // Back with words still open: show them, leave room to go on, then answer.
+    if (intake.open) turn(intake, interrupt(true), "resume", lane => lane.tail);
     glance();
   } catch (err) {
     if (!signal.aborted) {
@@ -878,12 +907,13 @@ function speechStart(atOnset) {
   // a confirmation or a read-back after an interruption.
   const prior = playback ?? interrupted ?? (!review && !canInterrupt && {say:$("caption").textContent});
   if (confirmation) { ticket = null; hold.hidden = true; }
-  else { interrupt(true); interrupted = prior; }
+  else { interrupt(true); interrupted = prior || {}; }
   spokenAfter = confirmation;
   // Have the voice, hearing and model ready by the time this sentence ends.
   api("prepare", {}, session.signal).catch(() => {});
-  display("listening", confirmation ? "Confirming" : "Listening", "…",
+  display("listening", confirmation ? "Confirming" : "Listening", confirmation ? "…" : undefined,
     confirmation ? "Tap the mic to cancel" : "Pause or tap the mic to finish");
+  if (!confirmation) draft(true);
   control("mic", confirmation ? "Cancel confirmation" : "Finish speaking");
 }
 
@@ -899,7 +929,9 @@ function speechEnd(pcm, reason) {
       await decide(pcm, reason, confirmation, signal);
       return false;
     }
-    const heard = await lane.enqueue(pcm, lease);
+    let heard;
+    try { heard = await lane.enqueue(pcm, lease); }
+    finally { if (signal.aborted && lane === intake) parked(); }
     if (!signal.aborted && !heard.text && pcm.length > 2 * 16000) {
       const note = node("small", "Didn’t catch that");
       $("indicator").append(note);
@@ -934,7 +966,11 @@ async function ask(text, field) {
     if (!config) await loadSettings();
     signal.throwIfAborted();
     // The save outlives an empty interruption, and a tap leaves it out of the request.
-    await lane.enqueue(text, lease);
+    // Words that could not be saved go back where they were typed.
+    await lane.enqueue(text, lease).catch(err => {
+      if (field && !field.value && !signal.aborted) field.value = text;
+      throw err;
+    });
   });
   glance();
 }
@@ -947,6 +983,9 @@ async function turn(lane, signal, reason, before) {
     signal.throwIfAborted();
     remember(lane.dialogue);
     if (reason === "chunk") return;
+    // A send this sound talked over still finishes. Its refusal reopens the request.
+    if (!lane.parts.length) await sending?.catch(() => {});
+    signal.throwIfAborted();
     const prior = interrupted;
     interrupted = null;
     // A cough after an error isn't a request to retry the failed command.
@@ -960,16 +999,16 @@ async function turn(lane, signal, reason, before) {
     // Start recognition at 600 ms. Count that work towards the continuation
     // grace period, especially on a slow uplink. A trailing “um” means the
     // Captain is still thinking, so wait quietly instead of prompting.
-    const wait = (!typed && unfinished(pending) ? 4000 : 500) - (performance.now() - ended);
-    if (reason !== "finish" && !typed && wait > 0) {
-      display("listening", "Listening", pending, "Go on, or pause for a reply");
-      $("caption").scrollTop = $("caption").scrollHeight;
-      await new Promise(resolve => setTimeout(resolve, wait));
+    const grace = reason === "resume" ? 4000 : typed || reason === "finish" ? 0 : unfinished(pending) ? 4000 : 500;
+    if (grace - (performance.now() - ended) > 0) {
+      display("listening", "Listening", undefined, "Go on, or pause for a reply");
+      draft();
+      await new Promise(resolve => setTimeout(resolve, grace - (performance.now() - ended)));
       signal.throwIfAborted();
     }
     const add = beginSources(signal, pending);
-    display("thinking", "Thinking", "", call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
-    $("caption").scrollTop = $("caption").scrollHeight;
+    display("thinking", "Thinking", undefined, call?.ready ? "Speak to interrupt" : "Tap the mic to stop");
+    draft();
     control("mic", "Interrupt");
     // An interrupted send still runs. Let its receipt reach history before
     // asking the model whether the preceding request still needs to be sent.
@@ -980,7 +1019,7 @@ async function turn(lane, signal, reason, before) {
     const text = parts.map(part => part.text).join(" ");
     const heard = parts.at(-1);
     const ids = parts.map(part => part.id);
-    if (text !== pending) question(text);
+    if (text !== pending) { question(text); draft(); }
     const observations = lane.observations();
     const focus = lane.focus;
     lane.focus = null;
@@ -1020,7 +1059,8 @@ async function turn(lane, signal, reason, before) {
       if (tool.message) sessionStorage.setItem("sent", tool.message);
       // Refused before dispatch, so the request is still open, also for speech that
       // came meanwhile. Only a stop replaces the array, and then it stays dropped.
-      if (immediate && tool.observation && lane.parts === open) open.unshift(...parts);
+      if (immediate && tool.observation && lane.parts === open) { open.unshift(...parts); parked(); }
+      if (immediate) owe(tool, signal);
       signal.throwIfAborted();
       if ($("stage").dataset.mode === "thinking") $("state").textContent = "Thinking";
       // Show what was read before the answer is ready to be spoken.
@@ -1103,6 +1143,12 @@ async function turn(lane, signal, reason, before) {
   }
 }
 
+// A sound that cut off a write must not swallow its receipt. If the sound held no
+// words the receipt is spoken after it. Words start a question that already knows it.
+function owe(result, signal) {
+  if (signal.aborted && interrupted && !interrupted.say && result.say) interrupted.say = interrupted.remaining = result.say;
+}
+
 // Say what went wrong, as the Captain may only be listening. Details stay on screen.
 async function trouble(message, signal) {
   intake.told(message.split(": ")[0]);
@@ -1175,6 +1221,7 @@ async function decide(pcm, reason, armed, signal) {
     proposal = null;
     dispatch = sending = api("commit", { dialogue, lease, ticket: receipt }, AbortSignal.timeout(15000));
     received = await dispatch;
+    owe(received, signal);
     const view = receiptView(decision, received);
     complete(received.receipt, received.ok, view);
     if (!signal.aborted) {
@@ -1204,6 +1251,8 @@ async function decide(pcm, reason, armed, signal) {
 async function reply(result, signal, echo = false) {
   const { say, link } = result;
   const silent = muted || !call?.ready;
+  // After a question a lone "A" can be the chosen option. Otherwise it is a cough.
+  if (intake) intake.asked = /\?\W*$/.test(say);
   if (silent && result.review) {
     api("cancel", result.review).catch(() => {});
     reset(sourcesBar);
@@ -1234,7 +1283,7 @@ async function reply(result, signal, echo = false) {
     if (playback) playback.remaining = remaining.slice(offset);
     display("speaking", echo ? "Say stop to cancel" : review ? "Reading back" : "Speaking");
     caption(part.trim());
-  });
+  }, result.remaining != null);
   signal.throwIfAborted();
   if (echo) return confirmation;
   if (!result.review) { playback = null; caption(say); return listening(); }
