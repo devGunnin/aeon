@@ -552,12 +552,18 @@ async fn a_squash_takes_the_pull_requests_current_title_and_body() {
     let world = World::new("merge-current-message", Delivery::Pr);
     let (item, head) = merge_setup(&world, "OPEN", false);
     let status = json!({"state": "OPEN", "headRefOid": head, "baseRefName": BASE,
-        "title": "Retitled since delivery", "body": "Was `[skip ci]`, now runs."});
+    "title": "Retitled since delivery", "body": "Was `[skip ci]`, now runs.",
+    "commits": [
+        {"authors": [{"name": "Ann", "email": "ann@x.test"},
+                     {"name": "Bot", "email": "bot@x.test"}]},
+        {"authors": [{"name": "Ann", "email": "ann@x.test"}]},
+    ]});
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
 
     let merged = merge(&world, &item).await.unwrap();
     assert!(merged.contains("CI runs"), "{merged}");
-    let sent = "--subject Retitled since delivery (#7) --body Was `(skip ci)`, now runs.";
+    let sent = "--subject Retitled since delivery (#7) --body Was `(skip ci)`, now runs.\n\n\
+        Co-authored-by: Ann <ann@x.test>\nCo-authored-by: Bot <bot@x.test>\n";
     assert!(world.gh_log().contains(sent), "{}", world.gh_log());
 }
 
