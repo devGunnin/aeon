@@ -94,6 +94,23 @@ struct PullRequestStatus {
     state: String,
     head_ref_oid: String,
     base_ref_name: String,
+    // Asked for only at a merge, see `read_pr_status`.
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    merged_by: Option<Account>,
+    merge_commit: Option<Commit>,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Commit {
+    oid: String,
 }
 
 #[derive(Deserialize)]
@@ -790,6 +807,14 @@ async fn merge_pr(
         merged.push_str(&format!(" into `{}` (the item started from `{base}`)", pr.base_ref_name));
     }
     if pr.state == "MERGED" {
+        // Its message is not from this command: say so, or the caller takes it for Aeon's.
+        let by = pr.merged_by.map(|account| format!(" by {}", account.login)).unwrap_or_default();
+        let commit = pr.merge_commit.map(|commit| format!(" as {}", commit.oid));
+        merged.push_str(&format!(
+            "; it was already merged on GitHub{by}{}, so Aeon only recorded it and did not write \
+             its commit message",
+            commit.unwrap_or_default()
+        ));
         return Ok(merged);
     }
     ensure!(pr.state == "OPEN", "merge refused: pull request {url} is {}", pr.state);
@@ -799,7 +824,17 @@ async fn merge_pr(
         consent.check_shown(shell, &repo, item, &target).await?;
     }
     let method = format!("--{}", store.setting("merge_method")?);
-    let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
+    let mut args = vec!["pr", "merge", url, &method, "--match-head-commit", shipped];
+    // Left to itself, GitHub may write a squash from the commit messages, not from the pull
+    // request as it reads now.
+    let (subject, body);
+    let mut defused = false;
+    if method == "--squash" {
+        let number = url.rsplit('/').next().unwrap_or_default();
+        subject = format!("{} (#{number})", pr.title);
+        (body, defused) = squash_body(&pr.title, &pr.body);
+        args.extend(["--subject", &subject, "--body", &body]);
+    }
     shell.run("gh", &dir, &args).await?;
     let after = pr_status(shell, &dir, item.id, url, shipped).await?;
     let state = after.state;
@@ -811,7 +846,43 @@ async fn merge_pr(
             after.base_ref_name, pr.base_ref_name
         ));
     }
+    if defused {
+        merged.push_str(
+            "; the body mentions a skip-CI marker that the title does not carry, so the squash \
+             message has it without its brackets or colon and CI runs",
+        );
+    }
     Ok(merged)
+}
+
+/// What GitHub reads anywhere in a commit message as "run no workflows", and what to write
+/// instead. The last two are trailers.
+const SKIP_CI: [(&str, &str); 7] = [
+    ("[skip ci]", "(skip ci)"),
+    ("[ci skip]", "(ci skip)"),
+    ("[no ci]", "(no ci)"),
+    ("[skip actions]", "(skip actions)"),
+    ("[actions skip]", "(actions skip)"),
+    ("skip-checks:true", "skip-checks=true"),
+    ("skip-checks: true", "skip-checks=true"),
+];
+
+/// The squash message's body, and whether it had to be changed. The title says whether CI is
+/// skipped: a body that only explains or quotes a marker must not skip it.
+fn squash_body(title: &str, body: &str) -> (String, bool) {
+    let title = title.to_ascii_lowercase();
+    let mut written = body.to_owned();
+    if SKIP_CI.iter().any(|(marker, _)| title.contains(marker)) {
+        return (written, false);
+    }
+    for (marker, instead) in SKIP_CI {
+        // ASCII lowercasing keeps every byte where it was.
+        while let Some(at) = written.to_ascii_lowercase().find(marker) {
+            written.replace_range(at..at + marker.len(), instead);
+        }
+    }
+    let changed = written != body;
+    (written, changed)
 }
 
 /// The pull request's state, only while it still ends at the recorded commit.
@@ -837,7 +908,8 @@ async fn pr_status(
 }
 
 async fn read_pr_status(shell: &Shell, dir: &Path, url: &str) -> Result<PullRequestStatus> {
-    let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
+    let fields = "state,headRefOid,baseRefName,title,body,mergedBy,mergeCommit";
+    let view = ["pr", "view", url, "--json", fields];
     let output = shell.run("gh", dir, &view).await?;
     let pr: PullRequestStatus =
         serde_json::from_str(&output).context("could not read pull request status from gh")?;
@@ -914,7 +986,17 @@ async fn merge_local(
 
 #[cfg(test)]
 mod tests {
-    use super::{named_items, operator_said, without_url_user_info};
+    use super::{named_items, operator_said, squash_body, without_url_user_info};
+
+    #[test]
+    fn only_the_title_skips_ci() {
+        let body = "hence `[skip ci]`.\n[CI Skip] é [no ci]\n\n\nskip-checks: true";
+        let (written, changed) = squash_body("Retitled", body);
+        let expected = "hence `(skip ci)`.\n(ci skip) é (no ci)\n\n\nskip-checks=true";
+        assert_eq!((written.as_str(), changed), (expected, true));
+        assert_eq!(squash_body("Docs [skip ci]", body), (body.to_owned(), false));
+        assert_eq!(squash_body("Retitled", "skips CI"), ("skips CI".to_owned(), false));
+    }
 
     #[test]
     fn gh_receives_clone_urls_without_user_info() {
