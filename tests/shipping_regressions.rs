@@ -38,6 +38,10 @@ async fn deliver(world: &World, item: &Item) -> anyhow::Result<ship::Shipped> {
     ship::ship(&shell, &repo, item).await
 }
 
+/// What follows `merged URL` when GitHub had merged it before the command.
+const ELSEWHERE: &str = "; it was already merged on GitHub, so Aeon only recorded it and did not \
+    write its commit message";
+
 #[tokio::test]
 async fn push_merge_leaves_ahead_local_base_commits_unpublished() {
     let world = World::new("push-merge-ahead", Delivery::Push);
@@ -525,9 +529,42 @@ async fn an_already_merged_pr_at_the_shipped_head_is_recorded_without_gh_merge()
     let world = World::new("merge-merged-unchanged", Delivery::Pr);
     let (item, _) = merge_setup(&world, "MERGED", false);
 
-    assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}"));
+    let merged = merge(&world, &item).await.unwrap();
+    assert_eq!(merged, format!("merged {PR_URL}{ELSEWHERE}"));
     assert!(!world.gh_log().contains("pr merge "), "{}", world.gh_log());
     assert!(world.store().item(item.id).unwrap().merged_at.is_some());
+}
+
+#[tokio::test]
+async fn an_already_merged_pr_names_who_merged_it_and_as_what() {
+    let world = World::new("merge-merged-by", Delivery::Pr);
+    let (item, head) = merge_setup(&world, "OPEN", false);
+    let status = json!({"state": "MERGED", "headRefOid": head, "baseRefName": BASE,
+        "mergedBy": {"login": "someone"}, "mergeCommit": {"oid": "871a07e"}});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+
+    let merged = merge(&world, &item).await.unwrap();
+    assert!(merged.contains("already merged on GitHub by someone as 871a07e"), "{merged}");
+}
+
+#[tokio::test]
+async fn a_squash_takes_the_pull_requests_current_title_and_body() {
+    let world = World::new("merge-current-message", Delivery::Pr);
+    let (item, head) = merge_setup(&world, "OPEN", false);
+    let status = json!({"state": "OPEN", "headRefOid": head, "baseRefName": BASE,
+    "title": "Retitled since delivery", "body": "Was `[skip ci]`, now runs.",
+    "commits": [
+        {"authors": [{"name": "Ann", "email": "ann@x.test"},
+                     {"name": "Bot", "email": "bot@x.test"}]},
+        {"authors": [{"name": "Ann", "email": "ann@x.test"}]},
+    ]});
+    fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
+
+    let merged = merge(&world, &item).await.unwrap();
+    assert!(merged.contains("CI runs"), "{merged}");
+    let sent = "--subject Retitled since delivery (#7) --body Was `(skip ci)`, now runs.\n\n\
+        Co-authored-by: Ann <ann@x.test>\nCo-authored-by: Bot <bot@x.test>\n";
+    assert!(world.gh_log().contains(sent), "{}", world.gh_log());
 }
 
 #[tokio::test]
@@ -558,7 +595,7 @@ async fn a_queued_merge_is_not_recorded_until_confirmed() {
 
     let status = json!({"state": "MERGED", "headRefOid": head, "baseRefName": BASE});
     fs::write(world.root.join("gh-status.json"), status.to_string()).unwrap();
-    assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}"));
+    assert_eq!(merge(&world, &item).await.unwrap(), format!("merged {PR_URL}{ELSEWHERE}"));
     assert_eq!(world.gh_log().matches("pr merge ").count(), 1);
     assert!(world.store().item(item.id).unwrap().merged_at.is_some());
 }

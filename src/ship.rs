@@ -94,6 +94,37 @@ struct PullRequestStatus {
     state: String,
     head_ref_oid: String,
     base_ref_name: String,
+    // Asked for only at a merge, see `read_pr_status`.
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    merged_by: Option<Account>,
+    merge_commit: Option<Commit>,
+    #[serde(default)]
+    commits: Vec<PullRequestCommit>,
+}
+
+#[derive(Deserialize)]
+struct PullRequestCommit {
+    /// The author first, then the commit's co-authors.
+    authors: Vec<Author>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    name: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Commit {
+    oid: String,
 }
 
 #[derive(Deserialize)]
@@ -790,6 +821,14 @@ async fn merge_pr(
         merged.push_str(&format!(" into `{}` (the item started from `{base}`)", pr.base_ref_name));
     }
     if pr.state == "MERGED" {
+        // Its message is not from this command: say so, or the caller takes it for Aeon's.
+        let by = pr.merged_by.map(|account| format!(" by {}", account.login)).unwrap_or_default();
+        let commit = pr.merge_commit.map(|commit| format!(" as {}", commit.oid));
+        merged.push_str(&format!(
+            "; it was already merged on GitHub{by}{}, so Aeon only recorded it and did not write \
+             its commit message",
+            commit.unwrap_or_default()
+        ));
         return Ok(merged);
     }
     ensure!(pr.state == "OPEN", "merge refused: pull request {url} is {}", pr.state);
@@ -799,7 +838,18 @@ async fn merge_pr(
         consent.check_shown(shell, &repo, item, &target).await?;
     }
     let method = format!("--{}", store.setting("merge_method")?);
-    let args = ["pr", "merge", url, &method, "--match-head-commit", shipped];
+    let mut args = vec!["pr", "merge", url, &method, "--match-head-commit", shipped];
+    // Left to itself, GitHub may write a squash from the commit messages, not from the pull
+    // request as it reads now.
+    let (subject, body);
+    let mut defused = false;
+    if method == "--squash" {
+        let number = url.rsplit('/').next().unwrap_or_default();
+        subject = format!("{} (#{number})", pr.title);
+        let authors = pr.commits.iter().flat_map(|commit| &commit.authors);
+        (body, defused) = squash_body(&pr.title, &with_co_authors(&pr.body, authors));
+        args.extend(["--subject", &subject, "--body", &body]);
+    }
     shell.run("gh", &dir, &args).await?;
     let after = pr_status(shell, &dir, item.id, url, shipped).await?;
     let state = after.state;
@@ -811,7 +861,78 @@ async fn merge_pr(
             after.base_ref_name, pr.base_ref_name
         ));
     }
+    if defused {
+        merged.push_str(
+            "; the body mentions a skip-CI marker that the title does not carry, so the squash \
+             message has it without its brackets or colon and CI runs",
+        );
+    }
     Ok(merged)
+}
+
+/// The body with a `Co-authored-by` trailer for each commit author it does not credit yet: GitHub
+/// adds them to a squash message it writes itself, not to one it is given.
+fn with_co_authors<'a>(body: &str, authors: impl Iterator<Item = &'a Author>) -> String {
+    let body = body.replace("\r\n", "\n");
+    let mut written = body.trim_end().to_owned();
+    // GitHub credits only the trailers in the last paragraph.
+    let last = written.rsplit("\n\n").next().unwrap_or_default();
+    let is_trailer = |line: &str| {
+        line.split_once(": ").is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    };
+    let mut in_block = !last.is_empty() && last.lines().all(is_trailer);
+    let mut credited: Vec<String> = last
+        .lines()
+        .filter(|_| in_block)
+        .map(str::to_ascii_lowercase)
+        .filter(|line| line.starts_with("co-authored-by:"))
+        .filter_map(|line| Some(line.split_once('<')?.1.split_once('>')?.0.to_owned()))
+        .collect();
+    for Author { name, email } in authors {
+        let key = email.to_ascii_lowercase();
+        if email.is_empty() || credited.contains(&key) {
+            continue;
+        }
+        if !written.is_empty() {
+            written.push_str(if in_block { "\n" } else { "\n\n" });
+        }
+        written.push_str(&format!("Co-authored-by: {name} <{email}>"));
+        credited.push(key);
+        in_block = true;
+    }
+    written
+}
+
+/// What GitHub reads anywhere in a commit message as "run no workflows", and what to write
+/// instead. The last two are trailers.
+const SKIP_CI: [(&str, &str); 7] = [
+    ("[skip ci]", "(skip ci)"),
+    ("[ci skip]", "(ci skip)"),
+    ("[no ci]", "(no ci)"),
+    ("[skip actions]", "(skip actions)"),
+    ("[actions skip]", "(actions skip)"),
+    ("skip-checks:true", "skip-checks=true"),
+    ("skip-checks: true", "skip-checks=true"),
+];
+
+/// The squash message's body, and whether it had to be changed. The title says whether CI is
+/// skipped: a body that only explains or quotes a marker must not skip it.
+fn squash_body(title: &str, body: &str) -> (String, bool) {
+    let title = title.to_ascii_lowercase();
+    let mut written = body.to_owned();
+    if SKIP_CI.iter().any(|(marker, _)| title.contains(marker)) {
+        return (written, false);
+    }
+    for (marker, instead) in SKIP_CI {
+        // ASCII lowercasing keeps every byte where it was.
+        while let Some(at) = written.to_ascii_lowercase().find(marker) {
+            written.replace_range(at..at + marker.len(), instead);
+        }
+    }
+    let changed = written != body;
+    (written, changed)
 }
 
 /// The pull request's state, only while it still ends at the recorded commit.
@@ -837,7 +958,8 @@ async fn pr_status(
 }
 
 async fn read_pr_status(shell: &Shell, dir: &Path, url: &str) -> Result<PullRequestStatus> {
-    let view = ["pr", "view", url, "--json", "state,headRefOid,baseRefName"];
+    let fields = "state,headRefOid,baseRefName,title,body,mergedBy,mergeCommit,commits";
+    let view = ["pr", "view", url, "--json", fields];
     let output = shell.run("gh", dir, &view).await?;
     let pr: PullRequestStatus =
         serde_json::from_str(&output).context("could not read pull request status from gh")?;
@@ -914,7 +1036,42 @@ async fn merge_local(
 
 #[cfg(test)]
 mod tests {
-    use super::{named_items, operator_said, without_url_user_info};
+    use super::{
+        Author, named_items, operator_said, squash_body, with_co_authors, without_url_user_info,
+    };
+
+    #[test]
+    fn each_commit_author_is_credited_once() {
+        let author = |name: &str, email: &str| Author { name: name.into(), email: email.into() };
+        let authors = [
+            author("Ann", "ann@x.test"),
+            author("Bot", "bot@x.test"),
+            author("Ann B", "ANN@x.test"),
+            author("No address", ""),
+        ];
+        let written = |body| with_co_authors(body, authors.iter());
+        let both = "Co-authored-by: Ann <ann@x.test>\nCo-authored-by: Bot <bot@x.test>";
+        assert_eq!(written(""), both);
+        assert_eq!(written("Why.\r\n"), format!("Why.\n\n{both}"));
+        assert_eq!(
+            written("Why.\n\nCo-Authored-By: B <BOT@x.test>"),
+            "Why.\n\nCo-Authored-By: B <BOT@x.test>\nCo-authored-by: Ann <ann@x.test>"
+        );
+        // Quoted further up is not a trailer.
+        let quoted = "Co-authored-by: Bot <bot@x.test>\n\nWhy.";
+        assert_eq!(written(quoted), format!("{quoted}\n\n{both}"));
+        assert_eq!(with_co_authors("As it was.", [].iter()), "As it was.");
+    }
+
+    #[test]
+    fn only_the_title_skips_ci() {
+        let body = "hence `[skip ci]`.\n[CI Skip] é [no ci]\n\n\nskip-checks: true";
+        let (written, changed) = squash_body("Retitled", body);
+        let expected = "hence `(skip ci)`.\n(ci skip) é (no ci)\n\n\nskip-checks=true";
+        assert_eq!((written.as_str(), changed), (expected, true));
+        assert_eq!(squash_body("Docs [skip ci]", body), (body.to_owned(), false));
+        assert_eq!(squash_body("Retitled", "skips CI"), ("skips CI".to_owned(), false));
+    }
 
     #[test]
     fn gh_receives_clone_urls_without_user_info() {
